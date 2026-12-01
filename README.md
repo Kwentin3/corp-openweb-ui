@@ -42,6 +42,7 @@ LiteLLM с постоянным штатным учётом расходов и 
 - [Выполненные работы для заказчика](docs/commercial/COMPLETED_WORK_2026-11-12_EMPLOYEE_BUDGETS.md)
 - [Текущий результат, границы и приёмка бюджетов](docs/infra-ops/employee-budgets-goal584.md)
 - [Установка и откат](docs/infra-ops/employee-budgets-installation.md), [реестр патчей](docs/infra-ops/patch-registry.md)
+- [Смена общих API-ключей провайдеров: SSH, проверка и откат](docs/infra-ops/employee-budgets-installation.md#provider-key-rotation)
 
 29 октября завершены настройка нативной диктовки через Lemonfox и перенос
 диагностики запросов на 0.12.2. Диктовка использует штатные Audio settings;
