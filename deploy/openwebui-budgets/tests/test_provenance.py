@@ -114,7 +114,7 @@ class ProtocolTests(unittest.TestCase):
         for validator in (protocol.validate_persisted_scope, protocol.validate_persisted_service_scope):
             with self.assertRaises(protocol.ProtocolError):
                 validator(scope)
-        self.assertEqual(protocol.SERVICE_TASKS, {"title_generation", "tags_generation", "follow_up_generation"})
+        self.assertEqual(protocol.SERVICE_TASKS, {"title_generation", "tags_generation", "follow_up_generation", "query_generation"})
 
     def test_persisted_rag_scope_rejects_missing_extra_identity_and_wrong_values_or_types(self):
         scope = {"schema": 1, "category": "service", "operation": "rag_embedding"}
@@ -480,7 +480,7 @@ class ServiceProtocolTests(unittest.TestCase):
                 protocol.validate_persisted_service_scope(scope | changes)
 
     def test_three_native_task_names_bind_actual_task_without_changing_personal_serialization(self):
-        self.assertEqual(protocol.SERVICE_TASKS, {"title_generation", "tags_generation", "follow_up_generation"})
+        self.assertEqual(protocol.SERVICE_TASKS, {"title_generation", "tags_generation", "follow_up_generation", "query_generation"})
         personal = protocol.decode_call(call(), SECRET, user_id=USER, model=MODEL)
         self.assertEqual(set(personal), {"schema", "iss", "aud", "sub", "jti", "iat", "exp", "chat_id",
                                         "answer_id", "root_chat_id", "root_answer_id", "model"})
@@ -509,7 +509,7 @@ class ServiceOperationTests(unittest.TestCase):
         self.assertEqual((claims["sub"], claims["payer_id"], claims["file_id"], claims["task"]),
                          (USER, OTHER, FILE, "document_ocr"))
         self.assertEqual(set(claims), protocol._COMMON | {"payer_id", "file_id", "model", "task"})
-        self.assertEqual(protocol.SERVICE_TASKS, {"title_generation", "tags_generation", "follow_up_generation"})
+        self.assertEqual(protocol.SERVICE_TASKS, {"title_generation", "tags_generation", "follow_up_generation", "query_generation"})
         scope = {"schema": 1, "user_id": OTHER, "actor_id": USER, "file_id": FILE,
                  "call_id": claims["jti"], "model": MODEL, "category": "service", "task": "document_ocr"}
         self.assertEqual(protocol.validate_persisted_service_scope(scope), scope)
@@ -745,7 +745,7 @@ class ServiceGatewayTests(unittest.TestCase):
         async def read(req):
             return data
         def symbol(name, **kwargs):
-            events.append(("decoder", name))
+            events.append(("decoder" if name.split(".")[1].startswith("decode") else "contract", name))
             return getattr(protocol, name.split(".")[1])
         tree = ast.parse((HERE.parents[1] / "litellm_auth.py").read_text(encoding="utf-8"))
         gateway = next(node for node in tree.body if isinstance(node, ast.AsyncFunctionDef)

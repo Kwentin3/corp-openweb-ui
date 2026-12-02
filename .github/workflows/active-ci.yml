@@ -14,6 +14,10 @@ on:
         description: Build and export the pinned OpenWebUI runtime only, without OfficeCLI or STT qualification
         type: boolean
         default: false
+      export_anonymizer_image:
+        description: Export the qualified native-budget gateway with pinned morphology dependencies
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -56,12 +60,14 @@ jobs:
           staging=false
           recorder=false
           upgrade0122=false
+          anonymizer=false
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             officecli=true
             stt=true
             staging=true
             recorder=true
             upgrade0122=true
+            anonymizer=true
           else
             mapfile -t changed < <(git diff --name-only "$BASE_SHA...$HEAD_SHA")
             if (( ${#changed[@]} == 0 )); then
@@ -80,6 +86,8 @@ jobs:
                   recorder=true ;;
                 compose/openwebui.release-0122*.yml|deploy/openwebui-upgrade-0122/*|deploy/openwebui-patches/media-upload-v0.12.2/*|deploy/openwebui-patches/tool-context-v0.12.2/*|deploy/openwebui-patches/provider-context-v0.12.2/*|deploy/openwebui-patches/status-position-v0.12.2/*)
                   upgrade0122=true ;;
+                deploy/litellm-anonymizer/*|services/anonymizer/*|deploy/anonymizer/*|compose/openwebui.anonymizer*.yml|deploy/openwebui-budgets/*)
+                  anonymizer=true ;;
                 deploy/openwebui-functions/stage2_media_intake.py|deploy/openwebui-patches/media-upload-v0.11.4/*)
                   stt=true
                   staging=true ;;
@@ -88,7 +96,8 @@ jobs:
                   stt=true
                   staging=true
                   recorder=true
-                  upgrade0122=true ;;
+                  upgrade0122=true
+                  anonymizer=true ;;
               esac
             done
           fi
@@ -97,7 +106,8 @@ jobs:
           echo "staging=$staging" >> "$GITHUB_OUTPUT"
           echo "recorder=$recorder" >> "$GITHUB_OUTPUT"
           echo "upgrade0122=$upgrade0122" >> "$GITHUB_OUTPUT"
-          echo "Selected checks: OfficeCLI=$officecli STT=$stt staging=$staging recorder=$recorder upgrade0122=$upgrade0122"
+          echo "anonymizer=$anonymizer" >> "$GITHUB_OUTPUT"
+          echo "Selected checks: OfficeCLI=$officecli STT=$stt staging=$staging recorder=$recorder upgrade0122=$upgrade0122 anonymizer=$anonymizer"
 
       - name: Set up Python
         if: steps.scope.outputs.officecli == 'true' || steps.scope.outputs.stt == 'true' || steps.scope.outputs.staging == 'true' || steps.scope.outputs.recorder == 'true' || steps.scope.outputs.upgrade0122 == 'true'
@@ -139,7 +149,7 @@ jobs:
 
       - name: Native file transport and routing contracts
         if: steps.scope.outputs.officecli == 'true'
-        run: python -m pytest -q services/officecli-openapi-proof/tests deploy/openwebui-functions/tests/test_officecli_auto_attach_filter.py
+        run: PYTHONPATH="$PWD/deploy/litellm-anonymizer" python -m pytest -q services/officecli-openapi-proof/tests deploy/openwebui-functions/tests/test_officecli_auto_attach_filter.py
 
       - name: Build the OfficeCLI production artifact
         if: steps.scope.outputs.officecli == 'true'
@@ -149,7 +159,12 @@ jobs:
         if: steps.scope.outputs.officecli == 'true'
         run: |
           docker build -f services/officecli-openapi-proof/tests/Dockerfile --build-arg OFFICECLI_IMAGE=officecli-candidate -t officecli-qualification .
-          docker run --rm --init --network none --read-only --memory 1g --pids-limit 256 --tmpfs /tmp:rw,noexec,nosuid,size=128m officecli-qualification
+          docker run --rm --init --network none --read-only --memory 1g --pids-limit 256 --tmpfs /tmp:rw,noexec,nosuid,size=128m \
+            -v "$PWD/deploy/litellm-anonymizer/anonymizer_context.py:/app/anonymizer_context.py:ro" \
+            -e PYTHONPATH=/app officecli-qualification
+          docker run --rm --init --network none --read-only --memory 1g --pids-limit 256 --tmpfs /tmp:rw,noexec,nosuid,size=128m \
+            -v "$PWD/deploy/litellm-anonymizer/anonymizer_context.py:/app/anonymizer_context.py:ro" \
+            -e PYTHONPATH=/app officecli-qualification python /tests/verify_anonymizer_finalization.py
 
       - name: Export the qualified OfficeCLI image
         if: github.event_name == 'workflow_dispatch' && inputs.export_officecli_image
@@ -188,6 +203,107 @@ jobs:
             --tmpfs /tmp:rw,nosuid,size=64m \
             -v "$PWD/services/stage2-stt/tests/verify_runtime_media.py:/verify_runtime_media.py:ro" \
             stt-candidate python /verify_runtime_media.py
+
+      - name: Set up detector rule Python
+        if: steps.scope.outputs.anonymizer == 'true'
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+
+      - name: Verify native detector rules without downloading NER models
+        if: steps.scope.outputs.anonymizer == 'true'
+        run: |
+          python -m pip install -r services/anonymizer/requirements.txt 'pytest==8.4.2'
+          python -m pip check
+          python -m pytest -q services/anonymizer/test_detection_rules.py services/anonymizer/test_source_fields.py
+
+      - name: Set up gateway extension Python
+        if: steps.scope.outputs.anonymizer == 'true'
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+
+      - name: Verify native anonymizer lifecycle and HTTP behavior
+        if: steps.scope.outputs.anonymizer == 'true'
+        env:
+          LITELLM_LOCAL_MODEL_COST_MAP: 'True'
+          DO_NOT_TRACK: 'true'
+        run: |
+          python -m pip install 'litellm[proxy]==1.105.1' 'pytest==8.4.2' 'pytest-asyncio==1.2.0'
+          python -m pip install --only-binary=:all: --require-hashes -r deploy/litellm-anonymizer/requirements-morphology.txt
+          python -m pytest -q deploy/litellm-anonymizer
+
+      - name: Verify native provenance and operation issuer contracts
+        if: steps.scope.outputs.anonymizer == 'true'
+        run: |
+          native_source="$(mktemp -d "$RUNNER_TEMP/anonymizer-webui-source.XXXXXX")"
+          git clone --filter=blob:none --no-checkout --depth 1 --branch v0.12.2 \
+            https://github.com/open-webui/open-webui.git "$native_source"
+          git -C "$native_source" sparse-checkout set --no-cone \
+            /backend/open_webui/utils/model_ids.py /backend/open_webui/routers/tasks.py /backend/open_webui/constants.py \
+            /backend/open_webui/models/chats.py /backend/open_webui/utils/middleware.py \
+            /backend/open_webui/utils/misc.py /backend/open_webui/routers/openai.py
+          git -C "$native_source" checkout --detach
+          test "$(git -C "$native_source" rev-parse HEAD)" = 6a18585ff4c2e5f6805f682222cfbc46dc669ef8
+          export GOAL584_NATIVE_SOURCE_ROOT="$native_source/backend/open_webui"
+          python deploy/openwebui-patches/tool-context-v0.12.2/apply_context.py --root "$GOAL584_NATIVE_SOURCE_ROOT" --check
+          python deploy/openwebui-patches/tool-context-v0.12.2/apply_context.py --root "$GOAL584_NATIVE_SOURCE_ROOT"
+          (cd "$GOAL584_NATIVE_SOURCE_ROOT" && printf '%s\n' \
+            '94b68d6b9ad2a213ee9579383153aa57b832c75c75ebaeab4422de166df5a4e7  utils/model_ids.py' \
+            '5b2be4c566789cbd09dbaf1245673134d2b35267affeb22169c1473208d93c87  routers/tasks.py' \
+            '9b8a38f47415a69c5b6871a5f151145dc759ea8e8d4b72dd7a7a781cf14df8b4  constants.py' \
+            'b784d932eb521cc0d20f1ce753285d4f7951e32232578feccbb07d4e86305faa  models/chats.py' \
+            'd0c6eb1d111db4f977da98d14f2f0f668b828729f304469cebb9d11d8cf35201  utils/middleware.py' | sha256sum --check)
+          python -m unittest discover -s deploy/openwebui-budgets/tests -p test_provenance.py -v
+          python -m unittest discover -s deploy/openwebui-budgets/tests -p test_anonymizer_context.py -v
+          python -m unittest discover -s deploy/openwebui-budgets/tests -p test_anonymizer_receipts.py -v
+          python -m unittest discover -s deploy/openwebui-budgets/tests -p test_service_pipe.py -v
+          PYTHONPATH="$PWD/deploy/openwebui-budgets/tests" python -m unittest \
+            test_cost_filter.CostFilterTests.test_native_followup_replaces_body_proof_and_verified_private_producer -v
+          python -m pip install 'beautifulsoup4==4.14.3' 'lxml==6.1.1'
+          python -m unittest discover -s deploy/openwebui-budgets/tests -p test_anonymizer_native_web.py -v
+
+      - name: Build and qualify the declared gateway dependency layer
+        if: steps.scope.outputs.anonymizer == 'true'
+        run: |
+          gateway_work="$(mktemp -d "$RUNNER_TEMP/anonymizer-gateway.XXXXXX")"
+          echo "ANONYMIZER_GATEWAY_WORK=$gateway_work" >> "$GITHUB_ENV"
+          python scripts/goal584-budget-proof/build_native_floor_image.py \
+            --context "$gateway_work/base" --receipt "$gateway_work/base-receipt.json"
+          docker tag "$(cat "$gateway_work/base/image-id.txt")" anonymizer-native-floor:qualified
+          docker build --platform linux/amd64 --iidfile "$gateway_work/image-id.txt" \
+            --build-arg LITELLM_BASE_IMAGE=anonymizer-native-floor:qualified \
+            -f deploy/litellm-anonymizer/runtime.Dockerfile deploy/litellm-anonymizer
+          image_id="$(cat "$gateway_work/image-id.txt")"
+          docker run --rm --init --network none --read-only --memory 512m --pids-limit 64 \
+            --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+            -v "$PWD/deploy/litellm-anonymizer:/extension:ro" -e PYTHONPATH=/extension \
+            --entrypoint python "$image_id" -B -c \
+            'import importlib.metadata as m; from anonymizer_morph import inflect_person; assert m.version("litellm")=="1.105.1"; assert inflect_person("Иван Петров", "datv")=="Ивану Петрову"'
+
+      - name: Export the qualified gateway image
+        if: github.event_name == 'workflow_dispatch' && inputs.export_anonymizer_image
+        run: |
+          output="$RUNNER_TEMP/anonymizer-runtime"
+          mkdir "$output"
+          image_id="$(cat "$ANONYMIZER_GATEWAY_WORK/image-id.txt")"
+          docker save "$image_id" | gzip -1 > "$output/gateway-runtime.tar.gz"
+          printf '%s\n' "$image_id" > "$output/image-id.txt"
+          printf '%s\n' "$GITHUB_SHA" > "$output/source-commit.txt"
+          cp "$ANONYMIZER_GATEWAY_WORK/base-receipt.json" "$output/"
+          cp deploy/litellm-anonymizer/requirements-morphology.txt "$output/"
+          cd "$output"
+          sha256sum -- * > SHA256SUMS
+
+      - name: Retain the qualified gateway image
+        if: github.event_name == 'workflow_dispatch' && inputs.export_anonymizer_image
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: anonymizer-runtime-${{ github.sha }}
+          path: ${{ runner.temp }}/anonymizer-runtime/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
 
   export-webui:
     if: github.event_name == 'workflow_dispatch' && inputs.export_webui_image

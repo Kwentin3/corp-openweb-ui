@@ -1,0 +1,108 @@
+# Dedicated detector deployment
+
+This is the native systemd deployment of `services/anonymizer`, separate from
+the existing portal and LiteLLM process. It adds no installer, container engine,
+model gateway, mapping database or supervisor. The service is an authenticated
+TLS detector; all substitutions remain with the gateway extension.
+
+On 2026-12-02 the dedicated detector service and health timer were installed
+and enabled. Authenticated HTTPS was verified from the existing gateway
+container, including restart recovery, unauthorized requests and wrong-CA
+rejection. The portal guardrail remains disabled: detector recognition quality
+and the complete user workflows have not passed acceptance. Keep actual addresses, port forwarding,
+credentials, certificate private keys, installation reports and rollback
+selectors in the private operations record, outside Git.
+
+## Native layout and installation
+
+Use a dedicated system account `anonymizer` with no login shell. Install a
+reviewed source snapshot into a root-owned versioned directory under
+`/opt/corp-anonymizer/releases/`, with `current` pointing to the selected
+`services/anonymizer` directory. Use the distribution's Python and `venv` and
+native pip with the selected pinned requirements and an installation report.
+The service's virtual environment selector is `/opt/corp-anonymizer/venv`.
+Prepare replacements in root-owned versioned directories under
+`/opt/corp-anonymizer/venvs/`, using native venv/pip and an installation report.
+The selector may be a symlink to the chosen environment. Do not update an
+environment while its worker is using it. Stop the service before changing
+source and environment selectors together; retain the previous environment
+and both selectors for rollback. An older installation with a real `venv`
+directory must preserve that directory before introducing the symlink.
+
+Models are root-owned, readable by the service, under
+`/var/lib/corp-anonymizer/models`; they must exist before startup. Preserve their
+actual hashes and package versions. Do not run package installation or model
+downloads from a service startup command.
+
+`/etc/corp-anonymizer/analyzer.env` is root-owned mode 0600 and contains the
+random detector token (at least 32 printable ASCII characters), the selected
+`ANONYMIZER_NER_BACKEND`, `ANONYMIZER_MODEL_DIR` and text limits described by
+the service README. systemd reads it before changing to the unprivileged UID.
+No real value belongs in this repository.
+
+Install the three checked-in unit files into `/etc/systemd/system/`, run
+`systemd-analyze verify` on those exact files, then `systemctl daemon-reload`
+and `systemctl enable --now anonymizer.service anonymizer-health.timer`.
+The initial one-worker process group has 4 GiB/2 CPU/96-task hard limits on the
+8 GiB VPS. Choose the final limits from the accepted model measurements rather
+than multiplying workers speculatively. `systemctl stop anonymizer.service`
+stops its complete cgroup. The detector's 30-second hard worker timeout must
+remain below the regex library's 60-second skip-on-timeout behavior.
+
+## TLS, GATE and direct gateway requests
+
+Use the administrator's existing restricted HTTPS ingress. The current route
+terminates public TLS on GATE and connects to this service over separate HTTPS.
+Restrict the ingress listener to the actual portal egress
+source; preserve the separately agreed SSH route. Store the private forwarding
+parameters in the operations record, not in public examples.
+
+Put `server.pem`, `server.key` and `ca.pem` in `/etc/corp-anonymizer/tls`.
+The directory is root:anonymizer 0750; the leaf key is 0640. The leaf certificate
+must include the actual backend destination and loopback IP in its SANs. Its
+private CA signs the backend certificate; keep the signing key separate from
+the runtime files. The gateway verifies GATE's public frontend certificate with
+the existing public trust bundle. Do not mount the backend-only CA as the sole
+frontend trust anchor. Backend verification belongs to the GATE administrator;
+record that configuration separately rather than inferring it from a successful
+frontend request. Do not disable TLS verification or replace the gateway's
+existing provider/proxy trust bundle.
+
+The native health timer checks HTTPS and warns through a failed systemd unit
+when the leaf has less than 14 days remaining. Observe `systemctl --failed`,
+`systemctl status anonymizer.service anonymizer-health.service` and the bounded
+journal through the existing operator workflow. Certificate renewal uses native
+OpenSSL/the existing certificate owner, followed by a service restart and HTTPS
+check. This timer does not send external notifications or renew certificates.
+Record expiry and the renewal owner in private deployment evidence.
+
+Add `compose/openwebui.anonymizer.compose.yml` to the existing Compose invocation
+with a reviewed native guardrail config. Preserve its other overlays, budgets,
+connections and provider credentials. Mount only the public certificate trust
+bundle appropriate to the actual frontend. Put detector
+token and mapping secret in the protected gateway env file; use an explicit
+detector CA with the extension's HTTP client. Append the exact API host to both
+`NO_PROXY` and `no_proxy`, preserving their existing values. The detector client
+must make direct HTTPS requests rather than using the external egress proxy.
+
+Before activation, test authenticated HTTPS from the actual LiteLLM container,
+unauthorized access, wrong CA, request failure and restoration after restarting
+the detector. A successful local `/health` or SSH connection is insufficient.
+
+## Failure and rollback
+
+If the detector, TLS verification or processing fails, protected requests must
+stop before the provider call. Restore the last accepted detector source,
+environment and certificate selection using the same native service. Restart
+the service and verify authenticated HTTPS from the gateway before declaring
+recovery. Stop/restart and certificate renewal must not open a plaintext path.
+
+Restore gateway selectors through the existing Compose owner if an extension
+release fails. Disabling the guardrail is not an automatic incident workaround:
+it would disclose original data. Any emergency change to disclosure requires
+the owner's explicit decision. Keep portal history and rollback assets intact.
+
+Do not enable unrestricted upstream request/response logging. Detector access
+logs are disabled; application failures log only exception class. The existing
+OpenWebUI `provider-context` observer runs before masking and must remain off
+outside an explicitly bounded, private, permitted diagnostic reproduction.

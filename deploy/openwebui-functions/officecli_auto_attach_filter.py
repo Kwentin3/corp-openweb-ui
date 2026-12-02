@@ -72,6 +72,24 @@ OFFICECLI_INSTRUCTION = (
     "create/apply save copies and return native attachments. Batches contain edits, not create/open/save/close. "
     "The native artifact-workflow Skill owns planning, source preservation, verification, fallback and delivery."
 )
+ANONYMIZER_OFFICE_MARKER = "[officecli-anonymizer-final-copy-v1]"
+ANONYMIZER_OFFICE_INSTRUCTION = (
+    f"{ANONYMIZER_OFFICE_MARKER} This chat protects sensitive text. Keep reversible entity markers exactly as supplied in the draft, "
+    "including all creation, content and layout commands. Inspect PNG only for that masked draft. "
+    "A server-attested approved baseline may retain its approved static text and images; protect every new sensitive entry. "
+    "The stage masked_with_approved_baseline means that approved static layout plus masked new entries, not a general template/image permission. "
+    "For the final copy use the existing apply tool with explicit file_id, its exact result_sha256 as "
+    "expected_source_sha256, and anonymizer_finalize=true. DOCX: set /body with props.find equal to one whole "
+    "marker and props.replace equal to that same marker; repeat for all markers. The server restores only replace. "
+    "XLSX: set the exact inspected cell path with props.value equal to its complete masked text. PPTX: set the exact "
+    "inspected existing text-run path with props.text equal to its complete masked text. For each XLSX/PPTX command "
+    "also set expected_masked_value to that same complete masked text, unchanged. The server restores only "
+    "those text values against the bound file snapshot and checks the final copy locally. Do not invent originals, "
+    "use raw XML, formulas, Terminal scripts or other tools to restore data. Do not render/read PNG from the final "
+    "restored copy or send that preview to a model. Deliver its native attachment and explain that the employee "
+    "checks final layout: names of different lengths may change wrapping. If the safe finalization path is unavailable, "
+    "state the limitation; do not silently deliver unresolved markers or claim the final restored layout was visually checked."
+)
 
 
 OFFICECLI_PUBLISH_TOOLS = {
@@ -495,30 +513,32 @@ def _has_office_file(files: Any, extensions: set[str]) -> bool:
     return False
 
 
-def _has_instruction(messages: Iterable[Any]) -> bool:
+def _has_instruction(messages: Iterable[Any], marker=OFFICECLI_INSTRUCTION_MARKER) -> bool:
     return any(
         isinstance(message, dict)
         and message.get("role") == "system"
         and isinstance(message.get("content"), str)
-        and OFFICECLI_INSTRUCTION_MARKER in message["content"]
+        and marker in message["content"]
         for message in messages
     )
 
 
-def _append_instruction(messages: list[Any]) -> None:
-    if _has_instruction(messages):
+def _append_instruction(messages: list[Any], instruction=OFFICECLI_INSTRUCTION, marker=OFFICECLI_INSTRUCTION_MARKER) -> None:
+    if _has_instruction(messages, marker):
         return
 
     for message in messages:
         if isinstance(message, dict) and message.get("role") == "system" and isinstance(message.get("content"), str):
-            message["content"] = f"{message['content'].rstrip()}\n\n{OFFICECLI_INSTRUCTION}"
+            message["content"] = f"{message['content'].rstrip()}\n\n{instruction}"
             return
 
-    messages.insert(0, {"role": "system", "content": OFFICECLI_INSTRUCTION})
+    messages.insert(0, {"role": "system", "content": instruction})
 
 
 class Filter:
     class Valves(BaseModel):
+        anonymizer_workflow: bool = Field(default=False,
+            description="Use masked Office previews and final local restoration; employee checks final restored layout.")
         workflow_profile_ids: str = Field(
             default="corporate-documents,corporate-template-author",
             description="Optional presets receiving the shared native workflow without direct OfficeCLI attachment; keep the bounded worker excluded.",
@@ -798,5 +818,7 @@ class Filter:
         messages = body.get("messages")
         if isinstance(messages, list):
             _append_instruction(messages)
+            if valves.anonymizer_workflow:
+                _append_instruction(messages, ANONYMIZER_OFFICE_INSTRUCTION, ANONYMIZER_OFFICE_MARKER)
 
         return body

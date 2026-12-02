@@ -3,11 +3,14 @@
 import hmac
 import os
 from pathlib import Path
+import re
 
 from flask import Flask, jsonify, request
+from presidio_analyzer import BatchAnalyzerEngine
 from werkzeug.exceptions import HTTPException
 
-from detector import create_analyzer, create_spacy_analyzer
+from detector import create_analyzer, create_spacy_analyzer, create_pii_guard_analyzer
+from field_context import known_value_recognizer
 
 
 def create_app():
@@ -22,9 +25,12 @@ def create_app():
         analyzer = create_analyzer(Path(os.getenv("ANONYMIZER_MODEL_DIR", "/opt/anonymizer/models")))
     elif backend == "spacy":
         analyzer = create_spacy_analyzer()
+    elif backend == "pii-guard":
+        analyzer = create_pii_guard_analyzer(Path(os.getenv("ANONYMIZER_MODEL_DIR", "/opt/anonymizer/models")))
     else:
-        raise ValueError("ANONYMIZER_NER_BACKEND must be slovnet or spacy")
+        raise ValueError("ANONYMIZER_NER_BACKEND must be slovnet, spacy or pii-guard")
     app = Flask(__name__)
+    batch_analyzer = BatchAnalyzerEngine(analyzer)
     app.config["MAX_CONTENT_LENGTH"] = 512 * 1024
 
     @app.before_request
@@ -43,18 +49,41 @@ def create_app():
     @app.post("/analyze")
     def analyze():
         body = request.get_json()
-        if not isinstance(body, dict) or set(body) != {"text", "language"}:
+        if not isinstance(body, dict) or not {"text", "language"} <= set(body) or set(body) - {"text", "language", "ad_hoc_recognizers"}:
             return jsonify(error="expected text and language"), 400
         text = body["text"]
-        if not isinstance(text, str) or body["language"] != "ru":
-            return jsonify(error="expected text string and language ru"), 400
-        if len(text) > max_chars:
+        batch = isinstance(text, list)
+        texts = text if batch else [text]
+        if body["language"] != "ru" or not all(isinstance(item, str) for item in texts):
+            return jsonify(error="expected text string or string list and language ru"), 400
+        if len(texts) > 256 or sum(map(len, texts)) > max_chars:
             return jsonify(error="text too large"), 413
-        results = analyzer.analyze(text=text, language="ru")
-        return jsonify([
+        ad_hoc = body.get("ad_hoc_recognizers", [])
+        if not isinstance(ad_hoc, list) or len(ad_hoc) > 256:
+            return jsonify(error="invalid ad_hoc_recognizers"), 400
+        known = []
+        known_count = known_chars = 0
+        for index, item in enumerate(ad_hoc):
+            if not isinstance(item, dict) or not {"supported_entity", "deny_list"} <= set(item) or set(item) - {"supported_entity", "supported_language", "deny_list", "name"}:
+                return jsonify(error="expected native literal deny_list recognizer"), 400
+            entity, values = item["supported_entity"], item["deny_list"]
+            if not isinstance(entity, str) or not re.fullmatch(r"[A-Z][A-Z_0-9]{0,63}", entity) or item.get("supported_language", "ru") != "ru" or not isinstance(values, list) or not values or not all(isinstance(v, str) and v and not v.isspace() for v in values):
+                return jsonify(error="invalid native literal recognizer"), 400
+            known_count += len(values)
+            known_chars += sum(map(len, values))
+            if known_count > 256 or known_chars + sum(map(len, texts)) > max_chars:
+                return jsonify(error="known values too large"), 413
+            known.append(known_value_recognizer(entity, values, name=f"KnownSession{index}"))
+        # Native batch iteration, fully materialized before HTTP 200. Never
+        # stream partial detections; order and count stay bound to input items.
+        results = list(batch_analyzer.analyze_iterator(texts=texts, language="ru", batch_size=1, n_process=1, ad_hoc_recognizers=known)) if texts else []
+        if len(results) != len(texts):
+            raise RuntimeError("incomplete batch analysis")
+        output = [[
             {"start": item.start, "end": item.end, "entity_type": item.entity_type, "score": item.score}
-            for item in sorted(results, key=lambda item: (item.start, item.end, item.entity_type))
-        ])
+            for item in sorted(items, key=lambda item: (item.start, item.end, item.entity_type))
+        ] for items in results]
+        return jsonify(output if batch else output[0])
 
     @app.errorhandler(Exception)
     def failure(error):

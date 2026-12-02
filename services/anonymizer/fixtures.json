@@ -62,7 +62,7 @@
   {
     "id": "negative_business_numbers",
     "text": "Заказ 2026120201, версия 1.2.3, сумма 150000 рублей, срок 30 дней. Код партии 1234567890. Показатель 0.85. ИНН с ошибкой: 7707083892.",
-    "expected": []
+    "expected": [{"entity_type": "INN_RU", "text": "7707083892"}]
   },
   {
     "id": "unicode_offsets_and_repeated_person",

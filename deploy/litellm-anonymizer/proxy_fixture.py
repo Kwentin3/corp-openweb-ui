@@ -10,23 +10,79 @@ import json
 import re
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from functools import lru_cache
 
 from fastapi import HTTPException, Request
 from litellm.proxy._types import UserAPIKeyAuth
+import hashlib
+from anonymizer_context import MARKER
 
 
 PERSON = "Иван Петров"
 COMPANY = 'ООО "Ромашка"'
 KEY = "sk-goal623-synthetic-key"
+KEY_OPTOUT = "sk-goal623-synthetic-key-optout"
+TEAM_OPTOUT = "sk-goal623-synthetic-team-optout"
+KEY_USER_IMAGE = "sk-goal623-synthetic-user-image"
+KEY_MASKED_IMAGE = "sk-goal623-synthetic-masked-office-image"
+IMAGE_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
 TOKEN = "goal623-synthetic-detector-token-32bytes"
 SECRET = "goal623-synthetic-hmac-secret-at-least32bytes"
 
 
 async def fixture_auth(request: Request, api_key: str) -> UserAPIKeyAuth:
-    if api_key != KEY:
+    if api_key not in (KEY, KEY_OPTOUT, TEAM_OPTOUT, KEY_USER_IMAGE, KEY_MASKED_IMAGE):
         raise HTTPException(status_code=401, detail="Synthetic fixture key required")
-    return UserAPIKeyAuth(api_key=KEY, user_id="goal623-synthetic-user",
-                          models=["*"], request_route=request.url.path)
+    auth = UserAPIKeyAuth(api_key=KEY, user_id="shared-synthetic-payer",
+                         models=["*"], request_route=request.url.path)
+    body = await request.json() if request.method == "POST" else {}
+    if api_key == KEY_OPTOUT:
+        auth.metadata = {"disable_global_guardrails": True}
+    if api_key == TEAM_OPTOUT:
+        auth.team_metadata = {"opted_out_global_guardrails": ["corporate-anonymizer"]}
+    _managed_policy()(body, auth)
+    stamp_fixture_scope(auth, body.get("tools", []))
+    if api_key in (KEY_USER_IMAGE, KEY_MASKED_IMAGE):
+        # Fixed authenticated fixture principals substitute the source-owner
+        # boundary. Never grant a hash read from caller metadata/body.
+        bucket = "user_original_sha256" if api_key == KEY_USER_IMAGE else "masked_office_sha256"
+        auth._fixture_anonymizer_scope["images"] = {bucket: [hashlib.sha256(IMAGE_URL.encode()).hexdigest()]}
+    return auth
+
+
+def fixture_digest(schema):
+    spec = schema.get("function", schema)
+    normalized = {"name": spec["name"], "description": spec.get("description", ""),
+                  "parameters": spec.get("parameters", {}), "strict": spec.get("strict", False)}
+    return hashlib.sha256(json.dumps(normalized, ensure_ascii=False, sort_keys=True,
+                                    separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def stamp_fixture_scope(auth, tools=(), *, actor="native-test-user", context="native-test-root"):
+    operations = {}
+    for schema in tools:
+        spec = schema.get("function", schema)
+        if spec.get("name") in ("research", "lookup"):
+            operations[spec["name"]] = {"operation": "research_search", "tool_id": "builtin:search_web",
+                                        "schema_digest": fixture_digest(schema)}
+    auth._fixture_anonymizer_scope = {"schema": 1, "actor_id": actor, "context_id": context,
+        "root_chat_id": context, "category": "personal", "service_operation": None,
+        "operations": operations, "url_hashes": []}
+    auth.authenticated_by_custom_auth = True
+    return auth
+
+
+fixture_auth.anonymizer_context = lambda auth: copy.deepcopy(getattr(auth, "_fixture_anonymizer_scope", None))
+fixture_auth.anonymizer_tool_digest = fixture_digest
+
+
+@lru_cache(maxsize=1)
+def _managed_policy():
+    # Reuse the production auth owner's decision; this fixture still substitutes
+    # the external identity/DB boundary and is not a production-DB E2E claim.
+    from litellm.proxy.types_utils.utils import get_instance_fn
+    config = Path(__file__).resolve().parents[2] / "deploy/openwebui-budgets/config.yaml"
+    return get_instance_fn("litellm_auth.gateway_auth", config_file_path=str(config)).anonymizer_require_guardrails
 
 
 _helper = Path(__file__).resolve().parents[2] / "scripts/goal584-budget-proof/mock_provider.py"
@@ -47,6 +103,17 @@ class FixtureHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def do_GET(self):
+        if len(self.server.get_paths) >= 32:
+            return self.send_json(503, {"error": "Synthetic discovery request limit"})
+        self.server.get_paths.append(self.path)
+        if self.path == "/v1/models":
+            return self.send_json(200, {"object": "list", "data": [
+                {"id": name, "object": "model", "created": 1, "owned_by": "synthetic"}
+                for name in ("gpt-4o-mini", "gpt-4.1-mini", "gpt-4.1-nano", "gpt-4o", "gpt-4o-2024-08-06")
+            ]})
+        return self.send_json(404, {"error": "Unknown synthetic discovery endpoint"})
+
     def do_POST(self):
         size = int(self.headers.get("Content-Length", "0"))
         if not 0 < size <= 512 * 1024:
@@ -57,23 +124,31 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 return self.send_json(401, {"error": "Synthetic bearer required"})
             if self.server.detector_failed:
                 return self.send_json(503, {"error": "Synthetic detector failure"})
-            text = payload["text"]
-            spans = []
-            for entity, value in (("PERSON", PERSON), ("ORGANIZATION", COMPANY)):
-                start = 0
-                while (start := text.find(value, start)) >= 0:
-                    spans.append(dict(start=start, end=start + len(value), entity_type=entity, score=1.0))
-                    start += len(value)
-            return self.send_json(200, spans)
+            self.server.detector_batches.append(copy.deepcopy(payload))
+            def analyze(text):
+                spans = []
+                for entity, value in (("PERSON", PERSON), ("ORGANIZATION", COMPANY)):
+                    start = 0
+                    while (start := text.find(value, start)) >= 0:
+                        spans.append(dict(start=start, end=start + len(value), entity_type=entity, score=1.0))
+                        start += len(value)
+                return spans
+            texts = payload["text"]
+            return self.send_json(200, [analyze(text) for text in texts] if isinstance(texts, list) else analyze(texts))
         if self.path not in ("/v1/chat/completions", "/v1/responses"):
             return self.send_json(404, {"error": "Unknown synthetic endpoint"})
         self.server.provider_requests.append(copy.deepcopy(payload))
         self.server.provider_paths.append(self.path)
-        tokens = list(dict.fromkeys(re.findall(r"__ANON_[0-9a-f]{64}__", json.dumps(payload))))
+        model = payload.get("model")
+        if model == "gpt-4o" or (model == "gpt-4o-2024-08-06" and self.server.retry_counts.get(model, 0) == 0):
+            self.server.retry_counts[model] = self.server.retry_counts.get(model, 0) + 1
+            return self.send_json(503, {"error": {"message": "Synthetic retry/fallback failure", "type": "server_error"}})
+        tokens = list(dict.fromkeys(match.group() for match in MARKER.finditer(json.dumps(payload))
+                                    if match["kind"] in ("PER", "ORG")))
         if len(tokens) != 2:
             return self.send_json(400, {"error": "Expected two masked synthetic entities"})
         text = "Начало " + tokens[0]
-        arguments = json.dumps({"q": tokens[1]})
+        arguments = json.dumps({"query": tokens[1]})
         if self.path == "/v1/chat/completions":
             base = {"id": "chatcmpl-synthetic", "model": payload["model"], "created": 1}
             result = {**base, "object": "chat.completion", "choices": [{"index": 0,
@@ -105,6 +180,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
             events = [{**event, "sequence_number": index} for index, event in enumerate(events)]
         if not payload.get("stream"):
             self.server.provider_responses.append(copy.deepcopy(result))
+            self.server.provider_completed = True
             return self.send_json(200, result)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")

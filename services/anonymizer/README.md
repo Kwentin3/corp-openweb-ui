@@ -62,7 +62,12 @@ per result. Offsets count Unicode code points, with an exclusive `end`, against
 the unmodified submitted string. A JavaScript caller must account for UTF-16
 indexing if it slices text itself. Different entity types may overlap. Native
 Presidio removes duplicate/contained detections of the same type. Empty input
-returns `[]`. Only the two shown request fields are accepted.
+returns `[]`. Only the two shown request fields are accepted. The native batch
+form sends `{"text":["first text","second text"],"language":"ru"}` and returns
+an index-aligned list of result lists. It accepts at most 256 texts and 100,000
+total code points within the same 512 KiB body limit. Empty items keep their
+index. Results are fully materialized and their count is checked before HTTP
+200; malformed/oversized input fails the whole batch, with no partial results.
 
 Entity names: `PERSON`, `ORGANIZATION`, `LOCATION`, `INN_RU`, `SNILS`, `OGRN`,
 `OGRNIP`, `PASSPORT_RF`, `PHONE_RF`, `BANK_ACCOUNT_RF`, `KPP_RU`, `BIK_RU`,
@@ -158,8 +163,9 @@ The model's span API exposes no calibrated probability: NER score 0.85 is a
 fixed integration strength. Pattern/checksum scores have different meanings;
 1.0 can mean checksum/format validation, not certainty that the value is PII.
 The no-op NLP engine provides no automatic lemma/context score enhancement.
-Bank accounts and passports have no independent validity check here and can
-match unrelated numeric IDs. A ten-digit INN can overlap `PASSPORT_RF`.
+Bank accounts have no independent validity check here and can match unrelated
+numeric IDs. The initial passport recognizer also matched bare ten-digit IDs;
+the resumed shared field-label policy below removes that known false positive.
 The gateway must inspect all covered spans, not discard low-score passports or
 accounts globally. More aggressive masking increases false replacements.
 
@@ -206,22 +212,22 @@ the native engine, preventing its implicit download path. The API, source
 offsets, fixtures and evaluator stay unchanged. Keep the existing 1 GiB limit
 and record actual memory and latency rather than assuming the model fits.
 
-Only this candidate sets the passport recognizer's native entity threshold to
-0.7. Native `LemmaContextAwareEnhancer` raises a passport's base 0.4 score to
-0.75 when a nearby recognized context word is present. Unlabelled ten-digit IDs
-stay at 0.4 and are filtered. The tradeoff is explicit: an unlabelled real
-passport can now be missed. Applying this threshold to the baseline's no-op
-NLP engine would discard all passport matches and is intentionally avoided.
-Other RF detections retain their existing patterns/checksum owners.
+The first-stage spaCy prototype used an entity-specific passport threshold of
+0.7 plus native lemma context enhancement, while Slovnet used bare passport
+patterns. This explains part of the historical excess-mask difference below.
+The resumed factories use the same explicit-label passport policy for every
+NER candidate; the old spaCy-only threshold has been removed. An unlabelled
+real passport can remain a miss and must stay visible in evaluation.
 
 This model is also news/Nerus based. It is not an OCR-correction or
 complete-address solution.
 
-## Measured comparison and next decision
+## Historical first-stage comparison
 
-The actual dedicated Linux VPS ran both candidates separately under the same
+The initial dedicated Linux VPS probe ran both candidates separately under the same
 1 GiB process limit, using the unchanged seven synthetic cases and 33 annotated
-spans. Both HTTPS health routes responded successfully; the baseline's four
+spans. These old configurations had different passport policies, so their
+numbers are a comparison of complete candidates, not only NER models. Both HTTPS health routes responded successfully; the baseline's four
 API boundary tests passed. These measurements describe this short probe:
 
 | Measurement | Default Slovnet | Native spaCy small + passport context |
@@ -257,3 +263,376 @@ surname/OCR/address misses must stay explicit. Keep Slovnet as the unchanged
 default until that choice; do not combine models or tune fixtures to raise a
 score. Seven synthetic cases are an engineering comparison, not customer
 acceptance, a statistical quality guarantee or production authorization.
+
+## Resumed quality work: shared rules and the bounded ruBERT probe
+
+The current development fixture corrects an annotation error: the explicitly
+labelled `ИНН с ошибкой: 7707083892` remains sensitive despite its invalid
+checksum. Its expected `INN_RU` span was added; this changes the development
+set from 33 to 34 expected values. The order and batch numbers in the same
+document remain negative examples. Historical scores above keep their original
+33-value annotation and must not be compared directly to the corrected set.
+
+All current candidates share the same RF policies. Checksum-valid ready
+recognizers remain available. A small native `PatternRecognizer` supplement
+covers explicitly labelled INN, SNILS, OGRN/OGRNIP, passports and cards even
+when the checksum is invalid or an OCR-confusable digit appears. Matching is
+restricted by the field label and expected value length. The source string is
+never normalized or repaired; original OCR characters and offsets survive for
+exact gateway restoration. Unlabelled ordinary business numbers are not
+converted or accepted as passports. Explicit `ИП` name fields and bounded
+one-line `Адрес:` fields close the observed form-field omissions. These rules
+do not resolve people or extend an address through the next line/semicolon.
+
+The additional `pii-guard` backend uses the upstream
+[`TransformerNERRecognizer`](https://github.com/redmadrobot-rnd/pii-guard/blob/24230abb72949a9f85499244dd4f15a0ad0cdd9e/src/pii_guard/ner/recognizer.py)
+at commit `24230abb72949a9f85499244dd4f15a0ad0cdd9e` and
+[`rubert-base-pii-ner`](https://huggingface.co/redmadrobot-rnd/rubert-base-pii-ner)
+revision `c802e8cd26f85d1cf920973ea6f83965a0618d63` (Apache-2.0,
+approximately 700 MB FP32 weights). The ordinary supported CPU candidate is
+pinned in `requirements-pii-candidate.txt`: torch 2.7.1+cpu and transformers
+4.51.3. Use the official CPU wheel index for torch; do not fetch CUDA packages.
+Its standalone virtual environment must not mutate the running baseline.
+
+This public recognizer accepts raw text and derives offsets from the original
+whitespace/token positions. The full pii-guard `Anonymizer` normalizes text and
+is intentionally not used. The configured native recognizer performs its own
+512-token sliding windows with 128-token overlap; it exposes a fixed result
+score 0.70, not calibrated span probabilities. Only existing agreed data types
+are mapped. Additional model labels such as OMS/driver licence/URL are not
+silently added to the product's scope. The model has no organization label:
+the existing native spaCy recognizer supplies only `ORGANIZATION`, while
+ruBERT owns model detection for persons and locations. This is explicit type
+ownership, not voting between models for a shared entity class.
+
+The stated probe question is whether this ready raw-text recognizer improves
+person/address coverage enough to justify its CPU latency and memory, while
+preserving organizations, source offsets and the same requisite rules. Initial
+research/preparation is bounded to 20 minutes; the approved CPU process has a
+600-second hard lifetime, 4 GiB memory, 200% CPU and 96 tasks, with numerical
+and tokenizer thread caps of one. No GPU, training, ONNX or new service
+framework is introduced. A package/network failure is reported as such and
+does not establish model quality.
+
+The direct evaluator now also reports fully covered, partially exposed and
+uncovered values per type, documents with exposed values, and excess non-PII
+letters/digits. Its original exact-span and full-character metrics remain.
+Whitespace or punctuation differences can therefore be distinguished from an
+exposed surname, apartment number or identifier. These are analyzer API
+measurements; final acceptance must inspect the actual gateway outbound text
+and restored output separately.
+
+`fixtures.json` is the development/regression set. The six fresh synthetic
+documents in `fixtures-acceptance.json` were prepared separately before their
+first run and are not used to adjust rules. They add multiple participants,
+company names with and without a legal form, role tables, repeated names,
+irregular spaces, transliteration, OCR digits and ordinary business numbers.
+The [pii-roundtrip benchmark](https://github.com/beskvladimir-create/pii-roundtrip)
+is an external source of adversarial-format examples, not a borrowed quality
+score or replacement for our gateway. No private benchmark exceptions or
+identity/inflection rules were imported.
+
+### Acceptance criteria confirmed by the quality owner
+
+The owner confirmed these tolerances on 2026-12-02 before the final fresh-set
+run. They are acceptance criteria for the approved material, not a claimed
+corpus-wide SLA. Freeze source/fixture hashes and select the candidate before
+that run; do not use its failures to tune and rerun the same final set.
+
+| Area | Proposed criterion on approved fresh material |
+| --- | --- |
+| Explicitly labelled requisites and contacts | Every original value fully covered, including invalid checksums and agreed OCR confusables; exact restoration of every digit/character. A labelled wrong-checksum INN is not a negative example. |
+| Persons, organizations and complete address fields | At least 98% of values fully covered in letters/digits, no wholly missed person/company, and no remaining known `ИП` surname or apartment-number regression. Split spans separated only by whitespace are reported separately from exposed name letters. |
+| Excess replacement | Zero replacements of the approved negative order/batch numbers, dates, quantities and prices; no changed participant/role; at most 1% of non-PII letters/digits masked on the approved documents. |
+| Runtime | CPU-only, bounded memory at or below the approved 4 GiB runtime budget; p95 at most 2 seconds for 5,000 characters and 10 seconds for 25,000 characters, with four concurrent chats measured separately. |
+
+If representative working documents are unavailable, continue with synthetic
+formats and request that concrete acceptance set. The small development and
+fresh synthetic sets are engineering evidence; they cannot establish a
+corpus-wide guarantee or substitute for the employee's portal/Office scenario.
+
+## Frozen pre-repair result: candidate selected, quality gate failed
+
+The bounded CPU comparison used the same updated RF rules and corrected
+development set for all three candidates. No label or expected value was
+removed to improve the result.
+
+| Development measurement | Slovnet | spaCy small | ruBERT + spaCy organizations |
+| --- | ---: | ---: | ---: |
+| Values fully covered in letters/digits | 34/34 | 34/34 | 33/34 |
+| Exact spans | 33/34 | 32/34 | 27/34 |
+| Documents with exposed letters/digits | 0 | 0 | 1 |
+| Extra non-PII letters/digits | 0 | 2 | 2 |
+| Short-fixture median HTTP latency | 9 ms | 28 ms | 563 ms |
+| p95, 20 requests of 5,000 characters | 0.200 s | 0.516 s | incomplete |
+| p95, 20 requests of 25,000 characters | 0.833 s | 2.988 s | incomplete |
+| Worker RSS after load | about 225 MiB | about 375 MiB | not captured |
+
+Slovnet's four simultaneous 5,000-character requests finished in 0.21–0.67
+seconds. Its unlabelled `Иван Иванов` control was detected both alone and at
+the very end of exactly 5,000/25,000-character inputs, at the original absolute
+offsets. The same tail controls passed for spaCy. This directly checks more
+than acceptance of a long HTTP body.
+
+The ruBERT native installation passed `pip check`, used torch 2.7.1+cpu and
+transformers 4.51.3, reported CUDA unavailable, and loaded the checkpoint with
+the verified upstream SHA-256
+`2b9510cd99101c05800c3b4bcaeaebb26d285aa3152e49bea09dc5c2a38d4b16`.
+It left the initials in `И. И. Ивановым` exposed. Its load series and runtime
+tail controls did not complete within the single 600-second qualification
+process, whose lifetime also included installation and the other candidates.
+That is not a measured ruBERT p95 or proof of truncation. The complete process
+peaked at about 2.54 GiB and terminated under its native deadline, with no
+remaining process group. The public recognizer has native 512/128 sliding
+windows, but its whole-text runtime acceptance remains unproven here. No
+further model, ONNX or tuning cycle was started.
+
+Updated Slovnet was therefore selected before the final fresh-set run. The
+frozen implementation/requirements/fixture manifest has SHA-256
+`eecdc5b1ea1789aa683bb5d890212e1e4a7f64b7874ed994a59bed5a3dd015ac`.
+README records are outside this implementation manifest. The six fresh
+documents with 31 expected values were then run once. Their source and labels
+were not changed afterward.
+
+**Final analyzer quality verdict: FAIL on excess replacements.**
+
+- All 31 sensitive values were fully covered in letters/digits: ten person
+  names, six organizations, two complete addresses and thirteen
+  requisites/contacts. No document retained exposed sensitive letters/digits.
+- An ordinary order number happened to pass the INN checksum and was masked
+  as `INN_RU`. A checksum alone does not establish that a business number is a
+  sensitive tax identifier.
+- A predicted organization span crossed a newline into the next labelled
+  address field, swallowing the `Адрес` label. Other multiline companies must
+  remain valid; indiscriminately cutting every newline would be wrong.
+- Excess masking covered 15 of 416 non-PII letters/digits (3.61%), including
+  the prohibited order-number replacement. Both the zero-negative-number
+  condition and the 1% excess-letter/digit threshold failed. There were 18
+  excess characters overall. Exact-boundary metrics were 28/31 hits, three
+  misses and seven extra spans; one uncovered whitespace character is
+  distinguished from actual exposed data.
+
+No threshold relaxation, label change or repeat of this final set is allowed
+as a repair. Keep its failed result. A subsequent fix requires a different
+frozen acceptance set, prepared independently, and actual gateway/restore
+acceptance remains separate.
+
+The baseline dependency graph has been installed offline into the intended
+Python 3.12 environment: native imports and `pip check` pass, with torch,
+transformers and pii-guard absent. Source releases, service activation and TLS
+can be prepared independently for further synthetic API work. This is
+infrastructure readiness; it does not authorize enabling the portal guardrail
+or claim product acceptance while the quality gate is failed.
+
+## Two native cause fixes after the failed acceptance set
+
+The earlier frozen source and its 31-value failed result remain unchanged.
+The repair is a separate source artifact; that final set was not rerun and its
+labels were not changed. The two approved corrections address the observed
+causes without selecting another model or lowering any acceptance threshold.
+
+1. `create_registry()` keeps the ready `InnRecognizer` and its checksum
+   implementation. Its public native patterns receive a bounded negative
+   lookbehind for explicit same-line order/batch fields (`Заказ`, `Партия`,
+   `Номер заказа`, `Код партии` and the corresponding number/code forms).
+   This condition applies to the particular source occurrence, not its numeric
+   value. Identical digits under `ИНН` remain sensitive. The existing
+   positively labelled INN/OCR recognizer remains active. No literal order
+   number or global value allow-list is used. `Заказчик` is not an order-field
+   label. The separator ranges are bounded, and do not cross a newline.
+2. `SlovnetRecognizer.enhance_using_context()` uses Presidio's existing public
+   recognizer hook. The already registered `LabelledAddress` recognizer owns
+   detection of the address value and supplies its native result metadata.
+   The hook confirms an explicit new-line `Адрес:` header in the original
+   text, then ends an ORG span before that header if it crossed the boundary.
+   It does not cut other newlines, split ordinary multiline company names,
+   accept an unlabelled location as authority, copy the address recognizer or
+   normalize source text. Masking identity and replacements remain outside the
+   service.
+
+The context boundary is deliberate: a bare JSON leaf containing only a
+checksum-valid number is still treated conservatively as INN. The detector
+cannot recover a lost field name from digits. If the gateway sends values
+without their source field context, this repair cannot reliably distinguish an
+order ID from an unlabelled tax ID; do not invent caller ownership or weaken
+protection globally to hide that limitation.
+
+The repair's actual Linux test artifact passed 17 tests: seven real rule
+regressions, four native ORG boundary/integration regressions and six existing
+API tests. New numeric values are generated with the ready INN validator and
+used as both an order and INN in the same input. Boundary tests exercise the
+real hook and labelled-address detector with native provider-result fixtures;
+one test additionally runs the actual Slovnet model on a wrapped company with
+and without a separate address field. No model method is mocked to claim NER
+quality, and no previous failed acceptance example is used as a passing test.
+
+The new implementation/requirements/fixture manifest SHA-256 is
+`3bb41e245388b0c54b4e7b57714bf92af78bb8caabc469164a5900003bc02771`.
+Dependencies, model weights, default selector, HTTP schema and body limits are
+unchanged. Source readiness and the targeted regression result do not turn the
+earlier quality FAIL into a PASS. A different independently prepared frozen
+acceptance package is required next and is not executed until the main task
+authorizes it. Portal activation remains outside this repair slice.
+
+## Explicit-field repair after the independent 117-value failure
+
+The independent input with SHA-256
+`646d97f121cb991a5c07aa5c9380dd176d3e987bddb29e85c63fb250045c1734`
+failed on the previously frozen implementation: 89/117 values fully hidden,
+six changed negative values and 179/2459 excess ordinary letters/digits
+(7.28%). Its input, labels, failed receipt and both earlier frozen source
+packages remain unchanged. It is now development evidence; improvement on it
+is **not fresh acceptance**. The 31-value earlier failed holdout was not rerun.
+
+The repair keeps Presidio and the same Slovnet/Navec model weights. Confirmed
+gaps are addressed at their existing native seams:
+
+- Email uses `PatternRecognizer` with upstream `EmailRecognizer.PATTERNS`.
+  The former custom PSL validation subclass is removed: reserved/private-domain
+  syntax is still sensitive. No DNS, PSL refresh, network call or email cache
+  is needed for detection.
+- Existing positively labelled RF patterns accept grouped/wrapped INN, KPP,
+  passport and other supported digit formats without normalizing the source.
+  Wrong checksums and the previously supported OCR confusables remain sensitive
+  under an explicit label. Unlabelled values retain the ready RF validators.
+- `field_context.py` owns explicit source signatures and simple pipe/TSV
+  column framing. Its native `EntityRecognizer` supplies complete signed
+  company/person/address values; its `ContextAwareEnhancer` applies the same
+  occurrence-local ordinary-field condition to all recognizers, including
+  known literals. A complete sensitive account header wins over the nested
+  generic word “счёт”. Header text and separately signed following fields are
+  excluded from overgrown native entity spans. Comma-delimited director roles
+  end company fields. There is no unconditional newline truncation.
+- Exact repetitions of an explicitly signed company in the same text use
+  native `PatternRecognizer(deny_list=...)`, case sensitively. There is no
+  lemmatization, alias inference, cross-request state or company identity store.
+  A party-role label can name an individual: a field fallback does not relabel
+  a fully covered native PERSON as ORG. Nested ИП + ФИО remains valid.
+- Ready Natasha 1.6.0 `NamesExtractor` uses the public supplied-morphology seam
+  with pymorphy3 2.0.6. It only completes spans overlapping existing PERSON;
+  only a complete native first/last/patronymic fact may extend a span. Native
+  grammar ambiguity in two-part facts is not promoted to a new identity.
+  Context stays on the same line, within 100 characters on either side and at
+  most three nearby token starts. This is neither a global name recognizer nor
+  a second neural model. No model training, torch or monkeypatch is added.
+
+Natasha, Yargy and pymorphy3 are ready open-source rule/morphology components
+([Natasha extractor source](https://github.com/natasha/natasha/blob/master/natasha/extractors.py),
+[Yargy morphology source](https://github.com/natasha/yargy/blob/master/yargy/morph.py)).
+The actual qualified graph uses Yargy 0.16.0 and pymorphy2 0.9.1 as transitive
+imports. `setuptools==80.9.0` is pinned because pymorphy2 still imports
+`pkg_resources`; the supplied morphology is pymorphy3, and Yargy owns its
+Python compatibility. Native offline install and `pip check` passed on Python
+3.12. No extra neural checkpoint is downloaded. Natasha's distribution bundles
+unused data; the additional downloaded rule wheels total about 53 MB. The
+new source requires these added dependencies before changing the service.
+
+The existing `/analyze` request accepts an optional native Presidio subset:
+
+```json
+{"text":["Код заказа: reference-42","Проверить reference-42"],"language":"ru","ad_hoc_recognizers":[{"supported_entity":"INN","supported_language":"ru","deny_list":["reference-42"]}]}
+```
+
+These are known raw values supplied by the gateway, not detector state. Both
+same-text company references and session-known values use the same native
+literal matcher and source-context owner. The server fixes case-sensitive
+escaped-literal matching and score 1; clients cannot submit patterns, flags,
+scores or suppression rules. The first value above stays ordinary; the second
+is detected with its supplied entity type. Existing native kinds and uppercase
+compact marker kinds are preserved without new classification. Offset
+coordinates refer to decoded original strings, including JSON quotes,
+backslashes and Unicode. The detector neither stores mappings nor restores
+markers. The gateway must supply known raw values to this seam instead of
+blindly masking them before field context can be evaluated; gateway session
+and multi-turn acceptance is a separate integration check.
+
+Limits remain 256 texts, 100,000 total source codepoints and 512 KiB HTTP body.
+Known literals are additionally limited to 256 nonempty strings, with source
+text plus known values sharing the 100,000-codepoint budget. Invalid/oversized
+native arguments fail the entire request. Existing clients may omit them.
+The authenticated endpoint and fully materialized, index-aligned batch response
+are unchanged.
+
+The field scope is intentionally limited. A header alone binds the next
+nonempty line. Addresses continue across comma-ended lines, at most 600
+characters, and stop at another signed field or blank line. Plain pipe/TSV
+headers must have recognized meanings for every nonempty column; quoting,
+escaped delimiters, merged cells, HTML, OCR layout recovery and arbitrary
+document/table parsing are unsupported. Unlabelled prose still relies on NER.
+A bare JSON scalar does not reveal its lost field name: checksum-valid numbers
+and supplied known values remain conservative there. These limitations do not
+justify inventing a source owner or globally allowing a numeric value.
+
+Actual Linux development evidence: 33 native tests passed, including NoOp
+rules/field tests, actual Slovnet boundary/name tests and the authenticated
+batch/known-literal API. The unchanged former 117-value input was then fully
+covered (117/117), with zero changed negative values and 9/2459 excess ordinary
+letters/digits (0.366%). This does not supersede its failed acceptance receipt.
+The process peak RSS was 363,612 KiB. Three neutral-text email-tail controls
+took about 0.114 seconds at 5k codepoints and 0.58 seconds at 25k. Those samples
+are neither p95 under load nor proof of NER tail coverage; a separate actual
+Slovnet PERSON-tail regression addresses the latter. Dense business-text and
+four-request parallel latency qualification remains required on the frozen
+candidate, followed by a different independent frozen quality input. No portal
+activation or quality PASS follows from these development results.
+
+**Direct NER tail control: FAIL, retained.** The unchanged strict regression
+`test_actual_ner_processes_person_at_end_of_5k_and_25k` uses the real Slovnet
+owner, not email or field fallback. On its 5k text, the complete three-part
+name at `[4979,4999)` has zero native spans; the bounded completion therefore
+also returns none. On its 25k text, native PER `[24970,24999)` covers the name
+but also the preceding verb. The ready grammar recognizes the isolated name
+with first/last/patronymic, but enabling stand-alone grammar guesses would
+change the approved overlap-only policy. No such expansion was made. This is
+a context-dependent whole-name miss/overgrown span, not evidence of 512-token
+truncation. The 33 passing tests and 117/117 development coverage do not erase
+this additional quality failure. Both bounded tail/diagnostic units ended with
+empty process groups; production remains unchanged. A freeze records this
+unaccepted candidate and its failure for review, not product readiness.
+
+## One full three-part grammar variant: rejected
+
+After preserving the preceding freeze, one bounded native variant allowed a
+complete Natasha first/last/patronymic fact without NER overlap. It used ready
+`findall` on each physical line, refused to combine two existing PERSON spans
+or cross a confirmed field header, and removed the previous local-window code.
+Dependencies and model weights were unchanged.
+
+This variant was rejected. Of 35 native tests, 33 passed and two failed: the
+same 5k whole-name miss remained, and a previously completed name after a
+preposition was missed. Ready `findall` chooses non-overlapping parses: a
+two-part ambiguous parse can consume a surname before the complete-fact filter
+is applied. Recognizing the isolated full name does not prove recognition in
+its actual source sentence. No new grammar, wrapper, window tuning, model or
+further variant was added. Development coverage stayed 117/117 with zero
+changed negatives and 0.366% excess letters/digits, which does not override
+these additional failures.
+
+The single already-started native Gunicorn/urllib/ThreadPool load run completed
+within its 600-second/2-GiB/200%-CPU bound. The following measurements belong
+**only to the rejected standalone variant**, not the selected overlap-only
+freeze. Each sequential p95 uses 20 requests. Dense texts contain whole former
+development documents with neutral padding to the exact length; no entity is
+cut to construct a load sample.
+
+| Input | 5k p95 | 25k p95 |
+| --- | ---: | ---: |
+| Neutral text | 0.491 s | 2.776 s |
+| Dense business text, 9 / 49 whole documents | 0.590 s | 2.823 s |
+
+Four concurrent dense requests on one native worker took
+0.509/1.087/1.598/2.170 seconds at 5k and
+2.745/5.482/8.233/11.060 seconds at 25k. The fourth 25k request exceeded the
+gateway's current ten-second deadline. Worker peak RSS was 369,776 KiB;
+unit memory peak was 441.6 MiB, zero swap, runtime about 163 seconds. The
+candidate Gunicorn was stopped by its owned trap and its transient cgroup is
+empty/inactive. These observations do not establish multi-worker performance.
+
+The worktree implementation was restored byte-for-byte to the preserved
+overlap-only manifest
+`98fe767fb6918def0ecd51f386109878846be64bde0eebc6e88041ee01c88407`.
+Its 33 passing tests and strict 5k NER-tail failure remain explicit. Its own
+dense-text/parallel p95 is still unmeasured. Failed standalone source and
+receipts are retained separately. Production source was not switched, portal
+guardrails remain outside this slice, and no new independent quality holdout
+was executed. Current quality readiness is **FAIL**.

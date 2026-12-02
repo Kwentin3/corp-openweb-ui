@@ -8,12 +8,14 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer
 
 import httpx
 import pytest
 
-from proxy_fixture import COMPANY, PERSON, KEY, SECRET, TOKEN, FixtureHandler
+from proxy_fixture import (COMPANY, PERSON, KEY, KEY_OPTOUT, TEAM_OPTOUT, KEY_USER_IMAGE,
+                           KEY_MASKED_IMAGE, IMAGE_URL, SECRET, TOKEN, FixtureHandler)
 
 
 @pytest.fixture(scope="module")
@@ -27,6 +29,9 @@ def native_proxy(tmp_path_factory):
     server.provider_responses = []
     server.provider_paths = []
     server.detector_failed = False
+    server.detector_batches = []
+    server.get_paths = []
+    server.retry_counts = {}
     server.provider_completed = False
     server.release = threading.Event()
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -38,10 +43,17 @@ def native_proxy(tmp_path_factory):
     config = {
         # Mode is registered on the shared backend in native LiteLLM. Distinct
         # backends keep this a CC + Responses probe rather than two bridges.
-        "model_list": [{"model_name": name, "litellm_params": {"model": backend, "api_key": "synthetic-provider-key", "api_base": boundary + "/v1", "store": False}, "model_info": {"mode": mode}} for name, mode, backend in (("synthetic-chat", "chat", "openai/gpt-4o-mini"), ("synthetic-responses", "responses", "openai/gpt-4.1-mini"))],
-        "guardrails": [{"guardrail_name": "corporate-anonymizer", "litellm_params": {"guardrail": "guardrail.CorporateAnonymizer", "mode": ["pre_call", "post_call"], "default_on": True, "detector_url": boundary, "detector_token": TOKEN, "server_secret": SECRET}}],
+        "model_list": [{"model_name": name, "litellm_params": {"model": backend, "api_key": "synthetic-provider-key", "api_base": boundary + "/v1", "store": False}, "model_info": {"mode": mode, **({"supports_native_streaming": False} if name == "synthetic-buffered" else {})}} for name, mode, backend in (
+            ("synthetic-chat", "chat", "openai/gpt-4o-mini"),
+            ("synthetic-new", "chat", "openai/gpt-4o-mini"),
+            ("synthetic-responses", "responses", "openai/gpt-4.1-mini"),
+            ("synthetic-buffered", "responses", "openai/gpt-4.1-nano"),
+            ("synthetic-failing", "chat", "openai/gpt-4o"),
+            ("synthetic-retry", "chat", "openai/gpt-4o-2024-08-06"))],
+        "guardrails": [{"guardrail_name": "corporate-anonymizer", "litellm_params": {"guardrail": "guardrail.CorporateAnonymizer", "mode": ["pre_call", "post_call"], "default_on": True, "detector_url": boundary, "detector_token": TOKEN, "server_secret": SECRET, "allow_http_loopback": True}}],
         "general_settings": {"custom_auth": "proxy_fixture.fixture_auth", "master_key": "sk-synthetic-master-unused"},
         "litellm_settings": {"num_retries": 0, "request_timeout": 20, "set_verbose": False},
+        "router_settings": {"num_retries": 1, "fallbacks": [{"synthetic-failing": ["synthetic-chat"]}]},
     }
     config_path = temp / "config.yaml"
     # JSON is valid YAML; all values are synthetic, with no shell interpolation.
@@ -51,23 +63,41 @@ def native_proxy(tmp_path_factory):
     environment["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
     environment.pop("DATABASE_URL", None)
     log_path = temp / "native-cli.log"
+    startup_path = temp / "native-startup.json"
+    started_at = datetime.now(timezone.utc).isoformat()
+    startup_started = time.monotonic()
     with log_path.open("wb") as log:
-        process = subprocess.Popen([str(Path(sys.executable).with_name("litellm")), "--config", str(config_path), "--host", "127.0.0.1", "--port", str(proxy_port), "--num_workers", "1"],
+        process = subprocess.Popen([str(Path(sys.executable).with_name("litellm")), "--config", str(config_path), "--host", "127.0.0.1", "--port", str(proxy_port), "--num_workers", "1", "--telemetry", "False"],
                                    cwd=Path(__file__).resolve().parent, env=environment, stdout=log, stderr=subprocess.STDOUT)
         url = f"http://127.0.0.1:{proxy_port}"
+        def record_startup(status):
+            diagnostic = {"status": status, "started_at": started_at,
+                          "observed_at": datetime.now(timezone.utc).isoformat(),
+                          "elapsed_seconds": round(time.monotonic() - startup_started, 3),
+                          "deadline_seconds": 60, "cli_exit": process.poll(),
+                          "provider_get_paths": server.get_paths}
+            startup_path.write_text(json.dumps(diagnostic), encoding="utf-8")
+            return diagnostic
         try:
-            deadline = time.monotonic() + 35
+            # Match compose/openwebui.release-0122.google.compose.yml:28.
+            # Exact-image evidence showed cold CLI imports exceed 35s at 1 CPU;
+            # this readiness budget does not change model request timeouts.
+            deadline = startup_started + 60
             while time.monotonic() < deadline:
                 if process.poll() is not None:
-                    pytest.fail("Native CLI exited: " + log_path.read_text(errors="replace")[-12000:])
+                    diagnostic = record_startup("exited")
+                    pytest.fail("Native CLI exited: " + repr(diagnostic) + log_path.read_text(errors="replace")[-12000:])
                 try:
-                    if httpx.get(url + "/health/liveliness", timeout=1).is_success:
+                    if httpx.get(url + "/health/liveliness", timeout=1, trust_env=False).is_success:
+                        server.proxy_startup = record_startup("ready")
                         break
                 except httpx.RequestError:
                     pass
                 time.sleep(0.1)
             else:
-                pytest.fail("Native CLI startup deadline: " + log_path.read_text(errors="replace")[-12000:])
+                diagnostic = record_startup("deadline")
+                pytest.fail("Native CLI startup deadline; " + repr(diagnostic)
+                            + ": " + log_path.read_text(errors="replace")[-12000:])
             yield url, server
         finally:
             server.release.set()
@@ -82,7 +112,7 @@ def native_proxy(tmp_path_factory):
             thread.join(timeout=2)
 
 
-@pytest.mark.parametrize("api", ["chat", "responses"])
+@pytest.mark.parametrize("api", ["chat", "responses", "buffered"])
 @pytest.mark.parametrize("stream", [False, True])
 def test_complete_native_proxy_http(native_proxy, api, stream):
     url, server = native_proxy
@@ -90,13 +120,13 @@ def test_complete_native_proxy_http(native_proxy, api, stream):
     server.provider_completed = False
     if api == "chat":
         endpoint = "/v1/chat/completions"
-        payload = {"model": "synthetic-chat", "messages": [{"role": "system", "content": PERSON}, {"role": "user", "content": PERSON + " " + COMPANY}], "tools": [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object", "properties": {"q": {"type": "string"}}}}}]}
+        payload = {"model": "synthetic-chat", "messages": [{"role": "system", "content": PERSON}, {"role": "user", "content": PERSON + " " + COMPANY}], "tools": [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}}}}]}
     else:
         endpoint = "/v1/responses"
-        payload = {"model": "synthetic-responses", "instructions": PERSON, "input": [{"role": "user", "content": PERSON + " " + COMPANY}], "store": False, "tools": [{"type": "function", "name": "lookup", "parameters": {"type": "object", "properties": {"q": {"type": "string"}}}}]}
+        payload = {"model": "synthetic-buffered" if api == "buffered" else "synthetic-responses", "instructions": PERSON, "input": [{"role": "user", "content": PERSON + " " + COMPANY}], "store": False, "tools": [{"type": "function", "name": "lookup", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}}}]}
     payload["stream"] = stream
     before = len(server.provider_requests)
-    with httpx.Client(timeout=15, headers={"Authorization": "Bearer " + KEY}) as client:
+    with httpx.Client(timeout=15, trust_env=False, headers={"Authorization": "Bearer " + KEY}) as client:
         if stream:
             events = []
             with client.stream("POST", url + endpoint, json=payload) as response:
@@ -110,7 +140,7 @@ def test_complete_native_proxy_http(native_proxy, api, stream):
                     content = (event.get("choices", [{}])[0].get("delta", {}).get("content") if api == "chat"
                                else event.get("delta") if event.get("type") == "response.output_text.delta" else None)
                     if content and not server.release.is_set():
-                        assert not server.provider_completed
+                        assert server.provider_completed if api == "buffered" else not server.provider_completed
                         server.release.set()
             assert server.release.is_set(), "No live text before provider completion"
             if api == "chat":
@@ -134,11 +164,12 @@ def test_complete_native_proxy_http(native_proxy, api, stream):
                 arguments = body["output"][1]["arguments"]
     assert len(server.provider_requests) == before + 1
     assert server.provider_paths[-1] == endpoint, "Native provider route differs from the API under test"
+    assert server.provider_requests[-1].get("stream", False) is (stream and api != "buffered")
     outbound = json.dumps(server.provider_requests[-1], ensure_ascii=False)
     assert PERSON not in outbound
     assert "Ромашка" not in outbound
     assert text == "Начало " + PERSON
-    assert json.loads(arguments) == {"q": COMPANY}
+    assert json.loads(arguments) == {"query": COMPANY}
 
 
 def test_native_proxy_detector_error_never_reaches_provider(native_proxy):
@@ -147,8 +178,98 @@ def test_native_proxy_detector_error_never_reaches_provider(native_proxy):
     server.detector_failed = True
     try:
         response = httpx.post(url + "/v1/chat/completions", headers={"Authorization": "Bearer " + KEY},
-                              json={"model": "synthetic-chat", "messages": [{"role": "user", "content": PERSON}]}, timeout=15)
+                              json={"model": "synthetic-chat", "messages": [{"role": "user", "content": PERSON + " новый контекст"}]}, timeout=15, trust_env=False)
         assert response.status_code >= 400, response.text
         assert len(server.provider_requests) == before
     finally:
         server.detector_failed = False
+
+
+@pytest.mark.parametrize("api", ["chat", "responses"])
+@pytest.mark.parametrize("key", [KEY_USER_IMAGE, KEY_MASKED_IMAGE, KEY])
+def test_native_proxy_image_source_grants_and_final_office_denial(native_proxy, api, key):
+    url, server = native_proxy
+    payload = _chat_payload()
+    endpoint = "/v1/chat/completions"
+    image = {"type": "image_url", "image_url": {"url": IMAGE_URL}}
+    text = {"type": "text", "text": PERSON + " " + COMPANY}
+    if api == "responses":
+        endpoint = "/v1/responses"
+        payload = {"model": "synthetic-responses", "store": False, "input": [],
+                   "tools": [{"type": "function", "name": "lookup", "parameters": {
+                       "type": "object", "properties": {"query": {"type": "string"}}}}]}
+        image = {"type": "input_image", "image_url": IMAGE_URL}
+        text = {"type": "input_text", "text": PERSON + " " + COMPANY}
+    payload["messages" if api == "chat" else "input"] = [{"role": "user", "content": [text, image]}]
+    before = len(server.provider_requests)
+    response = httpx.post(url + endpoint, json=payload, headers={"Authorization": "Bearer " + key},
+                          timeout=15, trust_env=False)
+    if key == KEY:
+        # A finalized Office render receives no user-original grant. That
+        # source-owner decision is simulated by the fixed principal, not by
+        # trusting a caller's role/metadata declaration.
+        assert response.status_code >= 400, response.text
+        assert len(server.provider_requests) == before
+    else:
+        assert response.status_code == 200, response.text
+        assert len(server.provider_requests) == before + 1
+        actual = json.dumps(server.provider_requests[-1], ensure_ascii=False)
+        assert IMAGE_URL in actual and PERSON not in actual and "Ромашка" not in actual
+
+
+def _chat_payload(model="synthetic-chat"):
+    return {"model": model, "messages": [{"role": "user", "content": PERSON + " " + COMPANY}],
+            "tools": [{"type": "function", "function": {"name": "lookup", "parameters": {
+                "type": "object", "properties": {"query": {"type": "string"}}}}}]}
+
+
+@pytest.mark.parametrize("modification", [
+    {"guardrails": []}, {"guardrails": ["other"]},
+    {"disable_global_guardrails": True}, {"disable_global_guardrail": True},
+    {"opted_out_global_guardrails": ["corporate-anonymizer"]},
+    {"metadata": {"disable_global_guardrails": True}},
+    {"metadata": json.dumps({"guardrails": []})},
+])
+def test_native_auth_owner_rejects_client_optout_before_provider(native_proxy, modification):
+    # Actual production policy helper + native engine; identity/DB remains the
+    # declared synthetic external boundary, not production SQL acceptance.
+    url, server = native_proxy
+    before = len(server.provider_requests)
+    response = httpx.post(url + "/v1/chat/completions", json={**_chat_payload(), **modification},
+                          headers={"Authorization": "Bearer " + KEY}, timeout=15, trust_env=False)
+    assert response.status_code == 403, response.text
+    assert len(server.provider_requests) == before
+
+
+@pytest.mark.parametrize("key", [KEY_OPTOUT, TEAM_OPTOUT])
+def test_native_auth_owner_rejects_key_team_optout(native_proxy, key):
+    url, server = native_proxy
+    before = len(server.provider_requests)
+    response = httpx.post(url + "/v1/chat/completions", json=_chat_payload(),
+                          headers={"Authorization": "Bearer " + key}, timeout=15, trust_env=False)
+    assert response.status_code == 403, response.text
+    assert len(server.provider_requests) == before
+
+
+@pytest.mark.parametrize("model", ["synthetic-new", "synthetic-retry", "synthetic-failing"])
+def test_native_default_on_new_alias_retry_fallback_and_forged_headers(native_proxy, model):
+    url, server = native_proxy
+    before = len(server.provider_requests)
+    payload = _chat_payload(model)
+    payload["metadata"] = {"user_api_key_metadata": {"disable_global_guardrails": True}}
+    response = httpx.post(url + "/v1/chat/completions", json=payload,
+                          headers={"Authorization": "Bearer " + KEY,
+                                   "x-litellm-disable-guardrails": "true",
+                                   "x-litellm-guardrails": "[]"}, timeout=25, trust_env=False)
+    assert response.status_code == 200, response.text
+    requests = server.provider_requests[before:]
+    assert requests
+    expected_minimum = 2 if model in ("synthetic-retry", "synthetic-failing") else 1
+    assert len(requests) >= expected_minimum
+    for request in requests:
+        actual = json.dumps(request, ensure_ascii=False)
+        assert PERSON not in actual and "Ромашка" not in actual
+        assert "[[PER:" in actual and "[[ORG:" in actual
+    message = response.json()["choices"][0]["message"]
+    assert message["content"] == "Начало " + PERSON
+    assert json.loads(message["tool_calls"][0]["function"]["arguments"]) == {"query": COMPANY}

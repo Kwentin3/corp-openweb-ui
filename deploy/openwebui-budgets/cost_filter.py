@@ -177,6 +177,10 @@ class Filter:
         service_payer_id: str = Field(default="",
             description="Native service budget identity; used only by qualified signed service tasks.")
         read_wait_seconds: float = Field(default=8.0, ge=0, le=10)
+        anonymizer_operations: bool = Field(default=False,
+            description="Attest resolved native Research operations for the common anonymizer; never a model/key bypass.")
+        anonymizer_office_workflow: bool = Field(default=False,
+            description="Attest masked Office previews and bound final local restoration through the registered OfficeCLI API.")
 
     class UserValves(BaseModel):
         enabled: bool = Field(default=True, description="Show newly confirmed response/chat costs. Accounting and limits always apply.")
@@ -186,7 +190,7 @@ class Filter:
         self.toggle = False
 
     async def request(self, body: dict, __user__: dict = None, __metadata__: dict = None,
-                      __request__=None, __model__: dict = None) -> dict:
+                      __request__=None, __model__: dict = None, __event_emitter__=None) -> dict:
         from employee_budget_provenance import decode_api_call, decode_call, decode_root, encode_api_call, encode_call, encode_root
         from open_webui.env import VERSION
         from open_webui.models.users import Users
@@ -236,7 +240,12 @@ class Filter:
                 setattr(__request__.state, API_OPERATION, operation)
             operation = canonical_uuid(operation, "api_operation")
             secret, wire_model = binding
-            token = encode_api_call(secret, user_id=user_id, operation_id=operation, model=wire_model)
+            permissions = None
+            if self.valves.anonymizer_operations:
+                from employee_budget_anonymizer_native import native_api_return_permissions
+                permissions = await native_api_return_permissions(body, metadata, __request__, user, __event_emitter__)
+            token = encode_api_call(secret, user_id=user_id, operation_id=operation, model=wire_model,
+                                    anonymizer=permissions)
             claims = decode_api_call(token, secret, user_id=user_id, model=wire_model)
             replace_provenance(body, token)
             metadata[ISSUED_SCOPE] = {"category": "api", "user_id": user_id,
@@ -283,21 +292,33 @@ class Filter:
             setattr(__request__.state, ROOT_STATE, context[ROOT_CAPSULE])
 
         # Replace client-carried scope. Existing model messages/tools/params stay untouched.
+        permissions = None
+        if self.valves.anonymizer_operations:
+            from employee_budget_anonymizer_native import native_anonymizer_permissions
+            permissions = await native_anonymizer_permissions(body, metadata, __request__, user, root_chat_id,
+                __event_emitter__, secret=secret, office_workflow=self.valves.anonymizer_office_workflow)
         token = encode_call(secret, user_id=user_id,
             chat_id=chat_id, answer_id=answer_id, root_chat_id=root_chat_id,
-            root_answer_id=root_answer_id, model=wire_model)
+            root_answer_id=root_answer_id, model=wire_model, anonymizer=permissions)
         claims = decode_call(token, secret, user_id=user_id, model=wire_model)
+        if self.valves.anonymizer_operations:
+            from employee_budget_anonymizer_native import bind_native_anonymizer_producer
+            bind_native_anonymizer_producer(__request__, metadata, claims, secret, user)
         replace_provenance(body, token)
         metadata[ISSUED_SCOPE] = {"user_id": user_id, "root_chat_id": root_chat_id,
                                   "root_answer_id": root_answer_id, "call_id": claims["jti"],
                                   "model": body["model"], "nonstream": body.get("stream") is False}
         return body
 
-    async def stream(self, event: dict, __metadata__: dict = None) -> dict:
+    async def stream(self, event: dict, __metadata__: dict = None, __request__=None) -> dict:
         metadata = __metadata__
         if (not isinstance(metadata, dict) or metadata.get(SKIPPED_SCOPE) is True or ISSUED_SCOPE not in metadata
                 or isinstance(metadata[ISSUED_SCOPE], dict) and metadata[ISSUED_SCOPE].get("category") == "api"):
             return event
+        if (self.valves.anonymizer_operations and __request__ is not None
+                and id(metadata) in getattr(__request__.state, "_corp_anonymizer_native_producers", {})):
+            from employee_budget_anonymizer_native import accept_native_anonymizer_receipt
+            event = await accept_native_anonymizer_receipt(event, metadata, __request__)
         identifier = None
         if event.get("object") == "chat.completion.chunk":
             identifier = event.get("id")

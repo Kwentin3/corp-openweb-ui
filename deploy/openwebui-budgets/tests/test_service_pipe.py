@@ -5,6 +5,7 @@ import copy
 from enum import Enum
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 from types import ModuleType, SimpleNamespace
@@ -29,7 +30,9 @@ def load(name, path):
 protocol = load("employee_budget_provenance", HERE / "provenance.py")
 load("employee_budget_webui_model_binding", HERE / "webui_model_binding.py")
 extension = load("service_pipe_under_test", HERE / "service_pipe.py")
-native_ids = HERE.parents[1] / "local/goal584/cost-display/open-webui/backend/open_webui/utils/model_ids.py"
+native_root = Path(os.environ.get("GOAL584_NATIVE_SOURCE_ROOT", str(
+    HERE.parents[1] / "local/goal584/cost-display/open-webui/backend/open_webui")))
+native_ids = native_root / "utils/model_ids.py"
 if not native_ids.exists():
     native_ids = Path("/app/backend/open_webui/utils/model_ids.py")
 prefix_owner = load("native_model_ids_for_service_test", native_ids) if native_ids.exists() else None
@@ -124,7 +127,7 @@ class ServicePipeTests(unittest.IsolatedAsyncioTestCase):
         if not tasks_path.exists() or not constants_path.exists():
             self.skipTest("Exact native task constructor unavailable; installed-image proof is still required")
         controller = {"title_generation": "generate_title", "tags_generation": "generate_chat_tags",
-                      "follow_up_generation": "generate_follow_ups"}[task]
+                      "follow_up_generation": "generate_follow_ups", "query_generation": "generate_queries"}[task]
         owner = next(node for node in ast.parse(tasks_path.read_text(encoding="utf-8")).body
                      if isinstance(node, ast.AsyncFunctionDef) and node.name == controller)
         payload = next(node for node in owner.body if isinstance(node, ast.Assign)
@@ -143,6 +146,8 @@ class ServicePipeTests(unittest.IsolatedAsyncioTestCase):
                                        {"id": ANSWER, "role": "assistant", "content": "Proof"}]}
         if task == "follow_up_generation":
             self.task_body["message_id"] = ANSWER
+        if task == "query_generation":
+            self.task_body.update(type="web_search", prompt="Hi")
         namespace = {"Enum": Enum, "request": self.request, "form_data": self.task_body,
                      "task_model_id": extension.FUNCTION_ID, "content": "NATIVE TASK USER: Hi\nASSISTANT: Proof"}
         exec(compile(ast.Module(body=[native_tasks, payload], type_ignores=[]), str(tasks_path), "exec"), namespace)
@@ -150,6 +155,23 @@ class ServicePipeTests(unittest.IsolatedAsyncioTestCase):
         prepared.update(max_tokens=5, temperature=0, response_format={"type": "json_object"})
         self.metadata = prepared.pop("metadata")  # native Functions extraction
         self.body = prepared
+
+    async def test_query_generation_uses_native_constructor_actor_chat_and_service_payer_without_bypass(self):
+        for path in ("/api/chat/completions", extension.QUERY_PATH):
+            self.background("query_generation", path=path)
+            original = copy.deepcopy(self.body["messages"])
+            await self.invoke(__task__="query_generation")
+            prepared = self.dispatch.await_args.args[1]
+            claims = protocol.decode_service_call(prepared["litellm_metadata"]["owui_budget_provenance"],
+                SECRET, user_id=USER, model=WIRE, task="query_generation")
+            self.assertEqual((claims["sub"], claims["payer_id"], claims["chat_id"]), (USER, PAYER, CHAT))
+            self.assertNotIn("anonymizer", claims)
+            self.assertEqual(prepared["messages"], original)
+        self.task_body["type"] = "caller-invented-operation"
+        self.dispatch.reset_mock()
+        with self.assertRaises(extension.ServiceTaskError):
+            await self.invoke(__task__="query_generation")
+        self.dispatch.assert_not_awaited()
 
     async def test_prepared_task_context_restored_verbatim_and_only_target_and_signed_capsule_change(self):
         source = copy.deepcopy({**self.body, "metadata": self.metadata})

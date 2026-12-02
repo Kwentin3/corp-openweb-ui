@@ -857,8 +857,8 @@
             <div class="node-desc">Шаблоны Authelia / node-registry, не часть текущего стека OpenWebUI</div>
           </div>
           <div class="node cat-frozen" id="node-anonymizer" data-id="anonymizer">
-            <div class="node-top"><div class="node-title">Обезличивание · GOAL #623</div><span class="badge">R&amp;D · не включено</span></div>
-            <div class="node-desc">Native CustomGuardrail ↔ HTTPS API на отдельном VPS. Исходники и пробы изолированы от production.</div>
+            <div class="node-top"><div class="node-title">Обезличивание · GOAL #623</div><span class="badge">API работает · чаты не включены</span></div>
+            <div class="node-desc">Постоянный HTTPS API запущен под systemd. Кандидат CustomGuardrail ещё проходит приёмку качества и сценариев.</div>
           </div>
         </div>
       </div>
@@ -1198,14 +1198,14 @@ const NODES = {
     notes: "Лицензирование сервиса и бюджеты LiteLLM — разные механизмы: общий токен лицензии относит расход к общему плательщику (владельцу токена), а не к персональным бюджетам сотрудников 1С. Сквозная бюджетная приёмка реального клиента 1С не проводилась."
   },
   anonymizer: {
-    title: "Обезличивание · GOAL #623 (изолированный прототип)",
-    cat: "R&D / не включено в production",
-    summary: "Кандидат для всего чатового каталога: существующий LiteLLM CustomGuardrail → HTTPS /analyze с bearer → Presidio и готовый русский NER на отдельном VPS. Production-маршрут ещё не переключён.",
+    title: "Обезличивание · GOAL #623 (внедрение, ещё не включено)",
+    cat: "API запущен / чаты не переключены",
+    summary: "Постоянный Presidio API на отдельном VPS доступен из контейнера шлюза по HTTPS с bearer. Кандидат для всего чатового каталога использует существующий LiteLLM CustomGuardrail; чаты ещё не переключены.",
     coreLink: "Штатные lifecycle hooks и translators LiteLLM 1.105.1; минимальная адаптация двух полей Responses и native stream events. Ядра не меняются.",
-    paths: ["deploy/litellm-anonymizer/README.md", "services/anonymizer/README.md", "docs/reports/2026-12-02/DATA_ANONYMIZATION_STAGE1.report.md"],
+    paths: ["deploy/litellm-anonymizer/README.md", "services/anonymizer/README.md", "deploy/anonymizer/README.md", "compose/openwebui.anonymizer.compose.yml", "docs/reports/2026-12-02/DATA_ANONYMIZATION_STAGE1.report.md"],
     externalRefs: [{ label: "GOAL #623 — решения и обязательный остаток", url: "https://github.com/Kwentin3/corp-openweb-ui/issues/623" }],
     workflows: [],
-    notes: "OCR и Research — принятые исключения по операции. Доверенная привязка, пользовательская приёмка и постоянный маршрут API ещё не внедрены. Проверка отдельных native-протоколов не означает готовность защиты всех данных."
+    notes: "Продолжение до приёмки согласовано. OCR/Research разрешены по операции; доверенная привязка дорабатывается. Office: внешняя проверка обезличенного макета, локальная финализация и файл сотруднику. Обычные изображения допускаются оригиналом с явным предупреждением; PNG восстановленного Office-файла общего обхода не получает. API и health timer активны; HTTPS, авторизация и перезапуск проверены. Свежий независимый набор не прошёл критерии распознавания. Пользовательская приёмка и рабочее включение не выполнены."
   },
   hermes: {
     title: "hermes-corporate-v1 (Задел)",
