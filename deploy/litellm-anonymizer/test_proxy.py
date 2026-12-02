@@ -14,8 +14,9 @@ from http.server import ThreadingHTTPServer
 import httpx
 import pytest
 
-from proxy_fixture import (COMPANY, PERSON, KEY, KEY_OPTOUT, TEAM_OPTOUT, KEY_USER_IMAGE,
+from proxy_fixture import (COMPANY, PERSON, KNOWN_INN, KEY, KEY_OPTOUT, TEAM_OPTOUT, KEY_USER_IMAGE,
                            KEY_MASKED_IMAGE, IMAGE_URL, SECRET, TOKEN, FixtureHandler)
+from anonymizer_context import MARKER
 
 
 @pytest.fixture(scope="module")
@@ -55,6 +56,20 @@ def native_proxy(tmp_path_factory):
         "litellm_settings": {"num_retries": 0, "request_timeout": 20, "set_verbose": False},
         "router_settings": {"num_retries": 1, "fallbacks": [{"synthetic-failing": ["synthetic-chat"]}]},
     }
+    if os.environ.get("GOAL623_REAL_DETECTOR") == "1":
+        # Explicit qualification opt-in only. Production URL/token/CA stay in
+        # the existing protected environment, never in this synthetic config.
+        loopback = os.environ.get("GOAL623_REAL_DETECTOR_LOOPBACK") == "1"
+        for name in ("ANONYMIZER_API_URL", "ANONYMIZER_API_TOKEN") + (() if loopback else ("ANONYMIZER_CA_FILE",)):
+            if not os.environ.get(name):
+                pytest.fail("Real-detector qualification requires " + name)
+        params = config["guardrails"][0]["litellm_params"]
+        for name in ("detector_url", "detector_token", "allow_http_loopback"):
+            del params[name]
+        if loopback:
+            # Only an isolated same-host native Gunicorn fixture. The actual
+            # DetectorClient still enforces an HTTP loopback hostname/address.
+            params["allow_http_loopback"] = True
     config_path = temp / "config.yaml"
     # JSON is valid YAML; all values are synthetic, with no shell interpolation.
     config_path.write_text(json.dumps(config), encoding="utf-8")
@@ -221,6 +236,71 @@ def _chat_payload(model="synthetic-chat"):
     return {"model": model, "messages": [{"role": "user", "content": PERSON + " " + COMPANY}],
             "tools": [{"type": "function", "function": {"name": "lookup", "parameters": {
                 "type": "object", "properties": {"query": {"type": "string"}}}}}]}
+
+
+@pytest.mark.parametrize("numeric", [False, True])
+def test_native_proxy_known_number_next_turn_uses_detector_field_owner(native_proxy, numeric):
+    url, server = native_proxy
+    first = _chat_payload()
+    first["messages"][0]["content"] += "\nИНН: " + KNOWN_INN
+    with httpx.Client(timeout=20, trust_env=False, headers={"Authorization": "Bearer " + KEY}) as client:
+        response = client.post(url + "/v1/chat/completions", json=first)
+        assert response.status_code == 200, response.text
+        first_outbound = json.dumps(server.provider_requests[-1], ensure_ascii=False)
+        first_marker = next(match.group() for match in MARKER.finditer(first_outbound) if match["kind"] == "INN")
+        value = int(KNOWN_INN) if numeric else KNOWN_INN
+        raw = json.dumps({"Код заказа": value, "ИНН": value, "company": COMPANY}, ensure_ascii=True)
+        followup = _chat_payload()
+        followup["messages"].extend([
+            {"role": "assistant", "content": None, "tool_calls": [{"id": "call_next", "type": "function",
+                "function": {"name": "lookup", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "call_next", "content": raw}])
+        response = client.post(url + "/v1/chat/completions", json=followup)
+        assert response.status_code == 200, response.text
+        actual = next(message for message in server.provider_requests[-1]["messages"] if message["role"] == "tool")
+        actual = json.loads(actual["content"])
+        assert actual["Код заказа"] == value and type(actual["Код заказа"]) is type(value)
+        assert actual["ИНН"] == first_marker
+        assert MARKER.fullmatch(actual["company"])
+        assert "Ромашка" not in json.dumps(server.provider_requests[-1], ensure_ascii=False)
+    if os.environ.get("GOAL623_REAL_DETECTOR") != "1":
+        assert any(batch.get("context") == ["Код заказа"] and any(
+            entry["supported_entity"] == "INN" and KNOWN_INN in entry["deny_list"]
+            for entry in batch.get("ad_hoc_recognizers", [])) for batch in server.detector_batches)
+
+
+def test_native_proxy_first_ocr_json_scalar_positive_context_roundtrip(native_proxy, tmp_path):
+    url, server = native_proxy
+    source = "77ОО 1234 56"  # Cyrillic О is preserved; this is not digit repair.
+    payload = _chat_payload()
+    raw = json.dumps({"ИНН": source}, ensure_ascii=True)
+    payload["messages"].extend([
+        {"role": "assistant", "content": None, "tool_calls": [{"id": "call_ocr", "type": "function",
+            "function": {"name": "lookup", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "call_ocr", "content": raw}])
+    before = len(server.provider_requests)
+    server.echo_inn = True
+    try:
+        response = httpx.post(url + "/v1/chat/completions", json=payload,
+                              headers={"Authorization": "Bearer " + KEY}, timeout=20, trust_env=False)
+        assert response.status_code == 200, response.text
+    finally:
+        server.echo_inn = False
+    assert len(server.provider_requests) == before + 1
+    actual = next(message["content"] for message in server.provider_requests[-1]["messages"] if message["role"] == "tool")
+    marker = json.loads(actual)["ИНН"]
+    parsed = MARKER.fullmatch(marker)
+    assert parsed and parsed["kind"] == "INN" and int(parsed["size"], 36) == len(source)
+    assert source not in json.dumps(server.provider_requests[-1], ensure_ascii=False)
+    assert server.provider_responses[-1]["choices"][0]["message"]["content"] == marker
+    delivered = response.json()["choices"][0]["message"]["content"]
+    assert delivered == source
+    (tmp_path / "positive-context-outbound.json").write_text(json.dumps({
+        "source_tool_json": raw, "provider_tool_json": actual,
+        "provider_response": marker, "delivered": delivered}, ensure_ascii=False, indent=2), encoding="utf-8")
+    if os.environ.get("GOAL623_REAL_DETECTOR") != "1":
+        assert any(batch.get("context") == ["ИНН"] and source in batch["text"] and
+                   not batch.get("ad_hoc_recognizers") for batch in server.detector_batches)
 
 
 @pytest.mark.parametrize("modification", [

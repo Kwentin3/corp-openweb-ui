@@ -49,7 +49,7 @@ def create_app():
     @app.post("/analyze")
     def analyze():
         body = request.get_json()
-        if not isinstance(body, dict) or not {"text", "language"} <= set(body) or set(body) - {"text", "language", "ad_hoc_recognizers"}:
+        if not isinstance(body, dict) or not {"text", "language"} <= set(body) or set(body) - {"text", "language", "ad_hoc_recognizers", "context"}:
             return jsonify(error="expected text and language"), 400
         text = body["text"]
         batch = isinstance(text, list)
@@ -58,6 +58,12 @@ def create_app():
             return jsonify(error="expected text string or string list and language ru"), 400
         if len(texts) > 256 or sum(map(len, texts)) > max_chars:
             return jsonify(error="text too large"), 413
+        context = body.get("context", [])
+        if not isinstance(context, list) or len(context) > 1 or not all(isinstance(key, str) for key in context):
+            return jsonify(error="expected context with at most one decoded JSON key"), 400
+        source_chars = sum(map(len, texts)) + sum(map(len, context))
+        if source_chars > max_chars:
+            return jsonify(error="text and context too large"), 413
         ad_hoc = body.get("ad_hoc_recognizers", [])
         if not isinstance(ad_hoc, list) or len(ad_hoc) > 256:
             return jsonify(error="invalid ad_hoc_recognizers"), 400
@@ -71,12 +77,12 @@ def create_app():
                 return jsonify(error="invalid native literal recognizer"), 400
             known_count += len(values)
             known_chars += sum(map(len, values))
-            if known_count > 256 or known_chars + sum(map(len, texts)) > max_chars:
+            if known_count > 256 or known_chars + source_chars > max_chars:
                 return jsonify(error="known values too large"), 413
             known.append(known_value_recognizer(entity, values, name=f"KnownSession{index}"))
         # Native batch iteration, fully materialized before HTTP 200. Never
         # stream partial detections; order and count stay bound to input items.
-        results = list(batch_analyzer.analyze_iterator(texts=texts, language="ru", batch_size=1, n_process=1, ad_hoc_recognizers=known)) if texts else []
+        results = list(batch_analyzer.analyze_iterator(texts=texts, language="ru", batch_size=1, n_process=1, ad_hoc_recognizers=known, context=context)) if texts else []
         if len(results) != len(texts):
             raise RuntimeError("incomplete batch analysis")
         output = [[

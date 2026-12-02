@@ -623,7 +623,10 @@ cut to construct a load sample.
 Four concurrent dense requests on one native worker took
 0.509/1.087/1.598/2.170 seconds at 5k and
 2.745/5.482/8.233/11.060 seconds at 25k. The fourth 25k request exceeded the
-gateway's current ten-second deadline. Worker peak RSS was 369,776 KiB;
+single-request ten-second p95 target, which is a different measurement. The
+gateway client timeout is 20 seconds (connect timeout five seconds); 11.060
+seconds alone does not violate an agreed parallel SLA or that timeout.
+Worker peak RSS was 369,776 KiB;
 unit memory peak was 441.6 MiB, zero swap, runtime about 163 seconds. The
 candidate Gunicorn was stopped by its owned trap and its transient cgroup is
 empty/inactive. These observations do not establish multi-worker performance.
@@ -636,3 +639,119 @@ dense-text/parallel p95 is still unmeasured. Failed standalone source and
 receipts are retained separately. Production source was not switched, portal
 guardrails remain outside this slice, and no new independent quality holdout
 was executed. Current quality readiness is **FAIL**.
+
+## Completed bounded field repair after v2
+
+The context-free field-repair implementation manifest is
+`7003af72b5bd3d758a388a6d78c1bc4ad0bb55c7813c899b026a44f6f0ef9e80`.
+The earlier 98fe source, independent v2 failure and intermediate failed
+parts-only/full-address regression receipts remain preserved. The v2 input
+SHA-256 remains
+`476fb03eae6af8aa8ba0b5a9c1520ac50c5baf477c7bfa55e65817157ddc135d`.
+It is development evidence after repair, not a fresh acceptance package.
+
+`source_fields()` remains the single owner of field classification and source
+bounds. Native Razdel supplies sentence boundaries. Typed address fields,
+plain typed table cells and an explicit “по адресу” value introducer can close
+the complete bounded value, including fictional components missing from a
+gazetteer. They stop at the native sentence or next field instead of consuming
+the rest of a paragraph. A building-letter/initial ambiguity in native sentence
+segmentation has a narrowly scoped address boundary correction checked against
+native part spans. The former substring-based `LabelledAddress` pattern and
+duplicate Slovnet-specific address boundary hook were removed.
+
+Ready Natasha `AddrExtractor.__call__` supplies individual source-coordinate
+parts in address-context sentences/fields. Its `find()` is never used. Native
+parts do not imply that arbitrary text between the first and last part is an
+address. Isolated six-digit amounts are not promoted to postal indices.
+Full-text grammar parsing was avoided after observing its CPU cost; candidate
+sentences and explicit fields bound the work. The existing MorphAnalyzer is
+shared with the Slovnet name completion. No dependency or model was added.
+
+Company/person field values use the same native sentence/next-field boundaries.
+Plain CSV, TSV and pipe rows use the standard CSV reader; supported unquoted
+raw cells are mapped by cumulative source lengths, including repeated/empty
+cells. Unknown columns do not cancel recognized columns. Two recognized
+headings of the same type are valid. Quoted or malformed CSV rows are not
+assigned guessed decoded-to-source positions; they retain NER-only coverage.
+
+Declared SENSITIVE values now use the same field owner and type mapping,
+without per-entity digit counts, checksum requirements or fixed separator
+patterns. Qualified labels and numeric continuation lines preserve the exact
+raw value. A numeric prose introducer owns only its following numeric run;
+commas, semicolons, native sentence boundaries and following colon fields stop
+the value. Native RF validators remain for unlabelled text. Generic “счёт” is
+not an ordinary-business exemption; an explicit “счёт на оплату” can classify
+an invoice, while bank-account headings remain protected.
+
+The optional native `/analyze` `context` is `[]` or one decoded immediate JSON
+key, shared by the batch. The same 100,000-codepoint budget includes that key.
+It classifies scalar input; it is not permission to exclude PERSON,
+ORG or LOCATION, and a numeric business key cannot suppress a sensitive field
+embedded in prose. Known values still enter through native `ad_hoc_recognizers`
+and the same context owner. No gateway field parser was introduced.
+
+The final native Linux suite passed **45 tests**, including the unchanged
+full multiline-address value, ordinary/sensitive account twins, arbitrary
+declared RF grouping, same-category CSV headings, empty/repeated-cell offsets,
+native model boundaries and authenticated context/API tests. The previously
+recorded direct NER-tail whole-name failure is retained and was not rerun to
+manufacture a green result. Gateway replay against the final API manifest
+also passed both real HTTP cases: an ordinary order value remains its original
+string/integer while the same sensitive INN retains its known marker. This
+used the existing isolated native environment; production API was not changed.
+
+| Unchanged v2 development input | Previous 98fe | Completed repair |
+| --- | ---: | ---: |
+| Fully hidden values | 200/226 | 217/226 |
+| RF requisites and contacts | 71/79 | 79/79 |
+| Complete addresses | 7/16 | 12/16 |
+| PERSON | 83/85 | 83/85 |
+| ORGANIZATION | 39/46 | 43/46 |
+| Changed negative values | 15 | 5 |
+| Excess ordinary letters/digits | 1074/28354 (3.79%) | 185/28354 (0.652%) |
+| Wholly missed subjects | 6 | 3 |
+
+No previously fully hidden value regressed, including all previously full
+addresses. The remaining three whole-subject misses are the prose exhibitor
+company (v2-04), the company under the unsupported party-role label “Заказчик”
+(v2-09), and a listener in the untyped PERSON column (v2-11). Another company
+mention remains unrecognized in v2-18; an OCR person name remains partly
+exposed in v2-10. These are existing NER/field-coverage limitations, not
+checksum or contact-format misses. Four complete postal addresses remain
+partial in untyped/unsupported source constructions, including an em-dash
+field separator. No label catalogue was expanded to fit those examples.
+
+The five remaining changed negative values are three ordinary 20-digit codes
+accepted by the ready bank-account recognizer and two document references
+covered by NER. Identical initials belonging to different declared subjects
+still do not establish distinct participant identities through a literal
+marker map. A no-crossing-interval count or exact restore alone does not prove
+role correctness.
+
+The final process peak RSS was 364,052 KiB. Individual 5,047/24,806-character
+development documents took 0.533/1.483 seconds. Neutral 5k/25k email-tail controls
+took about 0.13/0.70 seconds; these are not p95/load qualification or proof of
+PERSON-tail completeness. No new model trial, independent acceptance run or
+portal activation was performed. Test/API units ended with empty process
+groups and private test bearer files were removed. **Overall quality remains
+FAIL:** nine values are not fully hidden, three subjects are wholly missed,
+and five negative values still change.
+
+The final API manifest, including positive first-value JSON context, is
+`545d9de8eaa9d0a4c9c9c9fc333ed96c0844edcd17f4e2407adf9e5350e14283`.
+One direct native API check on the preserved 7003 source confirmed a separate
+gap: `text=["77ОО 1234 56"], context=["ИНН"]`, without known values, returned
+`[[]]`. A native `SignedFieldRecognizer.enhance_using_context` now uses the
+same SENSITIVE label/type mapping to return the complete original scalar even
+when `analyze()` had no detections. It adds protection, without a prior mapping,
+checksum, format repair or second parser. Ordinary numeric business context
+and the PERSON/ORG exemption restrictions remain unchanged.
+
+The targeted native API suite passed all 11 tests, covering a first OCR value,
+invalid checksum, typed KPP, ordinary code, person/company protection,
+authentication, schema and batch behavior. This change is confined to the
+positive scalar-context path; the v2 content requests had no context, so their
+development metrics above belong to the unchanged 7003 path and were not
+rerun. The 7003 full-address/no-regression evidence remains preserved. Neither
+API manifest is an independent quality PASS or authorization for portal use.

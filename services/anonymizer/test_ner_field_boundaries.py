@@ -6,7 +6,8 @@ import unittest
 
 from presidio_analyzer import RecognizerResult
 
-from detector import LABELLED_ADDRESS_NAME, SlovnetRecognizer, create_analyzer
+from address_recognizer import NatashaAddressRecognizer
+from detector import SlovnetRecognizer, create_analyzer
 
 
 class NerFieldBoundaryTest(unittest.TestCase):
@@ -14,7 +15,11 @@ class NerFieldBoundaryTest(unittest.TestCase):
     def setUpClass(cls):
         cls.analyzer = create_analyzer(Path(os.environ["ANONYMIZER_MODEL_DIR"]))
         cls.ner = next(item for item in cls.analyzer.registry.recognizers if isinstance(item, SlovnetRecognizer))
-        cls.address = next(item for item in cls.analyzer.registry.recognizers if item.name == LABELLED_ADDRESS_NAME)
+        cls.address = next(item for item in cls.analyzer.registry.recognizers if isinstance(item, NatashaAddressRecognizer))
+
+    def enhance_org(self, text, raw, locations):
+        output = self.analyzer.context_aware_enhancer.enhance_using_context(text, [raw, *locations], None, self.analyzer.registry.recognizers)
+        return [r for r in output if r.entity_type == "ORGANIZATION"]
 
     def test_overgrown_org_stops_only_at_confirmed_new_field(self):
         company = 'АО «Лесной\nкомбинат»'
@@ -25,21 +30,21 @@ class NerFieldBoundaryTest(unittest.TestCase):
         raw = RecognizerResult("ORGANIZATION", 0, text.index("Киров"), 0.85)
         fields = self.address.analyze(text, ["LOCATION"])
         self.assertTrue(fields)
-        output = self.ner.enhance_using_context(text, [raw], fields, None)
+        output = self.enhance_org(text, raw, fields)
         self.assertEqual(text[output[0].start:output[0].end], company)
         self.assertIn("\n", text[output[0].start:output[0].end])
 
     def test_multiline_company_without_address_field_is_unchanged(self):
         text = 'АО «Транспортный\nузел»'
         raw = RecognizerResult("ORGANIZATION", 0, len(text), 0.85)
-        output = self.ner.enhance_using_context(text, [raw], [], None)
+        output = self.enhance_org(text, raw, [])
         self.assertEqual((output[0].start, output[0].end), (0, len(text)))
 
     def test_unlabelled_location_cannot_authorize_org_clipping(self):
         text = 'АО «Транспортный\nузел»\nг. Омск'
         raw = RecognizerResult("ORGANIZATION", 0, len(text), 0.85)
         location = RecognizerResult("LOCATION", text.index("Омск"), len(text), 0.85)
-        output = self.ner.enhance_using_context(text, [raw], [location], None)
+        output = self.enhance_org(text, raw, [location])
         self.assertEqual((output[0].start, output[0].end), (0, len(text)))
 
     def test_actual_model_keeps_a_wrapped_company_and_its_field_boundary(self):

@@ -73,6 +73,37 @@ class AnalyzerApiTest(unittest.TestCase):
         response = self.client.post("/analyze", headers=self.headers, json={"text": "x", "language": "ru", "ad_hoc_recognizers": [{"supported_entity": "INN", "deny_list": ["x"] * 257}]})
         self.assertEqual(response.status_code, 413)
 
+    def test_native_json_key_context_classifies_only_numeric_scalars(self):
+        value = "3405073817"
+        known = [{"supported_entity": "INN", "deny_list": [value]}]
+        for key, protected in (("Код заказа", False), ("ИНН", True), ("Счёт", True)):
+            with self.subTest(key=key):
+                response = self.client.post("/analyze", headers=self.headers, json={"text": [value], "language": "ru", "context": [key], "ad_hoc_recognizers": known})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(any(r["entity_type"] == "INN" for r in response.get_json()[0]), protected)
+        for entity, text in (("PERSON", "Серов Виктор Семёнович"), ("ORGANIZATION", "Пробная мастерская"), ("INN", f"ИНН: {value}")):
+            body = {"text": text, "language": "ru", "context": ["Код заказа"], "ad_hoc_recognizers": [{"supported_entity": entity, "deny_list": [text if entity != "INN" else value]}]}
+            response = self.client.post("/analyze", headers=self.headers, json=body)
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(any(r["entity_type"] == entity for r in response.get_json()))
+
+    def test_native_context_shape_and_shared_codepoint_budget(self):
+        for context in ("Код заказа", ["Код", "заказа"], [42], {}):
+            response = self.client.post("/analyze", headers=self.headers, json={"text": "123", "language": "ru", "context": context})
+            self.assertEqual(response.status_code, 400)
+        response = self.client.post("/analyze", headers=self.headers, json={"text": "123", "language": "ru", "context": ["x" * 100000]})
+        self.assertEqual(response.status_code, 413)
+
+    def test_native_sensitive_json_key_closes_first_unknown_ocr_and_invalid_value(self):
+        for key, entity, value in (("ИНН", "INN_RU", "77ОО 1234 56"), ("ИНН", "INN_RU", "7707083892"), ("КПП организации", "KPP_RU", "56AО  AB  12")):
+            with self.subTest(key=key, value=value):
+                response = self.client.post("/analyze", headers=self.headers, json={"text": [value], "language": "ru", "context": [key]})
+                self.assertEqual(response.status_code, 200)
+                self.assertTrue(any(r["entity_type"] == entity and r["start"] == 0 and r["end"] == len(value) for r in response.get_json()[0]))
+        response = self.client.post("/analyze", headers=self.headers, json={"text": ["77ОО 1234 56"], "language": "ru", "context": ["Код заказа"]})
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(any(r["entity_type"] == "INN_RU" for r in response.get_json()[0]))
+
 
 if __name__ == "__main__":
     unittest.main()

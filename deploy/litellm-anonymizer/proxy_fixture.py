@@ -20,6 +20,7 @@ from anonymizer_context import MARKER
 
 PERSON = "Иван Петров"
 COMPANY = 'ООО "Ромашка"'
+KNOWN_INN = "7701234560"  # Synthetic checksum-valid format, not an identity.
 KEY = "sk-goal623-synthetic-key"
 KEY_OPTOUT = "sk-goal623-synthetic-key-optout"
 TEAM_OPTOUT = "sk-goal623-synthetic-team-optout"
@@ -28,6 +29,28 @@ KEY_MASKED_IMAGE = "sk-goal623-synthetic-masked-office-image"
 IMAGE_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
 TOKEN = "goal623-synthetic-detector-token-32bytes"
 SECRET = "goal623-synthetic-hmac-secret-at-least32bytes"
+
+
+def fixture_detector_spans(text, *, ad_hoc_recognizers=(), context=(), base_ner=True):
+    """Fixed external-detector contract examples, not a production field parser."""
+    candidates = [("PERSON", PERSON), ("ORGANIZATION", COMPANY), ("INN_RU", KNOWN_INN)] if base_ner else []
+    if base_ner and list(context) == ["ИНН"] and text == "77ОО 1234 56":
+        candidates.append(("INN_RU", text))  # Exact positive-context API regression example.
+    candidates += [(entry["supported_entity"], value) for entry in ad_hoc_recognizers for value in entry["deny_list"]]
+    spans = []
+    for entity, value in set(candidates):
+        # Two exact golden inputs represent the detector owner's negative case.
+        # PERSON/ORG are never exempted by the numeric field context.
+        if entity in ("INN", "INN_RU") and value == KNOWN_INN and (
+            (list(context) == ["Код заказа"] and text == KNOWN_INN)
+            or text == "Код заказа: " + KNOWN_INN
+        ):
+            continue
+        start = 0
+        while (start := text.find(value, start)) >= 0:
+            spans.append(dict(start=start, end=start + len(value), entity_type=entity, score=1.0))
+            start += len(value)
+    return spans
 
 
 async def fixture_auth(request: Request, api_key: str) -> UserAPIKeyAuth:
@@ -126,13 +149,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 return self.send_json(503, {"error": "Synthetic detector failure"})
             self.server.detector_batches.append(copy.deepcopy(payload))
             def analyze(text):
-                spans = []
-                for entity, value in (("PERSON", PERSON), ("ORGANIZATION", COMPANY)):
-                    start = 0
-                    while (start := text.find(value, start)) >= 0:
-                        spans.append(dict(start=start, end=start + len(value), entity_type=entity, score=1.0))
-                        start += len(value)
-                return spans
+                return fixture_detector_spans(text, ad_hoc_recognizers=payload.get("ad_hoc_recognizers", []),
+                                              context=payload.get("context", []))
             texts = payload["text"]
             return self.send_json(200, [analyze(text) for text in texts] if isinstance(texts, list) else analyze(texts))
         if self.path not in ("/v1/chat/completions", "/v1/responses"):
@@ -149,6 +167,13 @@ class FixtureHandler(BaseHTTPRequestHandler):
             return self.send_json(400, {"error": "Expected two masked synthetic entities"})
         text = "Начало " + tokens[0]
         arguments = json.dumps({"query": tokens[1]})
+        if getattr(self.server, "echo_inn", False):
+            # This synthetic model echoes the actual masked provider input,
+            # allowing the native post-hook to prove exact OCR restoration.
+            inn = {match.group() for match in MARKER.finditer(json.dumps(payload)) if match["kind"] == "INN"}
+            if len(inn) != 1:
+                return self.send_json(400, {"error": "Expected one completely masked INN"})
+            text = inn.pop()
         if self.path == "/v1/chat/completions":
             base = {"id": "chatcmpl-synthetic", "model": payload["model"], "created": 1}
             result = {**base, "object": "chat.completion", "choices": [{"index": 0,

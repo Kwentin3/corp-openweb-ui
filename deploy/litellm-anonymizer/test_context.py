@@ -11,7 +11,7 @@ from anonymizer_context import ContextCache, ContextUnavailable, MARKER, Session
 SECRET = b"synthetic-context-secret-at-least-32bytes"
 
 
-def test_known_values_survive_child_ner_miss_without_reanalysis():
+def test_known_values_survive_child_as_exact_native_detector_candidates():
     assert (kind_for("PHONE_RF"), kind_for("BANK_ACCOUNT_RF")) == ("TEL", "ACC")
     async def run():
         cache = ContextCache(SECRET)
@@ -20,8 +20,11 @@ def test_known_values_survive_child_ner_miss_without_reanalysis():
         marker = parent.token(original, "ORGANIZATION")
         child, fresh = cache.acquire("actor", "root-chat")
         assert not fresh and child is parent
-        # This is the string prepared BEFORE any repeated detector invocation.
-        assert child.prepare("Проверь " + original) == "Проверь " + marker
+        # Literal preparation grants no field-classification authority. The
+        # detector receives exact candidates and retains its negative-field gate.
+        assert child.prepare("Проверь " + original) == "Проверь " + original
+        assert child.known_recognizers(["Проверь " + original]) == [{
+            "supported_entity": "ORG", "supported_language": "ru", "deny_list": [original]}]
         assert child.restore(marker) == original
         cache.release("actor", "root-chat", child)
         assert parent.users == 1 and not parent.closed

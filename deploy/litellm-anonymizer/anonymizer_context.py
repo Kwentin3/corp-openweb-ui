@@ -82,8 +82,33 @@ class Session:
     def prepare(self, text):
         # Source-controlled marker lookalikes are literal source data, never
         # authority to read another value, even if they equal a live marker.
-        text = MARKER_LIKE.sub(lambda match: self.token(match.group(), "LITERAL"), text)
-        return self.mask_known(text)
+        return MARKER_LIKE.sub(lambda match: self.token(match.group(), "LITERAL"), text)
+
+    def known_recognizers(self, texts):
+        """Select exact candidates; the detector owns their field context.
+
+        Returning deny lists does not invert a rendered case into an identity.
+        A new raw spelling is tokenized from its exact source if accepted.
+        """
+        with self._lock:
+            kinds = {}
+            for marker, value in self.values.items():
+                if self.kinds[marker] != "LIT":
+                    kinds.setdefault(value, set()).add(self.kinds[marker])
+            if not kinds:
+                return []
+            pattern = re.compile("|".join(
+                (r"(?<!\w)" if value[0].isalnum() else "") + re.escape(value)
+                + (r"(?!\w)" if value[-1].isalnum() else "")
+                for value in sorted(kinds, key=len, reverse=True)
+            ))
+            grouped = {}
+            for text in texts:
+                for match in pattern.finditer(text):
+                    for kind in kinds[match.group()]:
+                        grouped.setdefault(kind, set()).add(match.group())
+            return [{"supported_entity": kind, "supported_language": "ru", "deny_list": sorted(values)}
+                    for kind, values in sorted(grouped.items())]
 
     def mask_known(self, text):
         """Close exact known values without treating output markers as source literals."""

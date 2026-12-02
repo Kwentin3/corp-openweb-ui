@@ -21,7 +21,8 @@ def test_explicit_case_preserves_person_and_protects_generated_form(source, case
     assert session.restore(rendered_marker) == expected
     assert session.restore(marker) == source
     # The library's own derived exact value is known before a child's NER call.
-    assert expected not in session.prepare("Адресат: " + expected)
+    assert session.known_recognizers(["Адресат: " + expected]) == [{
+        "supported_entity": "PER", "supported_language": "ru", "deny_list": [expected]}]
 
 
 def test_case_never_changes_requisites_or_guesses_an_unknown_name():

@@ -14,7 +14,7 @@ from litellm.proxy._types import UserAPIKeyAuth
 
 from guardrail import CorporateAnonymizer, _RequestState, _PendingToken
 from anonymizer_context import ContextCache, ContextUnavailable, MARKER, Session
-from proxy_fixture import fixture_auth, stamp_fixture_scope
+from proxy_fixture import fixture_auth, fixture_detector_spans, stamp_fixture_scope
 
 
 @pytest.fixture(autouse=True)
@@ -33,17 +33,8 @@ class FixedDetector(CorporateAnonymizer):
         kwargs["allow_http_loopback"] = True
         super().__init__(*args, **kwargs)
 
-    async def detect_many(self, texts):
-        result = []
-        for text in texts:
-            spans = []
-            for entity, value in (("PERSON", PERSON), ("ORGANIZATION", COMPANY)):
-                start = 0
-                while (start := text.find(value, start)) >= 0:
-                    spans.append(dict(start=start, end=start + len(value), entity_type=entity, score=1.0))
-                    start += len(value)
-            result.append(spans)
-        return result
+    async def detect_many(self, texts, *, ad_hoc_recognizers=(), context=()):
+        return [fixture_detector_spans(text, ad_hoc_recognizers=ad_hoc_recognizers, context=context) for text in texts]
 
 
 def request_owner(stream=False):
@@ -233,7 +224,7 @@ def test_detector_failure_and_forged_bypass_do_not_open_request():
         bind_component_context(guardrail, request)
         result = await guardrail.apply_guardrail(inputs={"texts": [PERSON]}, request_data=request, input_type="request")
         assert PERSON not in result["texts"][0]
-        async def fail(text):
+        async def fail(text, **kwargs):
             raise TimeoutError("detector unavailable")
         guardrail.detect_many = fail
         with pytest.raises(ContextUnavailable, match="не отправлены"):

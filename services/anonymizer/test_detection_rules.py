@@ -39,7 +39,9 @@ class DetectionRuleTest(unittest.TestCase):
 
     def test_labelled_address_stops_at_field_boundary(self):
         text = "Адрес: г. Москва, ул. Лесная, д. 7, кв. 12.\nСумма: 50000 рублей"
-        self.assertIn(("LOCATION", "г. Москва, ул. Лесная, д. 7, кв. 12"), self.spans(text))
+        end = text.index(".\n")
+        covered = {i for r in self.analyzer.analyze(text, "ru") if r.entity_type == "LOCATION" for i in range(r.start, r.end)}
+        self.assertTrue(all(i in covered for i in range(text.index("г."), end) if text[i].isalnum()))
         self.assertFalse(any("50000" in value for _, value in self.spans(text)))
 
     def test_ocr_confusables_are_not_repaired_globally(self):

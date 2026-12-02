@@ -13,7 +13,7 @@ from litellm.litellm_core_utils.prompt_templates.factory import (
 
 from anonymizer_context import ContextUnavailable, MARKER
 from guardrail import _release
-from proxy_fixture import IMAGE_URL, stamp_fixture_scope
+from proxy_fixture import IMAGE_URL, KNOWN_INN, fixture_detector_spans, stamp_fixture_scope
 from test_native import (COMPANY, PERSON, FixedDetector, bind_component_context,
                          configured_native_auth, request_owner)
 
@@ -167,9 +167,10 @@ def test_known_json_tool_result_does_not_depend_on_repeated_ner():
         await guardrail.apply_guardrail(inputs={"texts": [COMPANY]}, request_data=first, input_type="request")
         _release(first)
         calls = []
-        async def miss(texts):
-            calls.extend(texts)
-            return [[] for _ in texts]
+        async def miss(texts, *, ad_hoc_recognizers=(), context=()):
+            calls.append((list(texts), ad_hoc_recognizers, list(context)))
+            return [fixture_detector_spans(text, ad_hoc_recognizers=ad_hoc_recognizers,
+                                           context=context, base_ner=False) for text in texts]
         guardrail.detect_many = miss
         owner = request_owner()
         raw = json.dumps({"company": COMPANY}, ensure_ascii=True)
@@ -179,7 +180,9 @@ def test_known_json_tool_result_does_not_depend_on_repeated_ner():
         await guardrail.async_pre_call_hook(auth, DualCache(), data, "acompletion")
         rewritten = json.loads(data["messages"][0]["content"])
         assert MARKER.fullmatch(rewritten["company"])
-        assert all(COMPANY not in text and "Ромашка" not in text for text in calls)
+        assert any(COMPANY in texts and context == ["company"] and
+                   {"supported_entity": "ORG", "supported_language": "ru", "deny_list": [COMPANY]} in known
+                   for texts, known, context in calls)
         _release(data)
     asyncio.run(run())
 
@@ -201,7 +204,94 @@ def test_percent_encoded_source_url_is_masked_as_whole_exact_uri():
     asyncio.run(run())
 
 
-def test_gemini_case_tool_history_recreates_actual_native_semantic_payload_and_signature():
+@pytest.mark.parametrize("api", ["chat", "responses"])
+@pytest.mark.parametrize("numeric", [False, True])
+def test_known_inn_next_turn_respects_actual_json_key_and_preserves_exact_map(api, numeric):
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        first = {"model": "test", "litellm_logging_obj": request_owner(),
+                 "messages": [{"role": "user", "content": "ИНН: " + KNOWN_INN}]}
+        await guardrail.async_pre_call_hook(auth, DualCache(), first, "acompletion")
+        marker = MARKER.search(first["messages"][0]["content"]).group()
+        assert marker.startswith("[[INN:")
+        _release(first)
+        value = int(KNOWN_INN) if numeric else KNOWN_INN
+        # Actual decoded keys come from the source JSON, including escaped
+        # Unicode and quoted values, rather than any metadata/context flag.
+        raw = json.dumps({"Код заказа": value, "ИНН": value, "company": COMPANY,
+                          "nested": {"Код заказа": PERSON}}, ensure_ascii=True)
+        if api == "chat":
+            data = {"model": "test", "litellm_logging_obj": request_owner(), "messages": [
+                {"role": "assistant", "content": None, "tool_calls": [{"id": "call_json", "type": "function",
+                    "function": {"name": "lookup", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": "call_json", "content": raw}]}
+        else:
+            data = {"model": "test", "litellm_logging_obj": request_owner(), "input": [
+                {"type": "function_call", "id": "fc_json", "call_id": "call_json", "name": "lookup", "arguments": "{}"},
+                {"type": "function_call_output", "call_id": "call_json", "output": raw}]}
+        await guardrail.async_pre_call_hook(auth, DualCache(), data, "acompletion" if api == "chat" else "aresponses")
+        raw_outbound = (next(message["content"] for message in data["messages"] if message.get("role") == "tool")
+                        if api == "chat" else next(item["output"] for item in data["input"] if item.get("type") == "function_call_output"))
+        outbound = json.loads(raw_outbound)
+        assert outbound["Код заказа"] == value and type(outbound["Код заказа"]) is type(value)
+        assert outbound["ИНН"] == marker  # Exact literal reuse retains its base marker.
+        assert MARKER.fullmatch(outbound["company"])
+        assert MARKER.fullmatch(outbound["nested"]["Код заказа"])  # Numeric label is not a PERSON exemption.
+        state = data["litellm_logging_obj"]._corp_anonymizer_request
+        assert state.restore(outbound["ИНН"]) == KNOWN_INN
+        _release(data)
+    asyncio.run(run())
+
+
+def test_known_derived_person_spelling_in_new_source_gets_exact_base_not_previous_identity():
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        data = {"litellm_logging_obj": request_owner()}
+        bind_component_context(guardrail, data)
+        state = data["litellm_logging_obj"]._corp_anonymizer_request
+        original = state.session.token("Александр Петров", "PERSON")
+        rendered_marker = original[:-2] + "|gent]]"
+        rendered = state.restore(rendered_marker)
+        assert rendered == "Александра Петрова"
+        # This could be a new woman, even when it equals a previous rendered
+        # spelling. No role, signature on unrelated bytes, or alias grants identity.
+        result = await guardrail.apply_guardrail(inputs={"texts": [rendered]}, request_data=data, input_type="request")
+        exact = result["texts"][0]
+        assert exact == state.session.token(rendered, "PERSON")
+        assert exact != rendered_marker and exact != original and "|gent" not in exact
+        assert state.restore(exact) == rendered
+        assert state.restore(rendered_marker) == rendered
+        _release(data)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("value", [KNOWN_INN, int(KNOWN_INN), COMPANY])
+def test_known_json_scalar_result_has_no_ancestor_or_caller_context_exemption(value):
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        first = {"litellm_logging_obj": request_owner()}
+        bind_component_context(guardrail, first)
+        await guardrail.apply_guardrail(inputs={"texts": ["ИНН: " + KNOWN_INN, COMPANY]},
+                                        request_data=first, input_type="request")
+        _release(first)
+        async def miss(texts, *, ad_hoc_recognizers=(), context=()):
+            assert not context  # No immediate JSON field exists for this scalar.
+            return [fixture_detector_spans(text, ad_hoc_recognizers=ad_hoc_recognizers,
+                                           base_ner=False) for text in texts]
+        guardrail.detect_many = miss
+        data = {"model": "test", "litellm_logging_obj": request_owner(), "messages": [
+            {"role": "tool", "tool_call_id": "call_scalar", "content": json.dumps(value, ensure_ascii=True)}]}
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        await guardrail.async_pre_call_hook(auth, DualCache(), data, "acompletion")
+        rewritten = json.loads(data["messages"][0]["content"])
+        assert MARKER.fullmatch(rewritten)
+        assert data["litellm_logging_obj"]._corp_anonymizer_request.restore(rewritten) == str(value)
+        _release(data)
+    asyncio.run(run())
+
+
+def test_gemini_raw_case_tool_output_is_preserved_while_served_copy_is_restored():
     async def run():
         guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
         data = {"litellm_logging_obj": request_owner()}
@@ -212,22 +302,23 @@ def test_gemini_case_tool_history_recreates_actual_native_semantic_payload_and_s
         identifier = _encode_tool_call_id_with_signature("call_native", "opaque-base64-signature")
         raw = {"role": "assistant", "content": None, "tool_calls": [{"id": identifier,
             "type": "function", "function": {"name": "research", "arguments": json.dumps({"query": marker})}}]}
-        native_before = convert_to_gemini_tool_call_invoke(raw, model="gemini-3-flash-preview")
-        served_args = guardrail._arguments(raw["tool_calls"][0]["function"]["arguments"], state, name="research")
-        assert json.loads(served_args) == {"query": "Ивану Петрову"}
-        _release(data)
-        followup = {"model": "test", "litellm_logging_obj": request_owner(), "messages": [
-            {"role": "assistant", "content": None, "tool_calls": [{"id": identifier, "type": "function",
-                "function": {"name": "research", "arguments": served_args}}]},
-            {"role": "tool", "tool_call_id": identifier, "content": "Результат"}]}
+        response = ModelResponse(model="test", choices=[{"index": 0, "message": raw, "finish_reason": "tool_calls"}])
+        snapshot = response.model_dump()
+        native_before = convert_to_gemini_tool_call_invoke(response.choices[0].message.model_dump(), model="gemini-3-flash-preview")
         auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
-        await guardrail.async_pre_call_hook(auth, DualCache(), followup, "acompletion")
-        replay = next(message for message in followup["messages"] if message.get("role") == "assistant")
-        native_after = convert_to_gemini_tool_call_invoke(replay, model="gemini-3-flash-preview")
+        served = await guardrail.async_post_call_success_hook(data, auth, response)
+        served_args = served.choices[0].message.tool_calls[0].function.arguments
+        assert json.loads(served_args) == {"query": "Ивану Петрову"}
+        # The native raw model object remains reversible. Reconstructing it
+        # from unverified served plaintext on the next HTTP turn is a separate,
+        # unresolved protocol-source binding, not an authority of role=assistant.
+        native_after = convert_to_gemini_tool_call_invoke(response.choices[0].message.model_dump(), model="gemini-3-flash-preview")
         assert native_after == native_before
-        assert replay["tool_calls"][0]["id"] == identifier
-        assert raw["tool_calls"][0]["function"]["arguments"] == json.dumps({"query": marker})
-        _release(followup)
+        assert response.model_dump() == snapshot and served is not response
+        assert response.choices[0].message.tool_calls[0].id == identifier
+        assert response.choices[0].message.tool_calls[0].function.arguments == json.dumps({"query": marker})
+        assert state.restore(marker) == "Ивану Петрову"
+        _release(data)
     asyncio.run(run())
 
 

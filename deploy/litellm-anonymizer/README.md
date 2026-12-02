@@ -33,7 +33,13 @@ Production requires HTTPS with that explicit CA. The pooled `httpx.AsyncClient`
 uses `trust_env=False`; HTTP loopback is an explicit fixture option only.
 The existing detector accepts `POST /analyze` with
 `{"text":["..."],"language":"ru"}` and exactly one span list per input.
-Batches are bounded to 256 texts, 100,000 codepoints and 512 KiB JSON. Partial
+Known exact values use native `ad_hoc_recognizers` with `supported_entity`,
+`supported_language: "ru"` and `deny_list`. Decoded tool JSON leaves are grouped
+by their immediate key and sent with standard `context: [key]`. This requires
+the detector's context addition; an older endpoint rejects rather than silently
+dropping that field. No metadata flag grants a classification exemption.
+Batches are bounded to 256 texts/known strings, 100,000 combined text, known-value
+and context codepoints, and 512 KiB JSON. Partial
 batches, truncation, malformed offsets and detector failure are rejected.
 
 The actual configured `user_custom_auth` must expose its trusted
@@ -54,8 +60,12 @@ database end-to-end acceptance.
 
 Markers have the form `[[PER:A:ABCDEFGHIJKLM]]`: type, base-36 exact source
 length and 64 HMAC proof bits scoped to verified actor/context and server key.
-Collisions reject without overwriting. Exact known values are protected before
-new NER, including escaped JSON strings. Overlap handling partitions observed
+Collisions reject without overwriting. Exact known values become native detector
+deny-list candidates in the same pass as new NER, including escaped JSON strings.
+The detector's field-context owner can retain an ordinary numeric order ID even
+when the same digits were previously a sensitive INN. Gateway code does not
+classify field labels. Field-free JSON scalars remain conservative; PERSON/ORG
+do not receive a numeric-field exemption. Overlap handling partitions observed
 boundaries and never merges separate participants into a new identity.
 Source marker lookalikes become one-pass literal markers, never permission to
 read another value. Changed or unknown output markers fail closed.
@@ -114,7 +124,7 @@ text may have reached the client before a later error.
 Run in the bounded native-image test environment, with no paid provider:
 
 ```sh
-python -m pytest -q deploy/litellm-anonymizer/test_context.py deploy/litellm-anonymizer/test_morphology.py deploy/litellm-anonymizer/test_native.py deploy/litellm-anonymizer/test_native_features.py deploy/litellm-anonymizer/test_proxy.py
+python -m pytest -q deploy/litellm-anonymizer/test_context.py deploy/litellm-anonymizer/test_detector.py deploy/litellm-anonymizer/test_morphology.py deploy/litellm-anonymizer/test_native.py deploy/litellm-anonymizer/test_native_features.py deploy/litellm-anonymizer/test_proxy.py
 ```
 
 CLI HTTP tests substitute stdlib external provider/detector and synthetic
@@ -127,12 +137,21 @@ Its cold-start readiness budget is 60 seconds, aligned with the existing native
 Compose health-check start period. `native-startup.json` records UTC times,
 elapsed startup, status and bounded provider discovery paths; this does not
 change inference latency/timeouts.
-Component tests use actual native translators/models. The Gemini case-history
-test compares actual native converter payload/signature before restoration
-with next-request masking, rather than asserting only a local map round-trip.
+The focused HTTP `known_number_next_turn` test can explicitly use the real private
+detector with `GOAL623_REAL_DETECTOR=1` and its existing protected API URL/token/CA
+environment. The upstream model remains synthetic; this is not portal acceptance.
+An isolated same-host native Gunicorn can explicitly set
+`GOAL623_REAL_DETECTOR_LOOPBACK=1`; the detector client still rejects remote HTTP.
+Component tests use actual native translators/models. The Gemini raw-output test
+compares native converter payload/signature before and after making a restored
+delivery copy. It does not establish next-request protocol replay from plaintext.
 
 These remain explicit gaps, not inferred success:
 
+- A new unverified source spelling gets its own exact base token, even when it
+  equals a previously rendered case of another name. Plaintext assistant history
+  alone cannot reconstruct that earlier raw case marker. Verified raw protocol
+  source binding is required; this change does not supply it.
 - RAM loss needs verified issued-marker inventory plus available ACL-owned
   originals. Repeated NER on full plaintext history can miss a previously known
   value. No persistence/recovery admission is implemented. Unknown-marker

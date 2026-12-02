@@ -25,6 +25,11 @@ class SourceFieldTest(unittest.TestCase):
     def assert_span(self, text, entity, value):
         self.assertTrue(any(r.entity_type == entity and text[r.start:r.end] == value for r in self.analyze(text)), (entity, value))
 
+    def assert_covered(self, text, entity, value):
+        start = text.index(value)
+        covered = {i for r in self.analyze(text) if r.entity_type == entity for i in range(r.start, r.end)}
+        self.assertTrue(all(i in covered for i in range(start, start + len(value)) if text[i].isalnum()), (entity, value))
+
     def test_email_syntax_does_not_depend_on_public_suffix(self):
         for email in ("regression+qa@unit.example.invalid", "robot@private.test", "support@sample.org"):
             with self.subTest(email=email):
@@ -70,7 +75,7 @@ class SourceFieldTest(unittest.TestCase):
         address = "654321, Новая область,\nг. Испытательный, ул. Пробная,\nд. 42, корпус 7"
         text = f"Организация:\n{company}\nАдрес доставки:\n{address}.\nИНН: 8724651093\nСумма: 1800"
         self.assert_span(text, "ORGANIZATION", company)
-        self.assert_span(text, "LOCATION", address)
+        self.assert_covered(text, "LOCATION", address)
         self.assertFalse(any("1800" in text[r.start:r.end] for r in self.analyze(text)))
 
     def test_pipe_and_tsv_columns_keep_empty_cells_and_repeated_offsets(self):
@@ -105,6 +110,84 @@ class SourceFieldTest(unittest.TestCase):
         results = SourceFieldContextEnhancer().enhance_using_context(text, raw, None, [])
         self.assertEqual(results[0].start, address.start)
         self.assertEqual(text[results[1].start:results[1].end], "Зотов\nПётр Ильич")
+
+    def test_address_parts_stop_before_people_prices_and_second_address(self):
+        first = "645321, г. Киров, ул. Учебная, д. 32, кв. 8"
+        second = "654321, г. Казань, ул. Лесная, д. 14, офис 6"
+        text = f"Адрес доставки: {first}. Получит Серов Виктор; цена 42000. Другой адрес: {second}."
+        self.assert_covered(text, "LOCATION", first)
+        self.assert_covered(text, "LOCATION", second)
+        ranges = [r for r in self.analyze(text) if r.entity_type == "LOCATION"]
+        self.assertFalse(any("Серов" in text[r.start:r.end] or "42000" in text[r.start:r.end] for r in ranges))
+        self.assertFalse(any(r.start < text.index(second) and r.end > text.index(second) for r in ranges))
+
+    def test_email_address_word_suffix_and_isolated_amount_are_not_postal(self):
+        for text in ("Его адрес для схем: scheme@unit.example.invalid. Заказать 125000 деталей.", "Адрес для схем: scheme@unit.example.invalid. Заказать 125000 деталей.", "Имен, адресов и персональных реквизитов здесь нет.", "Адрес пока неизвестен, резерв 125000 рублей."):
+            with self.subTest(text=text):
+                self.assertFalse(any(r.entity_type == "LOCATION" for r in self.analyze(text)))
+
+    def test_company_stops_at_sentence_without_a_catalogue_of_next_roles(self):
+        text = "Плательщик: ООО «Проверочный стенд». Финансовый координатор: Серов Виктор Семёнович."
+        self.assert_span(text, "ORGANIZATION", "ООО «Проверочный стенд»")
+        self.assertFalse(any("координатор" in text[r.start:r.end] for r in self.analyze(text)))
+
+    def test_account_without_colon_and_unambiguous_invoice_keep_local_meaning(self):
+        value = "40817810212345678904"
+        for label in ("Расчётный счёт", "Корреспондентский счёт", "Лицевой счёт", "Расчётный счёт №"):
+            with self.subTest(label=label):
+                text = f"Счёт на оплату № {value}; {label} {value}"
+                hits = [r for r in self.analyze(text) if r.entity_type == "BANK_ACCOUNT_RF"]
+                self.assertEqual([(r.start, r.end) for r in hits], [(text.rindex(value), len(text))])
+        self.assert_span(f"Счёт: {value}", "BANK_ACCOUNT_RF", value)
+
+    def test_plain_csv_unknown_columns_and_repeated_cells_keep_source_offsets(self):
+        company = "Пробная мастерская Север"
+        text = f"Получатель;Организация;Примечание;Сумма\n{company};{company};обычное замечание;5000\n{company};;второе замечание;6000"
+        hits = [r for r in self.analyze(text) if r.entity_type == "ORGANIZATION"]
+        starts = [i for i in range(len(text)) if text.startswith(company, i)]
+        self.assertEqual(sorted((r.start, r.end) for r in hits), [(i, i + len(company)) for i in starts])
+        self.assertFalse(any("замечание" in text[r.start:r.end] for r in self.analyze(text)))
+
+    def test_quoted_csv_rows_do_not_claim_decoded_source_positions(self):
+        for row in ('"Пробная; мастерская";Серов Виктор;5000', '"Пробная мастерская;Серов Виктор;5000'):
+            text = "Компания;Представитель;Сумма\n" + row
+            with self.subTest(row=row):
+                self.assertFalse(any(r.entity_type in {"PERSON", "ORGANIZATION"} for r in self.analyze(text)))
+
+    def test_same_category_csv_headers_preserve_columns_and_empty_values(self):
+        for header, row, kind, values in (("Компания;Поставщик;Примечание", "Пробная мастерская;Северный стенд;обычное", "ORGANIZATION", ("Пробная мастерская", "Северный стенд")), ("ИНН;КПП;Примечание", "3405073817;563201842;обычное", "SENSITIVE", ("3405073817", "563201842"))):
+            text = header + "\n" + row + "\n;" + values[1] + ";вторая строка"
+            with self.subTest(header=header):
+                fields = [f for f in source_fields(text) if f.kind == kind]
+                expected = [(text.index(values[0]), text.index(values[0]) + len(values[0])), (text.index(values[1]), text.index(values[1]) + len(values[1])), (text.rindex(values[1]), text.rindex(values[1]) + len(values[1]))]
+                self.assertEqual([(f.start, f.end) for f in fields], expected)
+
+    def test_explicit_prose_address_slot_keeps_unknown_tail_and_sentence_boundary(self):
+        address = "654321, г. Киров, ул. Учебная, д. 33, павильон Л"
+        text = f"Нужен объект по адресу {address}. Приглашения отправить завтра, купить 47 тетрадей по 390 рублей."
+        self.assert_covered(text, "LOCATION", address)
+        self.assertFalse(any("Приглашения" in text[r.start:r.end] or "390" in text[r.start:r.end] for r in self.analyze(text)))
+
+    def test_declared_sensitive_values_do_not_require_counts_checksums_or_grouping(self):
+        cases = (("ИНН физического лица", "INN_RU", "12  34\t5О 678"), ("Банковский счёт сотрудника", "BANK_ACCOUNT_RF", "1234   5678 9О12 3456 789"), ("Карта подотчётного сотрудника", "CREDIT_CARD", "1234  567  8901 23"), ("КПП организации", "KPP_RU", "56AО  AB  12"))
+        for label, entity, value in cases:
+            text = f"🙂 {label}: {value}; Сумма: 150000 рублей; дата 03.12.2026."
+            with self.subTest(entity=entity):
+                self.assert_span(text, entity, value)
+                self.assertFalse(any("150000" in text[r.start:r.end] or "03.12.2026" in text[r.start:r.end] for r in self.analyze(text)))
+
+    def test_sensitive_numeric_prose_and_multiline_field_stop_at_real_boundaries(self):
+        passport = "12  34  567890"
+        text = f"В заявке указан паспорт сопровождающего {passport}. Оплатить 150000 рублей до 03.12.2026."
+        self.assert_span(text, "PASSPORT_RF", passport)
+        self.assertFalse(any("150000" in text[r.start:r.end] for r in self.analyze(text)))
+        value = "1234  5678\n9012  3456  7890"
+        text = f"Банковский счёт владельца:\n{value}\nСумма: 150000 рублей"
+        self.assert_span(text, "BANK_ACCOUNT_RF", value)
+        self.assertFalse(any("150000" in text[r.start:r.end] for r in self.analyze(text)))
+        text = "ИНН владельца: 12  34567  Начисление: 150000  Дата: 03.12.2026"
+        self.assert_span(text, "INN_RU", "12  34567")
+        self.assertFalse(any("150000" in text[r.start:r.end] or "03.12.2026" in text[r.start:r.end] for r in self.analyze(text)))
 
 
 if __name__ == "__main__":

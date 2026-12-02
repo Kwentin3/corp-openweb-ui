@@ -6,7 +6,10 @@ field context. The same value in another field is evaluated independently.
 """
 
 from dataclasses import dataclass
+import csv
 import re
+
+from razdel import sentenize
 
 from presidio_analyzer import EntityRecognizer, PatternRecognizer, RecognizerResult
 from presidio_analyzer.context_aware_enhancers import ContextAwareEnhancer
@@ -14,9 +17,23 @@ from presidio_analyzer.context_aware_enhancers import ContextAwareEnhancer
 
 ORG = r"(?:организация|компания|поставщик|покупатель|банк|клиент|подрядчик|исполнитель|продавец|плательщик|отправитель|получатель|перевозчик)(?:[ \t]+(?:покупателя|поставщика|получателя|отправителя))?"
 PERSON = r"(?:представитель|заявитель|менеджер|секретарь|контакт(?:ное лицо)?)(?:[ \t]+(?:покупателя|продавца|поставщика|получателя))?"
-ADDRESS = r"(?:(?:почтовый|юридический|фактический)\s+)?адрес(?:[ \t]+[а-яё]+){0,2}"
-BUSINESS = r"(?:(?:номер|код)\s+(?:заказа|партии|детали|комплекта|каталога|проекта|ошибки|операции)|маршрутная\s+карта|заказ|партия|протокол|задача|заявка|маршрут|спецификация|артикул|сч[её]т)"
-SENSITIVE = r"(?:ИНН|КПП|БИК|ОГРН(?:ИП)?|СНИЛС|паспорт|телефон|тел\.|(?:эл\.?\s*)?почта|e-mail|р/с|к/с|(?:лицевой|расч[её]тный|корреспондентский)\s+сч[её]т|номер\s+карты)"
+ADDRESS = r"(?:(?:почтовый|юридический|фактический|новый|старый)\s+)?адрес(?:[ \t]+[а-яё]+){0,6}"
+BUSINESS = r"(?:(?:номер|код)\s+(?:заказа|партии|детали|комплекта|каталога|проекта|ошибки|операции)|маршрутная\s+карта|заказ|партия|протокол|задача|заявка|маршрут|спецификация|артикул|сч[её]т[ \t]+на[ \t]+оплату)"
+SENSITIVE_TYPES = (
+    ("INN_RU", r"ИНН"), ("KPP_RU", r"КПП"), ("BIK_RU", r"БИК"),
+    ("OGRNIP", r"ОГРНИП"), ("OGRN", r"ОГРН"), ("SNILS", r"СНИЛС"),
+    ("PASSPORT_RF", r"(?:паспорт(?:а|у|ом|е)?|серия[ \t]+паспорта)"),
+    ("BANK_ACCOUNT_RF", r"(?:[рк]/с|(?:лицевой|расч[её]тный|корреспондентский|банковский)[ \t]+сч[её]т)"),
+    ("CREDIT_CARD", r"(?:карта|номер[ \t]+карты)"),
+    ("PHONE_RF", r"(?:телефон|тел\.)"),
+    ("EMAIL_ADDRESS", r"(?:(?:эл\.?[ \t]*)?почта|e-mail)"),
+)
+SENSITIVE = r"(?:" + "|".join(head for _, head in SENSITIVE_TYPES) + r")(?:[ \t]+[а-яёa-z]+){0,4}"
+ADDRESS_INTRODUCER = r"по[ \t]+адресу"
+ADDRESS_SLOT = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS_INTRODUCER})[ \t]+")
+SENSITIVE_NUMBER = re.compile(rf"(?i)(?<!\w)(?P<label>{SENSITIVE})[ \t]+(?=[+0-9ОоOoІіIlLЗз])")
+RAW_NUMBER = re.compile(r"[+0-9ОоOoІіIlLЗз]+(?:[ \t\r\n()/.-]+[0-9ОоOoІіIlLЗз]+)*")
+NEXT_VALUE_HEADER = re.compile(r"[^\W\d_]+(?:[ \t]+[^\W\d_]+){0,4}[ \t]*:")
 HEADER = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS}|{ORG}|{PERSON}|{BUSINESS}|{SENSITIVE})(?!\w)[ \t]*(?P<sep>:|№)[ \t]*")
 BUSINESS_HEADER = re.compile(rf"(?i)(?<!\w)(?P<label>{BUSINESS})(?!\w)[ \t]+(?:[:№][ \t]*)?")
 STANDALONE = re.compile(rf"(?i)^[ \t]*(?P<label>{ADDRESS}|{ORG}|{PERSON}|{SENSITIVE})[ \t]*:?[ \t]*$")
@@ -28,24 +45,103 @@ class Field:
     start: int
     end: int
     header: int
+    entity: str | None = None
+    declared: bool = False
 
 
 def _kind(label):
-    for expression, kind in ((ADDRESS, "LOCATION"), (ORG, "ORGANIZATION"), (PERSON, "PERSON"), (BUSINESS, "BUSINESS"), (SENSITIVE, "SENSITIVE")):
+    for expression, kind in ((rf"(?:{ADDRESS}|{ADDRESS_INTRODUCER})", "LOCATION"), (ORG, "ORGANIZATION"), (PERSON, "PERSON"), (BUSINESS, "BUSINESS"), (SENSITIVE, "SENSITIVE")):
         if re.fullmatch(expression, label, re.I):
             return kind
     return None
 
 
+def _sensitive_entity(label):
+    return next((entity for entity, head in SENSITIVE_TYPES if re.match(rf"(?:{head})(?!\w)", label, re.I)), None)
+
+
+_ORDINARY_COLUMNS = {"артикул", "кол-во", "количество", "цена", "цена, руб.", "сумма", "сумма, руб.", "роль"}
+
+
+def _column_kind(label):
+    exact = _kind(label) or ("BUSINESS" if label.casefold() in _ORDINARY_COLUMNS else None)
+    if exact:
+        return exact
+    # A qualifier does not invalidate an otherwise explicit column heading.
+    # Unknown columns remain unknown; no role/title catalogue is inferred.
+    kinds = {_kind(word) for word in label.split()} - {None}
+    if label.split() and label.split()[0].casefold() in _ORDINARY_COLUMNS:
+        kinds.add("BUSINESS")
+    return next(iter(kinds)) if len(kinds) == 1 else None
+
+
+def _plain_cells(body, separator):
+    """Native CSV decoding plus exact coordinates for unquoted physical rows.
+
+    Quoted CSV cells are deliberately unsupported here. Do not guess decoded
+    offsets or use str.find on repeated values; leave those rows to NER.
+    """
+    try:
+        decoded = next(csv.reader([body], delimiter=separator, skipinitialspace=True, strict=True))
+    except (csv.Error, StopIteration):
+        return None
+    raw = body.split(separator)
+    if len(raw) != len(decoded) or any(value.lstrip().startswith('"') or value.lstrip(" ") != parsed for value, parsed in zip(raw, decoded)):
+        return None
+    cells = []
+    offset = 0
+    for value in raw:
+        cells.append((value.strip(), offset + len(value) - len(value.lstrip()), offset + len(value.rstrip())))
+        offset += len(value) + 1
+    return cells
+
+
+def _table_fields(lines):
+    fields, rows = [], set()
+    columns = separator = None
+    for line in lines:
+        body = line.group().rstrip("\r\n")
+        header = None
+        for delimiter in ("|", "\t", ";"):
+            if delimiter not in body:
+                continue
+            cells = _plain_cells(body, delimiter)
+            if cells is None:
+                continue
+            labels = [value for value, _, _ in cells if value]
+            exact = [kind for label in labels if (kind := _kind(label) or ("BUSINESS" if label.casefold() in _ORDINARY_COLUMNS else None))]
+            if len(exact) >= 2 and labels and all(not any(c.isdigit() or c in ":№@" for c in label) for label in labels):
+                header = (delimiter, [(_column_kind(value), _sensitive_entity(value)) for value, _, _ in cells])
+                break
+        if header:
+            separator, columns = header
+            rows.add(line.start())
+            fields.append(Field("HEADER", line.start(), line.start() + len(body), line.start()))
+            continue
+        cells = _plain_cells(body, separator) if separator and separator in body else None
+        if cells is None or len(cells) != len(columns):
+            columns = separator = None
+            continue
+        rows.add(line.start())
+        for (value, start, end), (kind, entity) in zip(cells, columns):
+            if kind and value and not re.fullmatch(r"[\s:\-]+", value):
+                fields.append(Field(kind, line.start() + start, line.start() + end, line.start() + start, entity))
+    return fields, rows
+
+
 def source_fields(text):
     """Only explicitly signed values; offsets always refer to untouched input."""
     lines = list(re.finditer(r"[^\n]*(?:\n|$)", text))
-    fields = []
+    fields, table_rows = _table_fields(lines)
+    sentences = list(sentenize(text))
     for index, line in enumerate(lines):
         body = line.group().rstrip("\r\n")
-        if not body.strip() or "|" in body or "\t" in body.strip():
+        if not body.strip() or line.start() in table_rows or "|" in body:
             continue
         headers = list(HEADER.finditer(body))
+        for extra in [*ADDRESS_SLOT.finditer(body), *SENSITIVE_NUMBER.finditer(body)]:
+            if not any(h.start() <= extra.start() < h.end() for h in headers):
+                headers.append(extra)
         for business in BUSINESS_HEADER.finditer(body):
             if not any(h.start() <= business.start() < h.end() for h in headers):
                 headers.append(business)
@@ -56,6 +152,7 @@ def source_fields(text):
         for pos, header in enumerate(headers):
             label = header.group("label")
             kind = _kind(label)
+            entity = _sensitive_entity(label) if kind == "SENSITIVE" else None
             start = line.start() + header.end()
             end = line.start() + (headers[pos + 1].start() if pos + 1 < len(headers) else len(body))
             # A header alone binds the next nonempty line, never an entire page.
@@ -77,6 +174,42 @@ def source_fields(text):
                         break
                     end = following.end()
                     next_index += 1
+            # A signed value is not the rest of its paragraph. Razdel owns
+            # sentence boundaries, including abbreviations and quoted names.
+            if kind != "BUSINESS":
+                sentence = next((s for s in sentences if s.start <= start < s.stop), None)
+                if sentence is not None:
+                    end = min(end, sentence.stop)
+            if kind == "SENSITIVE" and entity:
+                # Colon/number-sign fields are complete declared values; a
+                # bare prose introducer owns only its following numeric run.
+                # Grouping is unbounded by digit counts and is never repaired.
+                if not re.search(r"[:№]", header.group()):
+                    number = RAW_NUMBER.match(text, start, end)
+                    if number is not None:
+                        end = number.end()
+                else:
+                    next_index = index + (2 if start >= line.end() else 1)
+                    while next_index < len(lines):
+                        following = lines[next_index]
+                        raw = following.group().rstrip("\r\n")
+                        padding = len(raw) - len(raw.lstrip())
+                        number = RAW_NUMBER.match(raw, padding)
+                        if number is None:
+                            break
+                        end = following.start() + number.end()
+                        next_index += 1
+                        if raw[number.end():].strip():
+                            break
+                comma = text.find(",", start, end)
+                if comma >= 0:
+                    end = comma
+                # Any explicit following colon field is a boundary, including
+                # an ordinary field unknown to the PII classifier. This does
+                # not turn that unknown heading into a new entity/category.
+                following = next((m for m in NEXT_VALUE_HEADER.finditer(text, start, end) if m.start() > start and text[m.start() - 1].isspace()), None)
+                if following is not None:
+                    end = following.start()
             # Inline fields end at a semicolon. Ordinary business IDs are one
             # lexical value, so narrative after them cannot become an exemption.
             end = min(end, text.find(";", start, end) if ";" in text[start:end] else end)
@@ -97,37 +230,8 @@ def source_fields(text):
                 token = re.match(r"[^\s;:,]+", text[start:end])
                 end = start + len(token.group()) if token else start
             if start < end:
-                fields.append(Field(kind, start, end, line.start() + header.start()))
+                fields.append(Field(kind, start, end, line.start() + header.start(), entity, bool(re.fullmatch(ADDRESS_INTRODUCER, label, re.I))))
 
-    # Plain pipe/TSV tables only. A recognized header establishes column meaning
-    # until a blank/non-table line; separator rows contain no values. Empty cells
-    # retain their index and repeated values never use str.find for positioning.
-    columns = None
-    separator = None
-    ordinary = {"артикул", "кол-во", "количество", "цена", "цена, руб.", "сумма", "сумма, руб.", "роль"}
-    for line in lines:
-        body = line.group().rstrip("\r\n")
-        sep = "|" if "|" in body else "\t" if "\t" in body else None
-        if sep is None or not body.strip():
-            columns = separator = None
-            continue
-        cells = list(re.finditer(r"[^" + re.escape(sep) + r"]+|(?<=" + re.escape(sep) + r")(?=" + re.escape(sep) + r")", body))
-        if sep == "|":
-            cells = [c for c in cells if c.group().strip() or (c.start() > 0 and c.end() < len(body))]
-        kinds = [_kind(c.group().strip()) or ("BUSINESS" if c.group().strip().casefold() in ordinary else None) for c in cells]
-        if any(k in {"ORGANIZATION", "PERSON", "SENSITIVE", "LOCATION"} for k in kinds) and all(k is not None or not c.group().strip() for c, k in zip(cells, kinds)):
-            columns, separator = kinds, sep
-            continue
-        if columns is None or sep != separator or len(cells) != len(columns):
-            columns = separator = None
-            continue
-        for cell, kind in zip(cells, columns):
-            raw = cell.group()
-            if not kind or not raw.strip() or re.fullmatch(r"[\s:\-]+", raw):
-                continue
-            start = line.start() + cell.start() + len(raw) - len(raw.lstrip())
-            end = line.start() + cell.end() - len(raw) + len(raw.rstrip())
-            fields.append(Field(kind, start, end, start))
     return fields
 
 
@@ -140,23 +244,43 @@ def known_value_recognizer(entity, values, name="KnownSourceValues"):
     )
 
 
+def _declared_location(text, field):
+    if field.declared:
+        return True
+    if field.header == field.start:  # an explicitly typed plain table cell
+        return True
+    start = text.rfind("\n", 0, field.header) + 1
+    if not text[start:field.header].strip(" \t-*#"):
+        return True
+    sentence = next((s for s in sentenize(text) if s.start <= field.header < s.stop), None)
+    return sentence is not None and not text[sentence.start:field.header].strip(" \t-*#")
+
+
 class SignedFieldRecognizer(EntityRecognizer):
-    """Complete explicitly typed company/name/address values, without identity inference."""
+    """Complete explicitly typed company/name values, without identity inference."""
 
     def __init__(self):
-        super().__init__(supported_entities=["PERSON", "ORGANIZATION", "LOCATION"], supported_language="ru")
+        super().__init__(supported_entities=["PERSON", "ORGANIZATION", "LOCATION", *[entity for entity, _ in SENSITIVE_TYPES]], supported_language="ru")
 
     def analyze(self, text, entities, nlp_artifacts=None):
         results = []
         companies = []
         for field in source_fields(text):
             value = text[field.start:field.end]
-            if field.kind not in entities or not any(c.isalpha() for c in value):
+            entity = field.entity if field.kind == "SENSITIVE" else field.kind
+            if entity not in self.supported_entities or entity not in entities or not value:
+                continue
+            if field.kind != "SENSITIVE" and not any(c.isalpha() for c in value):
+                continue
+            # A complete typed address value is different from an occurrence
+            # of the word адрес inside prose. Its limits are the native sentence,
+            # explicit multiline field or exact table cell established above.
+            if field.kind == "LOCATION" and not _declared_location(text, field):
                 continue
             # Labels such as "Контакт" can also contain phone/email only.
             if field.kind == "PERSON" and not re.fullmatch(r"[А-ЯЁа-яё][А-ЯЁа-яё .\-]+", value):
                 continue
-            results.append(RecognizerResult(field.kind, field.start, field.end, 0.8))
+            results.append(RecognizerResult(entity, field.start, field.end, 0.8))
             if field.kind == "ORGANIZATION":
                 companies.append(value)
         # Exact same-text references only, using Presidio's ready literal-list
@@ -171,6 +295,22 @@ class SignedFieldRecognizer(EntityRecognizer):
             results.extend(repeated)
         return results
 
+    def enhance_using_context(self, text, raw_recognizer_results, other_raw_recognizer_results, nlp_artifacts, context=None):
+        # A decoded immediate JSON key declares the same bounded value as a
+        # plaintext/table heading. Native per-recognizer context runs even when
+        # analyze() found nothing: new OCR/invalid values need no prior mapping.
+        if context and len(context) == 1 and _kind(context[0].strip()) == "SENSITIVE" and text.strip():
+            entity = _sensitive_entity(context[0].strip())
+            if entity:
+                return [*raw_recognizer_results, RecognizerResult(
+                    entity, 0, len(text), 0.8,
+                    recognition_metadata={
+                        RecognizerResult.RECOGNIZER_IDENTIFIER_KEY: self.id,
+                        RecognizerResult.RECOGNIZER_NAME_KEY: self.name,
+                    },
+                )]
+        return raw_recognizer_results
+
 
 class SourceFieldContextEnhancer(ContextAwareEnhancer):
     """One source-local policy for ordinary signed IDs and crossed field headers."""
@@ -182,8 +322,26 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
         fields = source_fields(text)
         results = []
         people = {i for r in raw_results if r.entity_type == "PERSON" for i in range(r.start, r.end)}
+        emails = {i for r in raw_results if r.entity_type == "EMAIL_ADDRESS" for i in range(r.start, r.end)}
+        address_parts = [r for r in raw_results if (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY) == "NatashaAddressRecognizer"]
         for result in raw_results:
+            if any(f.kind == "HEADER" and f.start <= result.start and result.end <= f.end for f in fields):
+                continue
             owner = (result.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY)
+            if result.entity_type == "LOCATION" and owner == "SignedFieldRecognizer":
+                meaningful = {i for i in range(result.start, result.end) if text[i].isalnum()}
+                if meaningful and meaningful <= emails:
+                    continue
+                # Razdel may treat a terminal building letter as a person's
+                # initial and retain the next sentence. Resolve only that
+                # address-field ambiguity, using native part spans to preserve
+                # street initials and a directly following address component.
+                for stop in re.finditer(r"\b[А-ЯЁA-Z]\.[ \t]+(?=[А-ЯЁA-Z][а-яёa-z]{2,})", text[result.start:result.end]):
+                    boundary = result.start + stop.start() + 2
+                    next_word = result.start + stop.end()
+                    if not any(p.start < boundary < p.end or p.start == next_word for p in address_parts):
+                        result.end = boundary
+                        break
             # A party-role label (e.g. Покупатель) can name an individual. The
             # field/literal fallback must not relabel a fully covered native
             # PERSON as a company. ИП + ФИО remains a valid nested company/name:
@@ -193,6 +351,10 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                 if meaningful and meaningful <= people:
                     continue
             if any(f.kind == "BUSINESS" and f.start <= result.start and result.end <= f.end for f in fields):
+                continue
+            # The decoded immediate JSON key is classifier input for a numeric
+            # scalar, never permission to suppress people/companies/addresses.
+            if context and len(context) == 1 and _kind(context[0].strip()) == "BUSINESS" and result.entity_type not in {"PERSON", "ORGANIZATION", "LOCATION", "ADDRESS", "PER", "ORG", "LOC", "ADR", "LITERAL", "LIT"} and text.strip() and all(c.isdecimal() or c in " \t\r\n-./" for c in text) and any(c.isdecimal() for c in text):
                 continue
             for field in fields:
                 if field.header <= result.start < field.start:

@@ -33,15 +33,32 @@ class DetectorClient:
             headers={"Authorization": "Bearer " + token},
         )
 
-    async def analyze(self, texts):
+    async def analyze(self, texts, *, ad_hoc_recognizers=(), context=()):
         """Native Presidio batch union, preserving every index or raising."""
         output = []
         batch = []
-        characters = 0
+        known_batch = set()
+        known = {(entry["supported_entity"], value) for entry in ad_hoc_recognizers for value in entry["deny_list"]}
+        context = list(context)
+
+        def payload(items, candidates):
+            data = {"text": items, "language": "ru"}
+            if candidates:
+                entities = sorted({kind for kind, value in candidates})
+                data["ad_hoc_recognizers"] = [{"supported_entity": kind, "supported_language": "ru",
+                    "deny_list": sorted(value for entity, value in candidates if entity == kind)} for kind in entities]
+            if context:
+                data["context"] = context
+            return data
+
+        def exceeds(items, candidates):
+            return (len(items) > 256 or len(candidates) > 256
+                    or sum(map(len, items)) + sum(len(value) for kind, value in candidates) + sum(map(len, context)) > 100000
+                    or len(json.dumps(payload(items, candidates), ensure_ascii=False).encode("utf-8")) > 512 * 1024)
 
         async def send():
-            raw = json.dumps({"text": batch, "language": "ru"}, ensure_ascii=False).encode("utf-8")
-            if len(raw) > 512 * 1024:
+            raw = json.dumps(payload(batch, known_batch), ensure_ascii=False).encode("utf-8")
+            if exceeds(batch, known_batch):
                 raise ValueError("Detector batch exceeds the complete JSON limit")
             response = await self.client.post(self.url, content=raw, headers={"Content-Type": "application/json"})
             response.raise_for_status()
@@ -55,13 +72,13 @@ class DetectorClient:
                 raise ValueError("Detector text exceeds the complete input limit")
             # Split between complete texts, never truncate a semantic value.
             candidate = batch + [text]
-            if batch and (len(candidate) > 256 or characters + len(text) > 100000
-                          or len(json.dumps({"text": candidate, "language": "ru"}, ensure_ascii=False).encode("utf-8")) > 512 * 1024):
+            matches = {(kind, value) for kind, value in known if value in text}
+            if batch and exceeds(candidate, known_batch | matches):
                 await send()
                 batch = []
-                characters = 0
+                known_batch = set()
             batch.append(text)
-            characters += len(text)
+            known_batch.update(matches)
         if batch:
             await send()
         return output

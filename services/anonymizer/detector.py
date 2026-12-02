@@ -12,11 +12,8 @@ from presidio_analyzer.predefined_recognizers import CreditCardRecognizer, Email
 from presidio_ru_recognizers import register_all_ru_recognizers
 from slovnet import NER
 
+from address_recognizer import NatashaAddressRecognizer
 from field_context import SignedFieldRecognizer, SourceFieldContextEnhancer
-
-
-LABELLED_ADDRESS_NAME = "LabelledAddress"
-_ADDRESS_FIELD_HEADER = re.compile(r"[ \t]*(?:(?:почтовый|юридический|фактический)[ \t]+)?адрес(?:[ \t]+(?:погрузки|разгрузки|доставки|регистрации))?[ \t]*:[ \t]*", re.IGNORECASE)
 
 
 class SlovnetRecognizer(EntityRecognizer):
@@ -24,8 +21,9 @@ class SlovnetRecognizer(EntityRecognizer):
 
     LABELS = {"PER": "PERSON", "ORG": "ORGANIZATION", "LOC": "LOCATION"}
 
-    def __init__(self, model_dir: Path):
+    def __init__(self, model_dir: Path, morph=None):
         self.model_dir = model_dir
+        self.morph = morph
         super().__init__(
             supported_entities=list(self.LABELS.values()), supported_language="ru"
         )
@@ -36,7 +34,8 @@ class SlovnetRecognizer(EntityRecognizer):
 
         # Ready rule grammar, not another neural model. Use the public supplied
         # morphology seam; Yargy owns Python compatibility, no monkeypatch here.
-        self.names = NamesExtractor(MorphAnalyzer())
+        self.morph = self.morph or MorphAnalyzer()
+        self.names = NamesExtractor(self.morph)
         self.ner = NER.load(self.model_dir / "slovnet_ner_news_v1.tar", batch_size=1)
         self.ner.navec(
             Navec.load(self.model_dir / "navec_news_v1_1B_250K_300d_100q.tar")
@@ -96,39 +95,7 @@ class SlovnetRecognizer(EntityRecognizer):
                         completions.add((start, end))
         return [RecognizerResult("PERSON", start, end, 0.85) for start, end in sorted(completions)]
 
-    def enhance_using_context(
-        self, text, raw_recognizer_results, other_raw_recognizer_results,
-        nlp_artifacts, context=None,
-    ):
-        # The existing labelled-address owner supplies the value span. Confirm
-        # its new-line header in the original source, rather than splitting all
-        # multiline company names or re-running/copying the address detector.
-        boundaries = []
-        for field in other_raw_recognizer_results:
-            metadata = field.recognition_metadata or {}
-            if field.entity_type != "LOCATION" or metadata.get(
-                RecognizerResult.RECOGNIZER_NAME_KEY
-            ) != LABELLED_ADDRESS_NAME:
-                continue
-            boundary = text.rfind("\n", 0, field.start)
-            if boundary >= 0 and _ADDRESS_FIELD_HEADER.fullmatch(
-                text[boundary + 1:field.start]
-            ):
-                boundaries.append(boundary)
-        for result in raw_recognizer_results:
-            if result.entity_type != "ORGANIZATION":
-                continue
-            for boundary in sorted(boundaries):
-                if result.start < boundary < result.end:
-                    end = boundary
-                    while end > result.start and text[end - 1] in " \t\r":
-                        end -= 1
-                    result.end = end
-                    break
-        return raw_recognizer_results
-
-
-def create_registry() -> RecognizerRegistry:
+def create_registry(morph=None) -> RecognizerRegistry:
     """One owner for the RF and global recognizer composition, shared by NER candidates."""
     registry = RecognizerRegistry(supported_languages=["ru"])
     register_all_ru_recognizers(registry)
@@ -138,24 +105,8 @@ def create_registry() -> RecognizerRegistry:
     # passport has no checksum: require an explicit source label for every NER
     # candidate, instead of comparing different passport policies as NER quality.
     registry.remove_recognizer("PassportRfRecognizer")
-    # OCR confusables are accepted ONLY inside explicitly labelled values. No
-    # input normalization is performed: returned offsets and text stay original.
-    digit = r"[0-9ОоOoІіIlLЗз]"
-    sep = r"[ \t\r\n-]?"
-    def digits(count):
-        return rf"{digit}(?:{sep}{digit}){{{count - 1}}}"
-    for entity, label, value in (
-        ("INN_RU", r"ИНН(?:[ \t]+с[ \t]+(?:ошибкой|опечаткой))?", rf"(?:{digits(12)}|{digits(10)})"),
-        ("SNILS", r"СНИЛС", rf"{digit}{{3}}[ \t-]?{digit}{{3}}[ \t-]?{digit}{{3}}[ \t-]?{digit}{{2}}"),
-        ("OGRNIP", r"ОГРНИП", digits(15)),
-        ("OGRN", r"ОГРН", digits(13)),
-        ("PASSPORT_RF", r"(?:паспорт(?:а|у|ом|е)?(?:[ \t]+РФ)?|серия)", digits(10)),
-        ("CREDIT_CARD", r"(?:карта(?:[ \t]+(?:Мир|Visa|Mastercard))?|номер[ \t]+карты)", rf"{digit}(?:[ -]?{digit}){{11,18}}"),
-    ):
-        registry.add_recognizer(PatternRecognizer(
-            name=f"Labelled{entity}", supported_entity=entity, supported_language="ru",
-            patterns=[Pattern(entity, rf"(?<=\b{label}[ \t\r\n:№]{{0,6}}){value}(?![\w])", 0.75)],
-        ))
+    # Complete declared values and OCR grouping belong to the single source
+    # field recognizer, without per-entity digit counts or text normalization.
     # Confirmed omissions on explicit business form fields. These rules only
     # recognize source field values; they do not infer person identity or repair
     # OCR text. Address scope is one bounded field line, never a whole document.
@@ -164,10 +115,7 @@ def create_registry() -> RecognizerRegistry:
         patterns=[Pattern("IP name field", r"(?<=\bИП[ \t]{1,6})[А-ЯЁ][а-яё]+(?:-[А-ЯЁ]?[а-яё]+)?(?:[ \t]+[А-ЯЁ][а-яё]+(?:-[А-ЯЁ]?[а-яё]+)?){1,2}\b", 0.8)],
         global_regex_flags=0,
     ))
-    registry.add_recognizer(PatternRecognizer(
-        name=LABELLED_ADDRESS_NAME, supported_entity="LOCATION", supported_language="ru",
-        patterns=[Pattern("Address field line", r"(?<=\bадрес[ \t:]{0,6})[^\s:][^\r\n;]{2,179}?(?=[.]?(?:\r?\n|$)|;)", 0.75)],
-    ))
+    registry.add_recognizer(NatashaAddressRecognizer(morph))
     # Native card rules omit the Russian Mir IIN range; keep their Luhn validator.
     registry.add_recognizer(
         CreditCardRecognizer(
@@ -176,21 +124,6 @@ def create_registry() -> RecognizerRegistry:
             + [Pattern("Mir", r"\b220[0-4](?:[ -]?\d{4}){3}\b", 0.3)],
         )
     )
-    # Neither ready package provides KPP/BIK. Require a nearby explicit label;
-    # these are format detections, not a claim of registration/bank validity.
-    for entity, label, value in (
-        ("KPP_RU", "КПП", rf"{digits(4)}{sep}[0-9A-ZОоOoІіIlLЗз]{sep}[0-9A-ZОоOoІіIlLЗз]{sep}{digits(3)}"),
-        ("BIK_RU", "БИК", digits(9)),
-    ):
-        registry.add_recognizer(
-            PatternRecognizer(
-                supported_entity=entity,
-                supported_language="ru",
-                patterns=[
-                    Pattern(entity, rf"(?<=\b{label}[ \t\r\n:№]{{0,6}}){value}\b", 0.65)
-                ],
-            )
-        )
     # Syntax is sensitive even on reserved/private domains. The native email
     # patterns are sufficient; PSL/deliverability is not a privacy prerequisite.
     registry.add_recognizer(PatternRecognizer(
@@ -202,8 +135,11 @@ def create_registry() -> RecognizerRegistry:
 
 
 def create_analyzer(model_dir: Path) -> AnalyzerEngine:
-    registry = create_registry()
-    registry.add_recognizer(SlovnetRecognizer(model_dir))
+    from pymorphy3 import MorphAnalyzer
+
+    morph = MorphAnalyzer()
+    registry = create_registry(morph)
+    registry.add_recognizer(SlovnetRecognizer(model_dir, morph))
     return AnalyzerEngine(
         registry=registry,
         nlp_engine=NoOpNlpEngine(models=[{"lang_code": "ru", "model_name": ""}]),
