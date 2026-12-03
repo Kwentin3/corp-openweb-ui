@@ -30,12 +30,23 @@ class SlovnetRecognizer(EntityRecognizer):
 
     def load(self):
         from natasha import NamesExtractor
+        from natasha.extractors import Extractor
+        from natasha.grammars.name import FIRST_MIDDLE_LAST, LAST_FIRST_MIDDLE, Name
         from pymorphy3 import MorphAnalyzer
+        from yargy import or_
 
         # Ready rule grammar, not another neural model. Use the public supplied
         # morphology seam; Yargy owns Python compatibility, no monkeypatch here.
         self.morph = self.morph or MorphAnalyzer()
         self.names = NamesExtractor(self.morph)
+        # Select the ready full-name branches before native greedy findall:
+        # a shorter two-part parse must not consume the beginning of a FIO.
+        self.full_names = Extractor(
+            or_(FIRST_MIDDLE_LAST, LAST_FIRST_MIDDLE).interpretation(Name), self.morph
+        )
+        # Public tokenizer configuration preserves untouched source coordinates
+        # while allowing a wrapped full name. Blank paragraphs remain separate.
+        self.full_names.parser.tokenizer.remove_types("EOL")
         self.ner = NER.load(self.model_dir / "slovnet_ner_news_v1.tar", batch_size=1)
         self.ner.navec(
             Navec.load(self.model_dir / "navec_news_v1_1B_250K_300d_100q.tar")
@@ -56,11 +67,17 @@ class SlovnetRecognizer(EntityRecognizer):
             for span in self.ner(text).spans
             if self.LABELS.get(span.type) in entities
         ]
-        # Complete a partially recognized name only when the ready name grammar
-        # overlaps an existing PERSON. Never infer a person from a stand-alone
-        # rule match or join names/identities across fields or people.
         if "PERSON" in entities:
             people = [r for r in results if r.entity_type == "PERSON"]
+            # A complete three-part native fact is sufficient on its own.
+            # Two/one-part ambiguous grammar parses remain the NER's decision.
+            # Keep source offsets and the native grammar's field boundaries.
+            results.extend(
+                RecognizerResult("PERSON", match.start, match.stop, 0.85)
+                for match in self.full_names(text)
+                if match.fact.first and match.fact.last and match.fact.middle
+                and not re.search(r"\n[ \t\r]*\n", text[match.start:match.stop])
+            )
             results.extend(self.complete_person_names(text, people))
         return results
 

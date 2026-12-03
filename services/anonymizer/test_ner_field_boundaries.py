@@ -88,6 +88,45 @@ class NerFieldBoundaryTest(unittest.TestCase):
         self.assertTrue(any(r.entity_type == "ORGANIZATION" and "ИП Петров Денис Олегович" == text[r.start:r.end] for r in results))
         self.assertTrue(any(r.entity_type == "PERSON" and "Петров Денис Олегович" == text[r.start:r.end] for r in results))
 
+    def test_complete_native_name_fact_is_detected_in_a_table(self):
+        name = "Кузнецова Снежана Анатольевна"
+        text = f"| Фамилия и имя | Команда |\n| {name} | Группа 4 |"
+        facts = list(self.ner.full_names(text))
+        self.assertIn(name, [text[m.start:m.stop] for m in facts])
+        output = self.analyzer.analyze(text, "ru", entities=["PERSON"])
+        self.assertTrue(any(text[r.start:r.end] == name for r in output))
+
+    def test_ready_full_name_grammar_keeps_wrapped_source_offsets(self):
+        name = "Сидорова\nЛариса Петровна"
+        text = f"Сотрудник {name}\nПолучил письмо."
+        self.assertIn(name, [text[m.start:m.stop] for m in self.ner.full_names(text)])
+        output = self.analyzer.analyze(text, "ru", entities=["PERSON"])
+        covered = {i for r in output for i in range(r.start, r.end)}
+        start = text.index(name)
+        self.assertTrue(all(i in covered for i in range(start, start + len(name)) if text[i].isalnum()))
+
+    def test_full_name_rule_does_not_add_a_join_across_separate_paragraphs(self):
+        text = "Иванов\n\nИван Иванович"
+        native = {(r.start, r.stop) for r in self.ner.ner(text).spans if r.type == "PER"}
+        output = self.ner.analyze(text, ["PERSON"])
+        self.assertFalse(any("\n\n" in text[r.start:r.end] for r in output if (r.start, r.end) not in native))
+
+    def test_ner_location_supplies_context_for_native_address_parts(self):
+        address = "680000, г. Хабаровск, ул. Лесная, д. 8, офис 5"
+        text = f"Доставить на {address}. Затем позвонить курьеру."
+        output = self.analyzer.analyze(text, "ru")
+        covered = {i for r in output if r.entity_type == "LOCATION" for i in range(r.start, r.end)}
+        start = text.index(address)
+        self.assertTrue(all(i in covered for i in range(start, start + len(address)) if text[i].isalnum()))
+        self.assertFalse(any(text[r.start:r.end].find("Затем") >= 0 for r in output))
+
+    def test_location_context_does_not_expand_a_city_or_an_isolated_index(self):
+        for text in ("В Омске обсудили план работ.", "В Омске обсудили заказ 123456 и срок поставки."):
+            with self.subTest(text=text):
+                native = self.ner.analyze(text, ["LOCATION"])
+                self.assertTrue(native)
+                self.assertEqual(self.address.enhance_using_context(text, [], native, None), [])
+
     def test_actual_ner_processes_person_at_end_of_5k_and_25k(self):
         name = "Иванов Иван Иванович"
         suffix = f" Подписал {name}."

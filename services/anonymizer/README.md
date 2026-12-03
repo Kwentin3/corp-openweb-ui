@@ -760,3 +760,49 @@ the first unknown OCR scalar: the provider received an INN marker and the
 native response hook restored the exact original string. Its private test
 environment and API/gateway units were removed/stopped. The earlier pair of
 known-number HTTP proofs remains recorded against 7003, not relabelled as 545d.
+
+## Native full-name and address-context repair (2026-12-03)
+
+The Slovnet adapter now also uses Natasha's supplied `LAST_FIRST_MIDDLE` and
+`FIRST_MIDDLE_LAST` grammar branches through its native `Extractor`. Selecting
+the complete branches before greedy matching avoids two short parses consuming
+one full name. Yargy's public `remove_types("EOL")` tokenizer setting accepts
+wrapped names without changing source offsets; blank paragraphs stay separate.
+Only complete first/last/middle facts add standalone PERSON spans. Existing NER
+and partial-name completion still own ambiguous shorter names.
+
+The existing address recognizer also uses Presidio's native
+`enhance_using_context` phase. LOCATION results select Razdel sentences for the
+same ready Natasha address-part grammar and structured clusters. It adds only
+recognized parts, never an inferred whole sentence or an unknown address tail.
+An unconditional full-document address pass was rejected after taking 11.49 s
+on 24,806 characters. No new model, label dictionary or custom grammar was added.
+The supplied grammar and tokenizer seams are in the pinned upstream
+[Natasha source](https://github.com/natasha/natasha/blob/v1.6.0/natasha/grammars/name.py)
+and [Yargy source](https://github.com/natasha/yargy/blob/v0.16.0/yargy/tokenizer.py).
+
+Native Linux imports/model/API and boundary checks passed **52/52**. One
+comparison of all 18 existing v2 development documents used API source manifest
+`481ac68378e8738bf65a767913cb14ae010b63d7717be98a87b992dc91c0c128`:
+
+| Existing development v2 | Prior field repair | Native grammar repair |
+| --- | ---: | ---: |
+| Fully hidden values | 217/226 | 221/226 |
+| PERSON | 83/85 | 85/85 |
+| ORGANIZATION | 43/46 | 43/46 |
+| Complete addresses | 12/16 | 14/16 |
+| RF requisites and contacts | 79/79 | 79/79 |
+| Changed negative values | 5 | 5 |
+| Extra ordinary letters/digits | 185/28354 | 185/28354 |
+| Wholly missed subjects | 3 | 2 |
+
+The coordinate delta adds 110 expected letters/digits, removes none and adds
+no extra ordinary characters. Previously complete values do not regress.
+The directed 24,806-character call took 2.506 s; peak RSS was 364,016 KiB.
+These are development measurements, not p95/load or gateway/portal acceptance.
+All test units stopped; the final source/evidence snapshot is retained.
+
+**Quality remains FAIL:** identity coverage is 142/147 (96.6%), three company
+mentions are missed, two addresses remain partial, and the same five ordinary
+values change. No new independent holdout was run, criteria were not changed,
+and production/feature activation remains unchanged and OFF.

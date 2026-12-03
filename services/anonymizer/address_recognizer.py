@@ -30,6 +30,25 @@ class NatashaAddressRecognizer(EntityRecognizer):
         # locations continue to rely on the existing NER.
         ranges = {(s.start, s.stop) for s in sentenize(text) if re.search(r"\bадрес\w*\b", s.text, re.I)}
         ranges.update((f.start, f.end) for f in source_fields(text) if f.kind == "LOCATION")
+        return self._analyze_ranges(text, ranges)
+
+    def enhance_using_context(self, text, raw_recognizer_results, other_raw_recognizer_results, nlp_artifacts, context=None):
+        # Native NER locations also supply address context. Parse only their
+        # sentences, and return only grammar parts in the existing structured
+        # clusters: a city mention alone cannot authorize a wider address span.
+        locations = [r for r in other_raw_recognizer_results if r.entity_type == "LOCATION"]
+        ranges = {(s.start, s.stop) for s in sentenize(text)
+                  if any(r.start < s.stop and s.start < r.end for r in locations)
+                  and not re.search(r"\bадрес\w*\b", s.text, re.I)}
+        additions = self._analyze_ranges(text, ranges)
+        for result in additions:
+            result.recognition_metadata = {
+                RecognizerResult.RECOGNIZER_IDENTIFIER_KEY: self.id,
+                RecognizerResult.RECOGNIZER_NAME_KEY: self.name,
+            }
+        return [*raw_recognizer_results, *additions]
+
+    def _analyze_ranges(self, text, ranges):
         accepted = set()
         for start, end in sorted(ranges):
             parts = list(self.extractor(text[start:end]))
