@@ -136,6 +136,12 @@ def native_proxy(tmp_path_factory, request):
             server.shutdown()
             server.server_close()
             thread.join(timeout=2)
+            if logging_capture:
+                # The CLI has exited and flushed: includes denied requests,
+                # which legitimately produce no successful callback record.
+                from logging_fixture import contains_fixture_original
+                contains_original = contains_fixture_original(log_path.read_text(encoding="utf-8", errors="replace"))
+                assert contains_original is False, "Original entered ordinary native CLI log after shutdown"
 
 
 @pytest.mark.parametrize("api", ["chat", "responses", "buffered"])

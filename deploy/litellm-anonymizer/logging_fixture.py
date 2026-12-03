@@ -6,6 +6,14 @@ from pathlib import Path
 from litellm.integrations.custom_logger import CustomLogger
 
 
+def contains_fixture_original(text):
+    from proxy_fixture import COMPANY, PERSON
+    for original in (PERSON, COMPANY):
+        escaped = json.dumps(original, ensure_ascii=True)[1:-1]
+        if any(value in text for value in (original, escaped, json.dumps(escaped)[1:-1])):
+            return True
+    return False
+
 class NativeSerializedCapture(CustomLogger):
     message_logging = True
 
