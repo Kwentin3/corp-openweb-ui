@@ -44,6 +44,16 @@ batches, truncation, malformed offsets and detector failure are rejected.
 
 The actual configured `user_custom_auth` must expose its trusted
 `anonymizer_context(native_auth)` and `anonymizer_tool_digest(schema)` accessors.
+For saved personal response receipts it also exposes the existing
+`anonymizer_receipt_signer` and `anonymizer_arguments_digest(arguments)` forwarding
+to the neutral provenance codec. The guardrail takes marker inventory only from
+its Session owner and protocol bindings only from finalized raw provider calls.
+It adds `provider_specific_fields.corporate_anonymizer_receipt` to the served SDK
+copy before output; the native serializer retains ownership of HTTP/SSE. Stream
+updates precede complete tool arguments and are emitted only when the owned
+inventory/protocol snapshot changes. The raw masked SDK/Logging object is not
+given the carrier or restored text. Service/API scopes without actual message
+identity do not acquire a saved-chat receipt.
 The principal must already be marked authenticated by native custom auth.
 Client metadata cannot supply this context. A native Logging request holds a
 lease on actor/context-scoped RAM. Defaults: 128 contexts, 32 MiB overall,
@@ -184,8 +194,63 @@ Component tests use actual native translators/models. The Gemini raw-output test
 compares native converter payload/signature before and after making a restored
 delivery copy. It does not establish next-request protocol replay from plaintext.
 
+### Saved-chat receipt emission qualification
+
+The isolated saved-personal-chat run executes the production `cost_filter`
+Function, native main/provider/response handlers and SQLite Chats, together with
+the configured production gateway auth callback, native virtual-key validation
+and common checks, guardrail, signer and receipt codec. The native main handler
+is invoked directly; gateway, fixed provider and detector use real HTTP/native
+SDK transport. This is not browser or WebUI HTTP acceptance.
+
+| Native main route | Result |
+| --- | --- |
+| Chat Completions, nonstream | PASS: genuine receipt accepted and committed before visible output |
+| Chat Completions, stream | PASS: genuine receipt accepted and committed before visible output |
+| Responses, stream | PASS: genuine receipt accepted and committed before visible output |
+| Responses, nonstream | FAIL CLOSED: gateway HTTP JSON contains the receipt, but native `convert_responses_result` discards `provider_specific_fields` before the response filter |
+
+Both CC modes also reject a real receipt-transaction commit failure before text
+or tool execution. A completed raw tool-argument binding is committed before the
+native harmless artifact tool runs. Its readable fixed artifact and tool result
+survive an actual second-round provider HTTP 503, remain in SQLite, and reach
+both the second-round and ordinary next provider payloads. This does not qualify
+an Office file workflow. Observers separately confirm unchanged masked raw SDK
+objects and native Logging's existing message redaction, without a served
+receipt or original name in either.
+
+The fixed external leaves are provider/detector HTTP responses and financial
+row reads. Financial policy/auth decisions remain production code, but this is
+not financial database E2E. Qualification uses read-only candidate source mounts
+on exact retained gateway `551f9c61...` and OWUI `6dc14aa9...` images; it does not
+create a newly built candidate artifact. The unchanged OWUI middleware is
+`9fc3dcd8...`. Private source hashes, commands and retained synthetic evidence are
+in `receipt-emission-20261203-141554/run.safe.json` and
+`webui/saved-chat-receipt.safe.json`. All run-owned containers and its internal
+network were removed; the retained images and evidence are intentional.
+
+The two executable fixtures have no app startup on import. In an isolated
+native-image environment with the existing budget module aliases mounted, their
+commands are:
+
+```sh
+python /qualification/anonymizer/saved_chat_receipt_fixture.py --output /evidence
+python /qualification/anonymizer/test_saved_chat_receipt.py --output /evidence --gateway http://receipt-gateway:4000 --budget-source /qualification/budget --phases carriers,storage_failure,history,responses
+```
+
+Use the existing bounded Docker/process owner with empty private data, its own
+network, resource limits, TTL and exact-owned cleanup. The full command stops
+on the confirmed nonstream Responses gap. The minimal two-line preservation
+proposal and exact source pins are in
+[`proposals/responses-receipt-carrier-v0.12.2.md`](proposals/responses-receipt-carrier-v0.12.2.md).
+That core proposal remains unapplied and requires explicit authorization.
+
 These remain explicit gaps, not inferred success:
 
+- Unsaved API, auxiliary ServicePipe calls and the community sub-agent's inner
+  loop are outside this saved-personal receipt qualification. They still need
+  their actual actor/root/message context and response-consumer integration;
+  missing IDs are not replaced with invented saved-chat identities.
 - The focused `one_c` cases replay the middleware author's #629 snapshot
   (`8478365cd400f766180a502c5ba539225b51679d`); its private GitLab source is not
   independently verified. The actual pinned OWUI source consumes root
@@ -201,7 +266,9 @@ These remain explicit gaps, not inferred success:
 - A new unverified source spelling gets its own exact base token, even when it
   equals a previously rendered case of another name. Plaintext assistant history
   alone cannot reconstruct that earlier raw case marker. Verified raw protocol
-  source binding is required; this change does not supply it.
+  source binding is required for exact replay. Saved-chat receipt emission now
+  records finalized raw output bindings; reconstruction from plaintext alone
+  and general prior-protocol replay remain unqualified.
 - RAM loss needs verified issued-marker inventory plus available ACL-owned
   originals. Repeated NER on full plaintext history can miss a previously known
   value. No persistence/recovery admission is implemented. Unknown-marker

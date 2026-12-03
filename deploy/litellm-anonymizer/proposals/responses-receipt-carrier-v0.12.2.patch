@@ -1,0 +1,11 @@
+--- a/backend/open_webui/routers/openai.py
++++ b/backend/open_webui/routers/openai.py
+@@ -1428,6 +1428,8 @@
+             }
+         ],
+         'usage': response.get('usage', {}),
++        **({'provider_specific_fields': response['provider_specific_fields']}
++           if 'provider_specific_fields' in response else {}),
+     }
+ 
+ 

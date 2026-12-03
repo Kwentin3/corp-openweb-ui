@@ -11,6 +11,21 @@ from anonymizer_context import ContextCache, ContextUnavailable, MARKER, Session
 SECRET = b"synthetic-context-secret-at-least-32bytes"
 
 
+def test_receipt_inventory_contains_only_owned_markers_and_is_a_snapshot():
+    session = Session(SECRET, "actor", "root")
+    first = session.token("Иван Петров", "PERSON")
+    inventory = session.inventory()
+    second = session.token('ООО "Ромашка"', "ORGANIZATION")
+    assert inventory == [first] and session.inventory() == sorted([first, second])
+    assert all(MARKER.fullmatch(item) for item in inventory)
+    assert "Иван" not in json.dumps(inventory, ensure_ascii=False)
+    inventory.clear()
+    assert session.restore(first) == "Иван Петров"
+    session.clear()
+    with pytest.raises(ContextUnavailable):
+        session.inventory()
+
+
 def test_known_values_survive_child_as_exact_native_detector_candidates():
     assert (kind_for("PHONE_RF"), kind_for("BANK_ACCOUNT_RF")) == ("TEL", "ACC")
     async def run():

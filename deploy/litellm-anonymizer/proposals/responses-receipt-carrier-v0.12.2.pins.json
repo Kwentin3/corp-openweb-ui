@@ -1,0 +1,13 @@
+{
+  "status": "inactive proposal; not applied/imported/executed",
+  "baseline_sha256": "0039f04db833b705f2e64b9ed168efdcd93bb07b699a96e5ebb898f75960a829",
+  "candidate_sha256": "7b6278d472896100bfabae81221842e219058c329d33bc68ff0927586a2ded5d",
+  "patch_sha256": "ad4deb3e78b6b4fabefba3bfcba4cb8d61e3d577ffd7f71500cdf481c5b57ed3",
+  "upstream_version": "0.12.2",
+  "upstream_commit": "6a18585ff4c2e5f6805f682222cfbc46dc669ef8",
+  "changed_files": [
+    "backend/open_webui/routers/openai.py"
+  ],
+  "added_lines": 2,
+  "removed_lines": 0
+}

@@ -76,6 +76,13 @@ def anonymizer_tool_digest(schema: dict) -> str:
     return get_instance_fn("provenance.tool_schema_digest", config_file_path=__file__)(schema)
 
 
+def anonymizer_arguments_digest(arguments: dict) -> str:
+    """Reuse the neutral codec for finalized raw provider argument bindings."""
+    from litellm.proxy.types_utils.utils import get_instance_fn
+
+    return get_instance_fn("provenance.execution_arguments_digest", config_file_path=__file__)(arguments)
+
+
 def anonymizer_receipt_signer(auth, *, inventory: list, protocol_calls: dict | None = None,
                               request_sha256: str | None = None, native_api: str | None = None) -> dict | None:
     """Sign model evidence only from this callback's verified native principal.
@@ -590,6 +597,7 @@ async def gateway_auth(request: Request, api_key: str) -> UserAPIKeyAuth:
 # create multiple module instances; private marker identity stays with this one.
 gateway_auth.anonymizer_context = verified_anonymizer_context
 gateway_auth.anonymizer_tool_digest = anonymizer_tool_digest
+gateway_auth.anonymizer_arguments_digest = anonymizer_arguments_digest
 gateway_auth.anonymizer_require_guardrails = _require_managed_guardrails
 gateway_auth.anonymizer_receipt_signer = anonymizer_receipt_signer
 gateway_auth.anonymizer_receipt_verifier = anonymizer_receipt_verifier

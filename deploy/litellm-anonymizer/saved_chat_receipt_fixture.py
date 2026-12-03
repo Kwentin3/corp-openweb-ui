@@ -1,0 +1,289 @@
+"""Fixed external leaves for the isolated saved-chat receipt qualification.
+
+Run in the pinned gateway artifact; never load this module in production.
+Native HTTP routes, configured gateway_auth, native key policy and guardrail
+callbacks remain real. Only financial row reads and external HTTP IO are fixed.
+The Docker supervisor owns process/network/memory limits and final cleanup.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import copy
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
+from unittest.mock import patch
+
+PERSON = "Иван Петров"
+SECRET = "goal623-isolated-saved-chat-secret-at-least32bytes"
+TOKEN = "goal623-isolated-detector-token-at-least32bytes"
+USER = "62100000-0000-4000-8000-000000000001"
+MODELS = ("saved-chat-cc", "saved-chat-responses")
+TOOL_NAME = "receipt_artifact"
+ARTIFACT_TEXT = "Accepted native artifact 623630."
+
+if os.environ.get("GOAL623_NATIVE_LOG_CAPTURE"):
+    from litellm.integrations.custom_logger import CustomLogger
+
+    class NativeCapture(CustomLogger):
+        """Observe native logger inputs; never transform a served SDK object."""
+        message_logging = True
+
+        async def async_log_success_event(self, kwargs, response_obj, start_time, end_time):
+            value = response_obj.model_dump() if hasattr(response_obj, "model_dump") else response_obj
+            with Path(os.environ["GOAL623_NATIVE_LOG_CAPTURE"]).open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps({"raw_sdk": value, "standard_logging_object": kwargs.get("standard_logging_object")},
+                                        ensure_ascii=False, default=str) + "\n")
+
+    capture = NativeCapture()
+
+
+class Boundary(BaseHTTPRequestHandler):
+    """No real credentials, discovery, paid destination or model inference."""
+    def log_message(self, *args):
+        pass
+
+    def send_json(self, value, status=200):
+        raw = json.dumps(value, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        if self.path == "/observation":
+            logging_path = Path(os.environ["GOAL623_NATIVE_LOG_CAPTURE"])
+            return self.send_json({"requests": self.server.requests,
+                                   "detector_batches": self.server.detector_batches,
+                                   "auth_reads": self.server.auth_reads,
+                                   "raw_sdk": self.server.raw_sdk,
+                                   "native_logging": [json.loads(line) for line in logging_path.read_text(encoding="utf-8").splitlines()]
+                                       if logging_path.exists() else []})
+        return self.send_json({"error": "Unknown isolated boundary"}, 404)
+
+    def do_POST(self):
+        size = int(self.headers.get("Content-Length", 0))
+        if not 0 < size <= 512 * 1024:
+            return self.send_json({"error": "Bounded input required"}, 413)
+        value = json.loads(self.rfile.read(size))
+        if self.path == "/analyze":
+            if self.headers.get("Authorization") != "Bearer " + TOKEN:
+                return self.send_json({"error": "Fixed detector bearer required"}, 401)
+            self.server.detector_batches.append(copy.deepcopy(value))
+            def analyze(text):
+                return [{"start": match.start(), "end": match.end(),
+                         "entity_type": "PERSON", "score": 1.0}
+                        for match in re.finditer(re.escape(PERSON), text)]
+            texts = value["text"]
+            return self.send_json([analyze(text) for text in texts] if isinstance(texts, list) else analyze(texts))
+        if self.path not in ("/v1/chat/completions", "/v1/responses"):
+            return self.send_json({"error": "Unknown isolated provider route"}, 404)
+        if len(self.server.requests) >= 24:
+            return self.send_json({"error": "Provider call bound exceeded"}, 503)
+        self.server.requests.append({"path": self.path, "body": copy.deepcopy(value)})
+        self.server.evidence.write_text(json.dumps(self.server.requests, ensure_ascii=False, indent=2), encoding="utf-8")
+        raw = json.dumps(value, ensure_ascii=False)
+        # The provider copies the actual marker from its actual protected input.
+        marker = re.search(r"\[\[[^\[\]\n]+\]\]", raw)
+        if PERSON in raw or marker is None:
+            return self.send_json({"error": "Actual protected provider input absent"}, 400)
+        text = "Принято: " + marker.group()
+        tools = value.get("tools") or []
+        messages = value.get("messages", value.get("input", []))
+        tool_result = any(m.get("role") == "tool" or m.get("type") == "function_call_output" for m in messages)
+        tool_name = None
+        if tools and not tool_result:
+            spec = tools[0].get("function", tools[0])
+            tool_name = spec["name"]
+        # First native Tool round is accepted. A later provider transport error
+        # gives a real terminal round2 failure without inventing bad receipts.
+        if tool_result and "REJECT_ROUND2" in raw:
+            return self.send_json({"error": {"message": "Fixed isolated second-round refusal", "type": "server_error"}}, 503)
+        if self.path == "/v1/chat/completions":
+            return self.chat(value, text, tool_name)
+        return self.send_responses(value, text, tool_name)
+
+    def sse(self, events):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for event in events:
+            self.wfile.write(("data: " + (event if isinstance(event, str) else json.dumps(event, ensure_ascii=False)) + "\n\n").encode())
+            self.wfile.flush()
+
+    def chat(self, payload, text, tool):
+        call = {"id": "call_saved_623", "type": "function", "function": {"name": tool, "arguments": "{}"}}
+        message = {"role": "assistant", "content": text, **({"tool_calls": [call]} if tool else {})}
+        result = {"id": "chatcmpl-saved-623", "object": "chat.completion", "created": 1,
+                  "model": payload["model"], "choices": [{"index": 0, "message": message,
+                  "finish_reason": "tool_calls" if tool else "stop"}],
+                  "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}
+        if not payload.get("stream"):
+            return self.send_json(result)
+        base = {key: result[key] for key in ("id", "created", "model")}
+        def chunk(delta, finish=None):
+            return {**base, "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+        events = [chunk({"role": "assistant"}), chunk({"content": text})]
+        if tool:
+            events.append(chunk({"tool_calls": [{"index": 0, **call}]}))
+        events += [chunk({}, "tool_calls" if tool else "stop"), {**chunk({}), "choices": [], "usage": result["usage"]}, "[DONE]"]
+        return self.sse(events)
+
+    def send_responses(self, payload, text, tool):
+        message = {"type": "message", "id": "msg_saved_623", "role": "assistant", "status": "completed",
+                   "content": [{"type": "output_text", "text": text, "annotations": []}]}
+        output = [message]
+        if tool:
+            output.append({"type": "function_call", "id": "fc_saved_623", "call_id": "call_saved_623",
+                           "name": tool, "arguments": "{}", "status": "completed"})
+        result = {"id": "resp_saved_623", "object": "response", "created_at": 1, "model": payload["model"],
+                  "status": "completed", "output": output, "parallel_tool_calls": False,
+                  "tool_choice": "auto", "tools": payload.get("tools", []),
+                  "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}}
+        if not payload.get("stream"):
+            return self.send_json(result)
+        events = [{"type": "response.created", "response": {**result, "status": "in_progress", "output": []}},
+                  {"type": "response.output_item.added", "output_index": 0, "item": {**message, "status": "in_progress", "content": []}},
+                  {"type": "response.content_part.added", "item_id": message["id"], "output_index": 0, "content_index": 0,
+                   "part": {"type": "output_text", "text": "", "annotations": []}},
+                  {"type": "response.output_text.delta", "item_id": message["id"], "output_index": 0, "content_index": 0, "delta": text},
+                  {"type": "response.output_text.done", "item_id": message["id"], "output_index": 0, "content_index": 0, "text": text},
+                  {"type": "response.content_part.done", "item_id": message["id"], "output_index": 0, "content_index": 0, "part": message["content"][0]},
+                  {"type": "response.output_item.done", "output_index": 0, "item": message}]
+        if tool:
+            call = output[1]
+            events += [{"type": "response.output_item.added", "output_index": 1, "item": {**call, "status": "in_progress", "arguments": ""}},
+                       {"type": "response.function_call_arguments.delta", "output_index": 1, "item_id": call["id"], "delta": "{}"},
+                       {"type": "response.function_call_arguments.done", "output_index": 1, "item_id": call["id"], "arguments": "{}"},
+                       {"type": "response.output_item.done", "output_index": 1, "item": call}]
+        events.append({"type": "response.completed", "response": result})
+        for number, event in enumerate(events):
+            event["sequence_number"] = number
+        return self.sse(events)
+
+
+async def serve_gateway(output, port, boundary_port):
+    """Use native initialization and HTTP app; retain real auth decision code."""
+    import litellm
+    from litellm.proxy import proxy_server
+    from litellm.proxy._types import UserAPIKeyAuth, LiteLLM_UserTable
+    from litellm.proxy.auth import auth_checks, user_api_key_auth
+    from litellm.repositories.verification_token_repository import VerificationTokenRepository
+    from litellm.proxy.types_utils.utils import get_instance_fn
+    import uvicorn
+
+    boundary = ThreadingHTTPServer(("0.0.0.0", boundary_port), Boundary)
+    boundary.daemon_threads = True
+    boundary.requests, boundary.detector_batches, boundary.auth_reads, boundary.raw_sdk = [], [], [], []
+    boundary.evidence = output / "provider-requests.json"
+    thread = threading.Thread(target=boundary.serve_forever, daemon=True)
+    thread.start()
+    local = f"http://127.0.0.1:{boundary.server_port}"
+    os.environ["OWUI_BUDGET_GATEWAY_SECRET"] = SECRET
+    os.environ["OWUI_BUDGET_REQUIRE_PROVENANCE"] = "true"
+    os.environ["GOAL623_NATIVE_LOG_CAPTURE"] = str(output / "native-logging.jsonl")
+    config = {
+        "model_list": [{"model_name": name, "litellm_params": {"model": "openai/" + backend,
+            "api_key": "synthetic-provider-key", "api_base": local + "/v1", "store": False},
+            "model_info": {"mode": mode}} for name, backend, mode in
+            ((MODELS[0], "gpt-4o-mini", "chat"), (MODELS[1], "gpt-4.1-mini", "responses"))],
+        "guardrails": [{"guardrail_name": "corporate-anonymizer", "litellm_params": {
+            "guardrail": "guardrail.CorporateAnonymizer", "mode": ["pre_call", "post_call"], "default_on": True,
+            "detector_url": local, "detector_token": TOKEN, "server_secret": SECRET, "allow_http_loopback": True}}],
+        "general_settings": {"custom_auth": "litellm_auth.gateway_auth", "master_key": "sk-isolated-unused-master",
+            "custom_auth_run_common_checks": True, "fail_closed_budget_enforcement": True,
+            "store_prompts_in_spend_logs": False},
+        "litellm_settings": {"num_retries": 0, "request_timeout": 15, "turn_off_message_logging": True,
+            "block_requests_for_models_without_pricing": True, "callbacks": ["saved_chat_receipt_fixture.capture"]},
+    }
+    config_path = output / "gateway-config.json"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    await proxy_server.initialize(config=str(config_path))
+    guardrail_class = get_instance_fn("guardrail.CorporateAnonymizer", config_file_path=str(config_path))
+    original_success = guardrail_class.async_post_call_success_hook
+    original_stream = guardrail_class.async_post_call_streaming_iterator_hook
+    def snapshot(value):
+        return copy.deepcopy(value.model_dump() if hasattr(value, "model_dump") else value)
+
+    async def observed_success(self, data, user_api_key_dict, response):
+        before = snapshot(response)
+        served = await original_success(self, data, user_api_key_dict, response)
+        boundary.raw_sdk.append({"kind": "nonstream", "before": before, "after": snapshot(response),
+                                 "served_is_raw": served is response})
+        return served
+
+    async def observed_stream(self, user_api_key_dict, response, request_data):
+        seen = []
+        async def observed_input():
+            async for item in response:
+                seen.append((item, snapshot(item)))
+                yield item
+        source = original_stream(self, user_api_key_dict, observed_input(), request_data)
+        try:
+            async for item in source:
+                yield item
+        finally:
+            await source.aclose()
+            boundary.raw_sdk.append({"kind": "stream", "before": [value for _, value in seen],
+                                     "after": [snapshot(item) for item, _ in seen]})
+
+    guardrail_class.async_post_call_success_hook = observed_success
+    guardrail_class.async_post_call_streaming_iterator_hook = observed_stream
+    assignment = get_instance_fn("assignment.assignment_alias", config_file_path=str(config_path))
+    metadata = get_instance_fn("assignment.assignment_metadata", config_file_path=str(config_path))
+    rows = {name: UserAPIKeyAuth(token=hashlib.sha256(("fixed-" + name).encode()).hexdigest(),
+        user_id=USER, key_alias=assignment(USER, name), metadata=metadata(name), models=[name],
+        team_id=None, max_budget=None, spend=0) for name in MODELS}
+    user_row = LiteLLM_UserTable(user_id=USER, max_budget=None, spend=0, models=list(MODELS))
+
+    async def find_many(**kwargs):
+        boundary.auth_reads.append({"leaf": "assignment_rows", "query": kwargs})
+        where = kwargs["where"]
+        return [row.model_copy(deep=True) for row in rows.values()
+                if row.user_id == where["user_id"] and row.key_alias == where["key_alias"]]
+
+    async def key_object(**kwargs):
+        boundary.auth_reads.append({"leaf": "key_row", "fresh": kwargs["check_db_only"]})
+        return next((row.model_copy(deep=True) for row in rows.values() if row.token == kwargs["hashed_token"]), None)
+
+    async def user_object(*args, **kwargs):
+        if kwargs.get("user_id", USER) != USER:
+            raise AssertionError("Foreign fixed financial user requested")
+        boundary.auth_reads.append({"leaf": "user_row"})
+        return user_row.model_copy(deep=True)
+
+    # Explicit external data leaves only. validate_resolved_virtual_key,
+    # common_checks, reservation decision and gateway_auth are never replaced.
+    proxy_server.prisma_client = SimpleNamespace()
+    with patch.object(VerificationTokenRepository, "__init__", lambda self, db: None), \
+         patch.object(VerificationTokenRepository, "table", new=property(lambda self: SimpleNamespace(find_many=find_many))), \
+         patch.object(auth_checks, "get_key_object", key_object), \
+         patch.object(auth_checks, "get_user_object", user_object), \
+         patch.object(user_api_key_auth, "get_user_object", user_object):
+        server = uvicorn.Server(uvicorn.Config(proxy_server.app, host="0.0.0.0", port=port,
+            log_level="warning", lifespan="off", access_log=False))
+        try:
+            await server.serve()
+        finally:
+            (output / "gateway-boundaries.json").write_text(json.dumps({"requests": boundary.requests,
+                "auth_reads": boundary.auth_reads}, ensure_ascii=False, indent=2), encoding="utf-8")
+            boundary.shutdown()
+            boundary.server_close()
+            thread.join(timeout=2)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--port", type=int, default=4000)
+    parser.add_argument("--boundary-port", type=int, default=4001)
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    asyncio.run(serve_gateway(args.output, args.port, args.boundary_port))

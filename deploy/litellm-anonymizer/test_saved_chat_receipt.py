@@ -1,0 +1,320 @@
+"""Pinned native main -> OpenAI HTTP -> gateway -> receipt -> SQLite proof.
+
+Execute inside the isolated OpenWebUI image with --output and --gateway.
+This is API/runtime qualification; browser, paid provider and financial E2E
+acceptance remain separate. No production DB or credential is read.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import copy
+from contextlib import asynccontextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+from unittest.mock import patch
+from uuid import uuid4
+
+from saved_chat_receipt_fixture import ARTIFACT_TEXT, MODELS, PERSON, SECRET, TOOL_NAME, USER
+
+TOOL_ID = "receipt_native_artifact"
+FILTER_ID = "employee_budget_cost"
+TOOL_SOURCE = '''
+from pathlib import Path
+import os
+class Tools:
+    async def receipt_artifact(self, __metadata__: dict = None) -> str:
+        """Write the fixed harmless artifact for the isolated receipt proof."""
+        import json
+        from open_webui.models.chats import Chats
+        from employee_budget_provenance import execution_arguments_digest
+        message = await Chats.get_message_by_id_and_message_id(__metadata__["chat_id"], __metadata__["message_id"])
+        receipts = (message.get("meta") or {}).get("owui_anonymizer", [])
+        assert any((receipt.get("protocol_calls") or {}).get("call_saved_623", {}).get("arguments_sha256") == execution_arguments_digest({}) for receipt in receipts), "Final protocol arguments not committed before native tool dispatch"
+        (Path(os.environ["RECEIPT_PROOF_OUTPUT"]) / "before-native-tool.json").write_text(json.dumps(message), encoding="utf-8")
+        path = Path(os.environ["RECEIPT_PROOF_OUTPUT"]) / "accepted-artifact.txt"
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write("Accepted native artifact 623630.\\n")
+        return "Accepted native artifact 623630."
+'''
+
+
+def identifier():
+    return str(uuid4())
+
+
+class SavedChatProof:
+    def __init__(self, output, gateway, source):
+        self.output, self.gateway, self.source = output, gateway.rstrip("/"), source
+        self.report = {"scope": "native saved personal runtime with fixed external leaves; no browser/financial E2E",
+                       "checks": [], "observations": []}
+
+    def check(self, name, condition, **details):
+        if not condition:
+            raise AssertionError(name + ": " + repr(details))
+        self.report["checks"].append({"name": name, **details})
+        print("PASS: " + name, flush=True)
+
+    async def prepare(self):
+        from importlib import import_module
+        self.main = import_module("open_webui.main")
+        from open_webui.utils import middleware
+        from open_webui.models.users import Users
+        from open_webui.models.chats import Chats, ChatForm
+        from open_webui.models.functions import Functions, FunctionForm, FunctionMeta
+        from open_webui.models.config import Config
+        from open_webui.models.tools import Tools, ToolForm, ToolMeta
+        from starlette.requests import Request
+        self.mw, self.Chats, self.ChatForm, self.Request = middleware, Chats, ChatForm, Request
+        self.user = await Users.insert_new_user(USER, "Fixed receipt user", "receipt@example.invalid", role="admin")
+        self.check("actual native user inserted", self.user is not None)
+        await Functions.insert_new_function(USER, "filter", FunctionForm(id=FILTER_ID,
+            name="Employee budget cost", content=(self.source / "cost_filter.py").read_text(encoding="utf-8"),
+            meta=FunctionMeta()))
+        await Functions.update_function_by_id(FILTER_ID, {"is_active": True, "is_global": True,
+            "valves": {"anonymizer_response_barrier": True, "ledger_base_url": self.gateway,
+                       "read_wait_seconds": 0}})
+        await Tools.insert_new_tool(USER, ToolForm(id=TOOL_ID, name="Harmless native artifact",
+            content=TOOL_SOURCE, meta=ToolMeta()), specs=[{"name": TOOL_NAME,
+            "description": "Write the fixed harmless artifact for the isolated receipt proof.",
+            "parameters": {"type": "object", "properties": {}, "required": []}}])
+        await Config.upsert({"openai.enable": True, "openai.api_base_urls": [self.gateway + "/v1", self.gateway + "/v1"],
+            "openai.api_keys": [SECRET, SECRET], "openai.api_configs": {
+                "0": {"headers": {"X-OpenWebUI-Task": ""}},
+                "1": {"api_type": "responses", "headers": {"X-OpenWebUI-Task": ""}}}})
+        self.models = {name: {"id": name, "owned_by": "openai", "name": name,
+            "info": {"meta": {"capabilities": {"builtin_tools": False, "file_context": False,
+                                              "citations": False}}}} for name in MODELS}
+        self.main.app.state.MODELS = self.models
+        self.main.app.state.OPENAI_MODELS = {name: {"id": name, "urlIdx": index}
+                                            for index, name in enumerate(MODELS)}
+        self.main.app.state.redis = None
+        from open_webui.utils import filter as native_filter
+        installed = await native_filter.get_function_module(self.request(), FILTER_ID)
+        original_response = installed.provider_response
+        async def observed_response(body: dict, __body__: dict = None, __metadata__: dict = None, __request__=None) -> dict:
+            observations = getattr(__request__.state, "receipt_proof_carriers", None)
+            if observations is None:
+                observations = []
+                __request__.state.receipt_proof_carriers = observations
+            observations.append(copy.deepcopy(body))
+            return await original_response(body, __body__=__body__, __metadata__=__metadata__, __request__=__request__)
+        installed.provider_response = observed_response
+        import aiohttp
+        original_json = aiohttp.ClientResponse.json
+        async def observed_json(response, *args, **kwargs):
+            value = await original_json(response, *args, **kwargs)
+            if response.url.host == "receipt-gateway" and response.url.path in ("/v1/responses", "/v1/chat/completions"):
+                self.report.setdefault("actual_gateway_http_json", []).append({"url": str(response.url),
+                    "status": response.status, "body": copy.deepcopy(value)})
+            return value
+        self.http_observer = patch.object(aiohttp.ClientResponse, "json", observed_json)
+        self.http_observer.start()
+        from open_webui.routers import openai
+        self.report["owners"] = {"main": hashlib.sha256(Path(self.main.__file__).read_bytes()).hexdigest(),
+            "middleware": hashlib.sha256(Path(middleware.__file__).read_bytes()).hexdigest(),
+            "openai": hashlib.sha256(Path(openai.__file__).read_bytes()).hexdigest(),
+            "filter_source": hashlib.sha256((self.source / "cost_filter.py").read_bytes()).hexdigest()}
+
+    async def create_chat(self, model, prompt):
+        self.chat, self.user_message, self.answer = identifier(), identifier(), identifier()
+        messages = {self.user_message: {"id": self.user_message, "role": "user", "content": prompt,
+            "parentId": None, "childrenIds": [self.answer]}, self.answer: {"id": self.answer,
+            "role": "assistant", "content": "", "model": model, "parentId": self.user_message,
+            "childrenIds": [], "done": False}}
+        saved = await self.Chats.insert_new_chat(self.chat, USER, self.ChatForm(chat={"title": "Receipt qualification",
+            "history": {"messages": messages, "currentId": self.answer}}))
+        self.check("actual SQLite chat inserted", saved is not None, model=model)
+
+    def request(self):
+        request = self.Request({"type": "http", "method": "POST", "path": "/api/chat/completions",
+            "headers": [], "query_string": b"", "server": ("127.0.0.1", 0), "client": ("127.0.0.1", 1),
+            "scheme": "http", "app": self.main.app})
+        request.state.user = self.user
+        return request
+
+    def body(self, model, prompt, *, stream=True, tool=False):
+        return {"model": model, "stream": stream, "chat_id": self.chat, "id": self.answer,
+            "user_message": {"id": self.user_message, "role": "user", "parentId": None, "content": prompt},
+            "messages": [{"role": "user", "content": prompt}],
+            "params": {"function_calling": "native", "tool_approval_mode": "full"},
+            **({"tool_ids": [TOOL_ID]} if tool else {}),
+            "background_tasks": {"title_generation": False, "tags_generation": False, "follow_up_generation": False}}
+
+    async def observation(self):
+        import aiohttp
+        async with aiohttp.ClientSession(trust_env=False, timeout=aiohttp.ClientTimeout(total=5)) as session:
+            async with session.get(self.gateway.replace(":4000", ":4001") + "/observation") as response:
+                assert response.status == 200
+                return await response.json()
+
+    async def carriers(self, models=(MODELS[0],), streams=(False, True)):
+        from open_webui.socket import main as socket_main
+        for model in models:
+            for stream in streams:
+                prompt = PERSON + " принимает безопасное сообщение."
+                await self.create_chat(model, prompt)
+                events = []
+                original = socket_main.sio.emit
+                async def emit(event, data=None, **kwargs):
+                    # Emission observer uses a separate native DB read to prove
+                    # the first visible FIO already has committed receipts.
+                    if "Принято:" in json.dumps(data, ensure_ascii=False, default=str):
+                        saved = await self.Chats.get_message_by_id_and_message_id(self.chat, self.answer)
+                        self.check("receipt committed before visible original", bool((saved.get("meta") or {}).get("owui_anonymizer")))
+                    events.append(copy.deepcopy(data))
+                    return await original(event, data, **kwargs)
+                before = await self.observation()
+                with patch.object(socket_main.sio, "emit", emit):
+                    request = self.request()
+                    result = await self.main.chat_completion(request, self.body(model, prompt, stream=stream), self.user)
+                saved = await self.Chats.get_message_by_id_and_message_id(self.chat, self.answer)
+                receipts = (saved.get("meta") or {}).get("owui_anonymizer", [])
+                self.check("real carrier accepted by installed cost Function and SQLite", bool(receipts), model=model, stream=stream)
+                self.check("native answer restored fixed FIO", PERSON in json.dumps(saved, ensure_ascii=False), model=model, stream=stream)
+                observed = getattr(request.state, "receipt_proof_carriers", [])
+                receipt_events = [index for index, event in enumerate(observed) if
+                    (event.get("provider_specific_fields") or {}).get("corporate_anonymizer_receipt")]
+                text_events = [index for index, event in enumerate(observed) if "Принято:" in json.dumps(event, ensure_ascii=False)]
+                self.check("actual gateway first carrier precedes served text", receipt_events and text_events
+                    and min(receipt_events) <= min(text_events), model=model, stream=stream)
+                after = await self.observation()
+                deadline = asyncio.get_running_loop().time() + 3
+                while len(after["native_logging"]) <= len(before["native_logging"]) and asyncio.get_running_loop().time() < deadline:
+                    await asyncio.sleep(0.05)
+                    after = await self.observation()
+                logs = after["native_logging"][len(before["native_logging"]):]
+                logged = json.dumps(logs, ensure_ascii=False)
+                self.check("native Logging redacts originals and carries no served receipt", bool(logs)
+                    and "redacted-by-litellm" in logged and PERSON not in logged and "corporate_anonymizer_receipt" not in logged,
+                    model=model, stream=stream)
+                raw_records = after["raw_sdk"][len(before["raw_sdk"]):]
+                raw_text = json.dumps(raw_records, ensure_ascii=False)
+                self.check("actual raw SDK retains masked identity while served copy restores FIO", bool(raw_records)
+                    and "[[PER:" in raw_text and PERSON not in raw_text and "corporate_anonymizer_receipt" not in raw_text
+                    and all(record["before"] == record["after"] and record.get("served_is_raw") is not True for record in raw_records),
+                    model=model, stream=stream)
+                calls = after["requests"][len(before["requests"]):]
+                self.check("actual native provider HTTP route and masked payload", len(calls) == 1 and
+                    calls[0]["path"] == ("/v1/responses" if model == MODELS[1] else "/v1/chat/completions")
+                    and PERSON not in json.dumps(calls, ensure_ascii=False), model=model, stream=stream)
+                with sqlite3.connect(Path(os.environ["DATA_DIR"]) / "webui.db") as sql:
+                    row = sql.execute("SELECT chat FROM chat WHERE id=?", (self.chat,)).fetchone()
+                self.check("independent SQL connection sees receipt", row is not None and "owui_anonymizer" in row[0])
+                self.report["observations"].append({"model": model, "stream": stream, "chat": self.chat,
+                    "saved": saved, "provider_requests": calls, "provider_events": observed,
+                    "raw_sdk": raw_records, "native_logging": logs, "native_result_type": type(result).__name__})
+
+    async def responses(self):
+        await self.carriers(models=(MODELS[1],), streams=(True, False))
+
+    async def storage_failure(self):
+        from open_webui.socket import main as socket_main
+        original_edit = self.Chats.edit_message_output
+        for stream in (False, True):
+            prompt = PERSON + " создай безопасный артефакт."
+            await self.create_chat(MODELS[0], prompt)
+            edits, events = [], []
+            @asynccontextmanager
+            async def fail_commit(chat_id, message_id):
+                async with original_edit(chat_id, message_id) as message:
+                    yield message
+                    if (message.get("meta") or {}).get("owui_anonymizer"):
+                        edits.append(copy.deepcopy(message))
+                        raise OSError("Fixed native SQLite receipt commit failure")
+            original_emit = socket_main.sio.emit
+            async def emit(event, data=None, **kwargs):
+                events.append(copy.deepcopy(data))
+                return await original_emit(event, data, **kwargs)
+            artifact = self.output / "accepted-artifact.txt"
+            before = artifact.read_bytes() if artifact.exists() else b""
+            with patch.object(self.Chats, "edit_message_output", fail_commit), patch.object(socket_main.sio, "emit", emit):
+                try:
+                    await self.main.chat_completion(self.request(), self.body(MODELS[0], prompt, stream=stream, tool=True), self.user)
+                except self.mw.ProviderResponseFilterError as exc:
+                    self.check("native failed receipt storage terminal 503", exc.status_code == 503, stream=stream)
+                else:
+                    raise AssertionError("Storage failure released native provider output")
+            saved = await self.Chats.get_message_by_id_and_message_id(self.chat, self.answer)
+            self.check("real receipt transaction attempted and rolled back", bool(edits) and
+                not (saved.get("meta") or {}).get("owui_anonymizer"), stream=stream)
+            self.check("storage failure precedes tool effect", (artifact.read_bytes() if artifact.exists() else b"") == before, stream=stream)
+            self.check("storage failure precedes text and tool emission", "Принято:" not in json.dumps(events, ensure_ascii=False)
+                and "call_saved_623" not in json.dumps(events, ensure_ascii=False), stream=stream)
+
+    async def history(self):
+        prompt = PERSON + " создай безопасный артефакт. REJECT_ROUND2"
+        await self.create_chat(MODELS[0], prompt)
+        before = await self.observation()
+        try:
+            await self.main.chat_completion(self.request(), self.body(MODELS[0], prompt, tool=True), self.user)
+        except Exception as exc:
+            self.report["round2_error"] = {"type": type(exc).__name__, "message": str(exc)}
+        saved = await self.Chats.get_message_by_id_and_message_id(self.chat, self.answer)
+        artifact = self.output / "accepted-artifact.txt"
+        self.check("accepted native tool produced readable artifact", artifact.exists() and artifact.read_text() == ARTIFACT_TEXT + "\n")
+        self.check("accepted native output survived round2 failure", bool(saved.get("error")) and any(
+            item.get("type") == "function_call_output" and ARTIFACT_TEXT in json.dumps(item)
+            for item in saved.get("output", [])), saved=saved)
+        self.check("accepted receipt survived round2 failure", bool((saved.get("meta") or {}).get("owui_anonymizer")))
+        after = await self.observation()
+        calls = after["requests"][len(before["requests"]):]
+        self.check("real continuation provider payload contains accepted tool result", len(calls) == 2 and
+            ARTIFACT_TEXT in json.dumps(calls[1]["body"], ensure_ascii=False), calls=calls)
+        parent = self.answer
+        self.user_message, self.answer = identifier(), identifier()
+        for mid, message in ((self.user_message, {"id": self.user_message, "role": "user", "parentId": parent,
+            "childrenIds": [self.answer], "content": PERSON + " прочти предыдущий артефакт."}),
+            (self.answer, {"id": self.answer, "role": "assistant", "parentId": self.user_message,
+            "childrenIds": [], "content": "", "model": MODELS[0], "done": False})):
+            await self.Chats.upsert_message_to_chat_by_id_and_message_id(self.chat, mid, message)
+        next_body = self.body(MODELS[0], PERSON + " прочти предыдущий артефакт.")
+        next_body["user_message"]["parentId"] = parent
+        before_next = await self.observation()
+        await self.main.chat_completion(self.request(), next_body, self.user)
+        after_next = await self.observation()
+        next_calls = after_next["requests"][len(before_next["requests"]):]
+        self.check("ordinary next provider payload preserves accepted tool output", len(next_calls) == 1
+            and ARTIFACT_TEXT in json.dumps(next_calls[0]["body"], ensure_ascii=False), calls=next_calls)
+        self.report["history"] = {"failed_round_saved": saved, "continuation_calls": calls, "next_calls": next_calls}
+
+
+async def execute(args):
+    proof = SavedChatProof(args.output, args.gateway, args.budget_source)
+    try:
+        await proof.prepare()
+        for phase in args.phases.split(","):
+            await getattr(proof, phase)()
+        proof.report["success"] = True
+    except BaseException as exc:
+        proof.report["success"] = False
+        proof.report["failure"] = {"type": type(exc).__name__, "message": str(exc)}
+        raise
+    finally:
+        if hasattr(proof, "http_observer"):
+            proof.http_observer.stop()
+        from open_webui.utils import session_pool
+        await session_pool.close_session()
+        (args.output / "saved-chat-receipt.safe.json").write_text(
+            json.dumps(proof.report, ensure_ascii=False, indent=2, default=str) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--gateway", required=True)
+    parser.add_argument("--budget-source", type=Path, required=True)
+    parser.add_argument("--phases", default="carriers,storage_failure,history,responses")
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="saved-chat-receipt-") as data:
+        os.environ.update(DATA_DIR=data, STATIC_DIR=data + "/static", DATABASE_URL="sqlite:///" + data + "/webui.db",
+            WEBUI_SECRET_KEY="isolated-saved-chat-only", OFFLINE_MODE="true", ENABLE_PIP_INSTALL_FRONTMATTER_REQUIREMENTS="false",
+            SCARF_NO_ANALYTICS="true", DO_NOT_TRACK="true", ENABLE_FORWARD_USER_INFO_HEADERS="true",
+            RECEIPT_PROOF_OUTPUT=str(args.output))
+        asyncio.run(execute(args))

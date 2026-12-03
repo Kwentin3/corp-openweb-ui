@@ -55,6 +55,13 @@ class Session:
     def __repr__(self):
         return "<anonymizer protected context>"
 
+    def inventory(self):
+        """Snapshot this owner's finalized markers, without original values."""
+        with self._lock:
+            if self.closed:
+                raise ContextUnavailable("Контекст обезличивания утрачен.")
+            return sorted(self.values)
+
     def token(self, value, entity="TEXT"):
         kind = kind_for(entity)
         digest = hmac.digest(self.key, json.dumps([kind, value], ensure_ascii=False).encode("utf-8"), "sha256")

@@ -57,10 +57,15 @@ class ResponsesInputHandler(OpenAIResponsesHandler):
 
 
 class _RequestState:
-    def __init__(self, session, scope, cache, owner):
+    def __init__(self, session, scope, cache, owner, *, auth_owner=None, auth=None):
         self.session, self.scope, self.cache = session, scope, cache
         self.owner_id = id(owner)
         self.api = None
+        self.auth_owner, self.auth = auth_owner, auth
+        self.saved_receipt = scope.get("category") == "personal" and all(
+            scope.get(key) for key in ("root_chat_id", "chat_id", "message_id", "call_id", "model"))
+        self.protocol_calls = {}
+        self.receipt_snapshot = None
 
     @property
     def values(self):
@@ -222,7 +227,8 @@ class CorporateAnonymizer(CustomGuardrail):
                     or digest(schemas[name]) != operation.get("schema_digest")):
                 raise ContextUnavailable("Схема проверенного инструмента изменилась; раскрытие запрещено.")
         session, fresh = self.contexts.acquire(scope["actor_id"], scope["context_id"])
-        owner._corp_anonymizer_request = _RequestState(session, scope, self.contexts, owner)
+        owner._corp_anonymizer_request = _RequestState(
+            session, scope, self.contexts, owner, auth_owner=configured_auth, auth=user_api_key_dict)
         owner._corp_anonymizer_request.api = "responses" if call_type in ("responses", "aresponses") else "chat"
         if scope.get("service_operation") == "document_ocr":
             return data
@@ -298,7 +304,7 @@ class CorporateAnonymizer(CustomGuardrail):
             )
             state = _state(data)
             self._visible_response(result, state)
-            return result
+            return self._attach_receipt(result, state)
         finally:
             _release(data)
 
@@ -319,6 +325,51 @@ class CorporateAnonymizer(CustomGuardrail):
             for part in _get(item, "content", []) or []:
                 if _get(part, "type") == "refusal":
                     _set(part, "refusal", state.restore(_get(part, "refusal", "")))
+
+    @staticmethod
+    def _record_protocol(state, call_id, name, raw_arguments):
+        """Bind the finalized raw masked call at its existing transform owner."""
+        if not state.saved_receipt:
+            return
+        digest = getattr(state.auth_owner, "anonymizer_arguments_digest", None)
+        if not callable(digest) or not isinstance(call_id, str) or not call_id or not isinstance(name, str) or not name:
+            raise ContextUnavailable("Нет проверенной привязки завершённого вызова инструмента.")
+        try:
+            descriptor = {"name": name, "arguments_sha256": digest(json.loads(raw_arguments))}
+        except (TypeError, ValueError):
+            raise ContextUnavailable("Невозможно подтвердить завершённые аргументы инструмента.") from None
+        previous = state.protocol_calls.get(call_id)
+        if previous is not None and previous != descriptor:
+            raise ContextUnavailable("Завершённый вызов инструмента изменён; ответ остановлен.")
+        if call_id not in state.protocol_calls and len(state.protocol_calls) >= 64:
+            raise ContextUnavailable("Превышен лимит привязок инструментов.")
+        state.protocol_calls[call_id] = descriptor
+
+    @staticmethod
+    def _attach_receipt(event, state):
+        if not state.saved_receipt or event is None:
+            return event
+        fields = _get(event, "provider_specific_fields")
+        if (fields is not None and not isinstance(fields, dict)) or (
+                isinstance(fields, dict) and "corporate_anonymizer_receipt" in fields):
+            raise ContextUnavailable("Недоверенный источник квитанции обезличивания.")
+        inventory = state.session.inventory()
+        snapshot = (tuple(inventory), tuple(sorted((key, item["name"], item["arguments_sha256"])
+                    for key, item in state.protocol_calls.items())))
+        if snapshot == state.receipt_snapshot:
+            return event
+        signer = getattr(state.auth_owner, "anonymizer_receipt_signer", None)
+        if not callable(signer):
+            raise ContextUnavailable("Подпись квитанции обезличивания недоступна.")
+        receipt = signer(state.auth, inventory=inventory, protocol_calls=dict(state.protocol_calls))
+        if not isinstance(receipt, dict):
+            raise ContextUnavailable("Квитанция сохранённого чата не подтверждена.")
+        # Internal delta snapshots and native raw SDK/Logging objects keep their
+        # masked representation. Only this served copy acquires the carrier.
+        served = copy.deepcopy(event)
+        _set(served, "provider_specific_fields", {**(fields or {}), "corporate_anonymizer_receipt": receipt})
+        state.receipt_snapshot = snapshot
+        return served
 
     async def detect_many(self, texts, *, ad_hoc_recognizers=(), context=()):
         return await self.detector.analyze(texts, ad_hoc_recognizers=ad_hoc_recognizers, context=context)
@@ -764,6 +815,7 @@ class CorporateAnonymizer(CustomGuardrail):
                 arguments.append((function, "arguments", holder))
                 self._strings(holder, 0, slots, json_context=True)
             else:
+                self._record_protocol(state, _get(call, "id"), _get(function, "name"), raw)
                 _set(function, "arguments", self._arguments(raw, state, name=_get(function, "name")))
         if masking:
             self._extra_strings(request_data, slots)
@@ -805,7 +857,7 @@ class CorporateAnonymizer(CustomGuardrail):
         state = _state(request_data)
         channels = {}
         last_deltas = {}
-        tool_buffers, tool_names, tool_events = {}, {}, {}
+        tool_buffers, tool_names, tool_events, tool_ids = {}, {}, {}, {}
         sequence_offset = 0
 
         def delta(key, text, *, json_fragment=False, final=False):
@@ -846,7 +898,7 @@ class CorporateAnonymizer(CustomGuardrail):
                             _set(flushed, "sequence_number", _get(event, "sequence_number"))
                             _set(event, "sequence_number", _get(event, "sequence_number") + 1)
                             sequence_offset += 1
-                        yield flushed
+                        yield self._attach_receipt(flushed, state)
                 if kind is None and _get(event, "choices") is not None:
                     for choice in event.choices:
                         choice_delta = choice.delta
@@ -861,6 +913,10 @@ class CorporateAnonymizer(CustomGuardrail):
                         for call in choice_delta.tool_calls or []:
                             function = call.function
                             tool_key = ("chat", choice.index, call.index)
+                            if _get(call, "id"):
+                                if state.saved_receipt and tool_key in tool_ids and tool_ids[tool_key] != call.id:
+                                    raise ContextUnavailable("Идентификатор вызова инструмента изменён.")
+                                tool_ids[tool_key] = call.id
                             if _get(function, "name"):
                                 tool_names[tool_key] = tool_names.get(tool_key, "") + function.name
                             arguments = _get(function, "arguments")
@@ -872,7 +928,9 @@ class CorporateAnonymizer(CustomGuardrail):
                             for tool_key in list(tool_buffers):
                                 if tool_key[:2] != ("chat", choice.index):
                                     continue
-                                restored = self._arguments(tool_buffers.pop(tool_key), state, name=tool_names.get(tool_key))
+                                raw = tool_buffers.pop(tool_key)
+                                self._record_protocol(state, tool_ids.get(tool_key), tool_names.get(tool_key), raw)
+                                restored = self._arguments(raw, state, name=tool_names.get(tool_key))
                                 flushed = copy.deepcopy(tool_events.pop(tool_key))
                                 flushed.choices = [row for row in flushed.choices if row.index == choice.index]
                                 row = flushed.choices[0]
@@ -882,7 +940,7 @@ class CorporateAnonymizer(CustomGuardrail):
                                 row.delta.tool_calls[0].function.arguments = restored
                                 row.delta.tool_calls[0].function.name = None
                                 row.delta.tool_calls[0].id = None
-                                yield flushed
+                                yield self._attach_receipt(flushed, state)
                             for channel, pending in channels.items():
                                 if channel[:2] != ("chat", choice.index) or not pending.pending:
                                     continue
@@ -906,7 +964,11 @@ class CorporateAnonymizer(CustomGuardrail):
                 elif kind == "response.function_call_arguments.done":
                     key = ("responses", _get(event, "output_index"))
                     name = _get(event, "name") or tool_names.get(key)
-                    restored = self._arguments(_get(event, "arguments"), state, name=name)
+                    raw = _get(event, "arguments")
+                    if key in tool_buffers:
+                        self._record_protocol(state, tool_ids.get(key), name, tool_buffers[key])
+                    self._record_protocol(state, tool_ids.get(key), name, raw)
+                    restored = self._arguments(raw, state, name=name)
                     if key in tool_buffers:
                         flushed = copy.deepcopy(tool_events.pop(key))
                         _set(flushed, "delta", restored)
@@ -914,7 +976,7 @@ class CorporateAnonymizer(CustomGuardrail):
                             _set(flushed, "sequence_number", _get(event, "sequence_number"))
                             _set(event, "sequence_number", _get(event, "sequence_number") + 1)
                             sequence_offset += 1
-                        yield flushed
+                        yield self._attach_receipt(flushed, state)
                         tool_buffers.pop(key)
                     _set(event, "arguments", restored)
                 elif kind in ("response.content_part.added", "response.content_part.done"):
@@ -924,15 +986,24 @@ class CorporateAnonymizer(CustomGuardrail):
                 elif kind in ("response.output_item.added", "response.output_item.done"):
                     item = _get(event, "item")
                     if _get(item, "type") == "function_call":
-                        tool_names[("responses", _get(event, "output_index"))] = _get(item, "name")
+                        key = ("responses", _get(event, "output_index"))
+                        if (state.saved_receipt and key in tool_ids
+                                and tool_ids[key] != _get(item, "call_id")):
+                            raise ContextUnavailable("Идентификатор вызова инструмента изменён.")
+                        tool_names[key] = _get(item, "name")
+                        tool_ids[key] = _get(item, "call_id")
+                        if kind == "response.output_item.done":
+                            self._record_protocol(state, _get(item, "call_id"), _get(item, "name"), _get(item, "arguments"))
                     await self._restore_item(item, state)
                 elif kind in ("response.created", "response.in_progress", "response.completed", "response.incomplete", "response.failed"):
                     envelope = _get(event, "response")
                     for item in _get(envelope, "output", []) or []:
+                        if kind in ("response.completed", "response.incomplete") and _get(item, "type") == "function_call":
+                            self._record_protocol(state, _get(item, "call_id"), _get(item, "name"), _get(item, "arguments"))
                         await self._restore_item(item, state)
                     if kind in ("response.completed", "response.incomplete", "response.failed") and any(p.pending for p in channels.values()):
                         raise ValueError("Incomplete anonymizer marker at stream end")
-                yield event
+                yield self._attach_receipt(event, state)
             if any(p.pending for p in channels.values()):
                 raise ValueError("Incomplete anonymizer marker at stream end")
             if tool_buffers:
