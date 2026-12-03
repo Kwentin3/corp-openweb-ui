@@ -21,7 +21,7 @@ from .officecli import (
     SubprocessOfficeCliExecutor,
 )
 from .rendering import RenderOfficeRequest, checked_png
-from .docx_text import body_paragraphs, require_preserved_text
+from .docx_text import body_paragraphs, require_preserved_text, synchronize_formtext_defaults
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 from .openwebui_client import (
@@ -296,7 +296,7 @@ class InspectPresentationRequest(NativePptxReference):
 
 
 class ApplyOfficeBatchRequest(NativeDocxReference):
-    anonymizer_finalize: bool = Field(default=False, description="Final local restoration after inspecting the masked layout; do not render this restored copy to an external model.")
+    anonymizer_finalize: bool = Field(default=False, description="Final local restoration after inspecting the masked layout. Completed legacy FORMTEXT values also become their defaults so Word keeps them on open/F9; do not render this restored copy to an external model.")
     expected_source_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$",
         description="SHA256 of the exact selected masked source; mandatory for final restoration.")
     output_name: str = Field(min_length=6, max_length=120)
@@ -1032,6 +1032,8 @@ def create_app(
                     ),
                 )
                 batch_result = _officecli_json(batch_output, "batch")
+                if request.anonymizer_finalize:
+                    synchronize_formtext_defaults(result_path, officecli)
                 validation_output = officecli.run(
                     "validate", str(result_path), "--json"
                 )

@@ -102,6 +102,15 @@ a verified operation and exact advertised schema digest:
   cell/run at the exact path and bound SHA before stripping it for native batch
   execution. Initial Office receives markers.
 
+For a finalized DOCX with legacy FORMTEXT fields, the existing Office service
+copies each native query result into its matching field default before
+validation and upload. OfficeCLI 1.0.152 updates the displayed cache but has no
+default setter; Word otherwise restores the old prompt on open or field update.
+This narrow compatibility step preserves other package parts and refuses
+ambiguous or non-body form fields. Remove it when the native setter supports
+this operation and the Word open/update/save/reopen regression passes. Plain
+DOCX files and non-finalizing operations do not need this step.
+
 Verified `document_ocr` reuses the existing service exception. Image admission
 requires signed exact hashes for user originals with notice or a masked Office
 render. The original CC `image_url.url` and Responses `input_image.image_url`

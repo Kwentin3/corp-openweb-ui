@@ -1,7 +1,10 @@
 """Snapshot and text checks at the existing authorized Office API boundary."""
 
 from hashlib import sha256
+from io import BytesIO
+import json
 from types import SimpleNamespace
+from xml.sax.saxutils import escape
 from zipfile import ZipFile
 from pathlib import Path
 import sys
@@ -11,6 +14,7 @@ import pytest
 
 from officecli_openapi_proof.app import create_app, _check_finalized_copy, _check_finalization_source, _native_batch_commands
 from officecli_openapi_proof.officecli import OfficeCliFailure
+from officecli_openapi_proof.docx_text import synchronize_formtext_defaults
 from test_guidance_routes import RecordingOfficeCli, RecordingOpenWebUi, settings, office_output
 
 # The optional privacy deployment mounts this same stdlib-only contract at /app.
@@ -102,3 +106,167 @@ def test_final_checker_allows_only_the_count_of_explicit_literal_restorations(tm
         else:
             with pytest.raises(OfficeCliFailure, match="unresolved"):
                 _check_finalized_copy(request, result, "docx", source=source)
+
+
+W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+
+def formtext_package(current=MARKER):
+    xml = (f'<w:document xmlns:w="{W}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+           'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" mc:Ignorable="w14"><w:body>'
+           '<w:p w14:paraId="12345678"><w:r><w:fldChar w:fldCharType="begin"><w:ffData>'
+           '<w:name w:val="party"/><w:textInput><w:default w:val="Original role"/></w:textInput>'
+           '</w:ffData></w:fldChar></w:r><w:r><w:instrText> FORMTEXT </w:instrText></w:r>'
+           '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>'+escape(current)+'</w:t></w:r>'
+           '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:body></w:document>')
+    stream = BytesIO()
+    with ZipFile(stream, "w") as archive:
+        archive.writestr("word/document.xml", xml)
+        archive.writestr("word/styles.xml", b"<styles>retained byte for byte</styles>")
+        archive.writestr("word/media/image1.png", b"opaque approved image")
+    return stream.getvalue()
+
+
+def native_formfield_rows(text):
+    return [{"path": "/formfield[1]", "type": "formfield", "text": text,
+             "format": {"type": "text", "name": "party", "default": "Original role"}}]
+
+
+@pytest.mark.parametrize("value", ['Person & "Company"', ""])
+def test_formtext_defaults_use_native_current_value_and_preserve_namespace_and_other_parts(tmp_path, value):
+    from xml.dom import minidom
+    path = tmp_path / "final.docx"
+    original = formtext_package(value)
+    path.write_bytes(original)
+    class NativeQuery:
+        def run(self, *args):
+            assert args == ("query", str(path), "formfield", "--json")
+            return office_output(*args, payload={"success": True, "data": {"matches": 1, "results": native_formfield_rows(value)}})
+    synchronize_formtext_defaults(path, NativeQuery())
+    with ZipFile(BytesIO(original)) as source, ZipFile(path) as result:
+        doc = minidom.parseString(result.read("word/document.xml"))
+        assert doc.getElementsByTagNameNS(W, "default")[0].getAttributeNS(W, "val") == value
+        assert doc.documentElement.getAttribute("mc:Ignorable") == "w14"
+        assert doc.documentElement.getAttribute("xmlns:w14") == "http://schemas.microsoft.com/office/word/2010/wordml"
+        for name in source.namelist():
+            if name != "word/document.xml":
+                assert result.read(name) == source.read(name)
+
+
+@pytest.mark.parametrize("mismatch", ["count", "path", "type", "name", "default"])
+def test_formtext_defaults_refuse_conflicting_native_binding_without_writing(tmp_path, mismatch):
+    path = tmp_path / "final.docx"
+    original = formtext_package()
+    path.write_bytes(original)
+    rows = native_formfield_rows("Person")
+    if mismatch == "count":
+        rows = []
+    elif mismatch == "path":
+        rows[0]["path"] = "/formfield[2]"
+    else:
+        rows[0]["format"][mismatch] = "different"
+    cli = SimpleNamespace(run=lambda *args: office_output(*args, payload={"success": True, "data": {"matches": len(rows), "results": rows}}))
+    with pytest.raises(OfficeCliFailure, match="unambiguous"):
+        synchronize_formtext_defaults(path, cli)
+    assert path.read_bytes() == original
+    assert not list(tmp_path.glob("formtext-final-*"))
+
+
+def test_plain_docx_finalization_does_not_add_field_metadata_or_invoke_query(tmp_path):
+    path = tmp_path / "plain.docx"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("word/document.xml", f'<w:document xmlns:w="{W}"><w:body><w:p><w:r><w:t>Plain</w:t></w:r></w:p></w:body></w:document>')
+    before = path.read_bytes()
+    cli = SimpleNamespace(run=lambda *args: pytest.fail("plain document needs no formfield query"))
+    synchronize_formtext_defaults(path, cli)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("shape", ["nested", "header"])
+def test_formtext_defaults_refuse_unsupported_structure_before_query(tmp_path, shape):
+    path = tmp_path / "final.docx"
+    with ZipFile(BytesIO(formtext_package())) as source, ZipFile(path, "w") as result:
+        for item in source.infolist():
+            data = source.read(item.filename)
+            if shape == "nested" and item.filename == "word/document.xml":
+                data = data.replace(b'<w:r><w:t>', b'<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:t>')
+            result.writestr(item, data)
+        if shape == "header":
+            result.writestr("word/header1.xml", f'<w:hdr xmlns:w="{W}"><w:p><w:r><w:fldChar w:fldCharType="begin"><w:ffData/></w:fldChar></w:r></w:p></w:hdr>')
+    before = path.read_bytes()
+    cli = SimpleNamespace(run=lambda *args: pytest.fail("unsupported structure must not be bound by ordinal"))
+    with pytest.raises(OfficeCliFailure, match="unambiguous"):
+        synchronize_formtext_defaults(path, cli)
+    assert path.read_bytes() == before
+
+
+def test_formtext_defaults_leave_checkbox_and_dropdown_defaults_unchanged(tmp_path):
+    from xml.dom import minidom
+    path = tmp_path / "final.docx"
+    def field(name, kind, current):
+        return (f'<w:p><w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="{name}"/>'
+                f'{kind}</w:ffData></w:fldChar></w:r><w:r><w:instrText> FORM{name.upper()} </w:instrText></w:r>'
+                f'<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>{current}</w:t></w:r>'
+                '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>')
+    extra = field('checkbox', '<w:checkBox><w:default w:val="true"/></w:checkBox>', '☒') + field(
+        'dropdown', '<w:ddList><w:default w:val="0"/><w:listEntry w:val="A"/><w:listEntry w:val="B"/></w:ddList>', 'B')
+    with ZipFile(BytesIO(formtext_package('Person'))) as source, ZipFile(path, 'w') as result:
+        for item in source.infolist():
+            data=source.read(item.filename)
+            if item.filename=='word/document.xml':
+                data=data.replace(b'</w:body>', extra.encode()+b'</w:body>')
+            result.writestr(item,data)
+    rows=native_formfield_rows('Person')+[
+        {'path':'/formfield[2]','type':'formfield','text':'true','format':{'type':'checkbox','name':'checkbox','default':True}},
+        {'path':'/formfield[3]','type':'formfield','text':'B','format':{'type':'dropdown','name':'dropdown','default':0}}]
+    with ZipFile(path) as archive:
+        before=minidom.parseString(archive.read('word/document.xml')).getElementsByTagNameNS(W,'p')
+        preserved=[item.toxml() for item in before[1:]]
+    cli=SimpleNamespace(run=lambda *args: office_output(*args,payload={'success':True,'data':{'matches':3,'results':rows}}))
+    synchronize_formtext_defaults(path,cli)
+    with ZipFile(path) as archive:
+        after=minidom.parseString(archive.read('word/document.xml')).getElementsByTagNameNS(W,'p')
+    assert [item.toxml() for item in after[1:]]==preserved
+
+
+@pytest.mark.parametrize("wrong_marker", [False, True])
+def test_docx_finalize_synchronizes_before_validate_and_hash_without_bypassing_marker_guards(wrong_marker):
+    from xml.dom import minidom
+    class CacheOnlyNativeCli(RecordingOfficeCli):
+        before_sync_sha = None
+        def run(self, *args, input_text=None):
+            if args[0] == "batch":
+                self.calls.append(args)
+                path = Path(args[1])
+                output = BytesIO()
+                with ZipFile(path) as source, ZipFile(output, "w") as target:
+                    for item in source.infolist():
+                        data = source.read(item.filename)
+                        if item.filename == "word/document.xml":
+                            data = data.replace((SECOND if wrong_marker else MARKER).encode(), b"Person A")
+                        target.writestr(item, data)
+                data = output.getvalue()
+                path.write_bytes(data)
+                self.before_sync_sha = sha256(data).hexdigest()
+                return office_output(*args, payload={"success": True})
+            if args[0] == "query":
+                self.calls.append(args)
+                return office_output(*args, payload={"success": True, "data": {"matches": 1, "results": native_formfield_rows(MARKER if wrong_marker else "Person A")}})
+            if args[0] == "validate":
+                with ZipFile(args[1]) as archive:
+                    dom = minidom.parseString(archive.read("word/document.xml"))
+                assert dom.getElementsByTagNameNS(W, "default")[0].getAttributeNS(W, "val") == (MARKER if wrong_marker else "Person A")
+            return super().run(*args, input_text=input_text)
+    cli, files = CacheOnlyNativeCli(), RecordingOpenWebUi(source=formtext_package())
+    original = files.source
+    response = TestClient(create_app(cli, files, settings())).post("/v1/officecli/documents/apply-batch", headers=HEADERS,
+        json={"file_id": "source", "output_name": "final.docx", "anonymizer_finalize": True,
+              "expected_source_sha256": sha256(files.source).hexdigest(),
+              "commands": [{"command": "set", "path": "/body", "props": {"find": SECOND if wrong_marker else MARKER, "replace": "Person A"}}]})
+    if wrong_marker:
+        assert response.status_code >= 400 and files.uploaded is None
+    else:
+        assert response.status_code == 200, response.text
+        assert response.json()["result_sha256"] == sha256(files.uploaded_bytes).hexdigest() != cli.before_sync_sha
+        assert files.source == original
+        assert response.json()["source_bytes_preserved"]
