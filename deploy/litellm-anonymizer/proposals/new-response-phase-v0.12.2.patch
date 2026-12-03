@@ -8,7 +8,7 @@
      process_filter_functions,
  )
  from open_webui.utils.json_codec import JSONCodec
-@@ -4286,6 +4287,49 @@
+@@ -4286,6 +4287,51 @@
          log.debug('Error running outlet filters: %s', e)
  
  
@@ -30,6 +30,8 @@
 +async def provider_response_filter_handler(response, response_data, request, barrier_functions,
 +                                           filter_context, filter_extra_params):
 +    try:
++        if not isinstance(response_data, dict):
++            raise ValueError('Unsupported provider response representation')
 +        response_data, _ = await process_filter_functions(
 +            request=request,
 +            filter_context=filter_context,
@@ -58,7 +60,7 @@
  async def non_streaming_chat_response_handler(response, ctx):
      request = ctx['request']
  
-@@ -4298,6 +4342,33 @@
+@@ -4298,6 +4344,33 @@
      response, response_data = get_response_data(response)
      if response_data is None:
          return response
@@ -92,33 +94,82 @@
  
      chat_id = metadata.get('chat_id') or ''
      save_to_chat = is_saved_chat_id(chat_id)
-@@ -5129,7 +5200,12 @@
+@@ -4537,6 +4610,7 @@
+         # Handle as a background task
+         async def response_handler(response, events):
+             filter_context = FilterContext()
++            provider_response_barrier_selected = False
+             tag_scan_positions = {}
+             tag_boundary_positions = {}
+             response_stream_task_id = metadata.get('task_id') or metadata.get('message_id')
+@@ -4987,6 +5061,7 @@
+                         )
+ 
+                 async def stream_body_handler(response, form_data):
++                    nonlocal provider_response_barrier_selected
+                     nonlocal usage
+                     nonlocal finish_reason
+                     nonlocal output
+@@ -5129,7 +5204,17 @@
                          )
                          await save_current_response_stream(stream_output)
  
 -                    filter_extra_params = {'__body__': form_data, **extra_params} if filter_functions else None
 +                    barrier_functions = await get_provider_response_filters(request, filter_functions)
++                    provider_response_barrier_selected = bool(barrier_functions)
 +                    filter_extra_params = {
 +                        '__body__': form_data,
 +                        '__response_status__': response.status_code,
 +                        **extra_params,
 +                    } if filter_functions else None
++                    if barrier_functions and response.headers.get('content-type', '').split(';', 1)[0].lower() != 'text/event-stream':
++                        await provider_response_filter_handler(
++                            response, None, request, barrier_functions, filter_context, filter_extra_params
++                        )
  
                      async for line in response.body_iterator:
                          line = line.decode('utf-8', 'replace') if isinstance(line, bytes) else line
-@@ -5169,6 +5245,11 @@
+@@ -5138,6 +5223,18 @@
+                         # Skip empty lines
+                         if not data or data.isspace():
+                             continue
++
++                        if barrier_functions:
++                            # Qualify the existing line seam; do not parse/reassemble SSE.
++                            frame = line.rstrip('\r\n') if isinstance(line, str) else None
++                            if frame is None or '\r' in frame or '\n' in frame or not frame.startswith(
++                                ('data:', ':', 'event:', 'id:', 'retry:')
++                            ):
++                                await provider_response_filter_handler(
++                                    response, None, request, barrier_functions, filter_context, filter_extra_params
++                                )
++                            if not frame.startswith('data:') or not frame[5:].strip() or frame[5:].strip() == '[DONE]':
++                                continue
+ 
+                         # "data:" is the prefix for each event
+                         if not data.startswith('data:'):
+@@ -5168,7 +5265,19 @@
+                         data = data[5:].strip()
  
                          try:
-                             data = JSONCodec.loads(data)
+-                            data = JSONCodec.loads(data)
++                            try:
++                                data = JSONCodec.loads(data)
++                            except JSONCodec.JSONDecodeError:
++                                if barrier_functions:
++                                    await provider_response_filter_handler(
++                                        response, None, request, barrier_functions, filter_context, filter_extra_params
++                                    )
++                                raise
 +
-+                            if barrier_functions and isinstance(data, dict):
++                            if barrier_functions:
 +                                data = await provider_response_filter_handler(
 +                                    response, data, request, barrier_functions, filter_context, filter_extra_params
 +                                )
  
                              if filter_functions:
                                  data, _ = await process_filter_functions(
-@@ -5839,7 +5920,7 @@
+@@ -5839,7 +5948,7 @@
                                              'data': data,
                                          }
                                      )
@@ -127,7 +178,38 @@
                              raise
                          except Exception as e:
                              done = 'data: [DONE]' in line
-@@ -6444,6 +6525,8 @@
+@@ -5967,6 +6076,21 @@
+                 if base_system_prompt is None:
+                     system_message = get_system_message(form_data['messages'])
+                     base_system_prompt = get_content_from_message(system_message) if system_message else None
++
++                async def checkpoint_accepted_tool_output():
++                    if not provider_response_barrier_selected:
++                        return
++                    # Reuse Chats' merge/transaction owner; never finish this turn here.
++                    saved = await Chats.upsert_message_to_chat_by_id_and_message_id(
++                        metadata['chat_id'], metadata['message_id'],
++                        {'done': False, 'output': full_output()},
++                    ) if save_to_chat else None
++                    # The native owner returns None on missing chat or DB failure.
++                    if saved is None:
++                        raise ProviderResponseFilterError(
++                            status_code=503,
++                            detail='Tool progress could not be saved. The tool may have acted; do not retry automatically.',
++                        )
+ 
+                 async def emit_output():
+                     # Channels publish whole messages; Continue can merge into the preceding item.
+@@ -6225,6 +6349,8 @@
+                                 item['arguments'] = tc.get('function', {}).get('arguments', '{}')
+                                 break
+ 
++                    await checkpoint_accepted_tool_output()
++
+                     # Emit citation sources to the frontend for display
+                     if citations_enabled:
+                         for source in tool_call_sources:
+@@ -6444,6 +6570,8 @@
                              break
                          else:
                              break
@@ -136,7 +218,15 @@
                      except Exception as e:
                          error_content = get_message_error_content(e)
                          log.exception('Tool-call continuation failed: %s', error_content)
-@@ -6642,6 +6725,8 @@
+@@ -6580,6 +6708,7 @@
+ 
+                         ci_item['output'] = ci_output
+                         ci_item['status'] = 'completed'
++                        await checkpoint_accepted_tool_output()
+ 
+                         output.append(
+                             {
+@@ -6642,6 +6771,8 @@
                                  break
                              else:
                                  break
@@ -145,7 +235,7 @@
                          except Exception as e:
                              error_content = get_message_error_content(e)
                              log.exception('Code interpreter continuation failed: %s', error_content)
-@@ -6702,6 +6787,12 @@
+@@ -6702,6 +6833,12 @@
                  }
                  await outlet_filter_handler(ctx)
                  await background_tasks_handler(ctx)
@@ -158,7 +248,7 @@
              except asyncio.CancelledError:
                  log.warning('Task was cancelled!')
  
-@@ -6765,6 +6856,12 @@
+@@ -6765,6 +6902,16 @@
                  message = {}
                  outlet_task = None
                  filter_context = FilterContext()
@@ -168,17 +258,37 @@
 +                    '__response_status__': response.status_code,
 +                    **extra_params,
 +                } if barrier_functions else None
++                if barrier_functions and response.headers.get('content-type', '').split(';', 1)[0].lower() != 'text/event-stream':
++                    await provider_response_filter_handler(
++                        response, None, request, barrier_functions, filter_context, filter_extra_params
++                    )
                  outlet_enabled = ENABLE_API_OUTLET_FILTERS and bool(filter_functions)
                  if ENABLE_API_OUTLET_FILTERS and not outlet_enabled:
                      try:
-@@ -6801,6 +6898,10 @@
+@@ -6790,6 +6937,15 @@
+                         yield wrap_item(JSONCodec.dumps(event))
+ 
+                 async for data in original_generator:
++                    if barrier_functions:
++                        line = data.decode('utf-8', 'replace') if isinstance(data, bytes) else data
++                        frame = line.rstrip('\r\n') if isinstance(line, str) else None
++                        if frame is None or '\r' in frame or '\n' in frame or (
++                            frame.strip() and not frame.startswith(('data:', ':', 'event:', 'id:', 'retry:'))
++                        ):
++                            await provider_response_filter_handler(
++                                response, None, request, barrier_functions, filter_context, filter_extra_params
++                            )
+                     if filter_functions:
+                         line = data.decode('utf-8', 'replace') if isinstance(data, bytes) else data
+                         if isinstance(line, str) and line.startswith('data:'):
+@@ -6800,6 +6956,10 @@
+                                 except JSONCodec.JSONDecodeError:
                                      event = None
  
++                                if barrier_functions:
++                                    event = await provider_response_filter_handler(
++                                        response, event, request, barrier_functions, filter_context, filter_extra_params
++                                    )
                                  if isinstance(event, dict):
-+                                    if barrier_functions:
-+                                        event = await provider_response_filter_handler(
-+                                            response, event, request, barrier_functions, filter_context, filter_extra_params
-+                                        )
                                      event, _ = await process_filter_functions(
                                          request=request,
-                                         filter_context=filter_context,
