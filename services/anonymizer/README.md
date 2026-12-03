@@ -755,3 +755,8 @@ positive scalar-context path; the v2 content requests had no context, so their
 development metrics above belong to the unchanged 7003 path and were not
 rerun. The 7003 full-address/no-regression evidence remains preserved. Neither
 API manifest is an independent quality PASS or authorization for portal use.
+The final 545d manifest also passed a real isolated gateway HTTP replay for
+the first unknown OCR scalar: the provider received an INN marker and the
+native response hook restored the exact original string. Its private test
+environment and API/gateway units were removed/stopped. The earlier pair of
+known-number HTTP proofs remains recorded against 7003, not relabelled as 545d.

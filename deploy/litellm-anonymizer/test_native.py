@@ -14,7 +14,8 @@ from litellm.proxy._types import UserAPIKeyAuth
 
 from guardrail import CorporateAnonymizer, _RequestState, _PendingToken
 from anonymizer_context import ContextCache, ContextUnavailable, MARKER, Session
-from proxy_fixture import fixture_auth, fixture_detector_spans, stamp_fixture_scope
+from proxy_fixture import (fixture_auth, fixture_detector_spans, stamp_fixture_scope, one_c_payload,
+                           one_c_command, ONE_C_COMPANY, ONE_C_SOURCE, ONE_C_HASH, ONE_C_STANDARD)
 
 
 @pytest.fixture(autouse=True)
@@ -244,4 +245,98 @@ def test_native_prehook_stamps_identity_from_auth_object_and_delegates_translato
             cache=DualCache(), data=data, call_type="acompletion")
         assert owner._corp_anonymizer_request.scope["actor_id"] == "verified-actor"
         assert PERSON not in data["messages"][0]["content"]
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("form", ["answer", "request", "requests"])
+@pytest.mark.parametrize("fenced", [False, True])
+def test_one_c_native_json_content_contract(form, fenced):
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        original = one_c_payload(standards=fenced)
+        # OWUI owns chat/message persistence; only its provider fields belong
+        # on the native LiteLLM boundary. The stored duplicate is source data.
+        assert original["messages"][-1]["content"] == original["user_message"]["content"]
+        payload = {key: copy.deepcopy(original[key]) for key in
+                   ("model", "messages", "stream", "tools", "tool_choice", "max_completion_tokens") if key in original}
+        owner = request_owner()
+        payload["litellm_logging_obj"] = owner
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"), context=original["chat_id"])
+        assert [message["role"] for message in payload["messages"]] == ["system", "user"]
+        assert not {"metadata", "params", "session_id", "message_id", "response_format"} & payload.keys()
+        await guardrail.async_pre_call_hook(user_api_key_dict=auth, cache=DualCache(), data=payload, call_type="acompletion")
+        visible = json.dumps(payload["messages"], ensure_ascii=False)
+        assert "Лунный Тест" not in visible and PERSON not in visible
+        assert next(message["content"] for message in payload["messages"] if message["role"] == "user") != original["user_message"]["content"]
+        raw_command = one_c_command(payload, form)
+        content = json.dumps(raw_command, ensure_ascii=False)
+        # Legacy plain text substitution actually breaks native JSON parsing
+        # for the quoted company containing a backslash and a newline.
+        with pytest.raises(ValueError):
+            json.loads(owner._corp_anonymizer_request.restore(content))
+        if fenced:
+            content = "```json\n" + content + "\n```"
+        response = ModelResponse(model="test", choices=[{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}])
+        restored = await guardrail.async_post_call_success_hook(data=payload, user_api_key_dict=auth, response=response)
+        delivered = restored.choices[0].message.content
+        assert response.choices[0].message.content == content
+        if fenced:
+            assert delivered.startswith("```json\n") and delivered.endswith("\n```")
+            delivered = delivered[8:-4]
+        assert json.loads(delivered) == one_c_command(original, form)
+        assert not restored.choices[0].message.tool_calls
+    asyncio.run(run())
+
+
+def test_one_c_exact_edit_values_and_cycle_isolation():
+    # The middleware snapshot does not publish the edit-command schema. This
+    # checks value preservation, without claiming schema/write acceptance.
+    guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+    first, _ = guardrail.contexts.acquire("shared-license-actor", "cycle-one")
+    second, _ = guardrail.contexts.acquire("shared-license-actor", "cycle-two")
+    company = first.token(ONE_C_COMPANY, "ORGANIZATION")
+    person = first.token(PERSON, "PERSON")
+    masked_source = company + "\nОтветственный: " + person
+    payload = {"id": ONE_C_STANDARD, "source_hash": ONE_C_HASH, "find": masked_source,
+               "replace": masked_source + "\nПроверено"}
+    restored = json.loads(guardrail._restore_text(json.dumps(payload), first))
+    assert restored == {"id": ONE_C_STANDARD, "source_hash": ONE_C_HASH, "find": ONE_C_SOURCE,
+                        "replace": ONE_C_SOURCE + "\nПроверено"}
+    assert guardrail._restore_text('Проза {"n": 1} ' + company + '\n', first) == 'Проза {"n": 1} ' + ONE_C_COMPANY + '\n'
+    assert second.token(ONE_C_COMPANY, "ORGANIZATION") != company
+    with pytest.raises(ContextUnavailable):
+        guardrail._restore_text(json.dumps(payload), second)
+    async def release():
+        guardrail.contexts.release("shared-license-actor", "cycle-one", first)
+        guardrail.contexts.release("shared-license-actor", "cycle-two", second)
+    asyncio.run(release())
+
+
+def test_one_c_malformed_json_is_still_scanned():
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        owner = request_owner()
+        payload = {"model": "test", "messages": [{"role": "system", "content": '{broken: ' + ONE_C_COMPANY}],
+                   "litellm_logging_obj": owner}
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        await guardrail.async_pre_call_hook(user_api_key_dict=auth, cache=DualCache(), data=payload, call_type="acompletion")
+        assert "Лунный Тест" not in json.dumps(payload["messages"], ensure_ascii=False)
+        assert MARKER.search(payload["messages"][0]["content"])
+        await guardrail.async_post_call_failure_hook(payload, RuntimeError("synthetic cleanup"), auth)
+    asyncio.run(run())
+
+
+def test_one_c_duplicate_json_key_fails_closed():
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        owner = request_owner()
+        content = '{"x":' + json.dumps(ONE_C_COMPANY, ensure_ascii=False) + ',"x":"ordinary"}'
+        payload = {"model": "test", "messages": [{"role": "system", "content": "Данные:\n" + content}],
+                   "litellm_logging_obj": owner}
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        try:
+            with pytest.raises(ContextUnavailable, match="Повторяющийся ключ JSON"):
+                await guardrail.async_pre_call_hook(user_api_key_dict=auth, cache=DualCache(), data=payload, call_type="acompletion")
+        finally:
+            await guardrail.async_post_call_failure_hook(payload, RuntimeError("synthetic cleanup"), auth)
     asyncio.run(run())

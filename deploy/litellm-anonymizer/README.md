@@ -62,6 +62,15 @@ Markers have the form `[[PER:A:ABCDEFGHIJKLM]]`: type, base-36 exact source
 length and 64 HMAC proof bits scoped to verified actor/context and server key.
 Collisions reject without overwriting. Exact known values become native detector
 deny-list candidates in the same pass as new NER, including escaped JSON strings.
+The standard JSON decoder also opens containers embedded in system/assistant
+text, including serialized history/evidence and fenced JSON commands. Decoded
+value slots use the same detector and restoration owner; standard JSON encoding
+preserves quotes, backslashes and newlines. Surrounding prose/fences and unchanged
+containers keep their bytes. Malformed fragments remain ordinary scanned text.
+Objects with duplicate keys fail closed before decoding can discard a value.
+Decoded JSON keys keep the existing protected detector slots: a key that needs
+masking is rejected, without renaming machine/control keys. Sensitive dynamic
+data keys therefore remain an explicit unsupported input representation.
 The detector's field-context owner can retain an ordinary numeric order ID even
 when the same digits were previously a sensitive INN. Gateway code does not
 classify field labels. Field-free JSON scalars remain conservative; PERSON/ORG
@@ -147,6 +156,18 @@ compares native converter payload/signature before and after making a restored
 delivery copy. It does not establish next-request protocol replay from plaintext.
 
 These remain explicit gaps, not inferred success:
+
+- The focused `one_c` cases replay the middleware author's #629 snapshot
+  (`8478365cd400f766180a502c5ba539225b51679d`); its private GitLab source is not
+  independently verified. The actual pinned OWUI source consumes root
+  `id`/`chat_id`/`user_message`, retaining the duplicate question in its own
+  metadata/history; the OpenAI router removes metadata before provider fanout.
+  Fixtures retain that portal envelope as source evidence and send only provider
+  fields through the native CLI. This proves synthetic provider-bound JSON
+  restoration, not portal persistence, real 1C reads or token-owner billing.
+  UUID/source hash and decoded find/replace values have exact component checks;
+  the snapshot does not publish an edit-command schema, so schema acceptance
+  and the separate confirmation/write path remain unverified.
 
 - A new unverified source spelling gets its own exact base token, even when it
   equals a previously rendered case of another name. Plaintext assistant history

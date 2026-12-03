@@ -1,0 +1,139 @@
+--- a/backend/open_webui/utils/middleware.py
++++ b/backend/open_webui/utils/middleware.py
+@@ -4286,6 +4286,56 @@
+         log.debug('Error running outlet filters: %s', e)
+ 
+ 
++class ResponseFilterError(HTTPException):
++    """An opt-in response filter rejected data before native reduction or output."""
++
++
++async def response_filter_handler(response, response_data, ctx, filter_functions=None, filter_context=None):
++    """Run optional response(body, ...) handlers before response side effects.
++
++    Ordinary stream-filter errors keep their legacy per-event semantics. This
++    separate phase is a mandatory barrier for handlers that explicitly define it.
++    """
++    try:
++        request = ctx['request']
++        if filter_functions is None:
++            filter_functions = (
++                await get_filter_functions(request, ctx['model'], ctx['metadata'].get('filter_ids', []))
++                if ENABLE_FUNCTIONS else []
++            )
++        if not filter_functions:
++            return response_data
++        response_data, _ = await process_filter_functions(
++            request=request,
++            filter_context=filter_context,
++            filter_functions=filter_functions,
++            filter_type='response',
++            form_data=response_data,
++            extra_params={
++                '__body__': ctx['form_data'],
++                '__metadata__': ctx['metadata'],
++                '__request__': request,
++                '__user__': ctx['user'].model_dump() if isinstance(ctx['user'], UserModel) else {},
++                '__model__': ctx['model'],
++                '__event_emitter__': ctx['event_emitter'],
++                '__event_call__': ctx['event_caller'],
++            },
++        )
++        if not isinstance(response_data, dict):
++            raise ValueError('Response filters must return a response object')
++        return response_data
++    except Exception as error:
++        # The pinned OpenAI route's iterator owns its aiohttp response through
++        # session_pool.stream_wrapper's finally block. Do not close its shared session.
++        iterator = getattr(response, 'body_iterator', None)
++        if hasattr(iterator, 'aclose'):
++            try:
++                await iterator.aclose()
++            except Exception:
++                log.warning('Response filter failure: upstream iterator cleanup failed')
++        raise ResponseFilterError(status_code=503, detail='Provider response rejected by a response filter.') from None
++
++
+ async def non_streaming_chat_response_handler(response, ctx):
+     request = ctx['request']
+ 
+@@ -4298,6 +4348,17 @@
+     response, response_data = get_response_data(response)
+     if response_data is None:
+         return response
++
++    response_data = await response_filter_handler(response, response_data, ctx)
++    if isinstance(response, JSONResponse):
++        response = JSONResponse(
++            content=response_data,
++            status_code=response.status_code,
++            headers={key: value for key, value in response.headers.items() if key.lower() != 'content-length'},
++            background=response.background,
++        )
++    else:
++        response = response_data
+ 
+     chat_id = metadata.get('chat_id') or ''
+     save_to_chat = is_saved_chat_id(chat_id)
+@@ -5170,6 +5231,11 @@
+                         try:
+                             data = JSONCodec.loads(data)
+ 
++                            if isinstance(data, dict):
++                                data = await response_filter_handler(
++                                    response, data, ctx, filter_functions, filter_context
++                                )
++
+                             if filter_functions:
+                                 data, _ = await process_filter_functions(
+                                     request=request,
+@@ -5839,7 +5905,7 @@
+                                             'data': data,
+                                         }
+                                     )
+-                        except (asyncio.CancelledError, KeyboardInterrupt):
++                        except (asyncio.CancelledError, KeyboardInterrupt, ResponseFilterError):
+                             raise
+                         except Exception as e:
+                             done = 'data: [DONE]' in line
+@@ -6444,6 +6510,8 @@
+                             break
+                         else:
+                             break
++                    except ResponseFilterError:
++                        raise
+                     except Exception as e:
+                         error_content = get_message_error_content(e)
+                         log.exception('Tool-call continuation failed: %s', error_content)
+@@ -6642,6 +6710,8 @@
+                                 break
+                             else:
+                                 break
++                        except ResponseFilterError:
++                            raise
+                         except Exception as e:
+                             error_content = get_message_error_content(e)
+                             log.exception('Code interpreter continuation failed: %s', error_content)
+@@ -6702,6 +6772,12 @@
+                 }
+                 await outlet_filter_handler(ctx)
+                 await background_tasks_handler(ctx)
++            except ResponseFilterError:
++                try:
++                    await clear_response_stream(request.app.state.redis, response_stream_task_id)
++                except Exception:
++                    log.warning('Response filter failure: response stream cleanup failed')
++                raise
+             except asyncio.CancelledError:
+                 log.warning('Task was cancelled!')
+ 
+@@ -6801,6 +6877,9 @@
+                                     event = None
+ 
+                                 if isinstance(event, dict):
++                                    event = await response_filter_handler(
++                                        response, event, ctx, filter_functions, filter_context
++                                    )
+                                     event, _ = await process_filter_functions(
+                                         request=request,
+                                         filter_context=filter_context,

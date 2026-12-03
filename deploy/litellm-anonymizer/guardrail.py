@@ -117,6 +117,39 @@ def _set(value, key, content):
         setattr(value, key, content)
 
 
+def _json_text_parts(text):
+    """Decode JSON containers embedded in native text with the stdlib decoder.
+
+    System prompts can contain serialized history/evidence; assistant content
+    can itself be JSON (also inside a Markdown fence). Keep surrounding text
+    literal and let json own escaping of the decoded value slots.
+    """
+    def unique_object(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise ContextUnavailable("Повторяющийся ключ JSON; исходные данные не отправлены.")
+            value[key] = item
+        return value
+    decoder = json.JSONDecoder(object_pairs_hook=unique_object)
+    parts, encoded, start = [], {}, 0
+    for match in re.finditer(r"[\[{]", text):
+        if match.start() < start:
+            continue
+        try:
+            value, end = decoder.raw_decode(text, match.start())
+        except ContextUnavailable:
+            raise
+        except ValueError:
+            continue
+        parts.append(text[start:match.start()])
+        encoded[len(parts)] = text[match.start():end]
+        parts.append(value)
+        start = end
+    parts.append(text[start:])
+    return parts, encoded
+
+
 def _state(request_data, logging_obj=None, *, create=False, secret=None):
     owner = logging_obj or request_data.get("litellm_logging_obj")
     if owner is None:
@@ -511,6 +544,29 @@ class CorporateAnonymizer(CustomGuardrail):
                 if _get(part, "type") == "refusal":
                     self._strings(part, "refusal", slots)
 
+    @staticmethod
+    def _restore_text(text, state):
+        parts, encoded = _json_text_parts(text)
+        def restored(value):
+            if isinstance(value, str):
+                return state.restore(value)
+            if isinstance(value, list):
+                return [restored(item) for item in value]
+            if isinstance(value, dict):
+                if any(MARKER_LIKE.search(key) for key in value):
+                    raise ContextUnavailable("Модель изменила машинный ключ JSON; ответ не возвращён.")
+                return {key: restored(item) for key, item in value.items()}
+            return value
+        output = []
+        for index, part in enumerate(parts):
+            if index not in encoded:
+                output.append(state.restore(part))
+                continue
+            changed = restored(part)
+            output.append(encoded[index] if changed == part else
+                          json.dumps(changed, ensure_ascii=False, separators=(",", ":")))
+        return "".join(output)
+
     def _arguments(self, raw, state, *, name):
         try:
             parsed = json.loads(raw)
@@ -675,10 +731,10 @@ class CorporateAnonymizer(CustomGuardrail):
                     argument_texts.add(content)
         result["texts"] = list(inputs.get("texts", []))
         if not masking:
-            result["texts"] = [state.restore(text) for text in result["texts"]]
+            result["texts"] = [self._restore_text(text, state) for text in result["texts"]]
         if "tool_calls" in inputs:
             result["tool_calls"] = copy.deepcopy(inputs["tool_calls"])
-        slots, arguments = [], []
+        slots, arguments, content_json = [], [], []
         if masking:
             trusted_texts = self._trusted_text_indices(inputs, request_data, state)
             for index, text in enumerate(result["texts"]):
@@ -687,7 +743,14 @@ class CorporateAnonymizer(CustomGuardrail):
                     arguments.append((result["texts"], index, holder))
                     self._strings(holder, 0, slots, trusted=index in trusted_texts, json_context=True)
                 else:
-                    self._strings(result["texts"], index, slots, trusted=index in trusted_texts)
+                    parts, encoded = _json_text_parts(text)
+                    if encoded:
+                        content_json.append((result["texts"], index, parts, encoded))
+                        for part in range(len(parts)):
+                            self._strings(parts, part, slots, trusted=index in trusted_texts,
+                                          json_context=part in encoded)
+                    else:
+                        self._strings(result["texts"], index, slots, trusted=index in trusted_texts)
             if "tools" in result:
                 result["tools"] = copy.deepcopy(result["tools"])
                 self._strings(result, "tools", slots, schema=True)
@@ -726,6 +789,11 @@ class CorporateAnonymizer(CustomGuardrail):
                     container[key] = changed
                 else:
                     _set(container, key, changed)
+            for container, key, parts, encoded in content_json:
+                container[key] = "".join((encoded[index] if part == json.loads(encoded[index]) else
+                                          json.dumps(part, ensure_ascii=False, separators=(",", ":")))
+                                         if index in encoded else part
+                                         for index, part in enumerate(parts))
         return result
 
     async def async_post_call_streaming_iterator_hook(self, user_api_key_dict, response, request_data):

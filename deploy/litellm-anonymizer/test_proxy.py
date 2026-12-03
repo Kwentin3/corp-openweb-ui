@@ -15,7 +15,8 @@ import httpx
 import pytest
 
 from proxy_fixture import (COMPANY, PERSON, KNOWN_INN, KEY, KEY_OPTOUT, TEAM_OPTOUT, KEY_USER_IMAGE,
-                           KEY_MASKED_IMAGE, IMAGE_URL, SECRET, TOKEN, FixtureHandler)
+                           KEY_MASKED_IMAGE, IMAGE_URL, SECRET, TOKEN, FixtureHandler,
+                           one_c_payload, one_c_command, ONE_C_COMPANY, ONE_C_SOURCE, ONE_C_HASH, ONE_C_STANDARD)
 from anonymizer_context import MARKER
 
 
@@ -236,6 +237,76 @@ def _chat_payload(model="synthetic-chat"):
     return {"model": model, "messages": [{"role": "user", "content": PERSON + " " + COMPANY}],
             "tools": [{"type": "function", "function": {"name": "lookup", "parameters": {
                 "type": "object", "properties": {"query": {"type": "string"}}}}}]}
+
+
+@pytest.mark.parametrize("standards", [False, True])
+def test_one_c_native_proxy_json_content_replay(native_proxy, tmp_path, standards):
+    """Provider-boundary contract replay; no portal/1C source or DB execution."""
+    url, server = native_proxy
+    receipts, markers, previous_command = [], [], None
+    try:
+        with httpx.Client(timeout=20, trust_env=False, headers={"Authorization": "Bearer " + KEY}) as client:
+            for attempt, form in enumerate(("request", "request", "requests", "answer"), 1):
+                portal = one_c_payload(standards=standards, attempt=attempt, with_evidence=attempt > 2)
+                if attempt > 2:
+                    prefix, raw_context = portal["messages"][0]["content"].split("Данные:\n", 1)
+                    context = json.loads(raw_context)
+                    context["evidence"][0]["request"] = (previous_command["request"] if attempt == 3 else
+                                                           previous_command["requests"][-1])
+                    if attempt == 3:
+                        standard = context["evidence"][0]["result"]["standards"][0]
+                        standard.pop("source")
+                        standard.pop("source_hash")
+                    portal["messages"][0]["content"] = prefix + "Данные:\n" + json.dumps(context, ensure_ascii=False)
+                assert portal["messages"][-1]["content"] == portal["user_message"]["content"]
+                # Pinned OWUI pops id/chat_id/user_message before fanout and
+                # removes metadata in the OpenAI router. Replay that provider
+                # body, not the raw /api/chat/completions portal envelope.
+                payload = {key: portal[key] for key in
+                           ("model", "messages", "stream", "tools", "tool_choice", "max_completion_tokens") if key in portal}
+                server.one_c_form, server.one_c_fenced = form, attempt == 2
+                before = len(server.provider_requests)
+                response = client.post(url + "/v1/chat/completions", json=payload)
+                assert response.status_code == 200, response.text
+                assert len(server.provider_requests) == before + 1
+                outbound = server.provider_requests[-1]
+                wire = json.dumps(outbound, ensure_ascii=False)
+                assert "Лунный Тест" not in wire and PERSON not in wire
+                if attempt > 2:
+                    assert ONE_C_STANDARD in wire
+                if attempt > 3:
+                    assert ONE_C_HASH in wire
+                assert not {"chat_id", "id", "user_message", "session_id", "message_id", "response_format"} & outbound.keys()
+                if standards:
+                    assert payload["tool_choice"] == "none" and payload["tools"] == []
+                    # The pinned native SDK omits tool_choice with no tools.
+                    # Preserve/inspect that actual provider representation.
+                    assert "tool_choice" not in outbound
+                    assert outbound.get("max_completion_tokens") == 8192
+                    assert outbound.get("tools", []) == []
+                else:
+                    assert not {"tools", "tool_choice", "max_completion_tokens"} & outbound.keys()
+                markers.append({match.group() for match in MARKER.finditer(wire)})
+                message = response.json()["choices"][0]["message"]
+                assert not message.get("tool_calls") and not message.get("function_call")
+                content = message["content"]
+                if attempt == 2:
+                    assert content.startswith("```json\n") and content.endswith("\n```")
+                    content = content[8:-4]
+                previous_command = json.loads(content)
+                assert previous_command == one_c_command(portal, form)
+                assert response.json()["usage"]["total_tokens"] == 20
+                receipts.append({"portal_source": portal, "outbound": outbound,
+                                 "masked_response": server.provider_responses[-1], "delivered": response.json()})
+            assert markers[0] == markers[1] == markers[2] == markers[3]
+            assert receipts[0]["outbound"]["messages"] == receipts[1]["outbound"]["messages"]
+            assert len({receipt["portal_source"]["chat_id"] for receipt in receipts}) == 1
+            assert len({receipt["portal_source"]["id"] for receipt in receipts}) == 4
+            assert len({receipt["portal_source"]["user_message"]["id"] for receipt in receipts}) == 4
+        (tmp_path / "one-c-contract-replay.json").write_text(json.dumps(receipts, ensure_ascii=False, indent=2), encoding="utf-8")
+    finally:
+        server.one_c_form = None
+        server.one_c_fenced = False
 
 
 @pytest.mark.parametrize("numeric", [False, True])

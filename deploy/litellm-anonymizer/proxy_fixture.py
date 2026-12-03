@@ -20,6 +20,10 @@ from anonymizer_context import MARKER
 
 PERSON = "Иван Петров"
 COMPANY = 'ООО "Ромашка"'
+ONE_C_COMPANY = 'ООО "Лунный Тест"\\Папка\nСтрока'
+ONE_C_STANDARD = "44444444-4444-4444-8444-444444444444"
+ONE_C_SOURCE = ONE_C_COMPANY + "\nОтветственный: " + PERSON
+ONE_C_HASH = hashlib.sha256(ONE_C_SOURCE.encode("utf-8")).hexdigest()
 KNOWN_INN = "7701234560"  # Synthetic checksum-valid format, not an identity.
 KEY = "sk-goal623-synthetic-key"
 KEY_OPTOUT = "sk-goal623-synthetic-key-optout"
@@ -33,7 +37,7 @@ SECRET = "goal623-synthetic-hmac-secret-at-least32bytes"
 
 def fixture_detector_spans(text, *, ad_hoc_recognizers=(), context=(), base_ner=True):
     """Fixed external-detector contract examples, not a production field parser."""
-    candidates = [("PERSON", PERSON), ("ORGANIZATION", COMPANY), ("INN_RU", KNOWN_INN)] if base_ner else []
+    candidates = [("PERSON", PERSON), ("ORGANIZATION", COMPANY), ("ORGANIZATION", ONE_C_COMPANY), ("INN_RU", KNOWN_INN)] if base_ner else []
     if base_ner and list(context) == ["ИНН"] and text == "77ОО 1234 56":
         candidates.append(("INN_RU", text))  # Exact positive-context API regression example.
     candidates += [(entry["supported_entity"], value) for entry in ad_hoc_recognizers for value in entry["deny_list"]]
@@ -99,6 +103,41 @@ fixture_auth.anonymizer_context = lambda auth: copy.deepcopy(getattr(auth, "_fix
 fixture_auth.anonymizer_tool_digest = fixture_digest
 
 
+def one_c_payload(*, standards=False, cycle="33333333-3333-4333-8333-333333333333", attempt=1, with_evidence=True):
+    """Author snapshot #629 replay, not imported/verified middleware source."""
+    question = "Найди стандарт для " + ONE_C_COMPANY
+    context = {"history": [{"role": "user", "content": PERSON + " проверяет " + ONE_C_COMPANY}],
+               "evidence": [{"request": {"operation": "skill_read", "skill": "skynet-standards", "action": "search", "search": ONE_C_COMPANY},
+                             "result": {"standards": [{"id": ONE_C_STANDARD, "title": ONE_C_COMPANY,
+                                                       "source_hash": ONE_C_HASH, "source": ONE_C_SOURCE}], "limited": False}}]}
+    if not with_evidence:
+        context["evidence"] = []
+    response_id = f"22222222-2222-4222-8222-{attempt:012d}"
+    user_id = f"11111111-1111-4111-8111-{attempt:012d}"
+    payload = {"model": "synthetic-chat", "messages": [
+        {"role": "system", "content": "Верни JSON answer, request или requests. Данные:\n" + json.dumps(context, ensure_ascii=False)},
+        {"role": "user", "content": question}], "stream": False, "chat_id": cycle, "id": response_id,
+        "user_message": {"id": user_id, "parentId": None, "childrenIds": [response_id], "role": "user",
+                         "content": question, "timestamp": 1800000000, "models": ["synthetic-chat"]},
+        "background_tasks": {"title_generation": False, "tags_generation": False, "follow_up_generation": False}}
+    if standards:
+        payload.update(tools=[], tool_ids=[], tool_choice="none", max_completion_tokens=8192)
+    return payload
+
+
+def one_c_command(payload, form):
+    system = next(message["content"] for message in payload["messages"] if "Данные:\n" in (message.get("content") or ""))
+    context, _ = json.JSONDecoder().raw_decode(system.split("Данные:\n", 1)[1])
+    standard = (context["evidence"][0]["result"]["standards"][0] if context["evidence"] else
+                {"title": next(message["content"] for message in payload["messages"] if message["role"] == "user").split("Найди стандарт для ", 1)[1]})
+    if form == "answer":
+        return {"answer": standard["source"]}
+    request = {"operation": "skill_read", "skill": "skynet-standards", "action": "search", "search": standard["title"]}
+    if form == "request":
+        return {"request": request}
+    return {"requests": [request, {"operation": "skill_read", "skill": "skynet-standards", "action": "read", "id": standard["id"]}]}
+
+
 @lru_cache(maxsize=1)
 def _managed_policy():
     # Reuse the production auth owner's decision; this fixture still substitutes
@@ -158,6 +197,15 @@ class FixtureHandler(BaseHTTPRequestHandler):
         self.server.provider_requests.append(copy.deepcopy(payload))
         self.server.provider_paths.append(self.path)
         model = payload.get("model")
+        if getattr(self.server, "one_c_form", None):
+            content = json.dumps(one_c_command(payload, self.server.one_c_form), ensure_ascii=False)
+            if getattr(self.server, "one_c_fenced", False):
+                content = "```json\n" + content + "\n```"
+            result = {"id": "chatcmpl-synthetic-1c", "object": "chat.completion", "created": 1, "model": model,
+                      "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+                      "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20}}
+            self.server.provider_responses.append(copy.deepcopy(result))
+            return self.send_json(200, result)
         if model == "gpt-4o" or (model == "gpt-4o-2024-08-06" and self.server.retry_counts.get(model, 0) == 0):
             self.server.retry_counts[model] = self.server.retry_counts.get(model, 0) + 1
             return self.send_json(503, {"error": {"message": "Synthetic retry/fallback failure", "type": "server_error"}})

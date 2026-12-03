@@ -1,0 +1,39 @@
+{
+  "status": "PROPOSAL_ONLY_NOT_APPLIED_NOT_EXECUTED",
+  "upstream_version": "0.12.2",
+  "upstream_commit": "6a18585ff4c2e5f6805f682222cfbc46dc669ef8",
+  "runtime_image": "sha256:39f3fd9c25c2529767a0f4d5a99991216b3eda0d8891b3fcd49c2fd80ba7540a",
+  "target": "backend/open_webui/utils/middleware.py",
+  "baseline_sha256": "d0c6eb1d111db4f977da98d14f2f0f668b828729f304469cebb9d11d8cf35201",
+  "candidate_sha256": "7d3c3504f1970053fd1bf0571922b41251088f01c2920a4520c4ada84ae1f87f",
+  "patch_sha256": "39f818d75097fe22f1fbb0efe9147613692f0e79ddf40a4a842f07b6228230a2",
+  "inspected_native_sources": {
+    "utils/filter.py": "6f94e65e9b793de3da6544e410019440a17fbab5848eedf1d03aa30a6e3bda2f",
+    "models/chats.py": "b784d932eb521cc0d20f1ce753285d4f7951e32232578feccbb07d4e86305faa",
+    "main.py": "72b5a4e804ea01930df40e56fa75b904c93601d952f197508ceb70b81feadbf3",
+    "routers/openai.py": "0039f04db833b705f2e64b9ed168efdcd93bb07b699a96e5ebb898f75960a829"
+  },
+  "transport_reference": {
+    "path": "backend/open_webui/utils/session_pool.py",
+    "source": "upstream pinned commit; not a fresh runtime export",
+    "git_blob_sha": "bc9a3a8f742d20ab3f56d6c21ea3c78313ab96ce"
+  },
+  "checks": {
+    "candidate_ast_parse_compile": true,
+    "patch_apply_check_isolated_baseline": true,
+    "baseline_copy_unchanged": true,
+    "outlet_ast_unchanged": true,
+    "nonstream_hook_precedes_emitter_branch": true,
+    "modified_core_executed": false
+  },
+  "remaining": "Explicit approval, future adapter/carrier implementation and bounded runtime/browser acceptance required; static checks do not prove cleanup or absence of dispatch.",
+  "live_identity_verification": {
+    "checked_at_utc": "2026-12-03T06:43:34.203432+00:00",
+    "running": true,
+    "runtime_image": "sha256:39f3fd9c25c2529767a0f4d5a99991216b3eda0d8891b3fcd49c2fd80ba7540a",
+    "middleware_sha256": "d0c6eb1d111db4f977da98d14f2f0f668b828729f304469cebb9d11d8cf35201",
+    "image_matches": true,
+    "source_matches": true,
+    "scope": "Only current running image ID and middleware SHA256; other inspected source pins are retained historical exports"
+  }
+}
