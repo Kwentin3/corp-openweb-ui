@@ -5,8 +5,8 @@
   "runtime_image": "sha256:39f3fd9c25c2529767a0f4d5a99991216b3eda0d8891b3fcd49c2fd80ba7540a",
   "target": "backend/open_webui/utils/middleware.py",
   "baseline_sha256": "d0c6eb1d111db4f977da98d14f2f0f668b828729f304469cebb9d11d8cf35201",
-  "candidate_sha256": "7d3c3504f1970053fd1bf0571922b41251088f01c2920a4520c4ada84ae1f87f",
-  "patch_sha256": "39f818d75097fe22f1fbb0efe9147613692f0e79ddf40a4a842f07b6228230a2",
+  "candidate_sha256": "94d5a4a07c611c662580065fe6e112f22461f5652b8d66ae8bb1d77e9d6143ec",
+  "patch_sha256": "7b601b01972b53e4a63b6f2568b058edbb7e50d6ee86a7ef8db688c989664f9a",
   "inspected_native_sources": {
     "utils/filter.py": "6f94e65e9b793de3da6544e410019440a17fbab5848eedf1d03aa30a6e3bda2f",
     "models/chats.py": "b784d932eb521cc0d20f1ce753285d4f7951e32232578feccbb07d4e86305faa",
@@ -23,10 +23,9 @@
     "patch_apply_check_isolated_baseline": true,
     "baseline_copy_unchanged": true,
     "outlet_ast_unchanged": true,
-    "nonstream_hook_precedes_emitter_branch": true,
     "modified_core_executed": false
   },
-  "remaining": "Explicit approval, future adapter/carrier implementation and bounded runtime/browser acceptance required; static checks do not prove cleanup or absence of dispatch.",
+  "remaining": "Separate owner approval before any changed-core execution/application; future adapter/carrier and bounded runtime/browser acceptance remain required. Feature OFF; detector quality 217/226 FAIL. Static checks do not prove cleanup, no dispatch or runtime no-op.",
   "live_identity_verification": {
     "checked_at_utc": "2026-12-03T06:43:34.203432+00:00",
     "running": true,
@@ -35,5 +34,15 @@
     "image_matches": true,
     "source_matches": true,
     "scope": "Only current running image ID and middleware SHA256; other inspected source pins are retained historical exports"
-  }
+  },
+  "diff": {
+    "files": 1,
+    "added": 103,
+    "removed": 2
+  },
+  "review_basis": [
+    "https://github.com/Kwentin3/corp-openweb-ui/issues/630#issuecomment-7370999631",
+    "https://github.com/Kwentin3/corp-openweb-ui/issues/630#issuecomment-7371165397"
+  ],
+  "phase": "provider_response"
 }

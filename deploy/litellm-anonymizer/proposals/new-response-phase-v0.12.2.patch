@@ -1,139 +1,184 @@
 --- a/backend/open_webui/utils/middleware.py
 +++ b/backend/open_webui/utils/middleware.py
-@@ -4286,6 +4286,56 @@
+@@ -101,6 +101,7 @@
+     FilterContext,
+     get_filter_context,
+     get_filter_functions,
++    get_function_module,
+     process_filter_functions,
+ )
+ from open_webui.utils.json_codec import JSONCodec
+@@ -4286,6 +4287,49 @@
          log.debug('Error running outlet filters: %s', e)
  
  
-+class ResponseFilterError(HTTPException):
-+    """An opt-in response filter rejected data before native reduction or output."""
++
++class ProviderResponseFilterError(HTTPException):
++    """An opt-in barrier rejected a provider object before native output."""
 +
 +
-+async def response_filter_handler(response, response_data, ctx, filter_functions=None, filter_context=None):
-+    """Run optional response(body, ...) handlers before response side effects.
++async def get_provider_response_filters(request, filter_functions):
++    # Selection is per response/round; reuse the native module cache and dispatcher.
++    barrier_functions = []
++    for function in filter_functions:
++        module = await get_function_module(request, function.id, load_from_db=False, function=function)
++        if callable(getattr(module, 'provider_response', None)):
++            barrier_functions.append(function)
++    return barrier_functions
 +
-+    Ordinary stream-filter errors keep their legacy per-event semantics. This
-+    separate phase is a mandatory barrier for handlers that explicitly define it.
-+    """
++
++async def provider_response_filter_handler(response, response_data, request, barrier_functions,
++                                           filter_context, filter_extra_params):
 +    try:
-+        request = ctx['request']
-+        if filter_functions is None:
-+            filter_functions = (
-+                await get_filter_functions(request, ctx['model'], ctx['metadata'].get('filter_ids', []))
-+                if ENABLE_FUNCTIONS else []
-+            )
-+        if not filter_functions:
-+            return response_data
 +        response_data, _ = await process_filter_functions(
 +            request=request,
 +            filter_context=filter_context,
-+            filter_functions=filter_functions,
-+            filter_type='response',
++            filter_functions=barrier_functions,
++            filter_type='provider_response',
 +            form_data=response_data,
-+            extra_params={
-+                '__body__': ctx['form_data'],
-+                '__metadata__': ctx['metadata'],
-+                '__request__': request,
-+                '__user__': ctx['user'].model_dump() if isinstance(ctx['user'], UserModel) else {},
-+                '__model__': ctx['model'],
-+                '__event_emitter__': ctx['event_emitter'],
-+                '__event_call__': ctx['event_caller'],
-+            },
++            extra_params=filter_extra_params,
 +        )
 +        if not isinstance(response_data, dict):
-+            raise ValueError('Response filters must return a response object')
++            raise ValueError('Provider response filters must return a response object')
 +        return response_data
-+    except Exception as error:
-+        # The pinned OpenAI route's iterator owns its aiohttp response through
-+        # session_pool.stream_wrapper's finally block. Do not close its shared session.
++    except Exception:
++        # Closing this round's iterator does not close the shared session.
++        # Closure through nested wrappers still requires runtime qualification.
 +        iterator = getattr(response, 'body_iterator', None)
 +        if hasattr(iterator, 'aclose'):
 +            try:
 +                await iterator.aclose()
 +            except Exception:
-+                log.warning('Response filter failure: upstream iterator cleanup failed')
-+        raise ResponseFilterError(status_code=503, detail='Provider response rejected by a response filter.') from None
++                log.warning('Provider response filter: upstream iterator cleanup failed')
++        raise ProviderResponseFilterError(
++            status_code=503, detail='Provider response rejected by a response filter.'
++        ) from None
 +
 +
  async def non_streaming_chat_response_handler(response, ctx):
      request = ctx['request']
  
-@@ -4298,6 +4348,17 @@
+@@ -4298,6 +4342,33 @@
      response, response_data = get_response_data(response)
      if response_data is None:
          return response
 +
-+    response_data = await response_filter_handler(response, response_data, ctx)
-+    if isinstance(response, JSONResponse):
-+        response = JSONResponse(
-+            content=response_data,
-+            status_code=response.status_code,
-+            headers={key: value for key, value in response.headers.items() if key.lower() != 'content-length'},
-+            background=response.background,
++    filter_functions = (
++        await get_filter_functions(request, ctx['model'], metadata.get('filter_ids', [])) if ENABLE_FUNCTIONS else []
++    )
++    barrier_functions = await get_provider_response_filters(request, filter_functions)
++    if barrier_functions:
++        original_data = JSONCodec.dumps(response_data) if isinstance(response, JSONResponse) else None
++        response_data = await provider_response_filter_handler(
++            response, response_data, request, barrier_functions, get_filter_context(request),
++            {
++                '__body__': ctx['form_data'],
++                '__metadata__': metadata,
++                '__response_status__': getattr(response, 'status_code', 200),
++                '__request__': request,
++                '__user__': user.model_dump() if isinstance(user, UserModel) else {},
++                '__model__': ctx['model'],
++                '__event_emitter__': event_emitter,
++                '__event_call__': ctx['event_caller'],
++            },
 +        )
-+    else:
-+        response = response_data
++        if isinstance(response, JSONResponse):
++            if JSONCodec.dumps(response_data) != original_data:
++                # Keep the response, status, raw duplicate headers and background.
++                response.body = response.render(response_data)
++                response.headers['content-length'] = str(len(response.body))
++        else:
++            response = response_data
  
      chat_id = metadata.get('chat_id') or ''
      save_to_chat = is_saved_chat_id(chat_id)
-@@ -5170,6 +5231,11 @@
+@@ -5129,7 +5200,12 @@
+                         )
+                         await save_current_response_stream(stream_output)
+ 
+-                    filter_extra_params = {'__body__': form_data, **extra_params} if filter_functions else None
++                    barrier_functions = await get_provider_response_filters(request, filter_functions)
++                    filter_extra_params = {
++                        '__body__': form_data,
++                        '__response_status__': response.status_code,
++                        **extra_params,
++                    } if filter_functions else None
+ 
+                     async for line in response.body_iterator:
+                         line = line.decode('utf-8', 'replace') if isinstance(line, bytes) else line
+@@ -5169,6 +5245,11 @@
+ 
                          try:
                              data = JSONCodec.loads(data)
- 
-+                            if isinstance(data, dict):
-+                                data = await response_filter_handler(
-+                                    response, data, ctx, filter_functions, filter_context
-+                                )
 +
++                            if barrier_functions and isinstance(data, dict):
++                                data = await provider_response_filter_handler(
++                                    response, data, request, barrier_functions, filter_context, filter_extra_params
++                                )
+ 
                              if filter_functions:
                                  data, _ = await process_filter_functions(
-                                     request=request,
-@@ -5839,7 +5905,7 @@
+@@ -5839,7 +5920,7 @@
                                              'data': data,
                                          }
                                      )
 -                        except (asyncio.CancelledError, KeyboardInterrupt):
-+                        except (asyncio.CancelledError, KeyboardInterrupt, ResponseFilterError):
++                        except (asyncio.CancelledError, KeyboardInterrupt, ProviderResponseFilterError):
                              raise
                          except Exception as e:
                              done = 'data: [DONE]' in line
-@@ -6444,6 +6510,8 @@
+@@ -6444,6 +6525,8 @@
                              break
                          else:
                              break
-+                    except ResponseFilterError:
++                    except ProviderResponseFilterError:
 +                        raise
                      except Exception as e:
                          error_content = get_message_error_content(e)
                          log.exception('Tool-call continuation failed: %s', error_content)
-@@ -6642,6 +6710,8 @@
+@@ -6642,6 +6725,8 @@
                                  break
                              else:
                                  break
-+                        except ResponseFilterError:
++                        except ProviderResponseFilterError:
 +                            raise
                          except Exception as e:
                              error_content = get_message_error_content(e)
                              log.exception('Code interpreter continuation failed: %s', error_content)
-@@ -6702,6 +6772,12 @@
+@@ -6702,6 +6787,12 @@
                  }
                  await outlet_filter_handler(ctx)
                  await background_tasks_handler(ctx)
-+            except ResponseFilterError:
++            except ProviderResponseFilterError:
 +                try:
 +                    await clear_response_stream(request.app.state.redis, response_stream_task_id)
 +                except Exception:
-+                    log.warning('Response filter failure: response stream cleanup failed')
++                    log.warning('Provider response filter: response stream cleanup failed')
 +                raise
              except asyncio.CancelledError:
                  log.warning('Task was cancelled!')
  
-@@ -6801,6 +6877,9 @@
+@@ -6765,6 +6856,12 @@
+                 message = {}
+                 outlet_task = None
+                 filter_context = FilterContext()
++                barrier_functions = await get_provider_response_filters(request, filter_functions)
++                filter_extra_params = {
++                    '__body__': form_data,
++                    '__response_status__': response.status_code,
++                    **extra_params,
++                } if barrier_functions else None
+                 outlet_enabled = ENABLE_API_OUTLET_FILTERS and bool(filter_functions)
+                 if ENABLE_API_OUTLET_FILTERS and not outlet_enabled:
+                     try:
+@@ -6801,6 +6898,10 @@
                                      event = None
  
                                  if isinstance(event, dict):
-+                                    event = await response_filter_handler(
-+                                        response, event, ctx, filter_functions, filter_context
-+                                    )
++                                    if barrier_functions:
++                                        event = await provider_response_filter_handler(
++                                            response, event, request, barrier_functions, filter_context, filter_extra_params
++                                        )
                                      event, _ = await process_filter_functions(
                                          request=request,
                                          filter_context=filter_context,
