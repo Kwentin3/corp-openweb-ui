@@ -72,6 +72,11 @@ blob SHA `f330d7fc6d4716e82b8de9c0e756683a735de77f` и
 
 Охват и оговорки ведутся в [#630](https://github.com/Kwentin3/corp-openweb-ui/issues/630)
 и [GOAL #623](https://github.com/Kwentin3/corp-openweb-ui/issues/623).
+Связка реального gateway HTTP, auth signer, response Filter и Chats отдельно
+подтверждена для CC с потоком и без него и потокового Responses на фиксированных
+внешних ответах. Непотоковый Responses теряет `provider_specific_fields` до
+барьера. [Дополнительное двухстрочное предложение](../../deploy/litellm-anonymizer/proposals/responses-receipt-carrier-v0.12.2.md)
+для `routers/openai.py` **не согласовано и не применено**; в сборку не включено.
 Качество детектора FAIL; изолированная пригодность механизма не означает полную
 приёмку всех API, Research/Office, восстановления и пользовательского маршрута.
 
