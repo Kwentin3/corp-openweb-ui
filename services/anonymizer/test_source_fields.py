@@ -57,6 +57,51 @@ class SourceFieldTest(unittest.TestCase):
         self.assert_span(f"Корреспондентский счёт: {value}", "BANK_ACCOUNT_RF", value)
         self.assert_span(f"Расчётный счёт: {value}", "BANK_ACCOUNT_RF", value)
 
+    def test_unvalidated_bank_pattern_requires_its_own_account_context(self):
+        value = "40817810654321098765"
+        for ordinary in (value, f"Код группы сборки {value}", f"Испытательный прибор № {value}", f"Код изделия | План\n{value} | 80"):
+            text = f"Р/с: {value}\n\n{ordinary}"
+            with self.subTest(ordinary=ordinary):
+                hits = [r for r in self.analyze(text) if r.entity_type == "BANK_ACCOUNT_RF"]
+                self.assertEqual([(r.start, r.end) for r in hits], [(text.index(value), text.index(value) + len(value))])
+        self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in self.analyze(value)))
+
+    def test_generic_account_context_retains_only_ready_bank_format(self):
+        value = "30101810987654321098"
+        for heading in ("Счёт:", "Счет №", "Счёт", "Счёт:\n", "Банк:", "Банк:\n"):
+            with self.subTest(heading=heading):
+                self.assert_span(f"{heading} {value}", "BANK_ACCOUNT_RF", value)
+        for value in ("12345", "12  34О  567", "40817 810 65432 1098765"):
+            with self.subTest(value=value):
+                self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in self.analyze(f"Счёт: {value}")))
+
+    def test_bank_context_json_key_and_business_precedence_are_source_local(self):
+        value = "40702810654321098765"
+        for key in ("Счёт", "Банк", "Р/с", "Банковский счёт владельца"):
+            with self.subTest(key=key):
+                hits = self.analyzer.analyze(value, "ru", context=[key])
+                self.assertTrue(any(r.entity_type == "BANK_ACCOUNT_RF" and r.start == 0 and r.end == len(value) for r in hits))
+        for key in ("Счёт на оплату", "Код изделия"):
+            with self.subTest(key=key):
+                self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in self.analyzer.analyze(value, "ru", context=[key])))
+        self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in self.analyzer.analyze("12345", "ru", context=["Счёт"])))
+        text = f"Счёт на оплату № {value}; Счёт: {value}, другой номер {value}"
+        hits = [r for r in self.analyze(text) if r.entity_type == "BANK_ACCOUNT_RF"]
+        start = text.index(value, text.index(value) + 1)
+        self.assertEqual([(r.start, r.end) for r in hits], [(start, start + len(value))])
+        text = f"Банк: {value}, другой номер {value}"
+        hits = [r for r in self.analyze(text) if r.entity_type == "BANK_ACCOUNT_RF"]
+        self.assertEqual([(r.start, r.end) for r in hits], [(text.index(value), text.index(value) + len(value))])
+        self.assert_span("Банк: АО «Тестовый стенд»", "ORGANIZATION", "АО «Тестовый стенд»")
+        self.assert_span(f"Банк | Сумма\n{value} | 100", "BANK_ACCOUNT_RF", value)
+
+    def test_known_bank_value_does_not_require_a_new_source_label(self):
+        from field_context import known_value_recognizer
+
+        value = "40702810654321098765"
+        hits = self.analyzer.analyze(value, "ru", ad_hoc_recognizers=[known_value_recognizer("BANK_ACCOUNT_RF", [value])])
+        self.assertTrue(any(r.entity_type == "BANK_ACCOUNT_RF" and r.start == 0 and r.end == len(value) for r in hits))
+
     def test_company_field_stops_before_a_separately_signed_director(self):
         text = "Поставщик: ООО «Пробный узел», директор Серов Виктор Семёнович."
         self.assert_span(text, "ORGANIZATION", "ООО «Пробный узел»")

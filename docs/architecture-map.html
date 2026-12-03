@@ -682,7 +682,7 @@
           </div>
 
           <div class="subzone">
-            <div class="subzone-label">4 патча ядра (overlays — проверять при апгрейде OpenWebUI)</div>
+            <div class="subzone-label">4 патча в production + 1 изолированный кандидат (проверять при апгрейде)</div>
             <div class="subgrid-2">
               <div class="node cat-patch" id="node-patch-toolctx" data-id="patch-toolctx">
                 <div class="node-top"><div class="node-title">tool-context-v0.12.2</div><span class="badge">Патч · 3 backend</span></div>
@@ -699,6 +699,10 @@
               <div class="node cat-patch" id="node-patch-capture" data-id="patch-capture">
                 <div class="node-top"><div class="node-title">provider-context-v0.12.2</div><span class="badge">Патч · default-off</span></div>
                 <div class="node-desc">Операторская запись финального JSON-запроса к провайдеру</div>
+              </div>
+              <div class="node cat-patch" id="node-patch-response" data-id="patch-response">
+                <div class="node-top"><div class="node-title">provider-response-v0.12.2</div><span class="badge">Изолированный backend PASS</span></div>
+                <div class="node-desc">Выбор барьера по запросу, обработка ответа и сохранение tool progress перед следующим раундом</div>
               </div>
             </div>
           </div>
@@ -963,6 +967,16 @@ const NODES = {
     workflows: ["patches"],
     notes: "ЗОНА АПГРЕЙДА: включается только точечно для отладки и обязательно отключается после снятия дампа."
   },
+  "patch-response": {
+    title: "Кандидат: provider-response-v0.12.2",
+    cat: "Патч ядра, изолированный backend PASS",
+    summary: "Согласованный 03.12 кандидат #630: обработка ответа до выдачи и инструментов; сохранение принятого tool progress перед следующим раундом штатным Chats owner.",
+    coreLink: "Один middleware.py OpenWebUI 0.12.2. Барьер выбирается серверным адаптером для конкретного запроса; бюджетный фильтр сохраняет независимую работу. Новый сервис, БД и SSE-парсер не добавляются.",
+    paths: ["deploy/openwebui-patches/provider-response-v0.12.2/README.md", "deploy/openwebui-patches/provider-response-v0.12.2/manifest.json", "docs/infra-ops/patch-registry.md"],
+    externalRefs: [{ label: "Ревью и разрешённый объём #630", url: "https://github.com/Kwentin3/corp-openweb-ui/issues/630" }],
+    workflows: ["patches"],
+    notes: "На рабочем портале отсутствует; защита чатов OFF, качество распознавания FAIL. Изолированно подтверждены SQL checkpoint/следующий payload и HTTP cleanup; browser/полный gateway E2E этим не приняты. Удалять после штатной точки до выдачи/исполнения и сохранения tool progress при отказе следующего раунда без overlay."
+  },
   "ext-budgets": {
     title: "Бюджеты: Cost Filter, Service Pipe & Tools",
     cat: "Штатное расширение",
@@ -1201,7 +1215,7 @@ const NODES = {
     title: "Обезличивание · GOAL #623 (внедрение, ещё не включено)",
     cat: "API запущен / чаты не переключены",
     summary: "Постоянный Presidio API на отдельном VPS доступен из контейнера шлюза по HTTPS с bearer. Кандидат для всего чатового каталога использует существующий LiteLLM CustomGuardrail; чаты ещё не переключены.",
-    coreLink: "Штатные lifecycle hooks и translators LiteLLM 1.105.1; минимальная адаптация двух полей Responses и native stream events. Ядра не меняются.",
+    coreLink: "Штатные lifecycle hooks и translators LiteLLM 1.105.1. Для сохранения квитанций и tool progress согласован отдельный изолированный кандидат provider-response-v0.12.2 в OpenWebUI; в production его нет, ядро LiteLLM не меняется.",
     paths: ["deploy/litellm-anonymizer/README.md", "services/anonymizer/README.md", "deploy/anonymizer/README.md", "compose/openwebui.anonymizer.compose.yml", "docs/reports/2026-12-02/DATA_ANONYMIZATION_STAGE1.report.md"],
     externalRefs: [{ label: "GOAL #623 — решения и обязательный остаток", url: "https://github.com/Kwentin3/corp-openweb-ui/issues/623" }],
     workflows: [],
@@ -1330,8 +1344,8 @@ const WORKFLOWS = {
     ]
   },
   patches: {
-    desc: "<strong>⚠ Зона апгрейда (все патчи ядра):</strong> 4 узких оверлея поверх OpenWebUI 0.12.2 (tool-context, media-upload, status-position, provider-context) и 1 патч LiteLLM (positive-floor-v1.105.1). Все остальные функции — штатные расширения без правок ядра.",
-    nodes: ["patch-toolctx", "patch-media", "patch-status", "patch-capture", "litellm"],
+    desc: "<strong>⚠ Зона апгрейда (все патчи ядра):</strong> В production — 4 оверлея OpenWebUI 0.12.2 (tool-context, media-upload, status-position, provider-context) и 1 патч LiteLLM (positive-floor-v1.105.1). provider-response-v0.12.2 — отдельно согласованный изолированный кандидат #630, на портале не установлен.",
+    nodes: ["patch-toolctx", "patch-media", "patch-status", "patch-capture", "patch-response", "litellm"],
     edges: []
   }
 };

@@ -122,6 +122,10 @@ def _require_managed_guardrails(data: dict, auth) -> None:
     modification_keys = {"guardrails", "disable_global_guardrails", "disable_global_guardrail", "opted_out_global_guardrails"}
     for value in (data, *_metadata_maps(data)):
         _require(not modification_keys.intersection(value), 403, "Managed requests cannot modify mandatory guardrails")
+        # Native request debugging prints the raw provider request/response at
+        # WARNING before message redaction, including the accepted OCR exception.
+        _require(not value.get("litellm_request_debug"), 403,
+                 "Managed requests cannot enable raw provider logging")
     for metadata in (getattr(auth, "metadata", None), getattr(auth, "team_metadata", None)):
         if isinstance(metadata, dict):
             _require(not metadata.get("disable_global_guardrails") and not metadata.get("opted_out_global_guardrails"),

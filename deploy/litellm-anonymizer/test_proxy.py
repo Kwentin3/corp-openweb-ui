@@ -21,7 +21,7 @@ from anonymizer_context import MARKER
 
 
 @pytest.fixture(scope="module")
-def native_proxy(tmp_path_factory):
+def native_proxy(tmp_path_factory, request):
     if sys.platform != "linux":
         pytest.skip("Native CLI probe belongs to the bounded Linux test unit")
     temp = tmp_path_factory.mktemp("goal623-native-proxy")
@@ -57,6 +57,12 @@ def native_proxy(tmp_path_factory):
         "litellm_settings": {"num_retries": 0, "request_timeout": 20, "set_verbose": False},
         "router_settings": {"num_retries": 1, "fallbacks": [{"synthetic-failing": ["synthetic-chat"]}]},
     }
+    logging_capture = getattr(request, "param", {}).get("logging_capture", False)
+    if logging_capture:
+        config["litellm_settings"].update(
+            turn_off_message_logging=True, callbacks=["logging_fixture.capture"])
+        config["general_settings"]["store_prompts_in_spend_logs"] = False
+        server.native_logging_path = temp / "native-standard-logging.jsonl"
     if os.environ.get("GOAL623_REAL_DETECTOR") == "1":
         # Explicit qualification opt-in only. Production URL/token/CA stay in
         # the existing protected environment, never in this synthetic config.
@@ -78,7 +84,11 @@ def native_proxy(tmp_path_factory):
     environment["PYTHONPATH"] = str(Path(__file__).resolve().parent) + os.pathsep + environment.get("PYTHONPATH", "")
     environment["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
     environment.pop("DATABASE_URL", None)
+    if logging_capture:
+        environment["GOAL623_NATIVE_LOG_CAPTURE"] = str(server.native_logging_path)
     log_path = temp / "native-cli.log"
+    if logging_capture:
+        server.native_cli_log_path = log_path
     startup_path = temp / "native-startup.json"
     started_at = datetime.now(timezone.utc).isoformat()
     startup_started = time.monotonic()

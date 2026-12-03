@@ -72,13 +72,38 @@ async def persist_native_anonymizer_receipt(request, metadata, receipt):
             "anonymizer_receipt_not_saved")
 
 
-async def accept_native_anonymizer_receipt(event, metadata, request):
+def pure_native_provider_error(event):
+    """Only output-free native error envelopes may precede a receipt.
+
+    Native middleware consumes error, type=error and response.failed. A mixed
+    envelope must satisfy normal receipt admission, regardless of HTTP status.
+    """
+    if not isinstance(event, dict):
+        return False
+    if set(event) <= {"error", "type"} and event.get("error") is not None:
+        return "type" not in event or event["type"] == "error"
+    if event.get("type") == "response.failed" and set(event) <= {"type", "response", "sequence_number"}:
+        response = event.get("response")
+        return (isinstance(response, dict) and response.get("error") is not None
+                and response.get("status") == "failed" and response.get("output", []) == []
+                and set(response) <= {"id", "object", "created_at", "model", "status", "error", "output"})
+    return False
+
+
+async def accept_native_anonymizer_receipt(event, metadata, request, *, required=False):
     """Consume the signed native response extension before tool dispatch."""
     fields = event.get("provider_specific_fields") if isinstance(event, dict) else None
     receipt = fields.get("corporate_anonymizer_receipt") if isinstance(fields, dict) else None
     if receipt is not None:
         await persist_native_anonymizer_receipt(request, metadata, receipt)
         fields.pop("corporate_anonymizer_receipt", None)
+        context = getattr(request.state, "_corp_anonymizer_native_producers", {}).get(id(metadata))
+        require(context is not None, "anonymizer_receipt_producer")
+        context["response_accepted"] = True
+    if required:
+        context = getattr(request.state, "_corp_anonymizer_native_producers", {}).get(id(metadata))
+        require(context is not None and context.get("response_accepted") is True,
+                "anonymizer_response_receipt_required")
     return event
 
 

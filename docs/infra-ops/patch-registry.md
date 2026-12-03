@@ -59,6 +59,22 @@ blob SHA `f330d7fc6d4716e82b8de9c0e756683a735de77f` и
 выпущенного image. Отдельный SDK upstream fix и полный latest-release replay
 не проверялись. Внешних issues/comments/PR не создано.
 
+## Согласованный изолированный кандидат OpenWebUI #630 — 03.12.2026
+
+Владелец явно разрешил реализацию и проверку в изолированной среде:
+«Да, реализовать и проверить изолированно». Разрешение не включает установку
+патча или включение защиты на рабочем портале. Production сохраняет четыре
+прежних OpenWebUI overlays; новый кандидат учитывается отдельно.
+
+| Пакет | Подтверждённый пробел и граница | Квалификация и удаление |
+|---|---|---|
+| [provider-response-v0.12.2](../../deploy/openwebui-patches/provider-response-v0.12.2/README.md), [manifest](../../deploy/openwebui-patches/provider-response-v0.12.2/manifest.json) | Текущие response hooks не гарантируют сохранение квитанции до выдачи/исполнения; результат инструмента может остаться только в RAM при отказе следующего раунда. Один `middleware.py`: выбор барьера на запрос/раунд, обработка ответа и checkpoint через существующий Chats owner. Политика остаётся в адаптере, история — у OpenWebUI. | Изолированный backend PASS: 49 поведенческих проверок и отдельно 9 nonstream/storage-failure на финальном image, setup считается отдельно; источники, прежние scope/component checks и границы — в README. Подтверждены SQL checkpoint/следующий payload, terminal stop и реальная HTTP-очистка. Production не переключён, browser/полный gateway E2E не заявлены. Version/hash и drift/idempotence закреплены manifest/installer. Неатомарное окно tool effect→checkpoint остаётся; автоматический повтор запрещён. Удалять после штатной точки до emit/save/dispatch с терминальным отказом и сохранения tool progress, доказанных тем же ограниченным сценарием без overlay. Точная upstream-замена не подтверждена. |
+
+Охват и оговорки ведутся в [#630](https://github.com/Kwentin3/corp-openweb-ui/issues/630)
+и [GOAL #623](https://github.com/Kwentin3/corp-openweb-ui/issues/623).
+Качество детектора FAIL; изолированная пригодность механизма не означает полную
+приёмку всех API, Research/Office, восстановления и пользовательского маршрута.
+
 ## Существующие OpenWebUI 0.12.2 overlays
 
 12.11 пользователь разрешил **один новый frontend patch** для пользовательского

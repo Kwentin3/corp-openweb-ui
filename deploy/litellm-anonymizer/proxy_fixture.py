@@ -30,6 +30,7 @@ KEY_OPTOUT = "sk-goal623-synthetic-key-optout"
 TEAM_OPTOUT = "sk-goal623-synthetic-team-optout"
 KEY_USER_IMAGE = "sk-goal623-synthetic-user-image"
 KEY_MASKED_IMAGE = "sk-goal623-synthetic-masked-office-image"
+KEY_DOCUMENT_OCR = "sk-goal623-synthetic-document-ocr"
 IMAGE_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
 TOKEN = "goal623-synthetic-detector-token-32bytes"
 SECRET = "goal623-synthetic-hmac-secret-at-least32bytes"
@@ -58,7 +59,7 @@ def fixture_detector_spans(text, *, ad_hoc_recognizers=(), context=(), base_ner=
 
 
 async def fixture_auth(request: Request, api_key: str) -> UserAPIKeyAuth:
-    if api_key not in (KEY, KEY_OPTOUT, TEAM_OPTOUT, KEY_USER_IMAGE, KEY_MASKED_IMAGE):
+    if api_key not in (KEY, KEY_OPTOUT, TEAM_OPTOUT, KEY_USER_IMAGE, KEY_MASKED_IMAGE, KEY_DOCUMENT_OCR):
         raise HTTPException(status_code=401, detail="Synthetic fixture key required")
     auth = UserAPIKeyAuth(api_key=KEY, user_id="shared-synthetic-payer",
                          models=["*"], request_route=request.url.path)
@@ -69,6 +70,9 @@ async def fixture_auth(request: Request, api_key: str) -> UserAPIKeyAuth:
         auth.team_metadata = {"opted_out_global_guardrails": ["corporate-anonymizer"]}
     _managed_policy()(body, auth)
     stamp_fixture_scope(auth, body.get("tools", []))
+    if api_key == KEY_DOCUMENT_OCR:
+        # Fixed server-authenticated service exception; never from caller data.
+        auth._fixture_anonymizer_scope["service_operation"] = "document_ocr"
     if api_key in (KEY_USER_IMAGE, KEY_MASKED_IMAGE):
         # Fixed authenticated fixture principals substitute the source-owner
         # boundary. Never grant a hash read from caller metadata/body.
@@ -209,6 +213,14 @@ class FixtureHandler(BaseHTTPRequestHandler):
         if model == "gpt-4o" or (model == "gpt-4o-2024-08-06" and self.server.retry_counts.get(model, 0) == 0):
             self.server.retry_counts[model] = self.server.retry_counts.get(model, 0) + 1
             return self.send_json(503, {"error": {"message": "Synthetic retry/fallback failure", "type": "server_error"}})
+        if getattr(self.server, "echo_original_service", False):
+            result = {"id": "chatcmpl-synthetic-ocr", "object": "chat.completion", "created": 1,
+                      "model": model, "choices": [{"index": 0,
+                          "message": {"role": "assistant", "content": PERSON + " " + COMPANY},
+                          "finish_reason": "stop"}],
+                      "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20}}
+            self.server.provider_responses.append(copy.deepcopy(result))
+            return self.send_json(200, result)
         tokens = list(dict.fromkeys(match.group() for match in MARKER.finditer(json.dumps(payload))
                                     if match["kind"] in ("PER", "ORG")))
         if len(tokens) != 2:

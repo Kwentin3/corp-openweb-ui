@@ -33,6 +33,7 @@ def main(frontend, output):
         'tool-context': 'tool-context-v0.12.2',
         'media-upload': 'media-upload-v0.12.2',
         'provider-context': 'provider-context-v0.12.2',
+        'provider-response': 'provider-response-v0.12.2',
     }
     for destination, source in bundles.items():
         target = output / destination

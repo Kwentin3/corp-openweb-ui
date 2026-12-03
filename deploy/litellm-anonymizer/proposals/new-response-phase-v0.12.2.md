@@ -1,6 +1,13 @@
 # Narrow provider-response barrier proposal for #630
 
-Status: proposal only. Not approved, applied, built, installed, imported or executed. Feature remains OFF; current detector quality remains 221/226 FAIL (API481ac683...). The rejected historical five-file preflight proposal is unchanged. This is a reviewable source proposal, not runtime acceptance or completion of GOAL #623.
+2026-12-03 update: the owner authorized implementation and isolated execution.
+The scope-corrected implementation now lives in
+[the version-bound provider-response bundle](../../openwebui-patches/provider-response-v0.12.2/README.md).
+The proposal and pins below remain the earlier static review snapshot; they are
+not the implemented candidate's identity or current execution status. Production
+and full GOAL #623 acceptance remain outside that isolated authorization.
+
+Historical snapshot status: proposal only. Not approved, applied, built, installed, imported or executed at that snapshot. Feature remains OFF; the snapshot's detector quality was 221/226 FAIL (API481ac683...). The rejected historical five-file preflight proposal is unchanged. This is a preserved source proposal, not the isolated implementation's runtime evidence or completion of GOAL #623.
 
 This revision incorporates the [round-2 history finding](https://github.com/Kwentin3/corp-openweb-ui/issues/630#issuecomment-7372377631), [transport/error review](https://github.com/Kwentin3/corp-openweb-ui/issues/630#issuecomment-7372512780) and [accepted scope/corrections](https://github.com/Kwentin3/corp-openweb-ui/issues/630#issuecomment-7372805747). Earlier [review](https://github.com/Kwentin3/corp-openweb-ui/issues/630#issuecomment-7370999631) and [source-based correction](https://github.com/Kwentin3/corp-openweb-ui/issues/630#issuecomment-7371165397) remain evidence. It changes only existing OpenWebUI middleware.py (+163/-3). No LiteLLM patch, HTTP route, provider client, preflight request, receipt store, module cache, SSE parser or serializer is added. Exact baseline, candidate and patch bytes are pinned in new-response-phase-v0.12.2.pins.json. The target is the exported installed image, not an arbitrary v0.12.2 checkout. The read-only identity check at 2026-12-03 06:43 UTC matched the running image and middleware; the fresh read-only native export at 08:43 UTC reconfirmed the same middleware and Chats bytes. These are source/identity observations, not runtime acceptance.
 

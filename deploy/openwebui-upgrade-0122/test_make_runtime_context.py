@@ -96,6 +96,8 @@ class RuntimeContextPackaging(unittest.TestCase):
         for destination, source in (
             ('tool-context/apply_context.py', 'tool-context-v0.12.2/apply_context.py'),
             ('media-upload/apply_media.py', 'media-upload-v0.12.2/apply_media.py'),
+            ('provider-response/apply_response.py', 'provider-response-v0.12.2/apply_response.py'),
+            ('provider-response/manifest.json', 'provider-response-v0.12.2/manifest.json'),
         ):
             self.assertEqual((self.output / destination).read_bytes(),
                              (REPO / 'deploy/openwebui-patches' / source).read_bytes())

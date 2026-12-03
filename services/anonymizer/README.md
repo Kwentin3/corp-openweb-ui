@@ -680,9 +680,17 @@ without per-entity digit counts, checksum requirements or fixed separator
 patterns. Qualified labels and numeric continuation lines preserve the exact
 raw value. A numeric prose introducer owns only its following numeric run;
 commas, semicolons, native sentence boundaries and following colon fields stop
-the value. Native RF validators remain for unlabelled text. Generic “счёт” is
-not an ordinary-business exemption; an explicit “счёт на оплату” can classify
-an invoice, while bank-account headings remain protected.
+the value. Native RF validators remain for unlabelled text, except for bank
+accounts: `BankAccountRfRecognizer` matches any standalone 20-digit sequence
+at score 0.3 and has no checksum or format validator. Its upstream documentation
+recommends bank-account context through `ContextAwareEnhancer`. The source-field
+enhancer now retains this weak match only inside its own account/bank field or
+with an immediate account/bank JSON key. A bare 20-digit number remains unchanged under
+the accepted context policy. Qualified bank fields still protect complete raw
+values, including OCR errors and invalid checksums or lengths. Generic “счёт” or “банк”
+supplies context for the ready 20-digit pattern; it does not declare arbitrary
+short or OCR values sensitive. An explicit “счёт на оплату” remains an ordinary
+invoice field, and account context never transfers to other fields or numbers.
 
 The optional native `/analyze` `context` is `[]` or one decoded immediate JSON
 key, shared by the batch. The same 100,000-codepoint budget includes that key.

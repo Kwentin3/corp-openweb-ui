@@ -19,6 +19,9 @@ ORG = r"(?:организация|компания|поставщик|покуп
 PERSON = r"(?:представитель|заявитель|менеджер|секретарь|контакт(?:ное лицо)?)(?:[ \t]+(?:покупателя|продавца|поставщика|получателя))?"
 ADDRESS = r"(?:(?:почтовый|юридический|фактический|новый|старый)\s+)?адрес(?:[ \t]+[а-яё]+){0,6}"
 BUSINESS = r"(?:(?:номер|код)\s+(?:заказа|партии|детали|комплекта|каталога|проекта|ошибки|операции)|маршрутная\s+карта|заказ|партия|протокол|задача|заявка|маршрут|спецификация|артикул|сч[её]т[ \t]+на[ \t]+оплату)"
+# An ambiguous account/invoice heading supplies context only: it must never
+# declare an arbitrary short or OCR value to be a bank account by itself.
+BANK_CONTEXT = r"сч[её]т"
 SENSITIVE_TYPES = (
     ("INN_RU", r"ИНН"), ("KPP_RU", r"КПП"), ("BIK_RU", r"БИК"),
     ("OGRNIP", r"ОГРНИП"), ("OGRN", r"ОГРН"), ("SNILS", r"СНИЛС"),
@@ -31,12 +34,12 @@ SENSITIVE_TYPES = (
 SENSITIVE = r"(?:" + "|".join(head for _, head in SENSITIVE_TYPES) + r")(?:[ \t]+[а-яёa-z]+){0,4}"
 ADDRESS_INTRODUCER = r"по[ \t]+адресу"
 ADDRESS_SLOT = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS_INTRODUCER})[ \t]+")
-SENSITIVE_NUMBER = re.compile(rf"(?i)(?<!\w)(?P<label>{SENSITIVE})[ \t]+(?=[+0-9ОоOoІіIlLЗз])")
+SENSITIVE_NUMBER = re.compile(rf"(?i)(?<!\w)(?P<label>{SENSITIVE}|{BANK_CONTEXT})[ \t]+(?=[+0-9ОоOoІіIlLЗз])")
 RAW_NUMBER = re.compile(r"[+0-9ОоOoІіIlLЗз]+(?:[ \t\r\n()/.-]+[0-9ОоOoІіIlLЗз]+)*")
 NEXT_VALUE_HEADER = re.compile(r"[^\W\d_]+(?:[ \t]+[^\W\d_]+){0,4}[ \t]*:")
-HEADER = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS}|{ORG}|{PERSON}|{BUSINESS}|{SENSITIVE})(?!\w)[ \t]*(?P<sep>:|№)[ \t]*")
+HEADER = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS}|{ORG}|{PERSON}|{BUSINESS}|{SENSITIVE}|{BANK_CONTEXT})(?!\w)[ \t]*(?P<sep>:|№)[ \t]*")
 BUSINESS_HEADER = re.compile(rf"(?i)(?<!\w)(?P<label>{BUSINESS})(?!\w)[ \t]+(?:[:№][ \t]*)?")
-STANDALONE = re.compile(rf"(?i)^[ \t]*(?P<label>{ADDRESS}|{ORG}|{PERSON}|{SENSITIVE})[ \t]*:?[ \t]*$")
+STANDALONE = re.compile(rf"(?i)^[ \t]*(?P<label>{ADDRESS}|{ORG}|{PERSON}|{SENSITIVE}|{BANK_CONTEXT})[ \t]*:?[ \t]*$")
 
 
 @dataclass(frozen=True)
@@ -50,14 +53,17 @@ class Field:
 
 
 def _kind(label):
-    for expression, kind in ((rf"(?:{ADDRESS}|{ADDRESS_INTRODUCER})", "LOCATION"), (ORG, "ORGANIZATION"), (PERSON, "PERSON"), (BUSINESS, "BUSINESS"), (SENSITIVE, "SENSITIVE")):
+    for expression, kind in ((rf"(?:{ADDRESS}|{ADDRESS_INTRODUCER})", "LOCATION"), (ORG, "ORGANIZATION"), (PERSON, "PERSON"), (BUSINESS, "BUSINESS"), (SENSITIVE, "SENSITIVE"), (BANK_CONTEXT, "BANK_CONTEXT")):
         if re.fullmatch(expression, label, re.I):
             return kind
     return None
 
 
-def _sensitive_entity(label):
-    return next((entity for entity, head in SENSITIVE_TYPES if re.match(rf"(?:{head})(?!\w)", label, re.I)), None)
+def _field_entity(label):
+    entity = next((entity for entity, head in SENSITIVE_TYPES if re.match(rf"(?:{head})(?!\w)", label, re.I)), None)
+    # These ambiguous headings supply context for the ready 20-digit rule;
+    # only kind SENSITIVE declares a complete arbitrary numeric value.
+    return entity or ("BANK_ACCOUNT_RF" if re.fullmatch(rf"(?:{BANK_CONTEXT}|банк)", label, re.I) else None)
 
 
 _ORDINARY_COLUMNS = {"артикул", "кол-во", "количество", "цена", "цена, руб.", "сумма", "сумма, руб.", "роль"}
@@ -111,7 +117,7 @@ def _table_fields(lines):
             labels = [value for value, _, _ in cells if value]
             exact = [kind for label in labels if (kind := _kind(label) or ("BUSINESS" if label.casefold() in _ORDINARY_COLUMNS else None))]
             if len(exact) >= 2 and labels and all(not any(c.isdigit() or c in ":№@" for c in label) for label in labels):
-                header = (delimiter, [(_column_kind(value), _sensitive_entity(value)) for value, _, _ in cells])
+                header = (delimiter, [(_column_kind(value), _field_entity(value)) for value, _, _ in cells])
                 break
         if header:
             separator, columns = header
@@ -152,7 +158,7 @@ def source_fields(text):
         for pos, header in enumerate(headers):
             label = header.group("label")
             kind = _kind(label)
-            entity = _sensitive_entity(label) if kind == "SENSITIVE" else None
+            entity = _field_entity(label)
             start = line.start() + header.end()
             end = line.start() + (headers[pos + 1].start() if pos + 1 < len(headers) else len(body))
             # A header alone binds the next nonempty line, never an entire page.
@@ -180,6 +186,15 @@ def source_fields(text):
                 sentence = next((s for s in sentences if s.start <= start < s.stop), None)
                 if sentence is not None:
                     end = min(end, sentence.stop)
+            if entity == "BANK_ACCOUNT_RF" and kind != "SENSITIVE":
+                value_start = start
+                while value_start < end and text[value_start].isspace():
+                    value_start += 1
+                number = RAW_NUMBER.match(text, value_start, end)
+                if number is not None:
+                    end = number.end()
+                elif kind == "BANK_CONTEXT":
+                    continue
             if kind == "SENSITIVE" and entity:
                 # Colon/number-sign fields are complete declared values; a
                 # bare prose introducer owns only its following numeric run.
@@ -300,7 +315,7 @@ class SignedFieldRecognizer(EntityRecognizer):
         # plaintext/table heading. Native per-recognizer context runs even when
         # analyze() found nothing: new OCR/invalid values need no prior mapping.
         if context and len(context) == 1 and _kind(context[0].strip()) == "SENSITIVE" and text.strip():
-            entity = _sensitive_entity(context[0].strip())
+            entity = _field_entity(context[0].strip())
             if entity:
                 return [*raw_recognizer_results, RecognizerResult(
                     entity, 0, len(text), 0.8,
@@ -352,6 +367,22 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                     continue
             if any(f.kind == "BUSINESS" and f.start <= result.start and result.end <= f.end for f in fields):
                 continue
+            # The ready RF bank rule is any 20 digits at score 0.3, without a
+            # validator. A source-local account field is required; unrelated
+            # numbers elsewhere in the document cannot inherit its context.
+            # Qualified bank fields still declare full OCR/invalid values via
+            # SignedFieldRecognizer, while known session values keep their owner.
+            if result.entity_type == "BANK_ACCOUNT_RF" and owner == "BankAccountRfRecognizer":
+                bank_field = any(
+                    f.entity == "BANK_ACCOUNT_RF"
+                    and f.start <= result.start and result.end <= f.end
+                    for f in fields
+                )
+                bank_key = context and len(context) == 1 and (
+                    _field_entity(context[0].strip()) == "BANK_ACCOUNT_RF"
+                )
+                if not bank_field and not bank_key:
+                    continue
             # The decoded immediate JSON key is classifier input for a numeric
             # scalar, never permission to suppress people/companies/addresses.
             if context and len(context) == 1 and _kind(context[0].strip()) == "BUSINESS" and result.entity_type not in {"PERSON", "ORGANIZATION", "LOCATION", "ADDRESS", "PER", "ORG", "LOC", "ADR", "LITERAL", "LIT"} and text.strip() and all(c.isdecimal() or c in " \t\r\n-./" for c in text) and any(c.isdecimal() for c in text):

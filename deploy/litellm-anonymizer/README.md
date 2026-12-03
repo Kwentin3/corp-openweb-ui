@@ -137,12 +137,32 @@ calls / 512 KiB total), then emitted as native events. IDs, usage and opaque
 fields stay native; Responses sequence numbers remain ordered. Earlier safe
 text may have reached the client before a later error.
 
+## Native logging
+
+Keep the qualified native logging configuration when preparing the gateway:
+
+```yaml
+litellm_settings:
+  set_verbose: false
+  turn_off_message_logging: true
+general_settings:
+  store_prompts_in_spend_logs: false
+```
+
+The existing managed-auth helper rejects truthy `litellm_request_debug` in the
+native request/metadata carriers. Native raw debugging prints request/response
+text before redaction; this also affects the accepted original-input OCR
+operation. This guard does not replace native message/spend sanitization.
+FlightRecorder's ordinary ingestion is content-free; provider-context capture
+remains a separate bounded, access-controlled operator facility, default OFF.
+Ordinary OpenWebUI chat history remains with its existing database/ACL owner.
+
 ## Tests and remaining acceptance
 
 Run in the bounded native-image test environment, with no paid provider:
 
 ```sh
-python -m pytest -q deploy/litellm-anonymizer/test_context.py deploy/litellm-anonymizer/test_detector.py deploy/litellm-anonymizer/test_morphology.py deploy/litellm-anonymizer/test_native.py deploy/litellm-anonymizer/test_native_features.py deploy/litellm-anonymizer/test_proxy.py
+python -m pytest -q deploy/litellm-anonymizer/test_context.py deploy/litellm-anonymizer/test_detector.py deploy/litellm-anonymizer/test_morphology.py deploy/litellm-anonymizer/test_native.py deploy/litellm-anonymizer/test_native_features.py deploy/litellm-anonymizer/test_proxy.py deploy/litellm-anonymizer/test_logging.py
 ```
 
 CLI HTTP tests substitute stdlib external provider/detector and synthetic

@@ -105,6 +105,48 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
         return await self.filter.request(self.body() if body is None else body,
             __user__=self.actor, __metadata__=self.metadata, __request__=self.request, __model__=self.model)
 
+    async def test_response_barrier_flag_is_separate_and_binds_each_signed_round(self):
+        load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")
+        self.filter.valves.anonymizer_response_barrier = True
+        self.assertFalse(self.filter.valves.anonymizer_operations)
+        prepared = await self.sign()
+        self.assertTrue(await self.filter.provider_response_enabled(prepared, self.metadata, self.request))
+        before = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]
+        before["response_accepted"] = True
+        await self.sign(prepared)
+        after = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]
+        self.assertNotEqual(before["receipt"]["producer"]["call_id"], after["receipt"]["producer"]["call_id"])
+        self.assertNotIn("response_accepted", after)
+
+    async def test_response_barrier_on_unsaved_api_refuses_before_issuing_provider_proof(self):
+        self.api_context()
+        self.filter.valves.anonymizer_response_barrier = True
+        body = self.body()
+        with self.assertRaisesRegex(ValueError, "unsaved_api_attestation_not_qualified"):
+            await self.sign(body)
+        self.assertNotIn("litellm_metadata", body)
+        self.assertNotIn(extension.ISSUED_SCOPE, self.metadata)
+
+    async def test_response_barrier_saved_chat_api_principal_keeps_chat_contract(self):
+        load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")
+        self.request.state.auth_type = "api_key"
+        self.request.state.user = self.user
+        self.request.state.metadata = self.metadata
+        self.filter.valves.anonymizer_response_barrier = True
+        prepared = await self.sign()
+        self.assertNotEqual(self.metadata[extension.ISSUED_SCOPE].get("category"), "api")
+        self.assertTrue(await self.filter.provider_response_enabled(prepared, self.metadata, self.request))
+
+    async def test_response_barrier_on_other_native_connection_refuses_instead_of_exempting(self):
+        self.connection.return_value = ("https://unqualified-provider.invalid/v1", "synthetic-other-key", {})
+        prepared = await self.sign()
+        self.assertTrue(self.metadata[extension.SKIPPED_SCOPE])
+        self.assertNotIn("litellm_metadata", prepared)
+        self.filter.valves.anonymizer_response_barrier = True
+        with self.assertRaisesRegex(ValueError, "connection_not_qualified"):
+            await self.sign()
+        self.assertNotIn(extension.ISSUED_SCOPE, self.metadata)
+
     async def test_native_anonymizer_peer_composes_with_existing_personal_signing(self):
         load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")
         tools = module(builtin=SimpleNamespace(search_web=lambda: None, fetch_url=lambda: None))
