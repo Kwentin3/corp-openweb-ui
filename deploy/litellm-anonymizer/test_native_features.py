@@ -2,6 +2,8 @@ import asyncio
 import copy
 import hashlib
 import json
+from datetime import datetime, timezone
+from types import SimpleNamespace
 from urllib.parse import quote
 
 import pytest
@@ -17,6 +19,50 @@ from guardrail import _release
 from proxy_fixture import IMAGE_URL, KNOWN_INN, fixture_detector_spans, stamp_fixture_scope
 from test_native import (COMPANY, PERSON, FixedDetector, bind_component_context,
                          configured_native_auth, request_owner)
+
+
+@pytest.mark.parametrize("api", ["chat", "responses"])
+def test_checkpoint_input_digest_uses_native_datetime_projection_without_rewriting_input(api):
+    guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+    raw = '{ "query" : "[[ORG:A:AAAAAAAAAAAAA]]" }'
+    data = {"model": "test", "instructions": "Keep roles and raw arguments", "tools": [{
+        "type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}],
+        "metadata": {"cached_model": {"updated_at": "2026-12-04T13:27:58+00:00"}}}
+    data["messages" if api == "chat" else "input"] = ([
+        {"role": "assistant", "tool_calls": [{"id": "call1", "type": "function", "function": {
+            "name": "lookup", "arguments": raw}}]},
+        {"role": "tool", "tool_call_id": "call1", "content": "masked result"},
+        {"role": "user", "content": "Continue"}] if api == "chat" else [
+        {"type": "reasoning", "encrypted_content": "verified-opaque-state"},
+        {"type": "function_call", "call_id": "call1", "name": "lookup", "arguments": raw},
+        {"type": "function_call_output", "call_id": "call1", "output": "masked result"},
+        {"role": "user", "content": "Continue"}])
+    state = SimpleNamespace(checkpoint_producer={"call_id": "test"}, input_sha256=None)
+    # The previous canonical digest is unchanged for JSON-native Responses/CC.
+    expected = hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+    guardrail._finish_input(data, state, [])
+    assert state.input_sha256 == expected
+    value = datetime(2026, 12, 4, 13, 27, 58, tzinfo=timezone.utc)
+    data["metadata"]["cached_model"]["updated_at"] = value
+    before = copy.deepcopy(data)
+    guardrail._finish_input(data, state, [])
+    assert state.input_sha256 == expected
+    assert data == before and data["metadata"]["cached_model"]["updated_at"] is value
+    data["instructions"] += " changed"
+    guardrail._finish_input(data, state, [])
+    assert state.input_sha256 != expected
+
+
+def test_checkpoint_input_digest_still_rejects_nan_and_unsupported_native_value():
+    guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+    state = SimpleNamespace(checkpoint_producer={"call_id": "test"}, input_sha256=None)
+    for value in (float("nan"), object()):
+        data = {"model": "test", "messages": [{"role": "user", "content": "masked"}],
+                "metadata": {"value": value}}
+        with pytest.raises(ValueError):
+            guardrail._finish_input(data, state, [])
+        assert state.input_sha256 is None and data["metadata"]["value"] is value
 
 
 @pytest.mark.parametrize("stream", [False, True])

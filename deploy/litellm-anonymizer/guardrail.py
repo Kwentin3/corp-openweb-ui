@@ -12,6 +12,7 @@ import os
 import re
 from urllib.parse import unquote
 
+from fastapi.encoders import jsonable_encoder
 from litellm.integrations.custom_guardrail import CustomGuardrail
 from litellm.llms.openai.chat.guardrail_translation.handler import OpenAIChatCompletionsHandler
 from litellm.llms.openai.responses.guardrail_translation.handler import OpenAIResponsesHandler
@@ -334,8 +335,11 @@ class CorporateAnonymizer(CustomGuardrail):
         if state.checkpoint_producer is not None:
             prepared = {key: data[key] for key in ("model", "messages", "input", "instructions", "tools",
                         "response_format", "text", "extra_body", "metadata") if key in data}
+            # Native proxy metadata can contain datetimes. Use FastAPI's JSON
+            # projection only for non-JSON values; do not rewrite the input or
+            # relax canonical ordering/strict finite-number checks.
             state.input_sha256 = hashlib.sha256(json.dumps(prepared, ensure_ascii=False, sort_keys=True,
-                separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+                separators=(",", ":"), allow_nan=False, default=jsonable_encoder).encode()).hexdigest()
 
     def _record_opaque(self, response, state):
         if state.checkpoint_producer is not None:
