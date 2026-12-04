@@ -260,7 +260,8 @@ class Filter:
             permissions = None
             if self.valves.anonymizer_operations or self.valves.anonymizer_response_barrier:
                 from employee_budget_anonymizer_native import native_api_return_permissions
-                permissions = await native_api_return_permissions(body, metadata, __request__, user, __event_emitter__)
+                permissions = await native_api_return_permissions(body, metadata, __request__, user, __event_emitter__,
+                    response_barrier=self.valves.anonymizer_response_barrier)
             if self.valves.anonymizer_response_barrier:
                 permissions = {**permissions, "continuity": "new"}
             token = encode_api_call(secret, user_id=user_id, operation_id=operation, model=wire_model,

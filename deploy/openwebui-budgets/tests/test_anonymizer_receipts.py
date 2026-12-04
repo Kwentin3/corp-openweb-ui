@@ -225,36 +225,31 @@ class NativeApiReceiptTests(unittest.IsolatedAsyncioTestCase):
             unqualified = namespace["_RequestState"](session, {**scope, **changes}, None, object())
             self.assertFalse(unqualified.saved_receipt)
 
-    async def test_api_opaque_input_rejection_uses_existing_typed_walk_and_never_rewrites_payload(self):
-        source = HERE.parent / "litellm-anonymizer/guardrail.py"
-        tree = ast.parse(source.read_text(encoding="utf-8"))
-        owner = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "CorporateAnonymizer")
-        methods = [node for node in owner.body if getattr(node, "name", None) in {"_strings", "_extra_strings"}]
-        walk = ast.ClassDef(name="CorporateAnonymizer", bases=[], keywords=[], body=methods, decorator_list=[])
-        helpers = [node for node in tree.body if getattr(node, "name", None) == "_get"]
-        grammar = grammar_owner()
-        namespace = {"ContextUnavailable": grammar.ContextUnavailable}
-        exec(compile(ast.fix_missing_locations(ast.Module(body=[*helpers, walk], type_ignores=[])), str(source), "exec"), namespace)
-        native = namespace["CorporateAnonymizer"]()
+    async def test_api_opaque_input_admission_precedes_conversion_and_preserves_payload(self):
+        config = ModuleType("open_webui.models.config")
+        config.Config = SimpleNamespace(get=AsyncMock(return_value=False))
         cases = [
             {"input": [{"type": "reasoning", "encrypted_content": "opaque-exact-bytes"}]},
             {"messages": [{"role": "assistant", "reasoning_items": [{"type": "reasoning", "encrypted_content": "opaque-exact-bytes"}]}]},
             {"messages": [{"role": "assistant", "thinking_blocks": [{"type": "thinking", "thinking": "keep", "signature": "opaque-exact-bytes"}]}]},
             {"messages": [{"role": "assistant", "provider_specific_fields": {"server_side_tool_invocations": [{"args": {}, "thought_signature": "opaque-exact-bytes"}]}}]},
         ]
-        for value in cases:
-            before = deepcopy(value)
-            with self.subTest(value=value), self.assertRaises(grammar.ContextUnavailable):
-                native._extra_strings(value, [], reject_opaque=True)
-            self.assertEqual(value, before)
-            native._extra_strings(value, [])  # Other/native output paths preserve opaque fields.
-            self.assertEqual(value, before)
-        ordinary = {"input": [{"type": "message", "signature": "ordinary data", "content": []}],
-            "metadata": {"signature": "ordinary JSON"},
-            "messages": [{"role": "user", "content": '{"signature":"ordinary JSON"}'}]}
-        before = deepcopy(ordinary)
-        native._extra_strings(ordinary, [], reject_opaque=True)
-        self.assertEqual(ordinary, before)
+        with patch.dict(sys.modules, {"open_webui.models.config": config}):
+            for value in cases:
+                before = deepcopy(value)
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, "anonymizer_api_opaque_history"):
+                    await issuer.native_api_return_permissions(value, self.metadata, self.request, self.user, response_barrier=True)
+                self.assertEqual(value, before)
+                # Neither client metadata nor the request callback enables ON.
+                self.metadata["anonymizer_response_barrier"] = True
+                await issuer.native_api_return_permissions(value, self.metadata, self.request, self.user, lambda: None)
+                self.assertEqual(value, before)
+            ordinary = {"input": [{"type": "message", "signature": "ordinary data", "content": []}],
+                "metadata": {"signature": "ordinary JSON"},
+                "messages": [{"role": "user", "content": '{"signature":"ordinary JSON"}'}]}
+            before = deepcopy(ordinary)
+            await issuer.native_api_return_permissions(ordinary, self.metadata, self.request, self.user, response_barrier=True)
+            self.assertEqual(ordinary, before)
 
     async def test_api_rejects_signed_foreign_actor_operation_call_model_and_forged_signature(self):
         variants = []

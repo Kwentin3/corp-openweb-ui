@@ -728,7 +728,7 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
     return operations
 
 
-async def native_api_return_permissions(body, metadata, request, user, event_emitter=None):
+async def native_api_return_permissions(body, metadata, request, user, event_emitter=None, *, response_barrier=False):
     """Attest delivery to the same native API principal, never tool execution.
 
     In 0.12.2 caller-supplied schemas skip the native resolver. The request
@@ -746,6 +746,25 @@ async def native_api_return_permissions(body, metadata, request, user, event_emi
             and not any(metadata.get(name) for name in (
                 "chat_id", "message_id", "session_id", "user_message_id", "assistant_message_id")),
             "anonymizer_api_return_context")
+    if response_barrier:
+        opaque_error = ("Этот API-путь пока не может продолжить непроверенный скрытый контекст; "
+                        "запрос модели не отправлен (anonymizer_api_opaque_history).")
+        # Admit the original native history before message-to-Responses conversion
+        # can omit provider opaque items. Only server Valves enables this gate.
+        for message in body.get("messages") or []:
+            for item in [*(message.get("reasoning_items") or []), *(message.get("thinking_blocks") or [])]:
+                if (isinstance(item, dict) and item.get("type") in ("reasoning", "thinking", "redacted_thinking")
+                        and any(item.get(field) for field in ("encrypted_content", "signature", "thought_signature"))):
+                    raise ValueError(opaque_error)
+            provider = message.get("provider_specific_fields") or {}
+            for invocation in provider.get("server_side_tool_invocations") or []:
+                if isinstance(invocation, dict) and any(invocation.get(field)
+                        for field in ("thought_signature", "response_thought_signature")):
+                    raise ValueError(opaque_error)
+        for item in body.get("input") or [] if isinstance(body.get("input"), list) else []:
+            if (isinstance(item, dict) and item.get("type") in ("reasoning", "thinking", "redacted_thinking")
+                    and any(item.get(field) for field in ("encrypted_content", "signature", "thought_signature"))):
+                raise ValueError(opaque_error)
     # The ordinary API response handler does not execute these schemas. Native
     # deferred tool-search dispatch is a distinct branch; do not let a later
     # server setting silently widen the same-caller delivery permission.

@@ -159,6 +159,27 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "anonymizer_api_return_context"):
             await self.sign()
 
+    async def test_api_opaque_admission_uses_trusted_server_barrier_flag_before_signing(self):
+        load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")
+        self.api_context()
+        self.filter.valves.anonymizer_response_barrier = True
+        body = self.body()
+        body["messages"].insert(1, {"role": "assistant", "content": "prior answer", "reasoning_items": [
+            {"type": "reasoning", "encrypted_content": "opaque-exact-bytes"}]})
+        before = copy.deepcopy(body)
+        with self.assertRaisesRegex(ValueError, "anonymizer_api_opaque_history"):
+            await self.sign(body)
+        self.assertEqual(body, before)
+        self.assertNotIn(extension.ISSUED_SCOPE, self.metadata)
+        self.filter.valves.anonymizer_response_barrier = False
+        self.filter.valves.anonymizer_operations = True
+        self.metadata["anonymizer_response_barrier"] = True
+        signed = await self.sign(body)
+        self.assertEqual(signed["messages"], before["messages"])
+        claims = protocol.decode_api_call(signed["litellm_metadata"]["owui_budget_provenance"], SECRET,
+            user_id=USER, model=MODEL)
+        self.assertNotIn("continuity", claims["anonymizer"])
+
     async def test_response_barrier_saved_chat_api_principal_keeps_chat_contract(self):
         load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")
         self.request.state.auth_type = "api_key"
