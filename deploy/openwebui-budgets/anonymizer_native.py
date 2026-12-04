@@ -318,16 +318,16 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
                             and texts.get(call_id) == execution["text_sha256"]):
                         result["trusted_inputs"][call_id] = {key: execution[key]
                             for key in ("kind", "text_sha256", "file_id", "source_sha256")}
-    carrier = body.setdefault("litellm_metadata", {})
-    require(isinstance(carrier, dict), "anonymizer_checkpoint_metadata")
-    carrier.pop(ANONYMIZER_CHECKPOINT_INPUT, None)
     if checkpoints_enabled:
+        carrier = body.setdefault("litellm_metadata", {})
+        require(isinstance(carrier, dict), "anonymizer_checkpoint_metadata")
+        carrier.pop(ANONYMIZER_CHECKPOINT_INPUT, None)
         require(not (set(anonymizer_opaque_bindings(body)) - opaque_origins),
                 "anonymizer_history_opaque_origin: hidden state has no verified source on protected input; history is retained")
-    if checkpoints:
-        bundle = list(checkpoints.values())
-        result["checkpoint_sha256"] = anonymizer_checkpoint_bundle_digest(bundle)
-        carrier[ANONYMIZER_CHECKPOINT_INPUT] = bundle
+        if checkpoints:
+            bundle = list(checkpoints.values())
+            result["checkpoint_sha256"] = anonymizer_checkpoint_bundle_digest(bundle)
+            carrier[ANONYMIZER_CHECKPOINT_INPUT] = bundle
     return result
 
 

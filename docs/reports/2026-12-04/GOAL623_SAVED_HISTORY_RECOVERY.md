@@ -3,8 +3,9 @@
 Primary saved-personal recovery passed on source `23ecdbf53ca4ced5373f8f5ee359dedf2b4018b4`
 (product `4ed2659570a24180637cc21a8199203eab0b0460`). Focused OFF completion also
 passed on fixture `f4fa50f2b837474b606ad2862311310be2322ba7`, source
-`d4e3f4933889c6bdbe3e441b492a4d2ab7a7d195`, with the same product. Native internal-child workflow
-acceptance and coordinated publication/CI remain separate outstanding steps.
+`d4e3f4933889c6bdbe3e441b492a4d2ab7a7d195`, with the same product. The recovery
+milestone was published as `e516fb3e9b7a59c51a561c36023e85a258b52bda`.
+Native internal-child workflow acceptance and required CI remain separate steps.
 Production and the feature remain OFF; this report does not close GOAL623.
 
 ## Delivered contract
@@ -93,6 +94,19 @@ carrier. No new checkpoint/digest appeared in wire or storage. Protected cases
 were not repeated or invalidated by this fixture-only correction.
 
 ## Artifact and source identity
+
+The first integration CI run `47340199415` exposed a service-task regression:
+`native_history_context` added an empty `litellm_metadata` to the prepared body
+even with checkpoints disabled. The existing `ServicePipe` immutable-context
+guard correctly rejected it as `stale_context`. Fix source
+`28cffae1b9decec47b1ed5a3479787576f167bd5` confines carrier mutation to the enabled
+checkpoint branch; the guard and existing service test are unchanged. The exact
+positive case reproduced the failure before the fix; all 31 existing ServicePipe
+tests then passed. The existing enabled history/transaction case also passed
+with untrusted caller state replaced by the ACL-owned packet while unrelated
+metadata was preserved. Enabled recovery logic and the primary native inputs
+were unchanged, so the accepted 13-case run was not repeated. CI on the fixed
+integration remains required; the original failure is retained.
 
 | Artifact | Exact identity |
 | --- | --- |

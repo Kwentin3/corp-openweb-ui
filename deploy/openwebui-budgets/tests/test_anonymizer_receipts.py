@@ -524,10 +524,13 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
         saved = self.normalized[(CHAT, ANSWER)]
         self.assertEqual(saved["meta"][issuer.CHECKPOINT_META_KEY][own["producer"]["call_id"]], checkpoint)
         self.assertEqual(saved["meta"]["voice"], "keep")
-        prepared = {"messages": [{"role": "user", "content": "Продолжай."}]}
+        prepared = {"messages": [{"role": "user", "content": "Продолжай."}],
+            "litellm_metadata": {"native_unrelated": "preserve",
+                protocol.ANONYMIZER_CHECKPOINT_INPUT: ["untrusted caller state"]}}
         history = await issuer.native_history_context(prepared, SimpleNamespace(state=SimpleNamespace()), self.user, CHAT, SECRET)
         packet = prepared["litellm_metadata"][protocol.ANONYMIZER_CHECKPOINT_INPUT][0]
         self.assertEqual(packet, {"receipt": receipt, "checkpoint": checkpoint})
+        self.assertEqual(prepared["litellm_metadata"]["native_unrelated"], "preserve")
         self.assertEqual(history["checkpoint_sha256"], protocol.anonymizer_checkpoint_bundle_digest([packet]))
         self.assertEqual(history["inventory"], {marker})
         self.assertEqual(prepared["messages"], [{"role": "user", "content": "Продолжай."}])
