@@ -990,10 +990,10 @@ const NODES = {
     title: "Office Filters, Actions & Tools",
     cat: "Штатное расширение",
     summary: "Связка штатных расширений для офисной работы: автоприкрепление файлов для OfficeCLI, экспорт выделенного ответа в Word, передача файлов в Open Terminal и публикация корп-шаблонов.",
-    coreLink: "Работает полностью через штатные Filter, Action и Tool API OpenWebUI без правок ядра.",
+    coreLink: "Работает через штатные Filter, Action и Tool API. Кандидат native_corporate_delegation (default OFF) передаёт существующий корпоративный Tool handoff штатному foreground subagents.delegate: worker выбирается прежним DEFAULT_MODEL, native main загружает его профиль/Tools/Skill, историю ведёт child Chat. Дополнительных core-правок для этого перехода нет.",
     paths: ["deploy/openwebui-functions/officecli_auto_attach_filter.py", "deploy/openwebui-functions/officecli_word_export_action.py", "deploy/openwebui-tools/terminal_file_transfer.py", "deploy/openwebui-tools/corporate_templates.py", "deploy/openwebui-tools/office_workflow_release.py"],
     workflows: ["office"],
-    notes: "При добавлении новой LLM-модели её нужно добавить в allowlist OfficeCLI Filter (см. чек-лист в officecli-openapi-docx-release.md)."
+    notes: "При добавлении новой LLM-модели её нужно добавить в allowlist OfficeCLI Filter (см. чек-лист в officecli-openapi-docx-release.md). Изолированный native child Responses stream подтвердил собственные IDs, root-подпись, SQL-историю и foreground результат/ошибку; production не переключён. Gateway, реальные Office-файлы и пользовательская приёмка этого кандидата ещё открыты."
   },
   "ext-ocr": {
     title: "luna_pdf_ocr (Event Function)",
@@ -1274,7 +1274,7 @@ const WORKFLOWS = {
     ]
   },
   office: {
-    desc: "<strong>2. Офис и корп-шаблоны:</strong> Запрос → OpenWebUI + Skills/Knowledge (artifact-workflow / шаблоны) → LLM через LiteLLM и Privoxy решает вызвать инструмент → Office Filters/Tools → OfficeCLI (DOCX/XLSX/PPTX) или Open Terminal (сложная обработка) → готовый файл возвращается вложением OpenWebUI.",
+    desc: "<strong>2. Офис и корп-шаблоны:</strong> Запрос → OpenWebUI + Skills/Knowledge (artifact-workflow / шаблоны) → LLM через LiteLLM и Privoxy решает вызвать инструмент → Office Filters/Tools → OfficeCLI (DOCX/XLSX/PPTX) или Open Terminal (сложная обработка) → готовый файл возвращается вложением OpenWebUI. Кандидат default OFF: существующий корпоративный guard → native foreground child Chat/main → профиль Office worker → результат или ошибка родителю; отдельного цикла и владельца истории не добавляет.",
     nodes: ["user", "traefik", "owui-core", "ext-skills", "ext-office", "patch-toolctx", "litellm", "transport", "llm-apis", "officecli", "terminal"],
     edges: [
       { from: "user", to: "traefik", label: "1", color: "#2563eb" },
