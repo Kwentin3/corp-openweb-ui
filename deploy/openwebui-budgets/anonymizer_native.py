@@ -107,6 +107,43 @@ async def accept_native_anonymizer_receipt(event, metadata, request, *, required
     return event
 
 
+def accept_native_service_anonymizer_receipt(event, claims, secret):
+    """Admit one service result locally before the native title/query consumer.
+
+    Tasks have no authoritative assistant message. Their acceptance never enters
+    Chats output or the personal producer registry.
+    """
+    from employee_budget_provenance import verify_anonymizer_receipt
+
+    fields = event.get("provider_specific_fields") if isinstance(event, dict) else None
+    receipt = fields.get("corporate_anonymizer_receipt") if isinstance(fields, dict) else None
+    require(receipt is not None, "anonymizer_response_receipt_required")
+    receipt = verify_anonymizer_receipt(secret, receipt, actor_id=claims["sub"], root_chat_id=claims["chat_id"])
+    require(receipt["context_id"] == claims["chat_id"] and receipt["producer"] == {
+        "call_id": claims["jti"], "model": claims["model"], "chat_id": claims["chat_id"],
+        "message_id": None, "service_task": claims["task"]}, "anonymizer_receipt_producer")
+    fields.pop("corporate_anonymizer_receipt")
+    return event
+
+
+async def native_service_anonymizer_permissions(body, request, user, chat_id, secret):
+    """Project the existing ACL-owned history for a native text-only task.
+
+    The task template carries text, not a resolved executor. No operation/image
+    exemption or client privacy metadata can grant authority on this route.
+    """
+    from employee_budget_provenance import validate_anonymizer_context
+
+    messages = body.get("messages")
+    require(not body.get("tools") and isinstance(messages, list) and bool(messages)
+            and all(isinstance(message, dict) and message.get("role") in {"system", "user"}
+                    and isinstance(message.get("content"), str) for message in messages),
+            "anonymizer_service_text_task_required")
+    history = await native_history_context(body, request, user, chat_id, secret)
+    return validate_anonymizer_context({"operations": {}, "url_hashes": [],
+        "inventory": sorted(history["inventory"]), "protocol_calls": {}, "continuity": history["continuity"]})
+
+
 def _native_tool_text(result):
     data = result[0] if isinstance(result, tuple) and len(result) == 2 else result
     if isinstance(data, list):

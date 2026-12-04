@@ -20,7 +20,7 @@ import tempfile
 from unittest.mock import patch
 from uuid import uuid4
 
-from saved_chat_receipt_fixture import ARTIFACT_TEXT, MODELS, PERSON, SECRET, TOOL_NAME, USER
+from saved_chat_receipt_fixture import ARTIFACT_TEXT, MODELS, PERSON, SECRET, SERVICE_PAYER, TOOL_NAME, USER
 
 TOOL_ID = "receipt_native_artifact"
 FILTER_ID = "employee_budget_cost"
@@ -322,6 +322,153 @@ class SavedChatProof:
             and "provider_specific_fields" not in inputs[0] and bool(inputs[0].get("choices")))
         self.report["completed_control"] = {"product_status": "FAIL: carrier lost; receipt_required",
             "gateway_http": response, "filter_inputs": inputs}
+
+    async def service_tasks_cc(self):
+        await self.service_tasks(model=MODELS[0])
+
+    async def service_tasks(self, model=MODELS[1]):
+        """Real Tasks/Pipe/HTTP owners; only response mutations are injected."""
+        from open_webui.models.config import Config
+        from open_webui.models.functions import Functions, FunctionForm, FunctionMeta
+        from open_webui.routers import tasks
+        from open_webui import functions as native_functions
+        import employee_budget_anonymizer_native as privacy
+        from anonymizer_context import MARKER
+        from employee_budget_provenance import verify_anonymizer_receipt
+
+        function_id = "employee_budget_service"
+        await Functions.insert_new_function(USER, "pipe", FunctionForm(id=function_id,
+            name="Isolated native service tasks", content=(self.source / "service_pipe.py").read_text(encoding="utf-8"),
+            meta=FunctionMeta()))
+        await Functions.update_function_by_id(function_id, {"is_active": True,
+            "valves": {"target_model_id": model}})
+        common = await Functions.get_function_valves_by_id(FILTER_ID)
+        await Functions.update_function_by_id(FILTER_ID, {"valves": {**common, "service_payer_id": SERVICE_PAYER}})
+        await Config.upsert({"task.model.default": function_id, "task.model.external": function_id,
+            "task.title.enable": True, "task.title.prompt_template": "",
+            # Let the native router own the authoritative task header.
+            "openai.api_configs": {
+                "0": {"headers": {"X-OpenWebUI-User-Id": "{{USER_ID}}", "X-OpenWebUI-Task": "{{TASK}}"}},
+                "1": {"api_type": "responses", "headers": {
+                    "X-OpenWebUI-User-Id": "{{USER_ID}}", "X-OpenWebUI-Task": "{{TASK}}"}}}})
+        native_pipes = await native_functions.get_function_models(self.request())
+        self.models[function_id] = next(model for model in native_pipes if model["id"] == function_id)
+        prompt = PERSON + " принимает безопасное сообщение для заголовка."
+        await self.create_chat(model, prompt)
+        original_chat = copy.deepcopy((await self.Chats.get_chat_by_id(self.chat)).chat)
+        task_body = {"model": model, "chat_id": self.chat,
+                     "messages": [{"role": "user", "content": prompt}]}
+        original_accept = privacy.accept_native_service_anonymizer_receipt
+        admitted, boundaries = [], []
+        mode = "valid"
+
+        def observe_accept(event, claims, secret):
+            actual = copy.deepcopy(event)
+            receipt = actual.get("provider_specific_fields", {}).get("corporate_anonymizer_receipt")
+            if model == MODELS[1] and receipt is None:
+                boundaries.append({"mode": mode, "claims": claims, "before_acceptance": actual})
+                return original_accept(event, claims, secret)
+            verified = verify_anonymizer_receipt(secret, receipt, actor_id=USER, root_chat_id=self.chat)
+            self.check("native service receipt binds real actor/chat/task/call/model", verified["producer"] == {
+                "call_id": claims["jti"], "model": model, "chat_id": self.chat,
+                "message_id": None, "service_task": "title_generation"}
+                and claims["sub"] == USER and claims["payer_id"] == SERVICE_PAYER)
+            boundaries.append({"mode": mode, "claims": claims, "before_acceptance": actual})
+            if mode == "missing":
+                event["provider_specific_fields"].pop("corporate_anonymizer_receipt")
+            elif mode == "invalid":
+                event["provider_specific_fields"]["corporate_anonymizer_receipt"] = {
+                    **receipt, "signature": "0" * 64}
+            accepted = original_accept(event, claims, secret)
+            admitted.append(copy.deepcopy(accepted))
+            return accepted
+
+        # Observe actual Pipe inputs without replacing its dispatch or policy.
+        installed = await native_functions.get_function_module_by_id(self.request(), function_id)
+        original_pipe = installed.pipe
+        pipe_inputs = []
+        async def observed_pipe(body: dict, __user__: dict = None, __metadata__: dict = None,
+                                __request__=None, __task__=None, __task_body__=None):
+            pipe_inputs.append({"body": copy.deepcopy(body), "actor": copy.deepcopy(__user__),
+                "metadata": copy.deepcopy(__metadata__), "task": __task__, "task_body": copy.deepcopy(__task_body__)})
+            return await original_pipe(body, __user__=__user__, __metadata__=__metadata__,
+                __request__=__request__, __task__=__task__, __task_body__=__task_body__)
+        installed.pipe = observed_pipe
+        try:
+            with patch.object(privacy, "accept_native_service_anonymizer_receipt", observe_accept):
+                for mode in ("valid", "missing", "invalid", "off"):
+                    if mode == "off":
+                        await Functions.update_function_by_id(FILTER_ID, {"valves": {
+                            **common, "service_payer_id": SERVICE_PAYER, "anonymizer_response_barrier": False}})
+                    before = await self.observation()
+                    count = len(admitted)
+                    request = self.request()
+                    request.scope["path"] = "/api/v1/tasks/title/completions"
+                    result = await tasks.generate_title(request, copy.deepcopy(task_body), self.user)
+                    after = await self.observation()
+                    calls = after["requests"][len(before["requests"]):]
+                    reads = after["auth_reads"][len(before["auth_reads"]):]
+                    raw_sdk = after["raw_sdk"][len(before["raw_sdk"]):]
+                    self.check("actual service HTTP provider input protected exactly once", len(calls) == 1
+                        and calls[0]["path"] == ("/v1/responses" if model == MODELS[1] else "/v1/chat/completions")
+                        and PERSON not in json.dumps(calls, ensure_ascii=False), mode=mode)
+                    protected_messages = [{"role": item["role"], "content": item["content"]
+                        if isinstance(item["content"], str) else "".join(part["text"] for part in item["content"])}
+                        for item in calls[0]["body"].get("messages", calls[0]["body"].get("input", []))]
+                    self.check("full native task context survives protection", MARKER.sub(PERSON,
+                        json.dumps(protected_messages, ensure_ascii=False)) ==
+                        json.dumps(pipe_inputs[-1]["body"]["messages"], ensure_ascii=False), mode=mode)
+                    self.check("service served receipt leaves raw SDK masked and unchanged", len(raw_sdk) == 1
+                        and raw_sdk[0]["before"] == raw_sdk[0]["after"]
+                        and PERSON not in json.dumps(raw_sdk, ensure_ascii=False)
+                        and "corporate_anonymizer_receipt" not in json.dumps(raw_sdk), mode=mode)
+                    self.check("native gateway assignment uses separate service payer", any(
+                        row.get("leaf") == "assignment_rows" and row["query"]["where"]["user_id"] == SERVICE_PAYER
+                        for row in reads), mode=mode)
+                    if model == MODELS[1] and mode == "valid" and not admitted:
+                        http = self.report.get("actual_gateway_http_json", [])[-1]
+                        receipt = http["body"].get("provider_specific_fields", {}).get("corporate_anonymizer_receipt")
+                        verified = verify_anonymizer_receipt(SECRET, receipt, actor_id=USER, root_chat_id=self.chat)
+                        claims = boundaries[-1]["claims"]
+                        self.check("actual service Responses HTTP carries exact signed receipt", http["status"] == 200
+                            and http["url"].endswith("/v1/responses") and verified["producer"] == {
+                                "call_id": claims["jti"], "model": model, "chat_id": self.chat,
+                                "message_id": None, "service_task": "title_generation"}
+                            and claims["sub"] == USER and claims["payer_id"] == SERVICE_PAYER)
+                        self.check("native Responses converter drops carrier before service admission", not admitted
+                            and "corporate_anonymizer_receipt" not in json.dumps(boundaries[-1]["before_acceptance"])
+                            and isinstance(result, dict) and set(result) == {"error"}
+                            and PERSON not in json.dumps(result, ensure_ascii=False))
+                        self.report["service_tasks"] = {"pipe_inputs": pipe_inputs,
+                            "acceptance_boundaries": boundaries, "admitted": admitted, "provider_requests": calls,
+                            "auth_reads": reads, "raw_sdk": raw_sdk, "native_task_result": result,
+                            "tasks_sha256": hashlib.sha256(Path(tasks.__file__).read_bytes()).hexdigest(),
+                            "pipe_source_sha256": hashlib.sha256((self.source / "service_pipe.py").read_bytes()).hexdigest()}
+                        self.report["blocked"] = "Native Responses nonstream converter discards service receipt; additional core authorization required"
+                        raise AssertionError(self.report["blocked"])
+                    if mode in ("valid", "off"):
+                        self.check("native task receives restored result with correct ON/OFF admission",
+                            len(admitted) == count + (1 if mode == "valid" else 0)
+                            and isinstance(result, dict) and PERSON in result["choices"][0]["message"]["content"]
+                            and "corporate_anonymizer_receipt" not in json.dumps(result), mode=mode)
+                    else:
+                        self.check("missing or invalid receipt precedes native task consumer", len(admitted) == count
+                            and isinstance(result, dict) and set(result) == {"error"}
+                            and PERSON not in json.dumps(result, ensure_ascii=False), mode=mode)
+                    self.check("service task does not persist fictitious assistant receipt", (
+                        await self.Chats.get_chat_by_id(self.chat)).chat == original_chat, mode=mode)
+                    self.report["observations"].append({"service_mode": mode, "provider_requests": calls,
+                        "auth_reads": reads, "raw_sdk": raw_sdk,
+                        "result": result if isinstance(result, dict) else result.body.decode()})
+        finally:
+            installed.pipe = original_pipe
+        self.check("native task metadata and complete template reach Pipe", len(pipe_inputs) == 4 and all(
+            value["task"] == "title_generation" and value["task_body"] == task_body
+            and value["actor"]["id"] == USER and value["metadata"]["chat_id"] == self.chat
+            and PERSON in json.dumps(value["body"]["messages"], ensure_ascii=False) for value in pipe_inputs))
+        self.report["service_tasks"] = {"pipe_inputs": pipe_inputs, "acceptance_boundaries": boundaries,
+            "admitted": admitted, "tasks_sha256": hashlib.sha256(Path(tasks.__file__).read_bytes()).hexdigest(),
+            "pipe_source_sha256": hashlib.sha256((self.source / "service_pipe.py").read_bytes()).hexdigest()}
 
     async def responses_storage_failure(self):
         await self.storage_failure(model=MODELS[1], streams=(False,))

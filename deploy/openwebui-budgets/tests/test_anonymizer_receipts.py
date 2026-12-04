@@ -79,6 +79,57 @@ class ReceiptCodecTests(unittest.TestCase):
         self.assertEqual(protocol.execution_arguments_digest({"a": "Пример", "b": 1}),
                          protocol.execution_arguments_digest(json.loads('{"b":1,"a":"\\u041fример"}')))
 
+    def test_service_receipt_has_real_task_scope_and_preserves_strict_personal_identity(self):
+        payload = receipt_payload()
+        payload["producer"] = {**payload["producer"], "message_id": None, "service_task": "query_generation"}
+        signed = protocol.sign_anonymizer_receipt(SECRET, payload)
+        self.assertEqual(protocol.verify_anonymizer_receipt(SECRET, signed, actor_id=USER, root_chat_id=CHAT), signed)
+        invalid = [
+            {**payload, "producer": {key: value for key, value in payload["producer"].items() if key != "service_task"}},
+            {**payload, "producer": {**payload["producer"], "message_id": ANSWER}},
+            {**payload, "producer": {**payload["producer"], "service_task": "document_ocr"}},
+            {**payload, "context_id": ROOT_CHAT},
+            {**payload, "producer": {**payload["producer"], "chat_id": ROOT_CHAT}},
+            {**payload, "protocol_calls": {"unexpected": {"name": "execute", "arguments_sha256": "a" * 64}}},
+        ]
+        for value in invalid:
+            with self.subTest(value=value), self.assertRaises(protocol.ProtocolError):
+                protocol.sign_anonymizer_receipt(SECRET, value)
+
+    def test_public_auth_service_signer_uses_actor_not_service_payer(self):
+        token = protocol.encode_service_call(SECRET, user_id=USER, payer_id=OTHER, chat_id=CHAT,
+            model=MODEL, task="title_generation", anonymizer={"operations": {}, "url_hashes": [], "continuity": "new"})
+        claims = protocol.decode_service_call(token, SECRET, user_id=USER, model=MODEL, task="title_generation")
+        scope = auth._anonymizer_context(claims, {}, validate=protocol.validate_anonymizer_context,
+            digest=protocol.tool_schema_digest)
+        principal = SimpleNamespace(authenticated_by_custom_auth=True)
+        principal._corp_anonymizer_verified = (auth._ANONYMIZER_MARKER, scope)
+        loader = ModuleType("litellm.proxy.types_utils.utils")
+        loader.get_instance_fn = lambda name, **kwargs: getattr(protocol, name.split(".")[-1])
+        with patch.dict(sys.modules, {"litellm.proxy.types_utils.utils": loader}), \
+                patch.dict(auth.os.environ, {"OWUI_BUDGET_GATEWAY_SECRET": SECRET}):
+            signed = auth.gateway_auth.anonymizer_receipt_signer(principal, inventory=[MARKER])
+        self.assertEqual(signed["actor_id"], USER)
+        self.assertEqual(signed["producer"], {"call_id": claims["jti"], "chat_id": CHAT, "model": MODEL,
+            "message_id": None, "service_task": "title_generation"})
+        self.assertEqual(claims["payer_id"], OTHER)
+
+    def test_service_off_cannot_gain_receipt_from_client_continuity_metadata(self):
+        loader = ModuleType("litellm.proxy.types_utils.utils")
+        loader.get_instance_fn = lambda name, **kwargs: getattr(protocol, name.split(".")[-1])
+        for permissions in (None, {"operations": {}, "url_hashes": []}):
+            token = protocol.encode_service_call(SECRET, user_id=USER, payer_id=OTHER, chat_id=CHAT,
+                model=MODEL, task="title_generation", anonymizer=permissions)
+            claims = protocol.decode_service_call(token, SECRET, user_id=USER, model=MODEL, task="title_generation")
+            scope = auth._anonymizer_context(claims, {"metadata": {"continuity": "new"},
+                "litellm_metadata": {"anonymizer": {"continuity": "existing"}}},
+                validate=protocol.validate_anonymizer_context, digest=protocol.tool_schema_digest)
+            self.assertEqual(scope["service_task"], "title_generation")
+            principal = SimpleNamespace(authenticated_by_custom_auth=True)
+            principal._corp_anonymizer_verified = (auth._ANONYMIZER_MARKER, scope)
+            with patch.dict(sys.modules, {"litellm.proxy.types_utils.utils": loader}):
+                self.assertIsNone(auth.gateway_auth.anonymizer_receipt_signer(principal, inventory=[]))
+
     def test_public_auth_signer_uses_private_scope_and_cannot_mint_executor_proofs(self):
         source = receipt_payload()
         scope = {"actor_id": USER, "root_chat_id": CHAT, "context_id": CHAT, "call_id": ROOT_ANSWER,
@@ -149,6 +200,15 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
             root_chat_id=CHAT, root_answer_id=ANSWER, model=MODEL)
         claims = protocol.decode_call(token, SECRET, user_id=USER, model=MODEL)
         issuer.bind_native_anonymizer_producer(self.request, self.metadata, claims, SECRET, self.user)
+
+    async def test_service_acceptance_cannot_enter_personal_message_history(self):
+        payload = receipt_payload()
+        payload["producer"] = {**payload["producer"], "message_id": None, "service_task": "title_generation"}
+        signed = protocol.sign_anonymizer_receipt(SECRET, payload)
+        with self.assertRaisesRegex(ValueError, "anonymizer_receipt_producer"):
+            await issuer.persist_native_anonymizer_receipt(self.request, self.metadata, signed)
+        self.assertEqual(self.normalized, {})
+        self.assertNotIn(issuer.RECEIPT_META_KEY, self.chat.chat["history"]["messages"][ANSWER]["meta"])
 
     async def test_source_checkpoint_survives_cancel_and_a_fresh_http_request(self):
         params = {"file_id": ROOT_CHAT, "command_payload": {"command": "get", "path": "/body"}}

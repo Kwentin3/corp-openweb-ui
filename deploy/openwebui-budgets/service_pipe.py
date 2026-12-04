@@ -138,12 +138,16 @@ async def configuration(user_id):
     require(isinstance(target, str) and 0 < len(target) <= 256 and target == target.strip()
             and all(ord(char) >= 32 for char in target), "invalid_configuration")
     url, payer = await service_configuration(user_id, require=require)
-    return target, url, payer
+    common = await Functions.get_function_valves_by_id("employee_budget_cost")
+    require(isinstance(common, dict), "configuration_unavailable")
+    barrier = common.get("anonymizer_response_barrier", False)
+    require(type(barrier) is bool, "invalid_configuration")
+    return target, url, payer, barrier
 
 
 @dataclass(frozen=True)
 class _Binding:
-    configuration: tuple[str, str, str]
+    configuration: tuple[str, str, str, bool]
     model: dict
     secret: str = field(repr=False)
     wire_model: str
@@ -162,7 +166,7 @@ class Pipe:
 
         user = await authorized_actor(user_id, chat_id)
         settings = await configuration(user_id)
-        target, url, _ = settings
+        target, url, _, _ = settings
         require(not self.valves.target_model_id or self.valves.target_model_id == target, "stale_configuration")
         model = copy.deepcopy(request.app.state.MODELS.get(target))
         require(isinstance(model, dict) and model.get("id") == target, "model_unavailable")
@@ -192,7 +196,7 @@ class Pipe:
             raise ServiceTaskError("native_task_unavailable") from None
 
     async def _pipe(self, body, actor, metadata, request, task, task_body):
-        from employee_budget_provenance import encode_service_call
+        from employee_budget_provenance import encode_service_call, decode_service_call
         from open_webui.utils.chat import generate_chat_completion
 
         user_id, chat_id = native_context(request, actor, task, task_body, metadata)
@@ -204,6 +208,12 @@ class Pipe:
         cached_target = self.valves.target_model_id
         query_source = task_body.get("model") if task == "query_generation" else None
         binding = await self._binding(request, user_id, chat_id, query_source)
+        permissions = None
+        if binding.configuration[3]:
+            from employee_budget_anonymizer_native import native_service_anonymizer_permissions
+
+            user = await authorized_actor(user_id, chat_id)
+            permissions = await native_service_anonymizer_permissions(prepared, request, user, chat_id, binding.secret)
         fresh = await self._binding(request, user_id, chat_id, query_source)
         require(fresh == binding and await configuration(user_id) == binding.configuration, "stale_configuration")
         user = await authorized_actor(user_id, chat_id)
@@ -214,7 +224,7 @@ class Pipe:
                 and (binding.source_model is None or (
                     (request.scope.get("path") not in MAIN_PATHS or request.state.metadata.get("model") == binding.source_model)
                     and request.app.state.MODELS.get(binding.source_model["id"]) == binding.source_model)), "stale_context")
-        target, _, payer = binding.configuration
+        target, _, payer, barrier = binding.configuration
         prepared["model"] = target
         # Native functions.py extracted this exact metadata before calling Pipe.
         # Restore its representation for the stock router/header owner.
@@ -222,10 +232,17 @@ class Pipe:
         carrier = prepared.get("litellm_metadata")
         require(carrier is None or isinstance(carrier, dict), "invalid_metadata")
         carrier = dict(carrier or {})
-        carrier["owui_budget_provenance"] = encode_service_call(binding.secret,
-            user_id=user_id, payer_id=payer, chat_id=chat_id, model=binding.wire_model, task=task)
+        token = encode_service_call(binding.secret, user_id=user_id, payer_id=payer,
+            chat_id=chat_id, model=binding.wire_model, task=task, anonymizer=permissions)
+        carrier["owui_budget_provenance"] = token
         prepared["litellm_metadata"] = carrier
+        claims = (decode_service_call(token, binding.secret, user_id=user_id, model=binding.wire_model, task=task)
+                  if barrier else None)
         result = await generate_chat_completion(request, prepared, user=user)
         require(not (isinstance(result, dict) and result.get("error"))
                 and getattr(result, "status_code", 200) < 400, "native_task_failed")
+        if barrier:
+            from employee_budget_anonymizer_native import accept_native_service_anonymizer_receipt
+
+            result = accept_native_service_anonymizer_receipt(result, claims, binding.secret)
         return result

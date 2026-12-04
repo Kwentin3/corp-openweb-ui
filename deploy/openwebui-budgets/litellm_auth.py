@@ -88,18 +88,27 @@ def anonymizer_receipt_signer(auth, *, inventory: list, protocol_calls: dict | N
     """Sign model evidence only from this callback's verified native principal.
 
     File/executor evidence is issued by the portal's actual native executor, not
-    by a provider response. API/service calls without native message identity do
-    not acquire invented saved-history IDs.
+    by a provider response. Service tasks use their real chat/call/task scope;
+    unsaved API and file operations do not acquire invented saved-history IDs.
     """
     from litellm.proxy.types_utils.utils import get_instance_fn
 
     scope = verified_anonymizer_context(auth)
-    if not scope or not all(scope.get(key) for key in ("root_chat_id", "chat_id", "message_id")):
+    if not scope or not all(scope.get(key) for key in ("root_chat_id", "chat_id")):
+        return None
+    service = scope.get("category") == "service" and bool(scope.get("service_task"))
+    # Only the ON Pipe issues this history contract inside signed provenance.
+    # Client metadata never grants receipt emission; OFF keeps its native wire.
+    if service and scope.get("continuity") not in ("new", "existing"):
+        return None
+    if not service and not scope.get("message_id"):
         return None
     value = {"schema": 1, "actor_id": scope["actor_id"], "root_chat_id": scope["root_chat_id"],
         "context_id": scope["context_id"], "producer": {"call_id": scope["call_id"], "model": scope["model"],
             "chat_id": scope["chat_id"], "message_id": scope["message_id"]},
         "inventory": inventory, "url_hashes": scope["url_hashes"], "protocol_calls": protocol_calls or {}, "executions": {}}
+    if service:
+        value["producer"]["service_task"] = scope["service_task"]
     if request_sha256 is not None or native_api is not None:
         value.update(request_sha256=request_sha256, native_api=native_api)
     secret = os.environ.get("OWUI_BUDGET_GATEWAY_SECRET", "")

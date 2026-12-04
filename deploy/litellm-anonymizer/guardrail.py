@@ -62,8 +62,11 @@ class _RequestState:
         self.owner_id = id(owner)
         self.api = None
         self.auth_owner, self.auth = auth_owner, auth
-        self.saved_receipt = scope.get("category") == "personal" and all(
+        self.saved_receipt = (scope.get("category") == "personal" and all(
             scope.get(key) for key in ("root_chat_id", "chat_id", "message_id", "call_id", "model"))
+            or scope.get("category") == "service" and bool(scope.get("service_task"))
+            and scope.get("continuity") in ("new", "existing")
+            and all(scope.get(key) for key in ("root_chat_id", "chat_id", "call_id", "model")))
         self.protocol_calls = {}
         self.receipt_snapshot = None
 

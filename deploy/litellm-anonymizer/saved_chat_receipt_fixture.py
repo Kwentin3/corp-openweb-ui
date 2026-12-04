@@ -24,6 +24,7 @@ PERSON = "Иван Петров"
 SECRET = "goal623-isolated-saved-chat-secret-at-least32bytes"
 TOKEN = "goal623-isolated-detector-token-at-least32bytes"
 USER = "62100000-0000-4000-8000-000000000001"
+SERVICE_PAYER = "62100000-0000-4000-8000-000000000004"
 MODELS = ("saved-chat-cc", "saved-chat-responses")
 TOOL_NAME = "receipt_artifact"
 ARTIFACT_TEXT = "Accepted native artifact 623630."
@@ -252,10 +253,11 @@ async def serve_gateway(output, port, boundary_port):
     guardrail_class.async_post_call_streaming_iterator_hook = observed_stream
     assignment = get_instance_fn("assignment.assignment_alias", config_file_path=str(config_path))
     metadata = get_instance_fn("assignment.assignment_metadata", config_file_path=str(config_path))
-    rows = {name: UserAPIKeyAuth(token=hashlib.sha256(("fixed-" + name).encode()).hexdigest(),
-        user_id=USER, key_alias=assignment(USER, name), metadata=metadata(name), models=[name],
-        team_id=None, max_budget=None, spend=0) for name in MODELS}
-    user_row = LiteLLM_UserTable(user_id=USER, max_budget=None, spend=0, models=list(MODELS))
+    rows = {(payer, name): UserAPIKeyAuth(token=hashlib.sha256(("fixed-" + payer + name).encode()).hexdigest(),
+        user_id=payer, key_alias=assignment(payer, name), metadata=metadata(name), models=[name],
+        team_id=None, max_budget=None, spend=0) for payer in (USER, SERVICE_PAYER) for name in MODELS}
+    user_rows = {payer: LiteLLM_UserTable(user_id=payer, max_budget=None, spend=0, models=list(MODELS))
+                 for payer in (USER, SERVICE_PAYER)}
 
     async def find_many(**kwargs):
         boundary.auth_reads.append({"leaf": "assignment_rows", "query": kwargs})
@@ -268,10 +270,11 @@ async def serve_gateway(output, port, boundary_port):
         return next((row.model_copy(deep=True) for row in rows.values() if row.token == kwargs["hashed_token"]), None)
 
     async def user_object(*args, **kwargs):
-        if kwargs.get("user_id", USER) != USER:
+        payer = kwargs.get("user_id", USER)
+        if payer not in user_rows:
             raise AssertionError("Foreign fixed financial user requested")
-        boundary.auth_reads.append({"leaf": "user_row"})
-        return user_row.model_copy(deep=True)
+        boundary.auth_reads.append({"leaf": "user_row", "payer": payer})
+        return user_rows[payer].model_copy(deep=True)
 
     # Explicit external data leaves only. validate_resolved_virtual_key,
     # common_checks, reservation decision and gateway_auth are never replaced.

@@ -57,9 +57,17 @@ def _anonymizer_receipt_payload(value: dict) -> dict:
     for name in ("actor_id", "root_chat_id", "context_id"):
         _uuid(value[name])
     producer = value["producer"]
-    _check(isinstance(producer, dict) and set(producer) == {"call_id", "model", "chat_id", "message_id"})
-    for name in ("call_id", "chat_id", "message_id"):
+    _check(isinstance(producer, dict) and set(producer) in (
+        {"call_id", "model", "chat_id", "message_id"},
+        {"call_id", "model", "chat_id", "message_id", "service_task"}))
+    for name in ("call_id", "chat_id"):
         _uuid(producer[name])
+    if "service_task" in producer:
+        _check(producer["service_task"] in SERVICE_TASKS and producer["message_id"] is None
+               and value["root_chat_id"] == value["context_id"] == producer["chat_id"]
+               and value["protocol_calls"] == {} and value["executions"] == {})
+    else:
+        _uuid(producer["message_id"])
     _model(producer["model"])
     _anonymizer_inventory(value["inventory"])
     validate_anonymizer_context({"operations": {}, "url_hashes": value["url_hashes"]})
@@ -460,10 +468,11 @@ def decode_inference_call(token: str, secret: str, *, user_id: str, model: str) 
 
 
 def encode_service_call(secret: str, *, user_id: str, payer_id: str, chat_id: str,
-                        model: str, task: str, now: int | None = None,
+                        model: str, task: str, anonymizer: dict | None = None, now: int | None = None,
                         ttl_seconds: int = CALL_TTL) -> str:
     return _encode(secret, audience=SERVICE_AUDIENCE, limit=CALL_TTL, user_id=user_id,
-                   scope={"payer_id": payer_id, "chat_id": chat_id, "model": model, "task": task},
+                   scope={"payer_id": payer_id, "chat_id": chat_id, "model": model, "task": task,
+                          **({"anonymizer": anonymizer} if anonymizer is not None else {})},
                    ttl_seconds=ttl_seconds, now=now)
 
 
