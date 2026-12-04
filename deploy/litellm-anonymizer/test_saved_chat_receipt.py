@@ -213,6 +213,94 @@ class SavedChatProof:
     async def responses(self):
         await self.carriers(models=(MODELS[1],), streams=(True, False))
 
+    async def responses_terminal(self):
+        """Observe each actual HTTP terminal before asserting the fixed contract."""
+        from open_webui.socket import main as socket_main
+        cases = self.report["terminal_cases"] = []
+        for terminal in ("INCOMPLETE", "FAILED", "ERROR", "REFUSAL"):
+            prompt = PERSON + " RESPONSE_" + terminal
+            await self.create_chat(MODELS[1], prompt)
+            request, events = self.request(), []
+            original_emit = socket_main.sio.emit
+            async def emit(event, data=None, **kwargs):
+                events.append(copy.deepcopy(data))
+                return await original_emit(event, data, **kwargs)
+            before = await self.observation()
+            start = len(self.report.get("actual_gateway_http_json", []))
+            outcome = {}
+            with patch.object(socket_main.sio, "emit", emit):
+                try:
+                    result = await self.main.chat_completion(request,
+                        self.body(MODELS[1], prompt, stream=False, tool=True), self.user)
+                    outcome = {"type": type(result).__name__, "status": getattr(result, "status_code", None),
+                        "body": getattr(result, "body", result)}
+                    if isinstance(outcome["body"], bytes):
+                        outcome["body"] = json.loads(outcome["body"])
+                except Exception as exc:
+                    outcome = {"type": type(exc).__name__, "status": getattr(exc, "status_code", None),
+                               "detail": getattr(exc, "detail", str(exc))}
+            after = await self.observation()
+            saved = await self.Chats.get_message_by_id_and_message_id(self.chat, self.answer)
+            cases.append({"terminal": terminal, "outcome": outcome, "saved": saved, "events": events,
+                "gateway_http": self.report.get("actual_gateway_http_json", [])[start:],
+                "filter_inputs": getattr(request.state, "receipt_proof_carriers", []),
+                "provider_requests": after["requests"][len(before["requests"]):],
+                "raw_sdk": after["raw_sdk"][len(before["raw_sdk"]):]})
+        # Keep all terminal observations if the unchanged baseline fails here.
+        self._check_responses_terminal_cases(cases)
+
+    def _check_responses_terminal_cases(self, cases):
+        for case in cases:
+            terminal = case["terminal"]
+            response = case["gateway_http"][-1]
+            # Initial chat:messages also echoes the user's own original input.
+            # The rejected provider's output/error and assistant state are the
+            # actual boundary under test, not that pre-existing user message.
+            public = json.dumps({key: case[key] for key in ("outcome", "saved", "filter_inputs")}, ensure_ascii=False)
+            reason = {"INCOMPLETE": "not_completed", "FAILED": "not_completed", "ERROR": "error", "REFUSAL": "refusal"}[terminal]
+            self.check("Responses terminal native HTTP error", response["status"] == 503
+                and case["outcome"]["status"] == 503
+                and "provider_responses_" + reason in public
+                and "receipt_required" not in public, terminal=terminal, outcome=case["outcome"])
+            self.check("Responses terminal has no receipt or original", PERSON not in public
+                and "corporate_anonymizer_receipt" not in public
+                and not (case["saved"].get("meta") or {}).get("owui_anonymizer"), terminal=terminal)
+            error = response["body"]["error"]["message"]
+            error_events = [event["data"]["data"] for event in case["events"]
+                            if (event.get("data") or {}).get("type") == "chat:message:error"]
+            self.check("Responses terminal native SQL and event show the same error", bool(error_events)
+                and all(event.get("error", {}).get("content") == error and event.get("done") is True
+                    for event in error_events)
+                and case["saved"].get("error", {}).get("content") == error
+                and case["saved"].get("done") is True and case["saved"].get("content") == "", terminal=terminal)
+            self.check("Responses terminal precedes completed output and native Tool", len(case["provider_requests"]) == 1
+                and "call_saved_623" not in json.dumps(case["events"], ensure_ascii=False)
+                and not (self.output / "accepted-artifact.txt").exists()
+                and not any(item.get("type") in ("function_call", "function_call_output")
+                    for item in case["saved"].get("output", [])), terminal=terminal)
+
+    async def responses_completed_gap(self):
+        """Control: the unchanged core still loses the successful carrier."""
+        prompt = PERSON + " принимает безопасный ответ."
+        await self.create_chat(MODELS[1], prompt)
+        request = self.request()
+        start = len(self.report.get("actual_gateway_http_json", []))
+        try:
+            await self.main.chat_completion(request, self.body(MODELS[1], prompt, stream=False), self.user)
+        except self.mw.ProviderResponseFilterError as exc:
+            self.check("completed control retains known receipt-required rejection", exc.status_code == 503)
+        else:
+            raise AssertionError("Unchanged core unexpectedly admitted nonstream Responses")
+        response = self.report["actual_gateway_http_json"][start:][-1]
+        inputs = getattr(request.state, "receipt_proof_carriers", [])
+        self.check("completed control gateway still emits carrier", response["status"] == 200
+            and response["body"].get("status") == "completed"
+            and bool(response["body"].get("provider_specific_fields", {}).get("corporate_anonymizer_receipt")))
+        self.check("completed control unchanged converter still drops carrier", bool(inputs)
+            and "provider_specific_fields" not in inputs[0] and bool(inputs[0].get("choices")))
+        self.report["completed_control"] = {"product_status": "FAIL: carrier lost; receipt_required",
+            "gateway_http": response, "filter_inputs": inputs}
+
     async def storage_failure(self):
         from open_webui.socket import main as socket_main
         original_edit = self.Chats.edit_message_output

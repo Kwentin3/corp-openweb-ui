@@ -299,6 +299,25 @@ class CorporateAnonymizer(CustomGuardrail):
         response = copy.deepcopy(response)
         data["guardrail_to_apply"] = self
         try:
+            # Nonstream Responses terminals arrive here as native typed fields.
+            # Stop before restoration/signing: the downstream CC converter loses
+            # status/error/refusal and cannot own this admission decision.
+            if _state(data).api == "responses":
+                from fastapi import HTTPException
+
+                if _get(response, "status") != "completed":
+                    raise HTTPException(status_code=503, detail={"error": {
+                        "code": "provider_responses_not_completed",
+                        "message": "Модель не завершила ответ; частичный текст и вызовы инструментов не приняты."}})
+                if _get(response, "error") is not None:
+                    raise HTTPException(status_code=503, detail={"error": {
+                        "code": "provider_responses_error",
+                        "message": "Модель вернула ошибку; текст и вызовы инструментов не приняты."}})
+                if any(_get(part, "type") == "refusal" for item in _get(response, "output", []) or []
+                       for part in _get(item, "content", []) or []):
+                    raise HTTPException(status_code=503, detail={"error": {
+                        "code": "provider_responses_refusal",
+                        "message": "Модель отказалась отвечать; текст и вызовы инструментов не приняты."}})
             result = await unified_guardrail.async_post_call_success_hook(
                 data=data, user_api_key_dict=user_api_key_dict, response=response
             )

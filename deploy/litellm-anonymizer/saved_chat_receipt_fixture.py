@@ -147,6 +147,20 @@ class Boundary(BaseHTTPRequestHandler):
                   "status": "completed", "output": output, "parallel_tool_calls": False,
                   "tool_choice": "auto", "tools": payload.get("tools", []),
                   "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}}
+        # Explicit nonstream provider terminals for the composition regression.
+        # These are external HTTP leaves, never fabricated gateway receipts.
+        raw = json.dumps(payload, ensure_ascii=False)
+        if not payload.get("stream"):
+            if "RESPONSE_INCOMPLETE" in raw:
+                result["status"] = message["status"] = "incomplete"
+                result["incomplete_details"] = {"reason": "max_output_tokens"}
+            elif "RESPONSE_FAILED" in raw:
+                result["status"] = "failed"
+                result["error"] = {"code": "server_error", "message": text}
+            elif "RESPONSE_ERROR" in raw:
+                result["error"] = {"code": "server_error", "message": text}
+            elif "RESPONSE_REFUSAL" in raw:
+                message["content"] = [{"type": "refusal", "refusal": text}]
         if not payload.get("stream"):
             return self.send_json(result)
         events = [{"type": "response.created", "response": {**result, "status": "in_progress", "output": []}},
