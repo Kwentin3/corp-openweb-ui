@@ -331,6 +331,7 @@ class SavedChatProof:
         """Real Tasks/Pipe/HTTP owners; only response mutations are injected."""
         from open_webui.models.config import Config
         from open_webui.models.functions import Functions, FunctionForm, FunctionMeta
+        from open_webui.models.models import Models, ModelForm
         from open_webui.routers import tasks
         from open_webui import functions as native_functions
         import employee_budget_anonymizer_native as privacy
@@ -338,6 +339,13 @@ class SavedChatProof:
         from employee_budget_provenance import verify_anonymizer_receipt
 
         function_id = "employee_budget_service"
+        # ServicePipe checks the native workspace-model owner, not merely the
+        # provider cache used by the personal fixture. Keep that ACL path real.
+        native_target = await Models.insert_new_model(ModelForm(id=model, name=model,
+            params={}, meta=self.models[model]["info"]["meta"],
+            access_grants=[{"principal_type": "user", "principal_id": USER, "permission": "read"}]), USER)
+        self.check("actual service target registered with native model ACL", native_target is not None
+            and native_target.id == model)
         await Functions.insert_new_function(USER, "pipe", FunctionForm(id=function_id,
             name="Isolated native service tasks", content=(self.source / "service_pipe.py").read_text(encoding="utf-8"),
             meta=FunctionMeta()))
