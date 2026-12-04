@@ -429,6 +429,67 @@ native сущностей требует согласованного решен
 
 ## Приёмка, диагностика и обновление
 
+### Generic native child candidate
+
+Кандидат остаётся выключен: существующий Filter valve
+`native_corporate_delegation=false`. При включении strict corporate handoff
+сохраняет шаблонные проверки. Вне этого scope тот же Filter выбирает только
+фактические cached bound методы `run_sub_agent` и `run_parallel_sub_agents`
+existing Tool `corporate_document_delegation`. Оба используют foreground
+`open_webui.utils.subagents.delegate`; parallel добавляет только `asyncio.gather`.
+Новых loops, сервиса, реестра mappings, core-правок и владельца concurrency нет.
+
+Для будущего rollout оператор сначала задаёт через существующий native Config
+`subagents.max_iterations=12` и `subagents.max_output=30000`, проверяет readback,
+затем квалифицирует согласованный worker и включает existing Filter valve.
+Это Config всей native child subsystem, а не per-request/per-child override;
+существующие native callers также получат этот предел. Production/default Config
+сейчас не изменяется. Штатный default iterations равен 30; тихо переходить с
+community 12 на 30 нельзя. `MAX_PARALLEL_AGENTS` existing Tool сохраняет прежнюю
+валидацию размера batch, native Config владеет фактической concurrency.
+
+Native Workspace worker profile — единственный владелец builtin settings и
+своих инструкций/параметров; legacy `ENABLE_*` Tool valves native ветвью не
+управляют. На активации согласовать native profile с разрешёнными возможностями.
+В сохранённой конфигурации `DEFAULT_MODEL=corporate-office-worker`, у которого
+`capabilities.builtin_tools=false`, включая skills-write/subagents; расширения
+прав этой ветвью нет. Generic fallback selector сохраняет порядок
+`DEFAULT_MODEL` → `metadata.model.id` → injected `__model__.id`, native model ACL
+проверяется перед dispatch. Другие manual callers только exposed; их фактическое
+использование не установлено.
+
+Generic задания не требуют корпоративного шаблона. Как и прежний fresh-context
+Tool, child не наследует историю или параметры lead: необходимые факты передают
+в prompt. Сохраняются UserValves instructions, selected Tool IDs с
+AVAILABLE/EXCLUDED (self Tool исключён), Skill IDs/versions, Files, features,
+terminal и server-owned signed parent. Native main повторно разрешает доступ;
+child получает реальные собственные Chat/message IDs. Request-local API без
+saved parent этим адаптером в saved history не превращается. Saved API/1C вызов
+не обязан иметь websocket `session_id`: stock delegate сам выбирает native SID
+нового child. При candidate ON exact bound Tool на unsaved/direct/auxiliary
+маршруте получает явный отказ до старого RAM loop; actor/root/saved IDs всё ещё
+обязательны. OFF-контракт этим не меняется.
+
+Single сохраняет прежний note/result envelope, parallel — note/results,
+порядок description/result/error и исходный нормализатор tasks установленного
+Tool. В result остаётся штатная foreground summary/error string delegate.
+Foreground не возвращает child ID: реальные IDs и parent links принадлежат
+native Chats. JSON с child ID — другой, background режим, здесь он не используется.
+`tasks[].description` — локальная human label для status/ordered result;
+подписанная операция допускает её восстановление вместе с prompt. В child
+inference передаётся только prompt; model/files/tools не выбираются label.
+Stock delegate ограничивает summary 30000 символами и явно добавляет
+`[output truncated]`; этот marker сохраняется. Такой parent summary не является
+полным child output: полный результат остаётся в native child Chat.
+
+Phase 1 принята: corporate, parallel, parallel503 и genuine saved API/no-SID
+прошли native gateway→child consumer/root/checkpoint→Chats→parent на 15 fixed
+provider calls (174+55 наблюдений; 48+14 независимых SQL reads). LLM, detector,
+financial row IO и Office IO здесь — fixed leaves. Реальный OfficeCLI документ,
+native Files transport и human/subagent file auth остаются phase 2 до активации.
+Исходный run с SINGLE403 сохранён как FAIL; принят только отдельный focused
+SINGLE/HTTP200. Подробности: [scoped report](../reports/2026-12-04/GOAL623_NATIVE_GENERIC_CHILD.md).
+
 На новом выпуске проверить согласованный пилотный документ через обычный UI
 на актуальных квалифицируемых моделях и целевых ролях. Зафиксировать точные ID
 и исключения, не распространять результат одной модели на остальные:

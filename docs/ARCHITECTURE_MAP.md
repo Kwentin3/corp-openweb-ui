@@ -206,10 +206,27 @@ flowchart LR
 Рабочая модель выбирается прежним Tool DEFAULT_MODEL; native main загружает её
 инструкции, Tools и закреплённый Skill. Родительские prompt/params не заменяют
 профиль специалиста. Изолированный Responses stream подтвердил собственные child
-IDs, root-подпись, SQL-историю и возврат результата/ошибки родителю. На портале
-этот вариант не включён; gateway, реальные Office-файлы и пользовательская
-приёмка здесь не подтверждены. Границы и evidence — в
+IDs, root-подпись, SQL-историю и возврат результата/ошибки родителю. Phase 1 через
+настоящий gateway/consumer/Chats приняла corporate, parallel, child503 и saved
+API/no-SID (15 fixed provider calls; Office IO — fixture). На портале кандидат
+не включён; реальный OfficeCLI/File artifact ещё не принят. Evidence — в
 [корпоративной библиотеке](infra-ops/corporate-template-library.md).
+
+Тот же default-OFF кандидат вне шаблонного Office scope переводит оба exposed
+метода existing `corporate_document_delegation` (`run_sub_agent` и
+`run_parallel_sub_agents`) на stock delegate. Выбор — только exact cached bound
+Tool, а не имя функции. Generic prompt не требует шаблона; сохраняются прежний
+выбор worker, selected Tools/exclusions, Skill pins, файлы и native actor/root.
+Parallel использует штатный delegate и `asyncio.gather` с прежним порядком и
+per-task error contract. Подписанная операция delegate допускает prompt и
+локальную текстовую метку description каждого задания; control fields права
+раскрытия не получают. Inner community RAM loop в выбранной ветви не запускается.
+Native Config владеет concurrency и лимитами: isolated candidate использует
+12 итераций и 30000 символов summary; global production config не изменён.
+Native Workspace profile владеет builtin settings; legacy ENABLE_* Tool valves
+этой native ветвью не управляют. Native gateway/child phase 1 принята с fixed
+LLM/detector/financial/Office IO leaves; реальный Office-артефакт остаётся phase 2. См.
+[активацию и границы кандидата](infra-ops/corporate-template-library.md#generic-native-child-candidate).
 
 ## Зона апгрейда (все патчи ядра)
 

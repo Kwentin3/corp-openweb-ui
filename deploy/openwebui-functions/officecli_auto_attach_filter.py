@@ -1,7 +1,7 @@
 """
 title: OfficeCLI Auto Attach
 author: Alpha Soft
-version: 2.2.6-native-corporate-child-candidate
+version: 2.3.0-native-child-candidate
 required_open_webui_version: 0.12.2
 description: Adds the existing OfficeCLI tool server only to explicitly configured direct Native chat models.
 """
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from copy import deepcopy
+import asyncio
 import base64
 import json
 import inspect
@@ -579,6 +580,125 @@ async def _native_corporate_delegate(
     )
 
 
+async def _native_generic_delegate(original, params: dict, metadata: dict, user: dict) -> str:
+    """Keep the exposed Tool contract while native Chats owns each child loop."""
+    from open_webui.models.models import Models
+    from open_webui.models.users import UserModel
+    from open_webui.utils.chat_id import is_saved_chat_id
+    from open_webui.utils.models import check_model_access
+    from open_webui.utils.subagents import delegate
+
+    request = params.get("__request__")
+    context = metadata.get("chat_context") or {}
+    capsule = context.get("owui_budget_root")
+    if (request is None or metadata.get("task") is not None or metadata.get("direct")
+            or not user.get("id") or metadata.get("user_id") != user["id"]
+            or not is_saved_chat_id(metadata.get("chat_id"))
+            or not (metadata.get("message_id") or metadata.get("assistant_message_id"))
+            or not capsule or getattr(request.state, "_owui_budget_root", None) != capsule):
+        raise ValueError("Native delegation requires the authenticated signed parent turn.")
+    owner = original.__self__
+    valves = owner.valves
+    source = original.__func__.__globals__
+    tasks = None
+    if original.__name__ == "run_parallel_sub_agents":
+        tasks = params.get("tasks")
+        if isinstance(tasks, list) and len(tasks) > valves.MAX_PARALLEL_AGENTS:
+            return json.dumps({"error": f"tasks count ({len(tasks)}) exceeds MAX_PARALLEL_AGENTS ({valves.MAX_PARALLEL_AGENTS})",
+                               "max_parallel_agents": valves.MAX_PARALLEL_AGENTS}, ensure_ascii=False)
+        tasks, error = source["normalize_parallel_sub_agent_tasks"](tasks)
+        if error is not None:
+            return error
+        if not tasks:
+            return json.dumps({"error": "tasks array is empty"}, ensure_ascii=False)
+    model_id = (valves.DEFAULT_MODEL or (metadata.get("model") or {}).get("id")
+                or (params.get("__model__") or {}).get("id"))
+    if not model_id:
+        return json.dumps({"error": "No model ID available. Set DEFAULT_MODEL in Valves if the issue persists."})
+    profile = await Models.get_model_by_id(model_id)
+    model = request.app.state.MODELS.get(model_id)
+    if not model or (profile is not None and not profile.is_active):
+        raise ValueError("The selected native worker is unavailable.")
+    if profile is not None and profile.base_model_id and profile.base_model_id not in request.app.state.MODELS:
+        raise ValueError("The selected native worker base model is unavailable.")
+    await check_model_access(UserModel(**user), model, model_info=profile)
+    # Use the installed Tool's own argument/UserValves helpers, not a copied
+    # community tool loop or a second schema/skill parser.
+    user_valves = source["coerce_user_valves"](user.get("valves", {}), owner.UserValves)
+    skill_ids = source["extract_skill_ids"](params.get("__messages__"))
+    excluded = _comma_separated_values(getattr(valves, "EXCLUDED_TOOL_IDS", "")) | {"corporate_document_delegation"}
+    selected = [value.strip() for value in getattr(valves, "AVAILABLE_TOOL_IDS", "").split(",") if value.strip()]
+    tool_ids = selected or list(metadata.get("tool_ids") or [])
+    child = {key: deepcopy(metadata[key]) for key in (
+        "session_id", "files", "features", "variables", "filter_ids", "terminal_id", "tool_servers", "folder_id"
+    ) if key in metadata}
+    child.update(model_id=model_id, tool_ids=list(dict.fromkeys(value for value in tool_ids if value not in excluded)),
+                 skill_ids=list(dict.fromkeys([*(metadata.get("skill_ids") or []), *skill_ids])))
+    child["chat_context"] = {key: deepcopy(context[key]) for key in (
+        "owui_budget_root", "skill_versions", "mentioned_skill_ids", "chat_variables"
+    ) if key in context}
+    # A fresh community task never inherited lead history/params. Preserve its
+    # UserValves instructions once; main loads the selected worker's own profile.
+    child["chat_context"]["messages"] = [{"role": "system", "content": user_valves.SYSTEM_PROMPT}]
+    file_ids = [str(file.get("id") or (file.get("file") or {}).get("id") or file.get("url"))
+                for file in child.get("files") or [] if isinstance(file, dict)
+                and (file.get("id") or (file.get("file") or {}).get("id") or file.get("url"))]
+
+    async def run(task):
+        return await delegate(task=task["prompt"], context="", background=False, file_ids=file_ids,
+            request=request, user_data=user, metadata=deepcopy(child),
+            parent_chat_id=metadata.get("chat_id"),
+            parent_message_id=metadata.get("message_id") or metadata.get("assistant_message_id"))
+
+    note = "The user does NOT see this result directly - only you (the main agent) can see it."
+    if tasks is not None:
+        results = await asyncio.gather(*(run(task) for task in tasks), return_exceptions=True)
+        return json.dumps({"note": note, "results": [
+            {"description": task["description"], **({"error": str(result) or type(result).__name__}
+             if isinstance(result, BaseException) else {"result": result})}
+            for task, result in zip(tasks, results)]}, ensure_ascii=False)
+    return json.dumps({"note": note, "result": await run(params)}, ensure_ascii=False)
+
+
+async def _bind_native_generic_tools(metadata: dict, user: dict) -> None:
+    from open_webui.utils.plugin import get_tools_cache
+    from open_webui.utils.tools import get_async_tool_function_and_apply_extra_params
+
+    for tool in (metadata.get("tools") or {}).values():
+        method = (tool.get("spec") or {}).get("name")
+        if (tool.get("tool_id") != "corporate_document_delegation" or tool.get("direct")
+                or method not in {"run_sub_agent", "run_parallel_sub_agents"}):
+            continue
+        function = tool.get("callable")
+        if getattr(function, "_native_generic_guard", False):
+            continue
+        original = getattr(function, "__function__", function)
+        if getattr(original, "_native_generic_guard", False):
+            continue
+        extras = getattr(function, "__extra_params__", {})
+        request = extras.get("__request__")
+        if request is None:
+            continue
+        owner = get_tools_cache(request).get("corporate_document_delegation")
+        if (owner is None or getattr(original, "__self__", None) is not owner
+                or getattr(original, "__func__", None) is not getattr(type(owner), method, None)):
+            continue
+        signature = inspect.signature(original)
+
+        def bind(original=original, signature=signature):
+            async def guarded(*args, **kwargs):
+                params = dict(signature.bind_partial(*args, **kwargs).arguments)
+                return await _native_generic_delegate(original, params,
+                    params.get("__metadata__") or metadata, params.get("__user__") or user)
+            guarded.__signature__ = signature
+            guarded.__name__ = original.__name__
+            guarded._native_generic_guard = True
+            # Existing permission owner follows this same request-local guard.
+            guarded._office_guard_original = original
+            return guarded
+        tool["callable"] = await get_async_tool_function_and_apply_extra_params(bind(), extras)
+
+
 def _has_office_file(files: Any, extensions: set[str]) -> bool:
     if not isinstance(files, list):
         return False
@@ -617,7 +737,7 @@ class Filter:
     class Valves(BaseModel):
         native_corporate_delegation: bool = Field(
             default=False,
-            description="Candidate: use the stock foreground child Chat for the existing corporate Tool handoff. Qualify before enabling.",
+            description="Candidate: use stock foreground child Chats for both existing delegation Tool methods; corporate template guards remain separate. Qualify before enabling.",
         )
         anonymizer_workflow: bool = Field(default=False,
             description="Use masked Office previews and final local restoration; employee checks final restored layout.")
@@ -667,15 +787,27 @@ class Filter:
         metadata = __metadata__ or {}
         scoped_models = (_comma_separated_values(self.valves.target_model_ids)
                          | _comma_separated_values(self.valves.workflow_profile_ids))
-        if (body.get("model") not in scoped_models
-                or not metadata.get(WORKFLOW_REQUEST_MARKER) or metadata.get("task") is not None
-                or not metadata.get("session_id") or not (__user__ or {}).get("id")):
+        office_scope = body.get("model") in scoped_models and metadata.get(WORKFLOW_REQUEST_MARKER)
+        if (not office_scope and not self.valves.native_corporate_delegation):
+            return body
+        # Native foreground children require saved actor/root IDs, not a
+        # websocket SID. Bind unsupported generic routes too so invocation
+        # fails at that contract rather than falling through to the RAM loop.
+        if self.valves.native_corporate_delegation and (
+                not office_scope or metadata.get("task") is not None or metadata.get("direct")):
+            await _bind_native_generic_tools(metadata, __user__ or {})
+            return body
+        if (metadata.get("task") is not None
+                or (not metadata.get("session_id") and not self.valves.native_corporate_delegation)
+                or not (__user__ or {}).get("id")):
             return body
         from open_webui.utils.chat_id import is_saved_chat_id
         from open_webui.utils.tools import get_async_tool_function_and_apply_extra_params
 
         chat_id, user_id = metadata.get("chat_id"), __user__["id"]
         if not is_saved_chat_id(chat_id):
+            if self.valves.native_corporate_delegation:
+                await _bind_native_generic_tools(metadata, __user__)
             return body
         tools = metadata.get("tools", {})
         removed_specs = []

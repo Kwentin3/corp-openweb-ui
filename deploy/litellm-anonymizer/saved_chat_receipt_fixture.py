@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 PERSON = "Иван Петров"
 PERSON_DATV = "Ивану Петрову"
 COMPANY = 'ООО "Ромашка"'
+COMPANY_GUILLEMETS = 'ООО «Ромашка»'
 OPAQUE = "synthetic-issued-reasoning-on-protected-input-623"
 SECRET = "goal623-isolated-saved-chat-secret-at-least32bytes"
 MAPPING_SECRET = "goal623-isolated-distinct-mapping-secret-at-least32bytes"
@@ -39,6 +40,23 @@ RESEARCH_HOST = "research-source.example.invalid"
 RESEARCH_URL = "https://" + RESEARCH_HOST + "/publication?person=" + quote(PERSON, safe="") + "&company=" + quote(RESEARCH_COMPANY, safe="")
 RESEARCH_DETAIL_URL = "https://" + RESEARCH_HOST + "/detail?recipient=" + quote(RESEARCH_RECIPIENT, safe="")
 RESEARCH_FACT = "Договор поставки РК-204; Иван Петров — поставщик, Ольга Смирнова — получатель. Срок поставки 12.05.2027."
+
+
+def contains_native_fixture_original(value):
+    """Read actual JSON string values, including nested JSON tool arguments."""
+    if isinstance(value, str):
+        if any(original in value for original in (PERSON, COMPANY, COMPANY_GUILLEMETS)):
+            return True
+        try:
+            decoded = json.loads(value)
+        except (ValueError, TypeError):
+            return False
+        return decoded != value and contains_native_fixture_original(decoded)
+    if isinstance(value, dict):
+        return any(contains_native_fixture_original(key) or contains_native_fixture_original(item) for key, item in value.items())
+    if isinstance(value, list):
+        return any(contains_native_fixture_original(item) for item in value)
+    return False
 
 if os.environ.get("GOAL623_NATIVE_LOG_CAPTURE"):
     from litellm.integrations.custom_logger import CustomLogger
@@ -83,6 +101,8 @@ class Boundary(BaseHTTPRequestHandler):
                                    "pid": os.getpid(), "process_start_ticks": Path("/proc/self/stat").read_text().split()[21],
                                    "contexts": self.server.context_observations,
                                    "removals": self.server.context_removals, "crypto": self.server.crypto,
+                                   "resource_peaks": {name: (Path("/sys/fs/cgroup") / name).read_text().strip()
+                                       for name in ("memory.peak", "pids.peak") if (Path("/sys/fs/cgroup") / name).exists()},
                                    "native_logging": [json.loads(line) for line in logging_path.read_text(encoding="utf-8").splitlines()]
                                        if logging_path.exists() else []})
         if urlsplit(self.path).path == "/research/search":
@@ -116,7 +136,10 @@ class Boundary(BaseHTTPRequestHandler):
             self.server.detector_batches.append(copy.deepcopy(value))
             def analyze(text):
                 candidates = {("PERSON", PERSON)}
-                candidates.update((("PERSON", RESEARCH_RECIPIENT), ("ORGANIZATION", RESEARCH_COMPANY)))
+                if self.server.native_child is None:
+                    candidates.update((("PERSON", RESEARCH_RECIPIENT), ("ORGANIZATION", RESEARCH_COMPANY)))
+                else:
+                    candidates.update({("ORGANIZATION", COMPANY), ("ORGANIZATION", COMPANY_GUILLEMETS)})
                 if self.server.recovery:
                     candidates.add(("PERSON", PERSON_DATV))
                     if not self.server.miss_company:
@@ -139,6 +162,16 @@ class Boundary(BaseHTTPRequestHandler):
         marker = re.search(r"\[\[[^\[\]\n]+\]\]", raw)
         if PERSON in raw or marker is None or self.server.recovery and any(original in raw for original in (COMPANY, PERSON_DATV)):
             return self.send_json({"error": "Actual protected provider input absent"}, 400)
+        if self.server.native_child is not None:
+            if self.path != "/v1/responses" or contains_native_fixture_original(value):
+                return self.send_json({"error": "Native child fixed provider requires protected Responses input"}, 400)
+            response = asyncio.run(self.server.native_child.request("POST", "http://fixed.invalid/v1/responses", json.dumps(value)))
+            self.send_response(response.status)
+            self.send_header("Content-Type", response.headers["Content-Type"])
+            self.send_header("Content-Length", str(len(response.raw)))
+            self.end_headers()
+            self.wfile.write(response.raw)
+            return
         text = "Принято: " + marker.group()
         tools = value.get("tools") or []
         messages = value.get("messages", value.get("input", []))
@@ -327,7 +360,7 @@ class Boundary(BaseHTTPRequestHandler):
         return self.sse(events)
 
 
-async def serve_gateway(output, port, boundary_port, recovery=False):
+async def serve_gateway(output, port, boundary_port, recovery=False, native_child=False):
     """Use native initialization and HTTP app; retain real auth decision code."""
     import litellm
     from litellm.proxy import proxy_server
@@ -352,6 +385,10 @@ async def serve_gateway(output, port, boundary_port, recovery=False):
     if recovery and boundary.evidence.exists():
         boundary.requests = json.loads(boundary.evidence.read_text())
     boundary.recovery = recovery
+    boundary.native_child = None
+    if native_child:
+        from prove_native_office_delegate import Proof
+        boundary.native_child = Proof(SimpleNamespace(native_child=True))
     boundary.context_observations, boundary.context_removals = [], []
     boundary.crypto = {"version": cryptography.__version__, "native_fernet": True,
                        "mapping_key_distinct": MAPPING_SECRET != SECRET}
@@ -362,11 +399,16 @@ async def serve_gateway(output, port, boundary_port, recovery=False):
     os.environ["OWUI_BUDGET_GATEWAY_SECRET"] = SECRET
     os.environ["OWUI_BUDGET_REQUIRE_PROVENANCE"] = "true"
     os.environ["GOAL623_NATIVE_LOG_CAPTURE"] = str(output / "native-logging.jsonl")
+    model_rows = [(MODELS[0], "gpt-4o-mini", "chat"), (MODELS[1], "gpt-4.1-mini", "responses")]
+    if native_child:
+        model_rows += [("synthetic-office-lead", "gpt-4.1-mini", "responses"),
+                       ("synthetic-generic-lead", "gpt-4o-mini", "responses"),
+                       ("gpt-6.1-terra", "gpt-4.1", "responses")]
     config = {
         "model_list": [{"model_name": name, "litellm_params": {"model": "openai/" + backend,
             "api_key": "synthetic-provider-key", "api_base": local + "/v1", "store": False},
             "model_info": {"mode": mode}} for name, backend, mode in
-            ((MODELS[0], "gpt-4o-mini", "chat"), (MODELS[1], "gpt-4.1-mini", "responses"))],
+            model_rows],
         "guardrails": [{"guardrail_name": "corporate-anonymizer", "litellm_params": {
             "guardrail": "guardrail.CorporateAnonymizer", "mode": ["pre_call", "post_call"], "default_on": True,
             "detector_url": local, "detector_token": TOKEN, "server_secret": MAPPING_SECRET, "allow_http_loopback": True}}],
@@ -392,9 +434,15 @@ async def serve_gateway(output, port, boundary_port, recovery=False):
         scope = proxy_server.user_custom_auth.anonymizer_context(user_api_key_dict)
         key = (scope["actor_id"], scope["context_id"])
         event = {"pid": os.getpid(), "actor": key[0], "context": key[1], "present_before": key in self.contexts.entries}
+        if native_child:
+            event["payer"] = user_api_key_dict.user_id
+            event["scope"] = scope
+            event["before"] = {field: copy.deepcopy(data[field]) for field in ("messages", "input", "instructions", "tools") if field in data}
         boundary.context_observations.append(event)
         result = await original_pre(self, user_api_key_dict, cache, data, call_type)
         event.update(inventory_after=len(self.contexts.entries[key].values), opaque_after=len(self.contexts.entries[key].opaque_protocol))
+        if native_child:
+            event["after"] = {field: copy.deepcopy(result[field]) for field in ("messages", "input", "instructions", "tools") if field in result}
         return result
 
     async def observed_pre(self, user_api_key_dict, cache, data, call_type):
@@ -463,6 +511,8 @@ async def serve_gateway(output, port, boundary_port, recovery=False):
             return original_remove(self, key)
         ContextCache._remove = observed_remove
         guardrail_class.async_pre_call_hook = observed_recovery_pre
+    elif native_child:
+        guardrail_class.async_pre_call_hook = observed_pre
 
     async def observed_success(self, data, user_api_key_dict, response):
         before = snapshot(response)
@@ -500,10 +550,11 @@ async def serve_gateway(output, port, boundary_port, recovery=False):
     guardrail_class.async_post_call_streaming_iterator_hook = observed_stream
     assignment = get_instance_fn("assignment.assignment_alias", config_file_path=str(config_path))
     metadata = get_instance_fn("assignment.assignment_metadata", config_file_path=str(config_path))
+    model_names = [row[0] for row in model_rows]
     rows = {(payer, name): UserAPIKeyAuth(token=hashlib.sha256(("fixed-" + payer + name).encode()).hexdigest(),
         user_id=payer, key_alias=assignment(payer, name), metadata=metadata(name), models=[name],
-        team_id=None, max_budget=None, spend=0) for payer in (USER, SERVICE_PAYER) for name in MODELS}
-    user_rows = {payer: LiteLLM_UserTable(user_id=payer, max_budget=None, spend=0, models=list(MODELS))
+        team_id=None, max_budget=None, spend=0) for payer in (USER, SERVICE_PAYER) for name in model_names}
+    user_rows = {payer: LiteLLM_UserTable(user_id=payer, max_budget=None, spend=0, models=model_names)
                  for payer in (USER, SERVICE_PAYER)}
 
     async def find_many(**kwargs):
@@ -537,7 +588,7 @@ async def serve_gateway(output, port, boundary_port, recovery=False):
             await server.serve()
         finally:
             (output / "gateway-boundaries.json").write_text(json.dumps({"requests": boundary.requests,
-                "auth_reads": boundary.auth_reads}, ensure_ascii=False, indent=2), encoding="utf-8")
+                "auth_reads": boundary.auth_reads, "contexts": boundary.context_observations}, ensure_ascii=False, indent=2), encoding="utf-8")
             boundary.shutdown()
             boundary.server_close()
             thread.join(timeout=2)
@@ -549,6 +600,7 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=4000)
     parser.add_argument("--boundary-port", type=int, default=4001)
     parser.add_argument("--recovery", action="store_true")
+    parser.add_argument("--native-child", action="store_true")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    asyncio.run(serve_gateway(args.output, args.port, args.boundary_port, args.recovery))
+    asyncio.run(serve_gateway(args.output, args.port, args.boundary_port, args.recovery, args.native_child))

@@ -793,14 +793,38 @@ class CorporateAnonymizer(CustomGuardrail):
                 raise ContextUnavailable("Нельзя раскрыть данные в изменённом или непроверенном URL.")
             parsed[field] = original
         elif operation == "delegate":
-            fields = ("prompt",) if "prompt" in parsed else ("task", "context")
-            if not any(isinstance(parsed.get(key), str) for key in fields):
-                raise ContextUnavailable("Проверенному дочернему заданию нужен task/context или prompt.")
-            for key in fields:
-                if key in parsed:
-                    if not isinstance(parsed[key], str):
-                        raise ContextUnavailable("Неизвестный формат контекста дочернего задания.")
-                    parsed[key] = state.restore(parsed[key])
+            fields = ("tasks",) if "tasks" in parsed else ("prompt",) if "prompt" in parsed else ("task", "context")
+            if fields == ("tasks",):
+                if not isinstance(parsed["tasks"], list):
+                    raise ContextUnavailable("Проверенным дочерним заданиям нужен список tasks.")
+                restored = []
+                for task in parsed["tasks"]:
+                    try:
+                        item = json.loads(task) if isinstance(task, str) else task
+                    except (ValueError, TypeError):
+                        raise ContextUnavailable("Неизвестный формат дочернего задания.") from None
+                    if not isinstance(item, dict) or not isinstance(item.get("prompt"), str):
+                        raise ContextUnavailable("Проверенному дочернему заданию нужен prompt.")
+                    # The installed task schema's description is a local
+                    # human label (status/result); only prompt reaches child
+                    # inference. Neither text slot selects model/files/tools.
+                    if "description" in item and not isinstance(item["description"], str):
+                        raise ContextUnavailable("Неизвестный формат метки дочернего задания.")
+                    other = {key: value for key, value in item.items() if key not in {"prompt", "description"}}
+                    if MARKER_LIKE.search(json.dumps(other, ensure_ascii=False)):
+                        raise ContextUnavailable("Раскрытие метки вне текста дочернего задания не разрешено.")
+                    item = {**item, **{key: state.restore(item[key]) for key in ("prompt", "description") if key in item}}
+                    restored.append(json.dumps(item, ensure_ascii=False, separators=(",", ":"))
+                                    if isinstance(task, str) else item)
+                parsed["tasks"] = restored
+            else:
+                if not any(isinstance(parsed.get(key), str) for key in fields):
+                    raise ContextUnavailable("Проверенному дочернему заданию нужен task/context или prompt.")
+                for key in fields:
+                    if key in parsed:
+                        if not isinstance(parsed[key], str):
+                            raise ContextUnavailable("Неизвестный формат контекста дочернего задания.")
+                        parsed[key] = state.restore(parsed[key])
             field = None
         elif operation == "client_return":
             if state.scope.get("category") != "api" or state.scope.get("root_chat_id") is not None:

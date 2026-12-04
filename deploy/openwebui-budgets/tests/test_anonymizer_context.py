@@ -302,23 +302,29 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
         class ToolOwner:
             async def run_sub_agent(self, prompt):
                 return "worker"
+            async def run_parallel_sub_agents(self, tasks):
+                return "workers"
         owner, other = ToolOwner(), ToolOwner()
         tools = ModuleType("open_webui.tools")
         tools.builtin = SimpleNamespace(search_web=lambda: None, fetch_url=lambda: None)
         plugin = ModuleType("open_webui.utils.plugin")
         plugin.get_tools_cache = lambda request: {"corporate_document_delegation": owner}
-        spec = {"name": "run_sub_agent", "parameters": {"type": "object", "properties": {"prompt": {"type": "string"}}}}
-        tool = {"tool_id": "corporate_document_delegation", "callable": other.run_sub_agent, "spec": spec}
-        metadata = {"tools": {"run_sub_agent": tool}}
-        request = SimpleNamespace(state=SimpleNamespace(metadata=metadata))
-        body = {"messages": [], "tools": [{"type": "function", "function": spec}]}
         with patch.dict(sys.modules, {"employee_budget_provenance": protocol, "open_webui.tools": tools,
                                       "open_webui.utils.plugin": plugin}):
-            rejected = await issuer.native_anonymizer_permissions(body, metadata, request, None, CHAT)
-            self.assertEqual(rejected["operations"], {})
-            tool["callable"] = owner.run_sub_agent
-            accepted = await issuer.native_anonymizer_permissions(body, metadata, request, None, CHAT)
-            self.assertEqual(accepted["operations"]["run_sub_agent"]["operation"], "delegate")
+            for name in ("run_sub_agent", "run_parallel_sub_agents"):
+                spec = {"name": name, "parameters": {"type": "object", "properties": {"prompt": {"type": "string"}}}}
+                tool = {"tool_id": "corporate_document_delegation", "callable": getattr(other, name), "spec": spec}
+                metadata = {"tools": {name: tool}}
+                request = SimpleNamespace(state=SimpleNamespace(metadata=metadata))
+                body = {"messages": [], "tools": [{"type": "function", "function": spec}]}
+                rejected = await issuer.native_anonymizer_permissions(body, metadata, request, None, CHAT)
+                self.assertEqual(rejected["operations"], {})
+                async def native_guard():
+                    return "guarded"
+                native_guard._office_guard_original = getattr(owner, name)
+                tool["callable"] = native_guard
+                accepted = await issuer.native_anonymizer_permissions(body, metadata, request, None, CHAT)
+                self.assertEqual(accepted["operations"][name]["operation"], "delegate")
 
     async def test_office_classification_checks_actual_file_bytes_and_native_owner(self):
         with TemporaryDirectory() as directory:

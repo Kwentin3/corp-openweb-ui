@@ -447,33 +447,34 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
     async def test_native_session_metadata_copy_uses_existing_signed_root(self):
         # main.py fan-out copies chat_context, changes task_id/message_id and
         # leaves request.state.metadata at the original server metadata.
-        native = {"user_id": USER, "chat_id": CHAT, "message_id": ANSWER,
-                  "session_id": "native-session", "chat_context": {}}
-        metadata = {**native, "chat_context": deepcopy(native["chat_context"]), "task_id": "native-task"}
-        capsule = protocol.encode_root(SECRET, user_id=USER, root_chat_id=CHAT, root_answer_id=ANSWER)
-        metadata["chat_context"]["owui_budget_root"] = capsule
-        request = SimpleNamespace(state=SimpleNamespace(metadata=native, _owui_budget_root=capsule))
-        tools = ModuleType("open_webui.tools")
-        tools.builtin = SimpleNamespace()
-        body = {"model": MODEL, "messages": [{"role": "user", "content": "Continue"}]}
-        with patch.dict(sys.modules, {"open_webui.tools": tools}):
-            result = await issuer.native_anonymizer_permissions(body, metadata, request, self.user, CHAT, secret=SECRET)
-            self.assertEqual(result["operations"], {})
-            self.assertIsNot(metadata, native)
-            for field, value in (("user_id", OTHER), ("chat_id", OTHER), ("message_id", OTHER),
-                                 ("session_id", "foreign-session"), ("task", "sub_agent")):
-                with self.subTest(field=field), self.assertRaisesRegex(ValueError, "anonymizer_native_context"):
-                    await issuer.native_anonymizer_permissions(body, {**metadata, field: value}, request,
-                        self.user, CHAT, secret=SECRET)
-            for user_id, chat_id, answer_id in ((OTHER, CHAT, ANSWER), (USER, OTHER, ANSWER), (USER, CHAT, OTHER)):
-                foreign = protocol.encode_root(SECRET, user_id=user_id, root_chat_id=chat_id, root_answer_id=answer_id)
-                request.state._owui_budget_root = foreign
+        for session_fields in ({"session_id": "native-session"}, {"session_id": None}, {}):
+            native = {"user_id": USER, "chat_id": CHAT, "message_id": ANSWER,
+                      "chat_context": {}, **session_fields}
+            metadata = {**native, "chat_context": deepcopy(native["chat_context"]), "task_id": "native-task"}
+            capsule = protocol.encode_root(SECRET, user_id=USER, root_chat_id=CHAT, root_answer_id=ANSWER)
+            metadata["chat_context"]["owui_budget_root"] = capsule
+            request = SimpleNamespace(state=SimpleNamespace(metadata=native, _owui_budget_root=capsule))
+            tools = ModuleType("open_webui.tools")
+            tools.builtin = SimpleNamespace()
+            body = {"model": MODEL, "messages": [{"role": "user", "content": "Continue"}]}
+            with patch.dict(sys.modules, {"open_webui.tools": tools}):
+                result = await issuer.native_anonymizer_permissions(body, metadata, request, self.user, CHAT, secret=SECRET)
+                self.assertEqual(result["operations"], {})
+                self.assertIsNot(metadata, native)
+                for field, value in (("user_id", OTHER), ("chat_id", OTHER), ("message_id", OTHER),
+                                     ("session_id", "foreign-session"), ("task", "sub_agent")):
+                    with self.subTest(field=field), self.assertRaisesRegex(ValueError, "anonymizer_native_context"):
+                        await issuer.native_anonymizer_permissions(body, {**metadata, field: value}, request,
+                            self.user, CHAT, secret=SECRET)
+                for user_id, chat_id, answer_id in ((OTHER, CHAT, ANSWER), (USER, OTHER, ANSWER), (USER, CHAT, OTHER)):
+                    foreign = protocol.encode_root(SECRET, user_id=user_id, root_chat_id=chat_id, root_answer_id=answer_id)
+                    request.state._owui_budget_root = foreign
+                    with self.assertRaisesRegex(ValueError, "anonymizer_native_context"):
+                        await issuer.native_anonymizer_permissions(body,
+                            {**metadata, "chat_context": {"owui_budget_root": foreign}}, request, self.user, CHAT, secret=SECRET)
+                request.state._owui_budget_root = None
                 with self.assertRaisesRegex(ValueError, "anonymizer_native_context"):
-                    await issuer.native_anonymizer_permissions(body,
-                        {**metadata, "chat_context": {"owui_budget_root": foreign}}, request, self.user, CHAT, secret=SECRET)
-            request.state._owui_budget_root = None
-            with self.assertRaisesRegex(ValueError, "anonymizer_native_context"):
-                await issuer.native_anonymizer_permissions(body, metadata, request, self.user, CHAT, secret=SECRET)
+                    await issuer.native_anonymizer_permissions(body, metadata, request, self.user, CHAT, secret=SECRET)
 
     async def test_native_internal_child_copy_keeps_verified_parent_root(self):
         capsule = protocol.encode_root(SECRET, user_id=USER, root_chat_id=CHAT, root_answer_id=ANSWER)

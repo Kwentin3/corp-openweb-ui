@@ -505,6 +505,16 @@ def test_tool_policy_blocks_originals_and_only_releases_verified_operation_field
         assert delegated["task"] == PERSON and delegated["background"] is True
         with pytest.raises(ContextUnavailable):
             guardrail._arguments(json.dumps({"task": person, "model": person}), state, name="delegate")
+        tasks = [{"description": person, "prompt": person}, json.dumps({"description": "Second", "prompt": person})]
+        parallel = json.loads(guardrail._arguments(json.dumps({"tasks": tasks}), state, name="delegate"))
+        assert parallel["tasks"][0] == {"description": PERSON, "prompt": PERSON}
+        assert json.loads(parallel["tasks"][1]) == {"description": "Second", "prompt": PERSON}
+        assert person in guardrail._arguments(json.dumps({"tasks": tasks}), state, name="unbound_lookalike")
+        for invalid in ({"tasks": [{"description": [person], "prompt": person}]},
+                        {"tasks": [{"prompt": person, "other": person}]},
+                        {"tasks": [person]}, {"tasks": [{"prompt": [person]}]}):
+            with pytest.raises(ContextUnavailable):
+                guardrail._arguments(json.dumps(invalid), state, name="delegate")
         original = "https://example.test/people/" + PERSON.replace(" ", "+")
         link = state.token(original, "URL")
         state.session.bind_url(link, original)

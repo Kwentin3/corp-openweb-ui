@@ -845,7 +845,7 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
         capsule = (metadata.get("chat_context") or {}).get("owui_budget_root")
         require(isinstance(native_metadata, dict) and user is not None and secret
                 and metadata.get("task") in (None, "")
-                and not metadata.get("direct") and bool(metadata.get("session_id"))
+                and not metadata.get("direct")
                 and all(metadata.get(key) == native_metadata.get(key)
                         for key in ("user_id", "chat_id", "session_id"))
                 and isinstance(capsule, str) and bool(capsule)
@@ -903,11 +903,12 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
         elif (tool.get("type") == "builtin" and tool.get("tool_id") == "builtin:delegate_task"
               and original is getattr(builtin, "delegate_task", None)):
             operation = "delegate"
-        elif tool.get("tool_id") == "corporate_document_delegation" and (tool.get("spec") or {}).get("name") == "run_sub_agent":
+        elif (tool.get("tool_id") == "corporate_document_delegation"
+              and (tool.get("spec") or {}).get("name") in {"run_sub_agent", "run_parallel_sub_agents"}):
             from open_webui.utils.plugin import get_tools_cache
             owner = get_tools_cache(request).get("corporate_document_delegation")
             if (owner is not None and getattr(original, "__self__", None) is owner
-                    and getattr(original, "__func__", None) is getattr(type(owner), "run_sub_agent", None)):
+                    and getattr(original, "__func__", None) is getattr(type(owner), tool["spec"]["name"], None)):
                 operation = "delegate"
         if operation is None:
             continue
