@@ -125,7 +125,7 @@ read from each worker's `/proc/<MainPID>/cgroup`. The earlier outer launch
 process's 2.3 MB figure is not the model's memory usage.
 
 Doubling CPU improved median latency about **1.7×**. Even at four CPUs, the
-unchanged 2/10 s targets need approximately **3.1× the measured per-request
+unchanged 2/10 s targets need approximately **3.2× the measured per-request
 throughput**. This is a gap estimate, not a promised CPU model or core count.
 These are three directed samples per size, **not p95**, HTTP/API latency or a
 production queue/load test. Tail email coverage passed on all calls. The
