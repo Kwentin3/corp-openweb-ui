@@ -63,12 +63,14 @@ blob SHA `f330d7fc6d4716e82b8de9c0e756683a735de77f` и
 
 Владелец явно разрешил реализацию и проверку в изолированной среде:
 «Да, реализовать и проверить изолированно». Разрешение не включает установку
-патча или включение защиты на рабочем портале. Production сохраняет четыре
-прежних OpenWebUI overlays; новый кандидат учитывается отдельно.
+патча или включение защиты на рабочем портале. 04.12 владелец отдельно разрешил
+изолированно реализовать и проверить +2 строки сохранения native carrier в router.
+Это часть того же пакета, не новый installer/слой. Production сохраняет четыре
+прежних OpenWebUI overlays; кандидат с двумя backend-файлами учитывается отдельно.
 
 | Пакет | Подтверждённый пробел и граница | Квалификация и удаление |
 |---|---|---|
-| [provider-response-v0.12.2](../../deploy/openwebui-patches/provider-response-v0.12.2/README.md), [manifest](../../deploy/openwebui-patches/provider-response-v0.12.2/manifest.json) | Текущие response hooks не гарантируют сохранение квитанции до выдачи/исполнения; результат инструмента может остаться только в RAM при отказе следующего раунда. Один `middleware.py`: выбор барьера на запрос/раунд, обработка ответа и checkpoint через существующий Chats owner. Политика остаётся в адаптере, история — у OpenWebUI. | Изолированный backend PASS: 49 поведенческих проверок и отдельно 9 nonstream/storage-failure на финальном image, setup считается отдельно; источники, прежние scope/component checks и границы — в README. Подтверждены SQL checkpoint/следующий payload, terminal stop и реальная HTTP-очистка. Production не переключён, browser/полный gateway E2E не заявлены. Version/hash и drift/idempotence закреплены manifest/installer. Неатомарное окно tool effect→checkpoint остаётся; автоматический повтор запрещён. Удалять после штатной точки до emit/save/dispatch с терминальным отказом и сохранения tool progress, доказанных тем же ограниченным сценарием без overlay. Точная upstream-замена не подтверждена. |
+| [provider-response-v0.12.2](../../deploy/openwebui-patches/provider-response-v0.12.2/README.md), [manifest](../../deploy/openwebui-patches/provider-response-v0.12.2/manifest.json) | Один пакет, два backend-файла: прежний `middleware.py` (+220/−6) выбирает барьер на запрос/раунд и сохраняет checkpoint через Chats; `routers/openai.py` (+2/−0) сохраняет существующий carrier при nonstream Responses conversion. Политика остаётся в адаптере, история — у OpenWebUI. | Middleware9fc/image6dc: приняты 49 behavior и отдельно 9 nonstream/storage-failure, setup отдельно; SQL/next payload/terminal/HTTP cleanup подтверждены в своих границах. Router7b6278: pins/baseline/drift/idempotence и converter source checks PASS, runtime нового image ещё не принят. Native installer предварительно валидирует оба файла до записи. Production не переключён; browser/финансовый/полный GOAL не заявлены. Неатомарное окно tool effect→checkpoint остаётся, автоматический повтор запрещён. У каждой части своё условие удаления в manifest: штатный pre-output/checkpoint owner для middleware и сохранность native carrier для router с соответствующей приёмкой без этой части. Точная upstream-замена не подтверждена. |
 
 Охват и оговорки ведутся в [#630](https://github.com/Kwentin3/corp-openweb-ui/issues/630)
 и [GOAL #623](https://github.com/Kwentin3/corp-openweb-ui/issues/623).
@@ -76,13 +78,15 @@ blob SHA `f330d7fc6d4716e82b8de9c0e756683a735de77f` и
 подтверждена для CC с потоком и без него и потокового Responses на фиксированных
 внешних ответах. Непотоковый Responses теряет `provider_specific_fields` до
 барьера. [Дополнительное двухстрочное предложение](../../deploy/litellm-anonymizer/proposals/responses-receipt-carrier-v0.12.2.md)
-для `routers/openai.py` **не согласовано и не применено**; в сборку не включено.
-При согласовании эти две строки сопровождаются в существующем логическом пакете
+для `routers/openai.py` отдельно согласовано владельцем 04.12 и включено
+в существующий package/builder: baseline `0039f04d` → candidate `7b6278d4`, +2/−0.
+Эти две строки сопровождаются в существующем логическом пакете
 `provider-response-v0.12.2`, с pins и условием удаления каждой части, без отдельного
 слоя установки. [Follow-up отзывов](../reports/2026-12-04/GOAL623_RESPONSES_TERMINAL_FOLLOWUP.md)
 подтвердил и исправил в существующем guardrail отказ nonstream Responses
 incomplete/error/refusal до восстановления и квитанции; ядро для этой правки не
-менялось. Положительный completed-путь по-прежнему блокируется потерей carrier.
+менялось. На прежнем image completed-путь блокируется потерей carrier;
+квалификация нового изолированного image ещё обязательна.
 Качество детектора FAIL; изолированная пригодность механизма не означает полную
 приёмку всех API, Research/Office, восстановления и пользовательского маршрута.
 
