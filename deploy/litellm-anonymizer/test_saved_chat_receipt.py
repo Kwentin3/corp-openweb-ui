@@ -483,6 +483,215 @@ class SavedChatProof:
             "admitted": admitted, "tasks_sha256": hashlib.sha256(Path(tasks.__file__).read_bytes()).hexdigest(),
             "pipe_source_sha256": hashlib.sha256((self.source / "service_pipe.py").read_bytes()).hexdigest()}
 
+    async def api_key_http_frontdoor(self):
+        """Real loopback HTTP over the same native app and auth dependencies."""
+        import aiohttp
+        import socket
+        import uvicorn
+        from open_webui.models.config import Config
+        from open_webui.models.users import Users
+        from open_webui.utils import auth as native_auth
+        from employee_budget_provenance import decode_api_call
+
+        policy = {"auth.enable_api_keys": True,
+                  "auth.api_key.endpoint_restrictions": True,
+                  "auth.api_key.allowed_endpoints": "/api/chat/completions",
+                  "models.base_models_cache": False,
+                  "chat.tool_search.enable": False}
+        await Config.upsert(policy)
+        api_key = native_auth.create_api_key()
+        self.check("native Users registers an isolated API key",
+                   await Users.update_user_api_key_by_id(USER, api_key))
+        with sqlite3.connect(Path(os.environ["DATA_DIR"]) / "webui.db") as sql:
+            key_owner = sql.execute("SELECT user_id FROM api_key WHERE key=?", (api_key,)).fetchone()
+            chats_before = sql.execute("SELECT id, chat FROM chat ORDER BY id").fetchall()
+        self.check("independent SQL sees the API key linked to the native user", key_owner == (USER,))
+        original_request = self.installed.request
+        original_response = self.installed.provider_response
+        inputs, admissions, records = [], [], []
+        self.report["api_key_http_frontdoor"] = {
+            "transport": "native uvicorn + loopback TCP + aiohttp; no ASGI transport or dependency override",
+            "fixture_policy": policy, "actor": USER, "actor_role": self.user.role,
+            "key_sha256": hashlib.sha256(api_key.encode()).hexdigest(),
+            "owners": {"auth": hashlib.sha256(Path(native_auth.__file__).read_bytes()).hexdigest(),
+                       "users": hashlib.sha256(Path(sys.modules[Users.__class__.__module__].__file__).read_bytes()).hexdigest()},
+            "cases": records}
+
+        async def observed_request(body: dict, __user__: dict = None, __metadata__: dict = None,
+                __request__=None, __model__: dict = None, __event_emitter__=None) -> dict:
+            record = {"before": copy.deepcopy(body), "metadata": copy.deepcopy(__metadata__),
+                      "context": {"auth_type": getattr(__request__.state, "auth_type", None),
+                                  "state_actor": getattr(getattr(__request__.state, "user", None), "id", None),
+                                  "function_actor": __user__.get("id"),
+                                  "method": __request__.method, "path": __request__.url.path,
+                                  "client_host": __request__.client.host,
+                                  "same_metadata": getattr(__request__.state, "metadata", None) is __metadata__}}
+            inputs.append(record)
+            result = await original_request(body, __user__, __metadata__, __request__, __model__, __event_emitter__)
+            record["after"] = copy.deepcopy(result)
+            return result
+
+        async def observed_response(body: dict, __body__: dict = None, __metadata__: dict = None,
+                __request__=None) -> dict:
+            before = copy.deepcopy(body)
+            result = await original_response(body, __body__, __metadata__, __request__)
+            producers = getattr(__request__.state, "_corp_anonymizer_native_producers", {})
+            admissions.append({"input": before, "accepted": copy.deepcopy(result),
+                               "response_accepted": bool(producers) and all(
+                                   value.get("response_accepted") for value in producers.values())})
+            return result
+
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(32)
+        listener.setblocking(False)
+        port = listener.getsockname()[1]
+        server = uvicorn.Server(uvicorn.Config(self.main.app, host="127.0.0.1", port=port,
+            lifespan="on", access_log=False, log_level="warning", timeout_graceful_shutdown=10))
+        server_task = None
+        self.report["api_key_http_frontdoor"]["loopback_port"] = port
+        try:
+            self.check("native auth dependencies have no overrides", not self.main.app.dependency_overrides)
+            server_task = asyncio.create_task(server.serve(sockets=[listener]))
+            deadline = asyncio.get_running_loop().time() + 60
+            while not server.started:
+                if server_task.done():
+                    await server_task
+                    raise RuntimeError("Native HTTP server terminated before readiness")
+                if asyncio.get_running_loop().time() >= deadline:
+                    raise TimeoutError("Native HTTP startup exceeded its existing fixture budget")
+                await asyncio.sleep(0.05)
+            self.check("native lifespan completed before HTTP cases",
+                       getattr(self.main.app.state, "startup_complete", False))
+            # These are the same fixed provider model catalog owners already
+            # supplied by prepare(), retained across native lifespan startup.
+            self.main.app.state.MODELS = self.models
+            self.main.app.state.OPENAI_MODELS = {name: {"id": name, "urlIdx": index}
+                                                for index, name in enumerate(MODELS)}
+            url = f"http://127.0.0.1:{port}/api/chat/completions"
+            cases = [("missing_key", None, MODELS[0], False, False),
+                     ("invalid_key", "sk-isolated-frontdoor-invalid", MODELS[0], False, False),
+                     ("valid_cc_json", api_key, MODELS[0], False, False),
+                     ("valid_responses_sse_command", api_key, MODELS[1], True, True)]
+            with patch.object(self.installed, "request", observed_request), \
+                 patch.object(self.installed, "provider_response", observed_response):
+                async with aiohttp.ClientSession(trust_env=False, cookie_jar=aiohttp.DummyCookieJar(),
+                        timeout=aiohttp.ClientTimeout(total=35)) as client:
+                    for name, key, model, stream, tool in cases:
+                        body = {"model": model, "stream": stream, "messages": [
+                            {"role": "system", "content": "Keep complete chronology and return the requested command."},
+                            {"role": "user", "content": PERSON + " original source"},
+                            {"role": "assistant", "content": "Prior literal answer"},
+                            {"role": "user", "content": PERSON + " accepts native API"}],
+                            "temperature": 0.2, "max_tokens": 128,
+                            **({"tools": [{"type": "function", "function": {"name": "api_command",
+                                "description": "Return a command to this API caller.", "parameters": {"type": "object",
+                                "properties": {"command": {"type": "string"}}, "required": ["command"]}}}]} if tool else {})}
+                        before = await self.observation()
+                        initial_inputs, initial_admissions = len(inputs), len(admissions)
+                        wire = bytearray()
+                        headers = {"Authorization": "Bearer " + key} if key else {}
+                        async with client.post(url, json=body, headers=headers) as response:
+                            status = response.status
+                            content_type = response.headers.get("Content-Type", "")
+                            async for chunk in response.content.iter_chunked(8192):
+                                wire.extend(chunk)
+                                self.check("frontdoor HTTP response stays within fixed fixture byte budget", len(wire) <= 131072)
+                                visible = wire.decode("utf-8", "replace")
+                                if status == 200 and (PERSON in visible or "call_saved_623" in visible):
+                                    self.check("actual HTTP bytes release only after native receipt admission",
+                                        any(value["response_accepted"] for value in admissions[initial_admissions:]))
+                        public = wire.decode("utf-8")
+                        after = await self.observation()
+                        calls = after["requests"][len(before["requests"]):]
+                        current_inputs, current_admissions = inputs[initial_inputs:], admissions[initial_admissions:]
+                        record = {"case": name, "status": status, "content_type": content_type,
+                                  "provider_requests": calls, "filter_inputs": current_inputs,
+                                  "admissions": current_admissions, "http_body": public}
+                        records.append(record)
+                        if key is None or name == "invalid_key":
+                            self.check("native HTTP auth rejects missing or invalid key before Function/provider",
+                                status == 401 and not calls and not current_inputs and not current_admissions
+                                and PERSON not in public, case=name)
+                            continue
+                        self.check("real API key resolves the native actor at the Function boundary",
+                            status == 200 and bool(current_inputs) and all(
+                                item["context"]["auth_type"] == "api_key"
+                                and item["context"]["state_actor"] == item["context"]["function_actor"] == USER
+                                and item["context"]["method"] == "POST"
+                                and item["context"]["path"] == "/api/chat/completions"
+                                and item["context"]["client_host"] == "127.0.0.1"
+                                and item["context"]["same_metadata"]
+                                and not any(item["metadata"].get(key) for key in ("chat_id", "message_id", "session_id"))
+                                for item in current_inputs), case=name, status=status)
+                        self.check("frontdoor dispatch preserves masked chronology and one native provider route",
+                            len(calls) == 1 and calls[0]["path"] == ("/v1/responses" if stream else "/v1/chat/completions")
+                            and PERSON not in json.dumps(calls, ensure_ascii=False)
+                            and "Prior literal answer" in json.dumps(calls, ensure_ascii=False)
+                            and "Keep complete chronology" in json.dumps(calls, ensure_ascii=False)
+                            and (not tool or "api_command" in json.dumps(calls, ensure_ascii=False)))
+                        signed_body = current_inputs[-1]["after"]
+                        claims = decode_api_call(signed_body["litellm_metadata"]["owui_budget_provenance"],
+                                                 SECRET, user_id=USER, model=model)
+                        self.check("frontdoor accepted receipt binds native actor operation call and model",
+                            any((item["input"].get("provider_specific_fields") or {}).get("corporate_anonymizer_receipt", {}).get("producer")
+                                == {"call_id": claims["jti"], "model": model, "operation_id": claims["operation_id"]}
+                                and item["response_accepted"] for item in current_admissions))
+                        self.check("API HTTP consumer receives originals without internal receipt",
+                            PERSON in public and "corporate_anonymizer_receipt" not in public)
+                        if not stream:
+                            value = json.loads(public)
+                            self.check("native nonstream JSON consumer accepts the completed answer",
+                                PERSON in value["choices"][0]["message"]["content"])
+                        else:
+                            lines = [line[5:].strip() for line in public.splitlines() if line.startswith("data:")]
+                            self.check("native HTTP stream reaches its terminal", bool(lines) and lines[-1] == "[DONE]")
+                            chunks = []
+                            for line in lines:
+                                if line == "[DONE]":
+                                    continue
+                                value = json.loads(line)
+                                if value.get("type") == "response.function_call_arguments.delta":
+                                    chunks.append(value["delta"])
+                                for choice in value.get("choices", []):
+                                    chunks += [call.get("function", {}).get("arguments", "")
+                                               for call in choice.get("delta", {}).get("tool_calls", [])]
+                            command = json.loads("".join(chunks))["command"]
+                            self.check("real SSE API consumer preserves command JSON quotes slash newline",
+                                command == "Принято: " + PERSON + ' "quoted" \\folder\nline')
+                            record["consumer_command"] = command
+            with sqlite3.connect(Path(os.environ["DATA_DIR"]) / "webui.db") as sql:
+                self.check("frontdoor unsaved requests do not create or mutate chats",
+                    sql.execute("SELECT id, chat FROM chat ORDER BY id").fetchall() == chats_before)
+            self.check("frontdoor custom command is returned to API caller and never executed as native Tool",
+                       not (self.output / "accepted-artifact.txt").exists())
+        finally:
+            server.should_exit = True
+            shutdown_error = None
+            try:
+                if server_task is not None:
+                    await asyncio.wait_for(server_task, timeout=20)
+            except BaseException as exc:
+                shutdown_error = {"type": type(exc).__name__, "message": str(exc)}
+            finally:
+                listener.close()
+            await Users.delete_user_api_key_by_id(USER)
+            with sqlite3.connect(Path(os.environ["DATA_DIR"]) / "webui.db") as sql:
+                key_deleted = sql.execute("SELECT count(*) FROM api_key WHERE user_id=?", (USER,)).fetchone() == (0,)
+            probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            probe.settimeout(1)
+            try:
+                port_closed = probe.connect_ex(("127.0.0.1", port)) != 0
+            finally:
+                probe.close()
+            shutdown = {"task_done": server_task is None or server_task.done(),
+                        "listener_closed": listener.fileno() == -1, "port_closed": port_closed,
+                        "native_key_deleted": key_deleted}
+            self.report["api_key_http_frontdoor"]["shutdown"] = shutdown
+            self.report["api_key_http_frontdoor"]["shutdown_error"] = shutdown_error
+            self.check("native HTTP lifespan and owned loopback listener terminate; isolated key is deleted",
+                       all(shutdown.values()) and shutdown_error is None, error=shutdown_error)
+
     async def unsaved_api_remaining(self):
         await self.unsaved_api(remaining={"missing", "operation", "encrypted", "off"})
 

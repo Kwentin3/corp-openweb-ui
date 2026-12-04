@@ -363,3 +363,42 @@ cost-filter test name. API admission had replaced that former unconditional
 refusal test. The workflow selector now names the current binding, rejection
 and trusted opaque-admission cases; its exact seven-case command passed locally.
 No product expectation or runtime code was weakened for this CI repair.
+
+## Native API-key HTTP ingress: four scenarios accepted
+
+The additional `api_key_http_frontdoor` phase uses the same native `main.app`
+under Uvicorn on an owned loopback TCP socket. Native lifespan, HTTPBearer,
+`get_current_user`, the `Users` API-key owner, routing, Function, gateway HTTP,
+receipt admission and API JSON/SSE consumers run without an auth dependency
+override or manually assigned authentication state. Actual image auth/users/main
+files match pinned upstream `6a18585`; the qualified WebUI/gateway images are
+unchanged. The earlier thirteen consumer cases were not repeated.
+
+| HTTP input | Observed result |
+| --- | --- |
+| Missing key | HTTP401, zero Function/provider calls. |
+| Invalid key | HTTP401, zero Function/provider calls. |
+| Valid key, Chat Completions nonstream | HTTP200 JSON, one fixed provider call; full masked chronology, native actor/operation/call/model receipt and restored output. |
+| Valid key, Responses stream with a custom command schema | HTTP200 SSE ending in `[DONE]`, one fixed provider call; admitted command arguments preserve quotes, slash and newline for the API caller. |
+
+All 27 checks passed, native exit0. Unsaved calls did not mutate chats or execute
+a server Tool. The native server task/listener terminated, its port closed and
+the isolated key was deleted. Exact remaining-container queries were empty;
+the gateway and network were removed, and WebUI had already exited under
+`--rm`. Managed run `fe541dfcffb34cf4861f217c6ae75c97` reached terminal.
+
+This is an isolated **admin** with an explicitly enabled native API-key policy
+restricted to `/api/chat/completions`. Production policy, an ordinary user's
+permissions and live provider/financial/1C behavior are not qualified by it.
+Provider/detector/financial leaves stay fixed; the two provider HTTP calls used
+no external inference. Native lifespan loaded bundled cached MiniLM weights;
+internal embedding computations were not separately traced.
+
+Retained evidence is
+`api-frontdoor-http/goal623-api-http-20261204-105008/` under the private evidence
+root. `frontdoor-summary.safe.json` records cases, policy, hashes and cleanup;
+`webui/saved-chat-receipt.safe.json` records native inputs and receipt decisions.
+The existing qualifier exposes this phase through `--phases api_key_http_frontdoor`;
+its private launcher, credentials and runtime artifacts are not published.
+Product/core/default configuration is unchanged. GOAL623 remains open with
+quality, saved-history recovery and final portal workflows still outstanding.
