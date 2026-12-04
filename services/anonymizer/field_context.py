@@ -15,9 +15,9 @@ from presidio_analyzer import EntityRecognizer, PatternRecognizer, RecognizerRes
 from presidio_analyzer.context_aware_enhancers import ContextAwareEnhancer
 
 
-ORG = r"(?:организация|компания|поставщик|покупатель|банк|клиент|подрядчик|исполнитель|продавец|плательщик|отправитель|получатель|перевозчик)(?:[ \t]+(?:покупателя|поставщика|получателя|отправителя))?"
+ORG = r"(?:организация|компания|поставщик|покупатель|заказчик|банк|клиент|подрядчик|исполнитель|продавец|плательщик|отправитель|получатель|перевозчик)(?:[ \t]+(?:покупателя|поставщика|получателя|отправителя))?"
 PERSON = r"(?:представитель|заявитель|менеджер|секретарь|контакт(?:ное лицо)?)(?:[ \t]+(?:покупателя|продавца|поставщика|получателя))?"
-ADDRESS = r"(?:(?:почтовый|юридический|фактический|новый|старый)\s+)?адрес(?:[ \t]+[а-яё]+){0,6}"
+ADDRESS = r"(?:(?:(?:почтовый|юридический|фактический|новый|старый)\s+)?адрес(?:[ \t]+[а-яё]+){0,6}|место[ \t]+разгрузки)"
 BUSINESS = r"(?:(?:номер|код)\s+(?:заказа|партии|детали|комплекта|каталога|проекта|ошибки|операции)|маршрутная\s+карта|заказ|партия|протокол|задача|заявка|маршрут|спецификация|артикул|сч[её]т[ \t]+на[ \t]+оплату)"
 # An ambiguous account/invoice heading supplies context only: it must never
 # declare an arbitrary short or OCR value to be a bank account by itself.
@@ -37,9 +37,10 @@ ADDRESS_SLOT = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS_INTRODUCER})[ \t]+")
 SENSITIVE_NUMBER = re.compile(rf"(?i)(?<!\w)(?P<label>{SENSITIVE}|{BANK_CONTEXT})[ \t]+(?=[+0-9ОоOoІіIlLЗз])")
 RAW_NUMBER = re.compile(r"[+0-9ОоOoІіIlLЗз]+(?:[ \t\r\n()/.-]+[0-9ОоOoІіIlLЗз]+)*")
 NEXT_VALUE_HEADER = re.compile(r"[^\W\d_]+(?:[ \t]+[^\W\d_]+){0,4}[ \t]*:")
-HEADER = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS}|{ORG}|{PERSON}|{BUSINESS}|{SENSITIVE}|{BANK_CONTEXT})(?!\w)[ \t]*(?P<sep>:|№)[ \t]*")
-BUSINESS_HEADER = re.compile(rf"(?i)(?<!\w)(?P<label>{BUSINESS})(?!\w)[ \t]+(?:[:№][ \t]*)?")
-STANDALONE = re.compile(rf"(?i)^[ \t]*(?P<label>{ADDRESS}|{ORG}|{PERSON}|{SENSITIVE}|{BANK_CONTEXT})[ \t]*:?[ \t]*$")
+SEPARATOR = r"[:№—–]"
+HEADER = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS}|{ORG}|{PERSON}|{BUSINESS}|{SENSITIVE}|{BANK_CONTEXT})(?!\w)[ \t]*(?P<sep>{SEPARATOR})[ \t]*")
+BUSINESS_HEADER = re.compile(rf"(?i)(?<!\w)(?P<label>{BUSINESS})(?!\w)[ \t]+(?:{SEPARATOR}[ \t]*)?")
+STANDALONE = re.compile(rf"(?i)^[ \t]*(?P<label>{ADDRESS}|{ORG}|{PERSON}|{SENSITIVE}|{BANK_CONTEXT})[ \t]*{SEPARATOR}?[ \t]*$")
 
 
 @dataclass(frozen=True)
@@ -135,6 +136,14 @@ def _table_fields(lines):
     return fields, rows
 
 
+def _starts_field(text, header, sentences):
+    start = text.rfind("\n", 0, header) + 1
+    if not text[start:header].strip(" \t-*#"):
+        return True
+    sentence = next((s for s in sentences if s.start <= header < s.stop), None)
+    return sentence is not None and not text[sentence.start:header].strip(" \t-*#")
+
+
 def source_fields(text):
     """Only explicitly signed values; offsets always refer to untouched input."""
     lines = list(re.finditer(r"[^\n]*(?:\n|$)", text))
@@ -151,6 +160,10 @@ def source_fields(text):
         for business in BUSINESS_HEADER.finditer(body):
             if not any(h.start() <= business.start() < h.end() for h in headers):
                 headers.append(business)
+        # A dash inside a name or narrative is not a field delimiter. Reuse
+        # the existing explicit-address boundary: line/sentence start only.
+        headers = [h for h in headers if not re.search(r"[—–]", h.group())
+                   or _starts_field(text, line.start() + h.start(), sentences)]
         headers.sort(key=lambda h: h.start())
         standalone = STANDALONE.fullmatch(body)
         if standalone and not headers:
@@ -196,10 +209,10 @@ def source_fields(text):
                 elif kind == "BANK_CONTEXT":
                     continue
             if kind == "SENSITIVE" and entity:
-                # Colon/number-sign fields are complete declared values; a
+                # Explicitly separated fields are complete declared values; a
                 # bare prose introducer owns only its following numeric run.
                 # Grouping is unbounded by digit counts and is never repaired.
-                if not re.search(r"[:№]", header.group()):
+                if not re.search(SEPARATOR, header.group()):
                     number = RAW_NUMBER.match(text, start, end)
                     if number is not None:
                         end = number.end()
@@ -264,11 +277,7 @@ def _declared_location(text, field):
         return True
     if field.header == field.start:  # an explicitly typed plain table cell
         return True
-    start = text.rfind("\n", 0, field.header) + 1
-    if not text[start:field.header].strip(" \t-*#"):
-        return True
-    sentence = next((s for s in sentenize(text) if s.start <= field.header < s.stop), None)
-    return sentence is not None and not text[sentence.start:field.header].strip(" \t-*#")
+    return _starts_field(text, field.header, sentenize(text))
 
 
 class SignedFieldRecognizer(EntityRecognizer):

@@ -68,12 +68,13 @@ class SourceFieldTest(unittest.TestCase):
 
     def test_generic_account_context_retains_only_ready_bank_format(self):
         value = "30101810987654321098"
-        for heading in ("Счёт:", "Счет №", "Счёт", "Счёт:\n", "Банк:", "Банк:\n"):
+        for heading in ("Счёт:", "Счет №", "Счёт", "Счёт:\n", "Банк:", "Банк:\n", "Счёт —", "Банк –"):
             with self.subTest(heading=heading):
                 self.assert_span(f"{heading} {value}", "BANK_ACCOUNT_RF", value)
         for value in ("12345", "12  34О  567", "40817 810 65432 1098765"):
-            with self.subTest(value=value):
-                self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in self.analyze(f"Счёт: {value}")))
+            for heading in ("Счёт:", "Счёт —", "Банк –"):
+                with self.subTest(value=value, heading=heading):
+                    self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in self.analyze(f"{heading} {value}")))
 
     def test_bank_context_json_key_and_business_precedence_are_source_local(self):
         value = "40702810654321098765"
@@ -233,6 +234,62 @@ class SourceFieldTest(unittest.TestCase):
         text = "ИНН владельца: 12  34567  Начисление: 150000  Дата: 03.12.2026"
         self.assert_span(text, "INN_RU", "12  34567")
         self.assertFalse(any("150000" in text[r.start:r.end] or "03.12.2026" in text[r.start:r.end] for r in self.analyze(text)))
+
+    def test_customer_field_is_a_company_value_without_a_legal_form(self):
+        from field_context import known_value_recognizer
+
+        company = "Учебная мастерская Восток"
+        for separator in (":", "—", "–"):
+            text = f"Заказчик {separator} {company}. ИНН: 12О  345."
+            with self.subTest(separator=separator):
+                self.assert_span(text, "ORGANIZATION", company)
+                self.assert_span(text, "INN_RU", "12О  345")
+        person = "Серов Виктор Семёнович"
+        text = f"Заказчик — {person}."
+        # Supply an existing person fact at the native registry seam; this
+        # exercises field precedence without loading or mocking a NER model.
+        results = self.analyzer.analyze(text, "ru", ad_hoc_recognizers=[known_value_recognizer("PERSON", [person])])
+        self.assertTrue(any(r.entity_type == "PERSON" and text[r.start:r.end] == person for r in results))
+        self.assertFalse(any(r.entity_type == "ORGANIZATION" for r in results))
+
+    def test_unloading_fields_keep_the_whole_address_and_next_sentence(self):
+        address = "654321, г. Киров, ул. Учебная, д. 42, корпус 8, помещение 17"
+        for label in ("Место разгрузки", "Адрес разгрузки"):
+            for separator in (":", "—", "–"):
+                text = f"{label} {separator} {address}. Доставить завтра 470 изделий."
+                with self.subTest(label=label, separator=separator):
+                    self.assert_covered(text, "LOCATION", address)
+                    self.assertFalse(any("Доставить" in text[r.start:r.end] or "470" in text[r.start:r.end] for r in self.analyze(text)))
+
+    def test_dash_declares_complete_ocr_values_and_wrapped_numeric_continuation(self):
+        for separator in ("—", "–"):
+            for label, entity, value in (("ИНН", "INN_RU", "12О  AB  345"), ("Банковский счёт", "BANK_ACCOUNT_RF", "1234   5678\n90О1  234")):
+                text = f"{label} {separator}\n{value}\nСумма: 7400"
+                with self.subTest(separator=separator, entity=entity):
+                    self.assert_span(text, entity, value)
+                    self.assertFalse(any("7400" in text[r.start:r.end] for r in self.analyze(text)))
+        self.assert_span("ИНН — Заказ — 12345", "INN_RU", "Заказ — 12345")
+
+    def test_unloading_address_letter_does_not_consume_the_next_sentence(self):
+        address = "654321, г. Киров, ул. Учебная, д. 42, павильон 8, сектор Г"
+        text = f"🙂\nМесто разгрузки: {address}. Эскиз подготовить завтра."
+        self.assert_covered(text, "LOCATION", address)
+        self.assertFalse(any("Эскиз" in text[r.start:r.end] for r in self.analyze(text)))
+
+    def test_dash_inside_a_company_is_not_a_new_field_or_business_exemption(self):
+        company = "АО «Заказчик — Север 42»"
+        for text in (company, f"Компания: {company}", 'АО «Заказ —\nсборка 42»'):
+            with self.subTest(text=text):
+                raw = RecognizerResult("ORGANIZATION", 0, len(text), 0.85)
+                output = SourceFieldContextEnhancer().enhance_using_context(text, [raw], None, [])
+                start = text.index("АО")
+                self.assertEqual([(r.start, r.end) for r in output], [(start, len(text))])
+                self.assertFalse(any(f.kind == "BUSINESS" for f in source_fields(text)))
+
+    def test_dash_in_prose_does_not_declare_a_company_or_address(self):
+        for text in ("Обсудили заказчик — учебная мастерская.", "Проверили адрес — место ещё неизвестно."):
+            with self.subTest(text=text):
+                self.assertEqual(source_fields(text), [])
 
 
 if __name__ == "__main__":
