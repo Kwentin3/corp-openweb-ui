@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import hashlib
 import json
 from urllib.parse import quote
@@ -345,8 +346,8 @@ def test_history_thinking_and_reasoning_items_are_scanned_without_rewriting_sign
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("api", ["chat", "responses"])
-def test_visible_reasoning_refusal_and_opaque_fields(api):
+@pytest.mark.parametrize("api,output_kind", [("chat", "refusal"), ("responses", "text"), ("responses", "refusal")])
+def test_visible_reasoning_refusal_and_opaque_fields(api, output_kind):
     async def run():
         guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
         owner = request_owner()
@@ -371,16 +372,29 @@ def test_visible_reasoning_refusal_and_opaque_fields(api):
             assert data["input"][0]["encrypted_content"] == "opaque-ciphertext"
             assert PERSON not in data["input"][0]["summary"][0]["text"]
             assert PERSON not in data["input"][1]["content"][0]["refusal"]
-            response = {"model": "test", "output": [
+            part = ({"type": "refusal", "refusal": marker} if output_kind == "refusal"
+                    else {"type": "output_text", "text": marker, "annotations": []})
+            response = {"model": "test", "status": "completed", "error": None, "output": [
                 {"type": "reasoning", "id": "rs2", "encrypted_content": "opaque-" + marker, "summary": [{"type": "summary_text", "text": marker}]},
-                {"type": "message", "id": "msg2", "role": "assistant", "content": [{"type": "refusal", "refusal": marker}]}]}
+                {"type": "message", "id": "msg2", "role": "assistant", "content": [part]}]}
+            if output_kind == "refusal":
+                from fastapi import HTTPException
+
+                raw_provider = copy.deepcopy(response)
+                with pytest.raises(HTTPException) as denied:
+                    await guardrail.async_post_call_success_hook(data, auth, response)
+                assert denied.value.status_code == 503
+                assert denied.value.detail["error"]["code"] == "provider_responses_refusal"
+                assert PERSON not in json.dumps(denied.value.detail, ensure_ascii=False)
+                assert response == raw_provider
+                return
         restored = await guardrail.async_post_call_success_hook(data, auth, response)
         if api == "chat":
             assert restored.choices[0].message.reasoning_content == PERSON
             assert restored.choices[0].message.refusal == PERSON
         else:
             assert restored["output"][0]["summary"][0]["text"] == PERSON
-            assert restored["output"][1]["content"][0]["refusal"] == PERSON
+            assert restored["output"][1]["content"][0]["text"] == PERSON
             assert restored["output"][0]["encrypted_content"] == "opaque-" + marker
             assert restored["output"][0]["id"] == "rs2"
     asyncio.run(run())

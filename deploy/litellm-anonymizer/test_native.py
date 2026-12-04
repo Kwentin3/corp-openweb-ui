@@ -151,7 +151,7 @@ def test_native_request_history_tools_and_nonstream_restore(api):
         if api == "chat":
             response = ModelResponse(model="test", choices=[{"index": 0, "message": {"role": "assistant", "content": person_token, "tool_calls": [{"id": "call2", "type": "function", "function": {"name": "research", "arguments": json.dumps({"query": company_token})}}]}, "finish_reason": "tool_calls"}])
         else:
-            response = {"model": "test", "output": [
+            response = {"model": "test", "status": "completed", "error": None, "output": [
                 {"type": "message", "id": "msg1", "role": "assistant", "content": [{"type": "output_text", "text": person_token, "annotations": []}]},
                 {"type": "function_call", "id": "fc2", "call_id": "call2", "name": "research", "arguments": json.dumps({"query": company_token})},
             ]}
