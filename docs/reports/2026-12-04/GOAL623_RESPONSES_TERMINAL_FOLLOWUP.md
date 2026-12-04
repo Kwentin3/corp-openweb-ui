@@ -4,6 +4,10 @@ Follow-up to [review 7381873745](https://github.com/Kwentin3/corp-openweb-ui/iss
 and [review 7384682221](https://github.com/Kwentin3/corp-openweb-ui/issues/630#issuecomment-7384682221).
 Feature remains OFF; detector quality remains **221/226 FAIL**. This is a narrow
 source/native-runtime result, not completion of #623 or production acceptance.
+OpenWebUI handlers are invoked with a fixture `Request` and a real native DB
+user; API cases set the trusted auth state in that fixture. Gateway HTTP/auth
+and the native receipt decisions are real. External portal API-key verification,
+browser login and real middleware/financial IO are not qualified by this entry.
 The baseline and terminal-only observations below precede the owner's explicit
 approval of the two-line router carrier projection. The approved package and
 its isolated image are identified at the end; production remains unchanged.
@@ -264,3 +268,91 @@ Service received the exact manifest/config mapping, source `c740…`, supervisor
 parameters and released slot only after this terminal cleanup. Its Service/API
 qualification is separate from these personal saved-chat results. Production
 and feature remain OFF; detector quality remains 221/226 FAIL.
+
+## Native auxiliary Tasks consumer: PASS, API separate
+
+The next source candidate adds strict service and request-local API variants to
+the existing codec/auth/adapter. Service source `5ba2c831` was integrated as
+`13e90654`; the combined native source was `35c99e1`, including API source and a
+fixture-only native Models registration. There is no new core diff.
+
+The first Service attempt stopped before the provider because the fixture had
+only a provider cache entry, whereas real `check_model_access` requires a native
+Models row. The fixture now registers that target with an exact user read
+grant; ACL checks were preserved. The corrected run made four HTTP calls to
+`/v1/responses`, matching the configured Service Luna nonstream route:
+
+| Service case | Native task outcome |
+| --- | --- |
+| Valid receipt | Pipe accepts exactly one result after binding actor/chat/call/model/task. |
+| Missing receipt | Consumer is not given the result. |
+| Invalid receipt | Consumer is not given the result. |
+| OFF | Native task result passes without a receipt. |
+
+The 28 behavior observations plus three setup observations also retain the
+complete task template/history, protected provider input, separate service
+payer, masked raw SDK and unchanged chat SQL. No fictitious assistant message
+or durable service receipt was created. Actual Tasks/Pipe/auth/guardrail/codec
+and HTTP remain real; provider/detector/financial-row leaves remain fixed.
+
+Evidence is `goal623-service-api-20261204-080713/` under the private evidence
+root: `webui/saved-chat-receipt.safe.json` includes all four `service_tasks`,
+and `run.safe.json` records empty remaining resources. Managed
+`89d9955c01ed498fbbbb1211b92b3212` ended exit 1 with confirmed cleanup because
+the first API case then failed before provider dispatch. That combined FAIL
+does not erase completed Service observations and does not qualify API.
+API continues in its own phase; the accepted Service calls are not repeated.
+
+## Request-local API consumer: 13 scenarios accepted
+
+The existing API request owner now issues an operation UUID and signed scope;
+the same codec/signer/carrier binds actor/operation/call/model. The adapter
+accepts and merges the receipt only in request state, strips it before release
+and creates no chat/message or server executor. API original-history admission
+belongs to that native adapter before Responses conversion, not to a second
+gateway state owner. Callback fix `967ed5c8` and admission move `f9a56a4d` are
+integrated as `db2c997b` and `af53ecdb`; fixture selections retain earlier evidence.
+
+| Scenarios | Retained native result |
+| --- | --- |
+| CC/Responses × stream/nonstream × text/client command (8) | Full chronology and schema reach the protected provider payload; restored results/structured arguments reach the same caller after receipt admission, without internal carrier, chat mutation or server Tool artifact. |
+| Missing receipt, nonstream and stream (2) | Nonstream rejects; stream emits only the native error event followed by `[DONE]`, without original text/command/carrier. |
+| Validly signed foreign operation (1) | Native 503 with empty release. |
+| Unknown incoming opaque reasoning (1) | Clear static Russian HTTP400 before token/provider dispatch; original native input is retained, not rewritten. |
+| Barrier OFF (1) | Native authenticated result without a served receipt. |
+
+The original callback assumption was false: the native request stage always
+creates a callback, while the response owner selects its API consumer from
+absent chat/message IDs. A retained diagnostic observed the other five guards
+true and only callback absence false. Removing that condition preserved native
+principal/metadata ownership, absent saved/session IDs, no resolved executor and
+deferred-tool checks. The affected component check passed.
+
+The first corrected run, `goal623-api-fixed-20261204-081413`, accepted eight
+positives and missing nonstream, then failed an observer expectation that a
+streaming refusal must raise a Python exception. The actual native error/DONE
+was safe. Correcting that assertion did not change product handling.
+`goal623-api-remaining-20261204-081713` accepted missing stream and foreign
+operation, then exposed a real loss: opaque reasoning existed before/after the
+native filter but was absent from the actual Responses provider input. The
+converter had dropped it before the gateway could observe it.
+
+The API-specific check was therefore moved from the gateway walker to the
+existing native API admission owner. Its keyword-only flag defaults false and
+is supplied only by server Valves; typed reasoning/signature fields are checked
+without treating ordinary JSON `signature` data as protocol state. Two focused
+component checks passed. No new core, framework or recovery store was added.
+
+`goal623-api-final-20261204-082321` passed only the two remaining cases:
+encrypted input made zero provider calls, OFF made one. The previous 11 accepted
+cases were not rerun. Their failure witnesses remain explicit rather than being
+relabelled as successful whole runs. All owned containers/networks ended with
+empty remaining queries; the final run exited zero. Executed source bytes and
+Git-normalized hashes are retained in `unsaved-api-final-commit-binding.safe.json`.
+`unsaved-api-key-records.safe.json` points to native inputs, actual gateway HTTP,
+receipt bindings and released results for each accepted slice.
+
+This qualifies the request-local consumer in the stated fixture scope. It does
+not qualify external API-key ingress, durable API continuation, old encrypted
+state recovery, real 1C/Research/Office workflows or production activation.
+Detector quality remains FAIL and the whole GOAL remains open.

@@ -814,3 +814,19 @@ All test units stopped; the final source/evidence snapshot is retained.
 mentions are missed, two addresses remain partial, and the same five ordinary
 values change. No new independent holdout was run, criteria were not changed,
 and production/feature activation remains unchanged and OFF.
+
+## Explicit field-boundary source repair (2026-12-04)
+
+The candidate recognizes labelled `Заказчик` company values, `Место разгрузки`
+addresses and em/en-dash declarations through the existing field owner.
+Declarations remain limited to line/sentence starts; a dash inside a company
+name does not create a new field. Native Linux `unittest` completed both
+component modules, 38 methods, on hash-bound source `d7f43aab`; its unit stopped
+and the owned source snapshot was removed. No model inference or API deployment
+was part of that run.
+
+The deployed API remains `2067…`: its bank-context policy removed three bare
+20-digit false positives, leaving the measured 221/226 coverage and two changed
+ordinary IDs. The new field candidate has not been remeasured on that corpus.
+Two prose company mentions and the two ordinary-ID defects remain unresolved;
+quality is still FAIL, with no new holdout or production activation.

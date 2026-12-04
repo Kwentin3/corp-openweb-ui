@@ -54,6 +54,16 @@ updates precede complete tool arguments and are emitted only when the owned
 inventory/protocol snapshot changes. The raw masked SDK/Logging object is not
 given the carrier or restored text. Service/API scopes without actual message
 identity do not acquire a saved-chat receipt.
+The source candidate uses separate strict variants in the same receipt codec:
+Service Pipe binds actor/chat/call/model/task; an unsaved API binds
+actor/operation/call/model with no chat/message IDs. The API operation is issued
+by the native authenticated request owner. Its adapter accepts the receipt only
+in request state, strips the carrier before release and does not write Chats.
+Neither variant grants a server executor. Unknown incoming opaque reasoning is
+rejected for protected unsaved API calls without rewriting it; outgoing opaque
+provider state remains intact. Four native Tasks and 13 API consumer scenarios
+passed in the isolated fixed-leaf scope described below. This does not qualify
+external API-key ingress or continuation/recovery of old encrypted context.
 The principal must already be marked authenticated by native custom auth.
 Client metadata cannot supply this context. A native Logging request holds a
 lease on actor/context-scoped RAM. Defaults: 128 contexts, 32 MiB overall,
@@ -247,18 +257,29 @@ python /qualification/anonymizer/test_saved_chat_receipt.py --output /evidence -
 ```
 
 Use the existing bounded Docker/process owner with empty private data, its own
-network, resource limits, TTL and exact-owned cleanup. The full command stops
-on the confirmed nonstream Responses gap. The minimal two-line preservation
-proposal and exact source pins are in
+network, resource limits, TTL and exact-owned cleanup. The original converter
+stops on the confirmed nonstream Responses carrier gap. The owner approved the
+minimal two-line preservation for isolated implementation on 2026-12-04; it is
+now part of the existing provider-response package. Background, pins and scope are in
 [`proposals/responses-receipt-carrier-v0.12.2.md`](proposals/responses-receipt-carrier-v0.12.2.md).
-That core proposal remains unapplied and requires explicit authorization.
+The changed image passed five affected native personal calls: completed text,
+valid tool-call protocol, failed receipt storage, incomplete and refusal.
+Actual gateway/auth/codec, converter, cost Function and SQLite remain real;
+external provider/detector/financial IO are fixed leaves. The 38 behavior and
+6 setup observations do not qualify Tasks/API, browser or the whole GOAL.
+Production is unchanged. Exact source, image mapping and evidence are in the
+[native follow-up](../../docs/reports/2026-12-04/GOAL623_RESPONSES_TERMINAL_FOLLOWUP.md).
 
 These remain explicit gaps, not inferred success:
 
 - Unsaved API, auxiliary ServicePipe calls and the community sub-agent's inner
-  loop are outside this saved-personal receipt qualification. They still need
-  their actual actor/root/message context and response-consumer integration;
-  missing IDs are not replaced with invented saved-chat identities.
+  loop are outside the saved-personal receipt contract. Separate `service_tasks`
+  and `unsaved_api` phases qualified four Tasks and 13 API consumer scenarios
+  against the native main/gateway/codec/adapter with fixed external leaves;
+  external API-key ingress remains separate. Missing IDs are not replaced with
+  invented saved-chat identities. The native
+  Office child candidate uses real child Chats instead of the community loop;
+  its separate fixed-leaf proof does not establish the full Office workflow.
 - The focused `one_c` cases replay the middleware author's #629 snapshot
   (`8478365cd400f766180a502c5ba539225b51679d`); its private GitLab source is not
   independently verified. The actual pinned OWUI source consumes root
@@ -279,8 +300,9 @@ These remain explicit gaps, not inferred success:
   and general prior-protocol replay remain unqualified.
 - RAM loss needs verified issued-marker inventory plus available ACL-owned
   originals. Repeated NER on full plaintext history can miss a previously known
-  value. No persistence/recovery admission is implemented. Unknown-marker
-  refusal alone is not a recovery workflow.
+  value. Personal receipts now persist inventory/protocol bindings in Chats;
+  reconstruction and admission after cache loss remain unqualified.
+  Unknown-marker refusal alone is not a recovery workflow.
 - Signed thinking with old raw PII cannot be rewritten while preserving its
   signature. Input scanning rejects that change. Unsigned thinking, visible
   reasoning/refusal and reasoning-item summaries are covered. Separate display
@@ -291,8 +313,10 @@ These remain explicit gaps, not inferred success:
   are not trusted merely because they appear in history. File SHA alone does
   not authorize swapping participants.
 - Stateless profiles require full history and reject `previous_response_id`.
-  Encrypted reasoning is retained, not proven free of historical plaintext
-  exposure. Case inversion after cache loss is unproven.
+  Saved-chat paths retain encrypted reasoning, whose historical plaintext
+  exposure remains unqualified. Protected unsaved API rejects unknown incoming
+  opaque state instead of rewriting it; this does not provide recovery.
+  Case inversion after cache loss is unproven.
 - Real Research/delegate/Office/API payloads, image notices, logging privacy,
   final quality and browser workflows require integrated acceptance. Synthetic
   HTTP/component success cannot replace those checks.
