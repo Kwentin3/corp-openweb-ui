@@ -4,10 +4,14 @@ On 2026-12-04 the owner explicitly approved “implement and test in isolation�
 The two-line projection is now implemented inside the existing
 [`provider-response-v0.12.2` package](../../openwebui-patches/provider-response-v0.12.2/README.md),
 with one installer and both-file pins/retirement in that package's manifest.
-Affected native qualification is pending its standard isolated image export.
+The standard isolated export and five affected native personal calls passed:
+text/tool protocol after SQL commit, failed storage/incomplete/refusal before
+release. See the [current report and limits](../../../docs/reports/2026-12-04/GOAL623_RESPONSES_TERMINAL_FOLLOWUP.md).
 Production, feature OFF and middleware `9fc…` are unchanged. This file and its
 original diff retain the pre-approval baseline/rationale below; statements about
 the inactive proposal describe that earlier state, not current authorization.
+The consumer table below is the earlier personal-only emitter snapshot; later
+strict Service/API variants and their separate qualification are in that report.
 
 ## Observed boundary
 

@@ -29,8 +29,13 @@ The router projection performs no receipt parsing or provider-status decision.
 The existing gateway post hook rejects nonstream Responses non-completed/error/
 refusal terminals before original restoration and receipt signing. The response
 filter remains the receipt verification/persistence/removal owner. The previous
-`0039` carrier failure is established; affected runtime acceptance of the approved
-router candidate is pending the standard isolated image export and qualification.
+`0039` carrier failure is established. The standard isolated export and five
+affected native calls passed on middleware `9fc…` plus router `7b…`: completed
+text/tool-call protocol after SQL commit; storage failure/incomplete/refusal
+before release. The imported manifest `a621…` refers to CI config `22da…`, and
+all nine actual module pins match. See the
+[native report and limits](../../../docs/reports/2026-12-04/GOAL623_RESPONSES_TERMINAL_FOLLOWUP.md).
+This is not production installation or full GOAL acceptance.
 
 ## Boundary contract
 
