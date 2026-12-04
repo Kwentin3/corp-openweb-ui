@@ -153,7 +153,7 @@ class SavedChatProof:
                 assert response.status == 200
                 return await response.json()
 
-    async def carriers(self, models=(MODELS[0],), streams=(False, True)):
+    async def carriers(self, models=(MODELS[0],), streams=(False, True), *, tool=False):
         from open_webui.socket import main as socket_main
         for model in models:
             for stream in streams:
@@ -164,15 +164,22 @@ class SavedChatProof:
                 async def emit(event, data=None, **kwargs):
                     # Emission observer uses a separate native DB read to prove
                     # the first visible FIO already has committed receipts.
-                    if "Принято:" in json.dumps(data, ensure_ascii=False, default=str):
+                    public = json.dumps(data, ensure_ascii=False, default=str)
+                    if "Принято:" in public or "call_saved_623" in public:
                         saved = await self.Chats.get_message_by_id_and_message_id(self.chat, self.answer)
                         self.check("receipt committed before visible original", bool((saved.get("meta") or {}).get("owui_anonymizer")))
+                        if "call_saved_623" in public:
+                            from employee_budget_provenance import execution_arguments_digest
+                            self.check("protocol arguments committed before native tool-call release", any(
+                                (receipt.get("protocol_calls") or {}).get("call_saved_623", {}).get("arguments_sha256")
+                                == execution_arguments_digest({})
+                                for receipt in (saved.get("meta") or {}).get("owui_anonymizer", [])))
                     events.append(copy.deepcopy(data))
                     return await original(event, data, **kwargs)
                 before = await self.observation()
                 with patch.object(socket_main.sio, "emit", emit):
                     request = self.request()
-                    result = await self.main.chat_completion(request, self.body(model, prompt, stream=stream), self.user)
+                    result = await self.main.chat_completion(request, self.body(model, prompt, stream=stream, tool=tool), self.user)
                 saved = await self.Chats.get_message_by_id_and_message_id(self.chat, self.answer)
                 receipts = (saved.get("meta") or {}).get("owui_anonymizer", [])
                 self.check("real carrier accepted by installed cost Function and SQLite", bool(receipts), model=model, stream=stream)
@@ -206,18 +213,33 @@ class SavedChatProof:
                 with sqlite3.connect(Path(os.environ["DATA_DIR"]) / "webui.db") as sql:
                     row = sql.execute("SELECT chat FROM chat WHERE id=?", (self.chat,)).fetchone()
                 self.check("independent SQL connection sees receipt", row is not None and "owui_anonymizer" in row[0])
+                returned = json.loads(result.body) if hasattr(result, "body") else result
+                if not stream:
+                    self.check("native response no longer exposes receipt carrier",
+                        "corporate_anonymizer_receipt" not in json.dumps(returned, ensure_ascii=False, default=str))
+                if tool:
+                    self.check("nonstream native API releases the authenticated tool call", "call_saved_623" in
+                        json.dumps(returned, ensure_ascii=False, default=str))
                 self.report["observations"].append({"model": model, "stream": stream, "chat": self.chat,
                     "saved": saved, "provider_requests": calls, "provider_events": observed,
-                    "raw_sdk": raw_records, "native_logging": logs, "native_result_type": type(result).__name__})
+                    "raw_sdk": raw_records, "native_logging": logs, "native_result_type": type(result).__name__,
+                    "tool": tool, "returned": returned if not stream else None})
 
     async def responses(self):
         await self.carriers(models=(MODELS[1],), streams=(True, False))
 
-    async def responses_terminal(self):
+    async def responses_nonstream(self):
+        await self.carriers(models=(MODELS[1],), streams=(False,))
+        await self.carriers(models=(MODELS[1],), streams=(False,), tool=True)
+
+    async def responses_terminal_pair(self):
+        await self.responses_terminal(terminals=("INCOMPLETE", "REFUSAL"))
+
+    async def responses_terminal(self, terminals=("INCOMPLETE", "FAILED", "ERROR", "REFUSAL")):
         """Observe each actual HTTP terminal before asserting the fixed contract."""
         from open_webui.socket import main as socket_main
         cases = self.report["terminal_cases"] = []
-        for terminal in ("INCOMPLETE", "FAILED", "ERROR", "REFUSAL"):
+        for terminal in terminals:
             prompt = PERSON + " RESPONSE_" + terminal
             await self.create_chat(MODELS[1], prompt)
             request, events = self.request(), []
@@ -301,12 +323,15 @@ class SavedChatProof:
         self.report["completed_control"] = {"product_status": "FAIL: carrier lost; receipt_required",
             "gateway_http": response, "filter_inputs": inputs}
 
-    async def storage_failure(self):
+    async def responses_storage_failure(self):
+        await self.storage_failure(model=MODELS[1], streams=(False,))
+
+    async def storage_failure(self, model=MODELS[0], streams=(False, True)):
         from open_webui.socket import main as socket_main
         original_edit = self.Chats.edit_message_output
-        for stream in (False, True):
+        for stream in streams:
             prompt = PERSON + " создай безопасный артефакт."
-            await self.create_chat(MODELS[0], prompt)
+            await self.create_chat(model, prompt)
             edits, events = [], []
             @asynccontextmanager
             async def fail_commit(chat_id, message_id):
@@ -323,7 +348,7 @@ class SavedChatProof:
             before = artifact.read_bytes() if artifact.exists() else b""
             with patch.object(self.Chats, "edit_message_output", fail_commit), patch.object(socket_main.sio, "emit", emit):
                 try:
-                    await self.main.chat_completion(self.request(), self.body(MODELS[0], prompt, stream=stream, tool=True), self.user)
+                    await self.main.chat_completion(self.request(), self.body(model, prompt, stream=stream, tool=True), self.user)
                 except self.mw.ProviderResponseFilterError as exc:
                     self.check("native failed receipt storage terminal 503", exc.status_code == 503, stream=stream)
                 else:
