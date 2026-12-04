@@ -4,7 +4,9 @@ Follow-up to [review 7381873745](https://github.com/Kwentin3/corp-openweb-ui/iss
 and [review 7384682221](https://github.com/Kwentin3/corp-openweb-ui/issues/630#issuecomment-7384682221).
 Feature remains OFF; detector quality remains **221/226 FAIL**. This is a narrow
 source/native-runtime result, not completion of #623 or production acceptance.
-The proposed router addition remains unapproved and unexecuted.
+The baseline and terminal-only observations below precede the owner's explicit
+approval of the two-line router carrier projection. The approved package and
+its isolated image are identified at the end; production remains unchanged.
 
 ## Existing owners and observed baseline
 
@@ -160,10 +162,105 @@ recovery after RAM loss remains an actual product gap. Neither that gap nor the
 presence of identifiers/markers/hashes/signature proves original PII is contained
 in the receipt or sent to an external API client.
 
-The +2 router proposal belongs to the existing logical
+The +2 router carrier projection belongs to the existing logical
 `provider-response-v0.12.2` package with separate exact pins and retirement per
-core file. Builder/installer/published manifest are unchanged. Owner approval,
-real carrier survival/storage-failure qualification after approval, browser,
-real finance, remaining Office/Service/Research/inner-loop recovery and eventual
-production rollout remain separate obligations. No last-core-patch promise or
-full GOAL completion is made.
+core file. Following explicit owner approval, the existing installer prepares
+both files before writing either; the existing builder and manifest carry the
+same package. No separate installer or package layer was added. Browser, real
+finance, remaining Service/Research/inner-loop recovery and eventual production
+rollout remain separate obligations. No full GOAL completion is claimed.
+
+## Approved package and isolated export
+
+The exact source for this qualification is
+`c7402e509964cb3f31da0b2c0fef1d583b11f315`. The subsequent `7dc9a937` change
+only replaces the Office CLI download URL; it does not change this WebUI,
+gateway or fixture artifact. Existing `active-ci` export run `47283303859`
+built the candidate on the standard GitHub-hosted native owner. Its artifact
+`15817465694` is `webui-runtime-c7402e509964cb3f31da0b2c0fef1d583b11f315`.
+
+- CI image/config digest: `sha256:22da5524a02f87774fa1694ef4b5f15b44b2a1e7192b571a1bbc39639701bf25`.
+- Imported native OCI manifest: `sha256:a6212d0eebb91af02e4c6cd3a12d1fb1ba3a77faa0c499ab6167f60078515a2c`.
+- Build identity: `d04402a7d3e0e77956d5a9a87b8fbc7dcabcc458129386e91e76ba74ed08481d`.
+- ZIP: 1,851,093,028 bytes, SHA-256
+  `8164ff5739b26b388ac4ede485943ada67cd0f9bccc160741870e7325f177899`.
+- Middleware remains `9fc3dcd88fd41205ac89d2da7b2a43861e27a87c49669a98fcdcc969238f3639`;
+  router is `7b6278d472896100bfabae81221842e219058c329d33bc68ff0927586a2ded5d`.
+
+The artifact's 13 declared files, individual checksums, source commit, build
+inputs, command receipt, frontend manifest and all nine module pins were checked
+after transfer. The module receipt retains the four existing production
+overlays together with this two-file package. The first export `47281830101`
+failed because its native source archive omitted this package; that diagnostic
+is retained. The existing archive input list and its affected closure test were
+fixed before the successful export.
+
+Private export evidence is under `export-47283303859/` in the evidence root
+above. The first 185-second load timed out. Its managed RunId
+`09bb8b2fb3724ea1b1dec80a3d013c46` and native scope ended; the exact
+Docker/containerd ingest had no open data FD or file lock, and its zero-byte
+offset/update time remained unchanged. Retained lease/ingest metadata alone
+was not treated as a live writer. After that evidence was accepted, exactly
+one retry used native TTL 900 seconds/local TTL 1050 seconds on the same
+verified bytes. Native `docker load` returned code 0. No daemon configuration,
+committed content, unrelated image or container was removed.
+
+The retry's original identity assertion failed because Docker 29's containerd
+store exposes the OCI manifest digest as the image ID, while CI recorded the
+config digest. That original FAIL remains in `import-20261204-074742.safe.json`
+(managed RunId `8a74d6b952454271b41b23e62cba2174`). Native `ctr content get`
+established the exact mapping: the `a621…` manifest hashes to `a621…` and its
+config descriptor is `22da…`, 28,332 bytes; hashing that native config blob gives
+`22da…`. The 36 layers total 4,750,751,744 bytes. Evidence:
+`import-native-manifest.safe.json`, `import-native-identity.safe.json` and
+`import-identity-mapping.safe.json`. No rebuild or further load was needed.
+
+Before runtime qualification, native stopped-container `docker create/cp/rm`
+read all nine module files from that imported image. Every actual hash matched
+the CI receipt, including middleware `9fc…`, router `7b…` and the four existing
+production overlays. The inspection container was removed before the gateway
+started. This optional inspection was added only to the existing private
+supervisor; it creates no product runner or installed component.
+
+## Five affected native consumer calls: PASS
+
+Exactly five fixed provider calls exercised actual gateway HTTP/auth, native
+guardrail and codec, native Responses conversion, installed production cost
+Function and native SQLite `Chats` on the imported candidate. The detector,
+external provider and financial row IO remain fixed leaves; they do not replace
+authentication or receipt decisions. There were **38 behavior PASS + 6 setup
+PASS**, native fixture `success=true`, WebUI exit 0.
+
+| Case | Actual native outcome |
+| --- | --- |
+| Completed text | Genuine carrier survives `7b…`; the production filter commits the receipt, an independent SQL connection sees it before each visible restored original, and the returned native response has no receipt carrier. |
+| Completed valid function call, arguments `{}` | Receipt and matching canonical arguments digest are committed before the native tool-call release event; the native response releases the authenticated call and restored text. Nonstream does not automatically execute a Tool. |
+| Receipt storage failure | Actual `Chats.edit_message_output` transaction is attempted, injected commit failure rolls it back, native main returns 503, and no text or tool arguments are released. |
+| HTTP200 incomplete with valid function-call JSON | Static `provider_responses_not_completed` becomes native main `JSONResponse` 503; SQL/error events agree, with no receipt, completed output or Tool release. Converter/filter are not entered. |
+| HTTP200 refusal | Static `provider_responses_refusal` follows the same native 503 path before converter/filter, without receipt or original output. |
+
+For both successful calls the actual raw SDK object remains masked, the served
+copy restores the fixed name, and native logging has masked text and no served
+receipt. The observer reads the real SQL state at the existing emission seam;
+it does not supply the receipt or replace the filter's admission decision.
+
+Evidence directory:
+`goal623-responses-carrier-qa-20261204-075557/`, especially `run.safe.json`,
+`webui/saved-chat-receipt.safe.json`, `gateway/provider-requests.json` (five
+requests), `gateway/native-logging.jsonl` and captured native stdout/stderr.
+Managed RunId `c3de18e2f4ba483f97987d2bf422f96b` ended exit 0,
+`reason=exited cleanup=confirmed`. The fixture records actual native main
+`72b5a4e8…`, middleware `9fc3dcd8…`, router `7b6278d4…` and filter
+`3212dece…`. Mounted guardrail remains CRLF SHA `76210206…`; its Git LF
+normalization remains `7f44728b…`. They are not claimed byte-identical.
+
+The unchanged supervisor limits were combined 2 GiB/CPU 2, 128 PIDs per
+container, internal network/no ports, readonly source, gateway TTL 430 seconds
+and WebUI TTL 300 seconds. WebUI auto-removed, gateway stopped and the exact
+network was removed. The final owned-container/network query returned code 0
+with empty stdout/stderr, including the stopped inspection container. The
+image and archived evidence are retained intentionally for the next owner.
+Service received the exact manifest/config mapping, source `c740…`, supervisor
+parameters and released slot only after this terminal cleanup. Its Service/API
+qualification is separate from these personal saved-chat results. Production
+and feature remain OFF; detector quality remains 221/226 FAIL.
