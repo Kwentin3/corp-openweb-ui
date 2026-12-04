@@ -483,7 +483,10 @@ class SavedChatProof:
             "admitted": admitted, "tasks_sha256": hashlib.sha256(Path(tasks.__file__).read_bytes()).hexdigest(),
             "pipe_source_sha256": hashlib.sha256((self.source / "service_pipe.py").read_bytes()).hexdigest()}
 
-    async def unsaved_api(self):
+    async def unsaved_api_remaining(self):
+        await self.unsaved_api(remaining=True)
+
+    async def unsaved_api(self, remaining=False):
         """Actual native main/API return boundary; no saved IDs or tool executor."""
         from employee_budget_provenance import decode_api_call, sign_anonymizer_receipt
         from open_webui.models.config import Config
@@ -495,11 +498,20 @@ class SavedChatProof:
         original_request = self.installed.request
         original_response = self.installed.provider_response
         inputs, admissions = [], []
+        self.report["unsaved_api_inputs"] = inputs
         async def observed_request(body: dict, __user__: dict = None, __metadata__: dict = None,
                 __request__=None, __model__: dict = None, __event_emitter__=None) -> dict:
-            before = copy.deepcopy(body)
+            observation = {"before": copy.deepcopy(body), "metadata": copy.deepcopy(__metadata__), "context": {
+                "same_metadata": getattr(__request__.state, "metadata", None) is __metadata__,
+                "api_key_auth": getattr(__request__.state, "auth_type", None) == "api_key",
+                "same_actor": getattr(getattr(__request__.state, "user", None), "id", None) == __user__.get("id"),
+                "event_emitter_none": __event_emitter__ is None,
+                "no_resolved_tools": not __metadata__.get("tools"),
+                "no_saved_or_session_ids": not any(__metadata__.get(name) for name in (
+                    "chat_id", "message_id", "session_id", "user_message_id", "assistant_message_id"))}}
+            inputs.append(observation)
             result = await original_request(body, __user__, __metadata__, __request__, __model__, __event_emitter__)
-            inputs.append({"before": before, "after": copy.deepcopy(result), "metadata": copy.deepcopy(__metadata__)})
+            observation["after"] = copy.deepcopy(result)
             return result
         async def observed_response(body: dict, __body__: dict = None, __metadata__: dict = None, __request__=None) -> dict:
             before = copy.deepcopy(body)
@@ -520,7 +532,10 @@ class SavedChatProof:
         cases += [(MODELS[0], stream, False, "missing") for stream in (False, True)]
         cases += [(MODELS[0], False, False, "operation"), (MODELS[1], False, False, "encrypted"),
                   (MODELS[0], False, False, "off")]
+        if remaining:
+            cases = [case for case in cases if case[3] not in ("valid",) and not (case[3] == "missing" and case[1] is False)]
         records = []
+        self.report["unsaved_api"] = records
         with patch.object(self.installed, "request", observed_request), patch.object(self.installed, "provider_response", observed_response):
             for model, stream, tool, mutation in cases:
                 if mutation == "off":
@@ -604,8 +619,19 @@ class SavedChatProof:
                         and not current_admissions and not claims.get("anonymizer", {}).get("continuity")
                         and "corporate_anonymizer_receipt" not in public, error=error)
                 else:
-                    self.check("API invalid or missing receipt blocks release", error is not None
-                        and PERSON not in public and "call_saved_623" not in public, error=error, released=released)
+                    error_events = []
+                    if stream:
+                        for text in released:
+                            for line in text.splitlines():
+                                if line.startswith("data:") and line[5:].strip() != "[DONE]":
+                                    error_events.append(json.loads(line[5:]))
+                    terminal = error is not None and error["status"] == 503
+                    terminal = terminal or (stream and error is None
+                        and error_events == [{"error": {"message": "Chat completion stream failed"}}]
+                        and released[-1].strip() == "data: [DONE]")
+                    self.check("API invalid or missing receipt blocks release", terminal
+                        and PERSON not in public and "call_saved_623" not in public
+                        and "corporate_anonymizer_receipt" not in public, error=error, released=released)
                 records.append({"model": model, "stream": stream, "tool": tool, "mutation": mutation,
                     "request": body, "filter_inputs": current_inputs, "admissions": current_admissions,
                     "provider_requests": calls, "released": released, "error": error})
