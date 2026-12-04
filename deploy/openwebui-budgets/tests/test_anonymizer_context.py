@@ -258,8 +258,9 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(ValueError):
                     await issuer.native_api_return_permissions({"tools": [schema]}, metadata, request, user)
                 del metadata[field]
-            with self.assertRaises(ValueError):
-                await issuer.native_api_return_permissions({"tools": [schema]}, metadata, request, user, lambda: None)
+            callback = AsyncMock()
+            self.assertEqual(await issuer.native_api_return_permissions({"tools": [schema]}, metadata, request, user, callback), permissions)
+            callback.assert_not_called()
             config.Config.get.return_value = True
             with self.assertRaisesRegex(ValueError, "deferred_dispatch"):
                 await issuer.native_api_return_permissions({"tools": [schema]}, metadata, request, user)

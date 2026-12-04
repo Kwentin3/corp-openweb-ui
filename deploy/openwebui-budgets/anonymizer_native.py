@@ -731,9 +731,10 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
 async def native_api_return_permissions(body, metadata, request, user, event_emitter=None):
     """Attest delivery to the same native API principal, never tool execution.
 
-    In 0.12.2 caller-supplied schemas skip the native resolver. Without a chat
-    event emitter the streaming handler returns chunks; nonstreaming never
-    executes tools. Keep the no-chat condition even for nonstreaming calls.
+    In 0.12.2 caller-supplied schemas skip the native resolver. The request
+    callback exists even without a chat; the response owner selects API chunks
+    from absent chat/message IDs. Nonstreaming never executes these schemas.
+    Keep the native no-chat/no-resolved-executor conditions for both forms.
     """
     from employee_budget_provenance import tool_schema_digest, validate_anonymizer_context
     from open_webui.models.config import Config
@@ -741,7 +742,6 @@ async def native_api_return_permissions(body, metadata, request, user, event_emi
     require(getattr(request.state, "metadata", None) is metadata
             and getattr(request.state, "auth_type", None) == "api_key"
             and getattr(getattr(request.state, "user", None), "id", None) == user.id
-            and event_emitter is None
             and not metadata.get("tools")
             and not any(metadata.get(name) for name in (
                 "chat_id", "message_id", "session_id", "user_message_id", "assistant_message_id")),
