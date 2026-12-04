@@ -325,6 +325,352 @@ class SavedChatProof:
         self.report["completed_control"] = {"product_status": "FAIL: carrier lost; receipt_required",
             "gateway_http": response, "filter_inputs": inputs}
 
+    async def research_native(self, labels=None):
+        """Saved native Research chain; only external DNS/HTTP/model leaves fixed."""
+        from employee_budget_provenance import tool_schema_digest
+        from importlib import import_module
+        import io
+        import socket
+        from urllib.parse import quote, urlsplit
+        import aiohttp
+        import requests
+        from open_webui.models.config import Config
+        from open_webui.models.functions import Functions, FunctionForm, FunctionMeta
+        from open_webui.models.models import Models, ModelForm
+        from open_webui.models.users import Users
+        from open_webui import functions as native_functions
+        from open_webui.socket import main as socket_main
+        from saved_chat_receipt_fixture import (
+            RESEARCH_COMPANY, RESEARCH_RECIPIENT, RESEARCH_HOST, RESEARCH_URL,
+            RESEARCH_DETAIL_URL, RESEARCH_FACT,
+        )
+
+        profile = json.loads(Path(__file__).with_name("research-profile.private.json").read_text(encoding="utf-8"))
+        await Users.update_user_role_by_id(USER, "user")
+        self.user = await Users.get_user_by_id(USER)
+        self.check("Research fixture actor is a real ordinary native user", self.user.role == "user")
+        common = await Functions.get_function_valves_by_id(FILTER_ID)
+        self.installed.valves = self.installed.Valves(**{**common, "anonymizer_operations": True,
+            "anonymizer_response_barrier": True, "service_payer_id": SERVICE_PAYER})
+        await Functions.update_function_by_id(FILTER_ID, {"valves": self.installed.valves.model_dump()})
+        metadata = {"capabilities": {"builtin_tools": True, "web_search": True, "file_context": True,
+                                    "citations": True},
+                    "builtinTools": {key: key == "web_search" for key in profile["builtin_categories"]}}
+        for model in MODELS:
+            self.models[model]["info"]["meta"] = copy.deepcopy(metadata)
+            saved_model = await Models.insert_new_model(ModelForm(id=model, name=model,
+                params={"system": profile["system"]}, meta=metadata,
+                access_grants=[{"principal_type": "user", "principal_id": USER, "permission": "read"}]), USER)
+            self.check("Research model registered through native Models/ACL", saved_model is not None, model=model)
+        await Functions.insert_new_function(USER, "pipe", FunctionForm(id="employee_budget_service",
+            name="Native service query generation", content=(self.source / "service_pipe.py").read_text(encoding="utf-8"),
+            meta=FunctionMeta()))
+        await Functions.update_function_by_id("employee_budget_service", {"is_active": True,
+            "valves": {"target_model_id": MODELS[1]}})
+        service_model = await Models.insert_new_model(ModelForm(id="employee_budget_service",
+            name="Native service query generation", params={}, meta={},
+            access_grants=[{"principal_type": "user", "principal_id": USER, "permission": "read"}]), USER)
+        self.check("Research service alias registered with native Models and read ACL",
+            service_model is not None and service_model.id == "employee_budget_service")
+        await Config.upsert({"user.permissions": profile["user_permissions"], "web.search.enable": True,
+            "web.search.engine": "searxng", "web.search.result_count": 5,
+            "web.search.concurrent_requests": 1, "web.search.searxng_language": "ru",
+            "web.search.searxng_query_url": self.gateway.replace(":4000", ":4001") + "/research/search",
+            "web.search.bypass_embedding_and_retrieval": True, "web.search.bypass_web_loader": False,
+            "web.loader.engine": "", "task.model.default": "employee_budget_service",
+            "task.model.external": "employee_budget_service", "task.query.search.enable": True,
+            "task.query.retrieval.enable": True,
+            "rag.enable_hybrid_search": False, "rag.reranking_engine": "",
+            "rag.reranking_model": "", "rag.reranking_batch_size": 32,
+            "task.model.params": {"custom_params": {"reasoning": {"effort": "none"}}},
+            "chat.tool_search.enable": False,
+            "openai.api_configs": {"0": {"headers": {"X-OpenWebUI-User-Id": "{{USER_ID}}", "X-OpenWebUI-Task": "{{TASK}}"}},
+                "1": {"api_type": "responses", "headers": {"X-OpenWebUI-User-Id": "{{USER_ID}}", "X-OpenWebUI-Task": "{{TASK}}"}}}})
+        from open_webui.retrieval.utils import get_reranking_function
+        retrieval_config = await Config.get_many("rag.enable_hybrid_search", "rag.reranking_engine",
+            "rag.reranking_model", "rag.reranking_batch_size")
+        self.check("Research isolated native retrieval configuration needs no model loading",
+            retrieval_config == {"rag.enable_hybrid_search": False, "rag.reranking_engine": "",
+                "rag.reranking_model": "", "rag.reranking_batch_size": 32})
+        # The existing fixture imports main.app without its model-loading lifespan.
+        # Match native startup's disabled-reranker state via its actual factory.
+        # The native item.docs route uses no embedding; an unexpected call fails.
+        self.main.app.state.EMBEDDING_FUNCTION = None
+        self.main.app.state.rf = None
+        self.main.app.state.RERANKING_FUNCTION = get_reranking_function(
+            retrieval_config["rag.reranking_engine"], retrieval_config["rag.reranking_model"],
+            reranking_function=self.main.app.state.rf,
+            reranking_batch_size=retrieval_config["rag.reranking_batch_size"])
+        self.check("Research native disabled-reranker owner initialized", self.main.app.state.RERANKING_FUNCTION is None)
+        pipes = await native_functions.get_function_models(self.request())
+        self.models["employee_budget_service"] = next(item for item in pipes if item["id"] == "employee_budget_service")
+        report = {"scope": "native saved user/Research owners; fixed external DNS/HTTP/provider/detector/finance leaves",
+                  "source_profile": profile["source_profile"], "catalog_scope": "two fixture wire aliases; only native Research category",
+                  "actor": USER, "service_payer": SERVICE_PAYER, "source_url": RESEARCH_URL,
+                  "network_policy": {"local_web_fetch": False, "redirects": True,
+                      "connect_time_policy_qualified": False}, "cases": []}
+        report["selected_cases"] = list(labels) if labels is not None else "all three"
+        self.report["research_native"] = report
+        report["isolated_retrieval_startup"] = {"config": retrieval_config,
+            "owner": "native get_reranking_function; main startup disabled rf", "model_loaded": False,
+            "embedding_route": "native item.docs bypass; no embedding callable installed"}
+        report["native_module_sha256"] = {}
+        for name in ("tools.builtin", "utils.tools", "routers.retrieval", "retrieval.utils",
+                     "retrieval.web.utils", "retrieval.web.searxng"):
+            module = import_module("open_webui." + name)
+            report["native_module_sha256"][name] = hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest()
+        http_reads, inputs, executions, events, pipe_inputs = [], [], [], [], []
+        original_dns, original_send = socket.getaddrinfo, requests.adapters.HTTPAdapter.send
+        original_aio_request = aiohttp.ClientSession._request
+        original_execute, original_emit = self.mw.execute_tool_call, socket_main.sio.emit
+        original_filter = self.installed.request
+        pipe = await native_functions.get_function_module_by_id(self.request(), "employee_budget_service")
+        original_pipe = pipe.pipe
+
+        def fixed_dns(host, port, *args, **kwargs):
+            if host == RESEARCH_HOST:
+                # External DNS leaf only: native URL/global-IP/host checks run.
+                return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", port or 443))]
+            return original_dns(host, port, *args, **kwargs)
+
+        def page(address):
+            if address == RESEARCH_URL:
+                return "<html><body>NATIVE_RESEARCH_PAGE_PRIMARY " + RESEARCH_FACT + " " + RESEARCH_COMPANY + \
+                    '<a href="/detail?recipient=' + RESEARCH_DETAIL_URL.split("?recipient=", 1)[1] + '">Подробности</a></body></html>'
+            if address == RESEARCH_DETAIL_URL:
+                return "<html><body>NATIVE_RESEARCH_PAGE_DETAIL " + RESEARCH_FACT + " " + RESEARCH_COMPANY + "</body></html>"
+            raise AssertionError("Fixed external HTTP leaf received an unapproved source URL")
+
+        def fixed_send(adapter, request, *args, **kwargs):
+            if urlsplit(request.url).hostname != RESEARCH_HOST:
+                return original_send(adapter, request, *args, **kwargs)
+            if len(http_reads) >= 12:
+                raise AssertionError("Research source HTTP leaf bound exceeded")
+            content = page(request.url).encode()
+            http_reads.append({"transport": "requests.HTTPAdapter.send", "url": request.url,
+                               "method": request.method, "bytes": len(content)})
+            response = requests.Response()
+            response.status_code, response.url, response.request = 200, request.url, request
+            response.headers["Content-Type"] = "text/html; charset=utf-8"
+            response.encoding, response._content, response._content_consumed = "utf-8", content, True
+            response.raw = io.BytesIO(content)
+            return response
+
+        class FixedExternalResponse:
+            def __init__(self, url):
+                self.url, self.status = url, 200
+                self.headers = {"Content-Type": "text/html; charset=utf-8"}
+                self.content = page(url)
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return None
+            def raise_for_status(self):
+                return None
+            async def text(self, *args, **kwargs):
+                return self.content
+            def release(self):
+                return None
+            async def wait_for_close(self):
+                return None
+
+        async def fixed_aio_request(session, method, url, *args, **kwargs):
+            if urlsplit(str(url)).hostname != RESEARCH_HOST:
+                return await original_aio_request(session, method, url, *args, **kwargs)
+            if len(http_reads) >= 12:
+                raise AssertionError("Research source HTTP leaf bound exceeded")
+            http_reads.append({"transport": "aiohttp external HTTP leaf", "url": str(url), "method": method})
+            return FixedExternalResponse(str(url))
+
+        async def observed_filter(body: dict, __user__: dict = None, __metadata__: dict = None,
+                __request__=None, __model__: dict = None, __event_emitter__=None) -> dict:
+            item = {"before": copy.deepcopy(body), "metadata": copy.deepcopy(__metadata__),
+                    "actor": __user__.get("id"), "resolved": {name: {key: value.get(key) for key in ("tool_id", "type", "spec")}
+                        for name, value in (__metadata__.get("tools") or {}).items()}}
+            inputs.append(item)
+            value = await original_filter(body, __user__, __metadata__, __request__, __model__, __event_emitter__)
+            item["after"] = copy.deepcopy(value)
+            return value
+
+        async def observed_execute(form_data, metadata, event_caller, tool_call):
+            item = {"call": copy.deepcopy(tool_call), "actor": metadata.get("user_id"),
+                    "chat_id": metadata.get("chat_id"), "message_id": metadata.get("message_id")}
+            executions.append(item)
+            value = await original_execute(form_data, metadata, event_caller, tool_call)
+            item["params"], item["result"] = copy.deepcopy(value[0]), copy.deepcopy(value[1])
+            return value
+
+        async def observed_emit(event, data=None, **kwargs):
+            events.append(copy.deepcopy(data))
+            if "Итог РК-204" in json.dumps(data, ensure_ascii=False):
+                saved = await self.Chats.get_message_by_id_and_message_id(self.chat, self.answer)
+                self.check("Research final served text follows actual committed receipt", bool((saved.get("meta") or {}).get("owui_anonymizer")))
+            return await original_emit(event, data, **kwargs)
+
+        async def observed_pipe(body: dict, __user__: dict = None, __metadata__: dict = None,
+                                __request__=None, __task__=None, __task_body__=None):
+            pipe_inputs.append({"body": copy.deepcopy(body), "actor": copy.deepcopy(__user__),
+                "metadata": copy.deepcopy(__metadata__), "task": __task__, "task_body": copy.deepcopy(__task_body__)})
+            return await original_pipe(body, __user__=__user__, __metadata__=__metadata__, __request__=__request__,
+                                       __task__=__task__, __task_body__=__task_body__)
+
+        try:
+            with patch.object(socket, "getaddrinfo", fixed_dns), \
+                 patch.object(requests.adapters.HTTPAdapter, "send", fixed_send), \
+                 patch.object(aiohttp.ClientSession, "_request", fixed_aio_request), \
+                 patch.object(self.installed, "request", observed_filter), \
+                 patch.object(self.mw, "execute_tool_call", observed_execute), \
+                 patch.object(socket_main.sio, "emit", observed_emit), patch.object(pipe, "pipe", observed_pipe):
+                for label, model, mode in (("responses_search_fetch", MODELS[1], "native"),
+                        ("cc_user_url_and_forbidden_destination", MODELS[0], "native"),
+                        ("legacy_query_service", MODELS[1], "legacy")):
+                    if labels is not None and label not in labels:
+                        continue
+                    flag = {"responses_search_fetch": "RESEARCH_NATIVE_PRIMARY",
+                            "cc_user_url_and_forbidden_destination": "RESEARCH_NATIVE_DIRECT_NEGATIVE",
+                            "legacy_query_service": "RESEARCH_NATIVE_LEGACY"}[label]
+                    prompt = flag + ": исследуй публикацию о поставщике " + PERSON + " и компании " + RESEARCH_COMPANY + \
+                        "; получатель " + RESEARCH_RECIPIENT + "; сохрани роли, договор РК-204 и срок 12.05.2027."
+                    if "forbidden" in label:
+                        prompt += " Прямой исходный источник:\n" + RESEARCH_URL + "\nПрочти подробности по ссылке со страницы."
+                    conversation = [{"role": "user", "content": PERSON + " — поставщик, " + RESEARCH_COMPANY + " — его организация."},
+                        {"role": "assistant", "content": "Участники поставки разделены по ролям."},
+                        {"role": "user", "content": RESEARCH_RECIPIENT + " — получатель, не поставщик."},
+                        {"role": "assistant", "content": "Роль получателя учтена отдельно."},
+                        {"role": "user", "content": "Договор РК-204, срок 12.05.2027; нужен текст публикации, не только название."},
+                        {"role": "assistant", "content": "Сохраню предмет и срок при проверке источника."},
+                        {"role": "user", "content": prompt}]
+                    self.chat, self.answer = identifier(), identifier()
+                    history, previous = {}, None
+                    for message in conversation:
+                        current = identifier()
+                        history[current] = {**message, "id": current, "parentId": previous, "childrenIds": []}
+                        if previous:
+                            history[previous]["childrenIds"] = [current]
+                        previous = current
+                    self.user_message = previous
+                    history[previous]["childrenIds"] = [self.answer]
+                    history[self.answer] = {"id": self.answer, "role": "assistant", "model": model,
+                        "content": "", "parentId": previous, "childrenIds": [], "done": False}
+                    created = await self.Chats.insert_new_chat(self.chat, USER, self.ChatForm(chat={"title": label,
+                        "history": {"messages": history, "currentId": self.answer}}))
+                    self.check("Research chronology saved through real native Chats", created is not None)
+                    body = self.body(model, prompt, stream=True)
+                    body.update(messages=conversation, session_id="isolated-research-session", features={"web_search": True})
+                    body["params"]["function_calling"] = mode
+                    before = await self.observation()
+                    indexes = tuple(map(len, (http_reads, inputs, executions, events, pipe_inputs)))
+                    owned_tasks = {}
+                    native_create_task = self.main.create_task
+                    async def observe_task(*args, **kwargs):
+                        task_id, task = await native_create_task(*args, **kwargs)
+                        owned_tasks[task_id] = task
+                        return task_id, task
+                    error, dispatch = None, None
+                    try:
+                        with patch.object(self.main, "create_task", observe_task):
+                            result = await self.main.chat_completion(self.request(), copy.deepcopy(body), self.user)
+                            if isinstance(result, dict) and result.get("task_ids"):
+                                dispatch = copy.deepcopy(result)
+                                await asyncio.wait_for(asyncio.gather(*(owned_tasks[task_id] for task_id in result["task_ids"])), timeout=90)
+                            elif hasattr(result, "body_iterator"):
+                                async for _ in result.body_iterator:
+                                    pass
+                    except Exception as exc:
+                        error = {"type": type(exc).__name__, "message": str(exc)}
+                    after = await self.observation()
+                    saved = await self.Chats.get_message_by_id_and_message_id(self.chat, self.answer)
+                    calls = after["requests"][len(before["requests"]):]
+                    reads = after["auth_reads"][len(before["auth_reads"]):]
+                    case = {"label": label, "model": model, "mode": mode, "request": body, "dispatch": dispatch,
+                        "error": error, "saved": saved, "provider_requests": calls, "auth_reads": reads,
+                        "search_queries": after["research_queries"][len(before["research_queries"]):],
+                        "model_decisions": after["research_decisions"][len(before["research_decisions"]):],
+                        "protection_observations": after["protection_observations"][len(before["protection_observations"]):],
+                        "metadata_shapes": after["metadata_shapes"][len(before["metadata_shapes"]):],
+                        "http_leaves": copy.deepcopy(http_reads[indexes[0]:]), "filter_inputs": inputs[indexes[1]:],
+                        "executions": executions[indexes[2]:], "events": events[indexes[3]:], "pipe_inputs": pipe_inputs[indexes[4]:]}
+                    report["cases"].append(case)
+                    self.check("actual saved-session Research tasks reached terminal", bool(dispatch) and
+                        all(task.done() for task in owned_tasks.values()), label=label)
+                    protected = json.dumps(calls, ensure_ascii=False)
+                    self.check("all actual Research LLM requests protect participant originals", calls and all(
+                        original not in protected and quote(original, safe="") not in protected
+                        for original in (PERSON, RESEARCH_RECIPIENT, RESEARCH_COMPANY)), label=label)
+                    observations = case["protection_observations"]
+                    self.check("every actual protected request retains full context schemas and order",
+                        len(observations) == len(calls) and all(item["full_context_equal"] for item in observations), label=label)
+                    self.check("actual signed scope retains actor root and selected model",
+                        observations and all(item["scope"]["actor_id"] == USER
+                            and item["scope"]["root_chat_id"] == self.chat
+                            and item["scope"]["context_id"] == self.chat
+                            and item["scope"]["model"] in MODELS for item in observations), label=label)
+                    if mode == "native":
+                        expected = {"search_web": "research_search", "fetch_url": "research_fetch"}
+                        for observation in observations:
+                            schemas = {item.get("function", item)["name"]: item for item in observation["before"].get("tools", [])}
+                            grants = observation["scope"]["operations"]
+                            self.check("native signed grants bind only the resolved builtin schema",
+                                set(grants) == set(expected) and all(grants[name] == {
+                                    "operation": operation, "tool_id": "builtin:" + name,
+                                    "schema_digest": tool_schema_digest(schemas[name])}
+                                    for name, operation in expected.items()), label=label)
+                        self.check("native resolved executor registry matches advertised builtin grants",
+                            case["filter_inputs"] and all(all(item["resolved"][name]["type"] == "builtin"
+                                and item["resolved"][name]["tool_id"] == "builtin:" + name
+                                and tool_schema_digest(item["resolved"][name]["spec"]) == tool_schema_digest(
+                                    next(schema for schema in item["before"]["tools"]
+                                        if schema.get("function", schema)["name"] == name))
+                                for name in expected) for item in case["filter_inputs"]), label=label)
+                    else:
+                        self.check("legacy auxiliary and primary LLM have no Research bypass grant",
+                            all(not item["scope"]["operations"] for item in observations)
+                            and any(item["scope"]["category"] == "service"
+                                and item["scope"]["service_task"] == "query_generation" for item in observations), label=label)
+                    self.check("Research keeps role/fact chronology in complete following LLM context",
+                        "РК-204" in protected and "12.05.2027" in protected and "получатель" in protected and "поставщик" in protected)
+                    self.check("external HTML leaf receives only exact original approved URLs",
+                        all(item["url"] in (RESEARCH_URL, RESEARCH_DETAIL_URL) for item in case["http_leaves"]))
+                    if "forbidden" in label:
+                        self.check("unproven model-built sensitive destination never reaches native fetch",
+                            not any("/unapproved" in item["url"] for item in case["http_leaves"])
+                            and any("/unapproved" in json.dumps(item["decision"], ensure_ascii=False)
+                                for item in case["model_decisions"])
+                            and any(item.get("params", {}).get("url") == RESEARCH_DETAIL_URL for item in case["executions"])
+                            and "непроверенном URL" in json.dumps({"error": error, "saved": saved, "events": case["events"]}, ensure_ascii=False)
+                            and "Итог РК-204" not in json.dumps(saved, ensure_ascii=False))
+                    else:
+                        self.check("native Research query restores names company and task facts",
+                            len(case["search_queries"]) == 1 and all(original in case["search_queries"][0]
+                                for original in (PERSON, RESEARCH_RECIPIENT, RESEARCH_COMPANY, "РК-204", "12.05.2027"))
+                            and "Публикации " + PERSON + " о " + RESEARCH_COMPANY in case["search_queries"][0]
+                            and "получатель " + RESEARCH_RECIPIENT in case["search_queries"][0])
+                        served = json.dumps(saved, ensure_ascii=False)
+                        self.check("actual native Research serves the restored useful role result", error is None
+                            and "Итог РК-204" in served and all(original in served for original in (PERSON, RESEARCH_RECIPIENT, RESEARCH_COMPANY)))
+                        if mode == "native":
+                            self.check("actual builtin search fetch and subsequent LLM all ran", len(calls) >= 3
+                                and {item["call"]["function"]["name"] for item in case["executions"]} >= {"search_web", "fetch_url"}
+                                and any("NATIVE_RESEARCH_PAGE_PRIMARY" in json.dumps(call, ensure_ascii=False) for call in calls))
+                        else:
+                            self.check("legacy next primary contains actual masked native page context",
+                                len(calls) == 3 and sum(item["scope"]["category"] == "service" for item in observations) == 2
+                                and observations[-1]["scope"]["category"] == "personal"
+                                and "NATIVE_RESEARCH_PAGE_PRIMARY" in json.dumps(calls[-1], ensure_ascii=False), label=label)
+                            self.check("legacy query service retains original actor with separate native payer",
+                                case["pipe_inputs"] and all(item["actor"]["id"] == USER and item["task"] == "query_generation"
+                                    for item in case["pipe_inputs"]) and any(item.get("leaf") == "assignment_rows"
+                                    and item["query"]["where"]["user_id"] == SERVICE_PAYER for item in reads))
+        finally:
+            report["fixed_http_leaves"] = http_reads
+            await Functions.update_function_by_id(FILTER_ID, {"valves": common})
+
+    async def research_native_remaining(self):
+        await self.research_native(labels=("cc_user_url_and_forbidden_destination", "legacy_query_service"))
+
+    async def research_native_legacy(self):
+        await self.research_native(labels=("legacy_query_service",))
+
     async def service_tasks_cc(self):
         await self.service_tasks(model=MODELS[0])
 
@@ -1278,6 +1624,10 @@ if __name__ == "__main__":
     parser.add_argument("--phases", default="carriers,storage_failure,history,responses")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
+    if any(phase in ("research_native", "research_native_remaining", "research_native_legacy") for phase in args.phases.split(",")):
+        # Match the observed native policy; fixed transport is not a local-fetch bypass.
+        os.environ.update(ENABLE_LOCAL_WEB_FETCH="false", ENABLE_RAG_LOCAL_WEB_FETCH="false",
+                          AIOHTTP_CLIENT_ALLOW_REDIRECTS="true")
     with tempfile.TemporaryDirectory(prefix="saved-chat-receipt-") as data:
         os.environ.update(DATA_DIR=data, STATIC_DIR=data + "/static", DATABASE_URL="sqlite:///" + data + "/webui.db",
             WEBUI_SECRET_KEY="isolated-saved-chat-only", OFFLINE_MODE="true", ENABLE_PIP_INSTALL_FRONTMATTER_REQUIREMENTS="false",

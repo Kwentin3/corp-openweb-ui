@@ -5,8 +5,12 @@ Responses case (three fixed provider calls), then failed before the CC provider:
 `CorporateAnonymizer._finish_input` raised `TypeError: Object of type datetime
 is not JSON serializable`. The traceback is retained in private
 `local/goal623-stage1/research-native-scope/goal623-research-native-20261204-132758/gateway/native.stderr.txt`.
-The failing metadata value/path was not captured; the component's nested
+The first failing metadata value/path was not captured; the component's nested
 `cached_model.updated_at` is representative synthetic data, not an observed key.
+The later actual CC run `goal623-research-native-20261204-134941` retained a
+bounded key/type-only pre-hook observation: `metadata.litellm_received_at` is
+`datetime`, and `metadata.user_api_key_auth` is `UserAPIKeyAuth`. No values were
+printed by that diagnostic.
 
 The fix supplies FastAPI's existing `jsonable_encoder` as the default for the
 existing canonical `json.dumps`. FastAPI's native datetime encoder uses ISO
@@ -30,7 +34,14 @@ unsupported scalar. Private receipt:
 The same cases are in the existing `test_native_features.py` for the native CI
 environment. No remote work/resources were started by this fix.
 
-Actual CC and legacy Research continuation remains pending the separately
-coordinated native window. The accepted Responses case needs no repeat for this
-unchanged JSON-only digest. Primary recovery and focused OFF acceptance remain
-scoped to their published evidence; this fix adds no new native PASS claim.
+The actual CC continuation passed with guardrail overlay SHA256
+`3a45af8595e193648dca675319dbb0b533161559dc077cc24b97f3c4b90a86e3`:
+three real protected CC provider requests retained their complete context and
+schema bindings; the attempted changed sensitive URL received the native refusal
+and no HTTP request reached that destination. The accepted Responses case was not
+repeated because its JSON-only digest is unchanged. Final legacy continuation
+then passed through two service calls and a source-bearing primary call; its
+separate setup failures and isolated reranker boundary are retained in
+[the Research report](GOAL623_RESEARCH_NATIVE.md). Primary recovery and focused
+OFF acceptance remain scoped to their published evidence. This actual CC result
+adds hook acceptance for the observed metadata types, not a production rollout.

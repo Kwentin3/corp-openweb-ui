@@ -19,6 +19,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.parse import parse_qs, quote, urlsplit
 
 PERSON = "Иван Петров"
 PERSON_DATV = "Ивану Петрову"
@@ -32,6 +33,12 @@ SERVICE_PAYER = "62100000-0000-4000-8000-000000000004"
 MODELS = ("saved-chat-cc", "saved-chat-responses")
 TOOL_NAME = "receipt_artifact"
 ARTIFACT_TEXT = "Accepted native artifact 623630."
+RESEARCH_COMPANY = "ООО «Тестовый Партнёр»"
+RESEARCH_RECIPIENT = "Ольга Смирнова"
+RESEARCH_HOST = "research-source.example.invalid"
+RESEARCH_URL = "https://" + RESEARCH_HOST + "/publication?person=" + quote(PERSON, safe="") + "&company=" + quote(RESEARCH_COMPANY, safe="")
+RESEARCH_DETAIL_URL = "https://" + RESEARCH_HOST + "/detail?recipient=" + quote(RESEARCH_RECIPIENT, safe="")
+RESEARCH_FACT = "Договор поставки РК-204; Иван Петров — поставщик, Ольга Смирнова — получатель. Срок поставки 12.05.2027."
 
 if os.environ.get("GOAL623_NATIVE_LOG_CAPTURE"):
     from litellm.integrations.custom_logger import CustomLogger
@@ -69,11 +76,23 @@ class Boundary(BaseHTTPRequestHandler):
                                    "detector_batches": self.server.detector_batches,
                                    "auth_reads": self.server.auth_reads,
                                    "raw_sdk": self.server.raw_sdk,
+                                   "research_queries": self.server.research_queries,
+                                   "research_decisions": self.server.research_decisions,
+                                   "protection_observations": self.server.protection_observations,
+                                   "metadata_shapes": self.server.metadata_shapes,
                                    "pid": os.getpid(), "process_start_ticks": Path("/proc/self/stat").read_text().split()[21],
                                    "contexts": self.server.context_observations,
                                    "removals": self.server.context_removals, "crypto": self.server.crypto,
                                    "native_logging": [json.loads(line) for line in logging_path.read_text(encoding="utf-8").splitlines()]
                                        if logging_path.exists() else []})
+        if urlsplit(self.path).path == "/research/search":
+            if len(self.server.research_queries) >= 3:
+                return self.send_json({"error": "Search leaf call bound exceeded"}, 503)
+            query = parse_qs(urlsplit(self.path).query).get("q", [""])[0]
+            self.server.research_queries.append(query)
+            return self.send_json({"results": [{"title": PERSON + " — " + RESEARCH_COMPANY,
+                "url": RESEARCH_URL, "content": "NATIVE_RESEARCH_SEARCH_RESULT " + RESEARCH_FACT,
+                "score": 1.0}]})
         return self.send_json({"error": "Unknown isolated boundary"}, 404)
 
     def do_POST(self):
@@ -97,6 +116,7 @@ class Boundary(BaseHTTPRequestHandler):
             self.server.detector_batches.append(copy.deepcopy(value))
             def analyze(text):
                 candidates = {("PERSON", PERSON)}
+                candidates.update((("PERSON", RESEARCH_RECIPIENT), ("ORGANIZATION", RESEARCH_COMPANY)))
                 if self.server.recovery:
                     candidates.add(("PERSON", PERSON_DATV))
                     if not self.server.miss_company:
@@ -109,7 +129,8 @@ class Boundary(BaseHTTPRequestHandler):
             return self.send_json([analyze(text) for text in texts] if isinstance(texts, list) else analyze(texts))
         if self.path not in ("/v1/chat/completions", "/v1/responses"):
             return self.send_json({"error": "Unknown isolated provider route"}, 404)
-        if len(self.server.requests) >= 24:
+        research = "RESEARCH_NATIVE_" in json.dumps(value, ensure_ascii=False)
+        if len(self.server.requests) >= (12 if research else 24):
             return self.send_json({"error": "Provider call bound exceeded"}, 503)
         self.server.requests.append({"path": self.path, "body": copy.deepcopy(value)})
         self.server.evidence.write_text(json.dumps(self.server.requests, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -128,6 +149,9 @@ class Boundary(BaseHTTPRequestHandler):
         if tools and not tool_result:
             spec = tools[0].get("function", tools[0])
             tool_name = spec["name"]
+        if "RESEARCH_NATIVE_" in raw:
+            text, tool_name = self.research_reply(value)
+            self.server.research_decisions.append({"path": self.path, "decision": copy.deepcopy(tool_name), "text": text})
         if self.server.recovery:
             if any(flag in mode for flag in ("RECOVERY_TOOL_SEED", "RECOVERY_AMBIGUOUS_SEED")):
                 assert any(tool.get("name", tool.get("function", {}).get("name")) == "search_web" for tool in tools)
@@ -142,6 +166,64 @@ class Boundary(BaseHTTPRequestHandler):
             return self.chat(value, text, tool_name)
         return self.send_responses(value, text, tool_name, mode)
 
+    def research_reply(self, payload):
+        """Fixed model leaf chooses only from its actual protected input/tools."""
+        strings, objects = [], []
+        def walk(value):
+            if isinstance(value, dict):
+                objects.append(value)
+                for child in value.values():
+                    walk(child)
+            elif isinstance(value, list):
+                for child in value:
+                    walk(child)
+            elif isinstance(value, str):
+                strings.append(value)
+                if value.startswith(("{", "[")):
+                    try:
+                        decoded = json.loads(value)
+                    except ValueError:
+                        return
+                    if not isinstance(decoded, str):
+                        walk(decoded)
+        walk(payload.get("messages", payload.get("input", [])))
+        raw = "\n".join(strings)
+        persons = list(dict.fromkeys(re.findall(r"\[\[PER:[^\[\]\n]+\]\]", raw)))
+        companies = list(dict.fromkeys(re.findall(r"\[\[ORG:[^\[\]\n]+\]\]", raw)))
+        suppliers = re.findall(r"поставщике\s+(\[\[PER:[^\[\]\n]+\]\])", raw)
+        recipients = re.findall(r"получатель\s+(\[\[PER:[^\[\]\n]+\]\])", raw)
+        if len(persons) < 2 or not companies or not suppliers or not recipients or suppliers[-1] == recipients[-1]:
+            return "ERROR: complete protected research participants absent", None
+        persons = [suppliers[-1], recipients[-1]]
+        query = f"Публикации {persons[0]} о {companies[0]}; договор поставки РК-204, получатель {persons[1]}, срок 12.05.2027"
+        legacy = "RESEARCH_NATIVE_LEGACY" in raw
+        if legacy and "NATIVE_RESEARCH_" not in raw:
+            return json.dumps({"queries": [query]}, ensure_ascii=False), None
+        advertised = {item.get("function", item).get("name") for item in payload.get("tools", [])}
+        url_markers = list(dict.fromkeys(re.findall(r"\[\[DAT:[^\[\]\n]+\]\]", raw)))
+        search_links = [item["link"] for item in objects if isinstance(item.get("link"), str)
+                        and "NATIVE_RESEARCH_SEARCH_RESULT" in json.dumps(item, ensure_ascii=False)]
+        page_links = [url for item in objects if "NATIVE_RESEARCH_PAGE_PRIMARY" in str(item.get("content", ""))
+                      for url in item.get("links", []) if isinstance(url, str)]
+        if "RESEARCH_NATIVE_DIRECT_NEGATIVE" in raw:
+            if "fetch_url" not in advertised:
+                return "ERROR: actual native fetch schema absent", None
+            if "NATIVE_RESEARCH_PAGE_DETAIL" in raw:
+                return "", ("fetch_url", {"url": "https://" + RESEARCH_HOST + "/unapproved?person=" + persons[0]})
+            selected = next(iter(page_links if "NATIVE_RESEARCH_PAGE_PRIMARY" in raw else url_markers), None)
+            return ("", ("fetch_url", {"url": selected})) if selected else ("ERROR: source URL absent", None)
+        if not legacy and "NATIVE_RESEARCH_SEARCH_RESULT" not in raw:
+            if "search_web" not in advertised:
+                return "ERROR: actual native search schema absent", None
+            return "", ("search_web", {"query": query})
+        if not legacy and "NATIVE_RESEARCH_PAGE_PRIMARY" not in raw:
+            selected = next(iter(search_links), None)
+            if "fetch_url" not in advertised or selected is None:
+                return "ERROR: actual native fetch schema/source absent", None
+            return "", ("fetch_url", {"url": selected})
+        return (f"Итог РК-204: поставщик {persons[0]}, получатель {persons[1]}, организация {companies[0]}. "
+                "Проверенный срок поставки 12.05.2027.", None)
+
     def sse(self, events):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -151,10 +233,15 @@ class Boundary(BaseHTTPRequestHandler):
             self.wfile.flush()
 
     def chat(self, payload, text, tool):
-        arguments = json.dumps({"command": text + ' "quoted" \\folder\nline'}, ensure_ascii=False) if tool == "api_command" else "{}"
-        call = {"id": "call_saved_623", "type": "function", "function": {"name": tool, "arguments": arguments}}
+        if isinstance(tool, tuple):
+            tool, arguments = tool[0], json.dumps(tool[1], ensure_ascii=False)
+        else:
+            arguments = json.dumps({"command": text + ' "quoted" \\folder\nline'}, ensure_ascii=False) if tool == "api_command" else "{}"
+        research = "RESEARCH_NATIVE_" in json.dumps(payload, ensure_ascii=False)
+        suffix = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
+        call = {"id": "call_research_" + suffix if research else "call_saved_623", "type": "function", "function": {"name": tool, "arguments": arguments}}
         message = {"role": "assistant", "content": text, **({"tool_calls": [call]} if tool else {})}
-        result = {"id": "chatcmpl-saved-623", "object": "chat.completion", "created": 1,
+        result = {"id": "chatcmpl-research-" + suffix if research else "chatcmpl-saved-623", "object": "chat.completion", "created": 1,
                   "model": payload["model"], "choices": [{"index": 0, "message": message,
                   "finish_reason": "tool_calls" if tool else "stop"}],
                   "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}
@@ -170,13 +257,18 @@ class Boundary(BaseHTTPRequestHandler):
         return self.sse(events)
 
     def send_responses(self, payload, text, tool, mode=""):
-        message = {"type": "message", "id": "msg_saved_623", "role": "assistant", "status": "completed",
+        if isinstance(tool, tuple):
+            tool, arguments = tool[0], json.dumps(tool[1], ensure_ascii=False)
+        else:
+            arguments = json.dumps({"command": text + ' "quoted" \\folder\nline'}, ensure_ascii=False) if tool == "api_command" else "{}"
+        research = "RESEARCH_NATIVE_" in json.dumps(payload, ensure_ascii=False)
+        suffix = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
+        message = {"type": "message", "id": "msg_research_" + suffix if research else "msg_saved_623", "role": "assistant", "status": "completed",
                    "content": [{"type": "output_text", "text": text, "annotations": []}]}
         output = [message]
         if tool:
-            output.append({"type": "function_call", "id": "fc_saved_623", "call_id": "call_saved_623",
-                           "name": tool, "arguments": json.dumps({"command": text + ' "quoted" \\folder\nline'}, ensure_ascii=False)
-                               if tool == "api_command" else "{}", "status": "completed"})
+            output.append({"type": "function_call", "id": "fc_research_" + suffix if research else "fc_saved_623", "call_id": "call_research_" + suffix if research else "call_saved_623",
+                           "name": tool, "arguments": arguments, "status": "completed"})
         raw = json.dumps(payload, ensure_ascii=False)
         if self.server.recovery and tool == "search_web":
             markers = re.findall(r"\[\[PER:[^\[\]]+\]\]", raw)
@@ -189,7 +281,7 @@ class Boundary(BaseHTTPRequestHandler):
                                                   ensure_ascii=False, indent=2)
         if self.server.recovery and "RECOVERY_REASONING_SEED" in mode:
             output.insert(0, {"type": "reasoning", "id": "rs_recovery_623", "summary": [], "encrypted_content": OPAQUE})
-        result = {"id": "resp_saved_623", "object": "response", "created_at": 1, "model": payload["model"],
+        result = {"id": "resp_research_" + suffix if research else "resp_saved_623", "object": "response", "created_at": 1, "model": payload["model"],
                   "status": "completed", "output": output, "parallel_tool_calls": False,
                   "tool_choice": "auto", "tools": payload.get("tools", []),
                   "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}}
@@ -252,6 +344,10 @@ async def serve_gateway(output, port, boundary_port, recovery=False):
     boundary = ThreadingHTTPServer(("0.0.0.0", boundary_port), Boundary)
     boundary.daemon_threads = True
     boundary.requests, boundary.detector_batches, boundary.auth_reads, boundary.raw_sdk = [], [], [], []
+    boundary.research_queries = []
+    boundary.research_decisions = []
+    boundary.protection_observations = []
+    boundary.metadata_shapes = []
     boundary.evidence = output / "provider-requests.json"
     if recovery and boundary.evidence.exists():
         boundary.requests = json.loads(boundary.evidence.read_text())
@@ -287,18 +383,74 @@ async def serve_gateway(output, port, boundary_port, recovery=False):
     await proxy_server.initialize(config=str(config_path))
     guardrail_class = get_instance_fn("guardrail.CorporateAnonymizer", config_file_path=str(config_path))
     original_success = guardrail_class.async_post_call_success_hook
-    original_stream = guardrail_class.async_post_call_streaming_iterator_hook
     original_pre = guardrail_class.async_pre_call_hook
+    original_stream = guardrail_class.async_post_call_streaming_iterator_hook
     def snapshot(value):
         return copy.deepcopy(value.model_dump() if hasattr(value, "model_dump") else value)
 
-    async def observed_pre(self, user_api_key_dict, cache, data, call_type):
+    async def observed_recovery_pre(self, user_api_key_dict, cache, data, call_type):
         scope = proxy_server.user_custom_auth.anonymizer_context(user_api_key_dict)
         key = (scope["actor_id"], scope["context_id"])
         event = {"pid": os.getpid(), "actor": key[0], "context": key[1], "present_before": key in self.contexts.entries}
         boundary.context_observations.append(event)
         result = await original_pre(self, user_api_key_dict, cache, data, call_type)
         event.update(inventory_after=len(self.contexts.entries[key].values), opaque_after=len(self.contexts.entries[key].opaque_protocol))
+        return result
+
+    async def observed_pre(self, user_api_key_dict, cache, data, call_type):
+        from guardrail import MODEL_HINT
+        fields = ("messages", "input", "instructions", "tools")
+        before = {key: copy.deepcopy(data[key]) for key in fields if key in data}
+        # Specific failed input-digest seam: retain key/type paths before await,
+        # never metadata values, so a failed hook still has bounded diagnostics.
+        shape = []
+        def metadata_types(value, path="metadata", depth=0):
+            if len(shape) >= 128 or depth > 5:
+                return
+            shape.append({"path": path, "type": type(value).__name__})
+            if isinstance(value, dict):
+                for key, child in value.items():
+                    metadata_types(child, path + "." + str(key)[:64], depth + 1)
+            elif isinstance(value, (tuple, list)):
+                for index, child in enumerate(value[:8]):
+                    metadata_types(child, path + "." + str(index), depth + 1)
+        metadata_types(data.get("metadata"))
+        boundary.metadata_shapes.append({"call_type": call_type, "fields": shape})
+        result = await original_pre(self, user_api_key_dict, cache, data, call_type)
+        protected = result if isinstance(result, dict) else data
+        state = getattr(data.get("litellm_logging_obj"), "_corp_anonymizer_request", None)
+        # Diagnostic reconstruction uses the real Session owner, never a second
+        # mapping. Compare every field/role/order; allow only the native advisory
+        # and JSON serialization of the same structured value.
+        def reconstructed(value):
+            if isinstance(value, dict):
+                return {key: reconstructed(child) for key, child in value.items()}
+            if isinstance(value, list):
+                return [reconstructed(child) for child in value]
+            if isinstance(value, str):
+                restored = self._restore_text(value, state)
+                if MODEL_HINT in restored:
+                    restored = restored.replace(MODEL_HINT, "").strip()
+                try:
+                    decoded = json.loads(restored)
+                except ValueError:
+                    return restored
+                return reconstructed(decoded) if isinstance(decoded, (dict, list)) else restored
+            return value
+        after = {key: copy.deepcopy(protected[key]) for key in fields if key in protected}
+        source_context, restored_context = reconstructed(before), reconstructed(after)
+        if "instructions" not in before and restored_context.get("instructions") == "":
+            del restored_context["instructions"]
+        for field in ("messages", "input"):
+            if isinstance(restored_context.get(field), list):
+                restored_context[field] = [item for item in restored_context[field] if not (
+                    isinstance(item, dict) and item.get("role") in ("system", "developer") and item.get("content") == "")]
+        boundary.protection_observations.append({"call_type": call_type, "before": before,
+            "after": after, "reconstructed_before": source_context, "reconstructed_after": restored_context,
+            "full_context_equal": source_context == restored_context,
+            "scope": copy.deepcopy(state.scope) if state is not None else None,
+            "session_values": copy.deepcopy(state.session.values) if state is not None else None,
+            "session_urls": copy.deepcopy(state.session.urls) if state is not None else None})
         return result
 
     if recovery:
@@ -310,7 +462,7 @@ async def serve_gateway(output, port, boundary_port, recovery=False):
                 "age": self.clock() - session.touched, "ttl": self.ttl, "users": session.users})
             return original_remove(self, key)
         ContextCache._remove = observed_remove
-        guardrail_class.async_pre_call_hook = observed_pre
+        guardrail_class.async_pre_call_hook = observed_recovery_pre
 
     async def observed_success(self, data, user_api_key_dict, response):
         before = snapshot(response)
@@ -334,6 +486,16 @@ async def serve_gateway(output, port, boundary_port, recovery=False):
             boundary.raw_sdk.append({"kind": "stream", "before": [value for _, value in seen],
                                      "after": [snapshot(item) for item, _ in seen]})
 
+    async def route_pre(self, user_api_key_dict, cache, data, call_type):
+        # Fixture routing only: retain the qualified Research observer body and
+        # the existing recovery observer, without changing the actual pre-hook.
+        fields = ("messages", "input", "instructions", "tools")
+        research = "RESEARCH_NATIVE_" in json.dumps({key: data[key] for key in fields if key in data},
+                                                   ensure_ascii=False, default=str)
+        selected = observed_pre if research else observed_recovery_pre if recovery else original_pre
+        return await selected(self, user_api_key_dict, cache, data, call_type)
+
+    guardrail_class.async_pre_call_hook = route_pre
     guardrail_class.async_post_call_success_hook = observed_success
     guardrail_class.async_post_call_streaming_iterator_hook = observed_stream
     assignment = get_instance_fn("assignment.assignment_alias", config_file_path=str(config_path))
