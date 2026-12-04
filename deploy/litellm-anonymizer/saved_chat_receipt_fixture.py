@@ -21,7 +21,11 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 PERSON = "Иван Петров"
+PERSON_DATV = "Ивану Петрову"
+COMPANY = 'ООО "Ромашка"'
+OPAQUE = "synthetic-issued-reasoning-on-protected-input-623"
 SECRET = "goal623-isolated-saved-chat-secret-at-least32bytes"
+MAPPING_SECRET = "goal623-isolated-distinct-mapping-secret-at-least32bytes"
 TOKEN = "goal623-isolated-detector-token-at-least32bytes"
 USER = "62100000-0000-4000-8000-000000000001"
 SERVICE_PAYER = "62100000-0000-4000-8000-000000000004"
@@ -65,6 +69,9 @@ class Boundary(BaseHTTPRequestHandler):
                                    "detector_batches": self.server.detector_batches,
                                    "auth_reads": self.server.auth_reads,
                                    "raw_sdk": self.server.raw_sdk,
+                                   "pid": os.getpid(), "process_start_ticks": Path("/proc/self/stat").read_text().split()[21],
+                                   "contexts": self.server.context_observations,
+                                   "removals": self.server.context_removals, "crypto": self.server.crypto,
                                    "native_logging": [json.loads(line) for line in logging_path.read_text(encoding="utf-8").splitlines()]
                                        if logging_path.exists() else []})
         return self.send_json({"error": "Unknown isolated boundary"}, 404)
@@ -74,14 +81,30 @@ class Boundary(BaseHTTPRequestHandler):
         if not 0 < size <= 512 * 1024:
             return self.send_json({"error": "Bounded input required"}, 413)
         value = json.loads(self.rfile.read(size))
+        if self.path == "/recovery-control" and self.server.recovery:
+            if value.get("action") == "miss_company":
+                self.server.miss_company = True
+                (self.server.evidence.parent / "recovery-leaf.json").write_text('{"miss_company":true}')
+                return self.send_json({"miss_company": True, "pid": os.getpid()})
+            if value.get("action") == "restart":
+                (self.server.evidence.parent / "restart.request").write_text(str(os.getpid()))
+                return self.send_json({"restarting": True, "pid": os.getpid(),
+                    "process_start_ticks": Path("/proc/self/stat").read_text().split()[21]})
+            return self.send_json({"error": "Unknown isolated recovery control"}, 400)
         if self.path == "/analyze":
             if self.headers.get("Authorization") != "Bearer " + TOKEN:
                 return self.send_json({"error": "Fixed detector bearer required"}, 401)
             self.server.detector_batches.append(copy.deepcopy(value))
             def analyze(text):
-                return [{"start": match.start(), "end": match.end(),
-                         "entity_type": "PERSON", "score": 1.0}
-                        for match in re.finditer(re.escape(PERSON), text)]
+                candidates = {("PERSON", PERSON)}
+                if self.server.recovery:
+                    candidates.add(("PERSON", PERSON_DATV))
+                    if not self.server.miss_company:
+                        candidates.add(("ORGANIZATION", COMPANY))
+                    candidates.update((entry["supported_entity"], original)
+                        for entry in value.get("ad_hoc_recognizers") or [] for original in entry["deny_list"])
+                return [{"start": match.start(), "end": match.end(), "entity_type": kind, "score": 1.0}
+                        for kind, original in sorted(candidates) for match in re.finditer(re.escape(original), text)]
             texts = value["text"]
             return self.send_json([analyze(text) for text in texts] if isinstance(texts, list) else analyze(texts))
         if self.path not in ("/v1/chat/completions", "/v1/responses"):
@@ -93,23 +116,31 @@ class Boundary(BaseHTTPRequestHandler):
         raw = json.dumps(value, ensure_ascii=False)
         # The provider copies the actual marker from its actual protected input.
         marker = re.search(r"\[\[[^\[\]\n]+\]\]", raw)
-        if PERSON in raw or marker is None:
+        if PERSON in raw or marker is None or self.server.recovery and any(original in raw for original in (COMPANY, PERSON_DATV)):
             return self.send_json({"error": "Actual protected provider input absent"}, 400)
         text = "Принято: " + marker.group()
         tools = value.get("tools") or []
         messages = value.get("messages", value.get("input", []))
+        mode = json.dumps(next((message.get("content") for message in reversed(messages)
+            if message.get("role") == "user"), ""), ensure_ascii=False)
         tool_result = any(m.get("role") == "tool" or m.get("type") == "function_call_output" for m in messages)
         tool_name = None
         if tools and not tool_result:
             spec = tools[0].get("function", tools[0])
             tool_name = spec["name"]
+        if self.server.recovery:
+            if any(flag in mode for flag in ("RECOVERY_TOOL_SEED", "RECOVERY_AMBIGUOUS_SEED")):
+                assert any(tool.get("name", tool.get("function", {}).get("name")) == "search_web" for tool in tools)
+                tool_name = "search_web"
+            else:
+                tool_name = None
         # First native Tool round is accepted. A later provider transport error
         # gives a real terminal round2 failure without inventing bad receipts.
         if tool_result and "REJECT_ROUND2" in raw:
             return self.send_json({"error": {"message": "Fixed isolated second-round refusal", "type": "server_error"}}, 503)
         if self.path == "/v1/chat/completions":
             return self.chat(value, text, tool_name)
-        return self.send_responses(value, text, tool_name)
+        return self.send_responses(value, text, tool_name, mode)
 
     def sse(self, events):
         self.send_response(200)
@@ -138,7 +169,7 @@ class Boundary(BaseHTTPRequestHandler):
         events += [chunk({}, "tool_calls" if tool else "stop"), {**chunk({}), "choices": [], "usage": result["usage"]}, "[DONE]"]
         return self.sse(events)
 
-    def send_responses(self, payload, text, tool):
+    def send_responses(self, payload, text, tool, mode=""):
         message = {"type": "message", "id": "msg_saved_623", "role": "assistant", "status": "completed",
                    "content": [{"type": "output_text", "text": text, "annotations": []}]}
         output = [message]
@@ -146,13 +177,24 @@ class Boundary(BaseHTTPRequestHandler):
             output.append({"type": "function_call", "id": "fc_saved_623", "call_id": "call_saved_623",
                            "name": tool, "arguments": json.dumps({"command": text + ' "quoted" \\folder\nline'}, ensure_ascii=False)
                                if tool == "api_command" else "{}", "status": "completed"})
+        raw = json.dumps(payload, ensure_ascii=False)
+        if self.server.recovery and tool == "search_web":
+            markers = re.findall(r"\[\[PER:[^\[\]]+\]\]", raw)
+            org = re.search(r"\[\[ORG:[^\[\]]+\]\]", raw).group()
+            nominal = next(marker for marker in markers if marker.split(":")[1] == "B")
+            person = (next(marker for marker in markers if marker.split(":")[1] == "D")
+                      if "RECOVERY_AMBIGUOUS_SEED" in mode else nominal[:-2] + "|datv]]")
+            output[1]["call_id"] = "call_recovery_seed"
+            output[1]["arguments"] = json.dumps({"query": "Покупатель " + person + "; компания " + org},
+                                                  ensure_ascii=False, indent=2)
+        if self.server.recovery and "RECOVERY_REASONING_SEED" in mode:
+            output.insert(0, {"type": "reasoning", "id": "rs_recovery_623", "summary": [], "encrypted_content": OPAQUE})
         result = {"id": "resp_saved_623", "object": "response", "created_at": 1, "model": payload["model"],
                   "status": "completed", "output": output, "parallel_tool_calls": False,
                   "tool_choice": "auto", "tools": payload.get("tools", []),
                   "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}}
         # Explicit nonstream provider terminals for the composition regression.
         # These are external HTTP leaves, never fabricated gateway receipts.
-        raw = json.dumps(payload, ensure_ascii=False)
         if not payload.get("stream"):
             if "RESPONSE_INCOMPLETE" in raw:
                 result["status"] = message["status"] = "incomplete"
@@ -174,6 +216,13 @@ class Boundary(BaseHTTPRequestHandler):
                   {"type": "response.output_text.done", "item_id": message["id"], "output_index": 0, "content_index": 0, "text": text},
                   {"type": "response.content_part.done", "item_id": message["id"], "output_index": 0, "content_index": 0, "part": message["content"][0]},
                   {"type": "response.output_item.done", "output_index": 0, "item": message}]
+        if self.server.recovery and "RECOVERY_REASONING_SEED" in mode:
+            reasoning = output[0]
+            for event in events:
+                if event.get("output_index") == 0:
+                    event["output_index"] = 1
+            events.insert(1, {"type": "response.output_item.added", "output_index": 0, "item": reasoning})
+            events.append({"type": "response.output_item.done", "output_index": 0, "item": reasoning})
         if tool:
             call = output[1]
             events += [{"type": "response.output_item.added", "output_index": 1, "item": {**call, "status": "in_progress", "arguments": ""}},
@@ -186,7 +235,7 @@ class Boundary(BaseHTTPRequestHandler):
         return self.sse(events)
 
 
-async def serve_gateway(output, port, boundary_port):
+async def serve_gateway(output, port, boundary_port, recovery=False):
     """Use native initialization and HTTP app; retain real auth decision code."""
     import litellm
     from litellm.proxy import proxy_server
@@ -195,11 +244,22 @@ async def serve_gateway(output, port, boundary_port):
     from litellm.repositories.verification_token_repository import VerificationTokenRepository
     from litellm.proxy.types_utils.utils import get_instance_fn
     import uvicorn
+    import cryptography
+    from cryptography.fernet import Fernet
+    primitive = Fernet(Fernet.generate_key())
+    assert primitive.decrypt(primitive.encrypt(b"native-dependency")) == b"native-dependency"
 
     boundary = ThreadingHTTPServer(("0.0.0.0", boundary_port), Boundary)
     boundary.daemon_threads = True
     boundary.requests, boundary.detector_batches, boundary.auth_reads, boundary.raw_sdk = [], [], [], []
     boundary.evidence = output / "provider-requests.json"
+    if recovery and boundary.evidence.exists():
+        boundary.requests = json.loads(boundary.evidence.read_text())
+    boundary.recovery = recovery
+    boundary.context_observations, boundary.context_removals = [], []
+    boundary.crypto = {"version": cryptography.__version__, "native_fernet": True,
+                       "mapping_key_distinct": MAPPING_SECRET != SECRET}
+    boundary.miss_company = (output / "recovery-leaf.json").exists()
     thread = threading.Thread(target=boundary.serve_forever, daemon=True)
     thread.start()
     local = f"http://127.0.0.1:{boundary.server_port}"
@@ -213,21 +273,44 @@ async def serve_gateway(output, port, boundary_port):
             ((MODELS[0], "gpt-4o-mini", "chat"), (MODELS[1], "gpt-4.1-mini", "responses"))],
         "guardrails": [{"guardrail_name": "corporate-anonymizer", "litellm_params": {
             "guardrail": "guardrail.CorporateAnonymizer", "mode": ["pre_call", "post_call"], "default_on": True,
-            "detector_url": local, "detector_token": TOKEN, "server_secret": SECRET, "allow_http_loopback": True}}],
+            "detector_url": local, "detector_token": TOKEN, "server_secret": MAPPING_SECRET, "allow_http_loopback": True}}],
         "general_settings": {"custom_auth": "litellm_auth.gateway_auth", "master_key": "sk-isolated-unused-master",
             "custom_auth_run_common_checks": True, "fail_closed_budget_enforcement": True,
             "store_prompts_in_spend_logs": False},
         "litellm_settings": {"num_retries": 0, "request_timeout": 15, "turn_off_message_logging": True,
             "block_requests_for_models_without_pricing": True, "callbacks": ["saved_chat_receipt_fixture.capture"]},
     }
+    if recovery:
+        config["guardrails"][0]["litellm_params"].update(context_ttl=5, context_max_items=1)
     config_path = output / "gateway-config.json"
     config_path.write_text(json.dumps(config), encoding="utf-8")
     await proxy_server.initialize(config=str(config_path))
     guardrail_class = get_instance_fn("guardrail.CorporateAnonymizer", config_file_path=str(config_path))
     original_success = guardrail_class.async_post_call_success_hook
     original_stream = guardrail_class.async_post_call_streaming_iterator_hook
+    original_pre = guardrail_class.async_pre_call_hook
     def snapshot(value):
         return copy.deepcopy(value.model_dump() if hasattr(value, "model_dump") else value)
+
+    async def observed_pre(self, user_api_key_dict, cache, data, call_type):
+        scope = proxy_server.user_custom_auth.anonymizer_context(user_api_key_dict)
+        key = (scope["actor_id"], scope["context_id"])
+        event = {"pid": os.getpid(), "actor": key[0], "context": key[1], "present_before": key in self.contexts.entries}
+        boundary.context_observations.append(event)
+        result = await original_pre(self, user_api_key_dict, cache, data, call_type)
+        event.update(inventory_after=len(self.contexts.entries[key].values), opaque_after=len(self.contexts.entries[key].opaque_protocol))
+        return result
+
+    if recovery:
+        from anonymizer_context import ContextCache
+        original_remove = ContextCache._remove
+        def observed_remove(self, key):
+            session = self.entries[key]
+            boundary.context_removals.append({"actor": key[0], "context": key[1],
+                "age": self.clock() - session.touched, "ttl": self.ttl, "users": session.users})
+            return original_remove(self, key)
+        ContextCache._remove = observed_remove
+        guardrail_class.async_pre_call_hook = observed_pre
 
     async def observed_success(self, data, user_api_key_dict, response):
         before = snapshot(response)
@@ -303,6 +386,7 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--port", type=int, default=4000)
     parser.add_argument("--boundary-port", type=int, default=4001)
+    parser.add_argument("--recovery", action="store_true")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    asyncio.run(serve_gateway(args.output, args.port, args.boundary_port))
+    asyncio.run(serve_gateway(args.output, args.port, args.boundary_port, args.recovery))

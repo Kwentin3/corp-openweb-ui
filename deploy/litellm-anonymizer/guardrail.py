@@ -73,6 +73,15 @@ class _RequestState:
             and all(scope.get(key) is None for key in ("root_chat_id", "chat_id", "message_id", "root_message_id")))
         self.protocol_calls = {}
         self.receipt_snapshot = None
+        self.replay_sources = set()
+        self.input_sha256 = None
+
+    @property
+    def checkpoint_producer(self):
+        if self.saved_receipt and self.scope.get("category") == "personal" and self.scope.get("saved_checkpoint") is True:
+            return {"call_id": self.scope["call_id"], "model": self.scope["model"],
+                    "chat_id": self.scope["chat_id"], "message_id": self.scope["message_id"]}
+        return None
 
     @property
     def values(self):
@@ -233,10 +242,21 @@ class CorporateAnonymizer(CustomGuardrail):
             if (name not in schemas or not callable(digest)
                     or digest(schemas[name]) != operation.get("schema_digest")):
                 raise ContextUnavailable("Схема проверенного инструмента изменилась; раскрытие запрещено.")
-        session, fresh = self.contexts.acquire(scope["actor_id"], scope["context_id"])
+        session, _ = self.contexts.acquire(scope["actor_id"], scope["context_id"])
         owner._corp_anonymizer_request = _RequestState(
             session, scope, self.contexts, owner, auth_owner=configured_auth, auth=user_api_key_dict)
         owner._corp_anonymizer_request.api = "responses" if call_type in ("responses", "aresponses") else "chat"
+        state = owner._corp_anonymizer_request
+        try:
+            for item in (scope.get("checkpoints") or []) if scope.get("saved_checkpoint") is True else []:
+                state.replay_sources.update(session.import_checkpoint(item["checkpoint"], item["receipt"]["producer"]))
+            if scope.get("saved_checkpoint") is True and set(scope.get("inventory") or []) - set(session.inventory()):
+                raise ContextUnavailable("Нет сохранённого checkpoint для прежних меток; исходные данные не отправлены.")
+            if scope.get("saved_checkpoint") is True:
+                session.admit_opaque(self._opaque_bindings(data, state), scope["model"], state.api, state.replay_sources)
+        except BaseException:
+            _release(data)
+            raise
         if scope.get("service_operation") == "document_ocr":
             return data
         allowed_images = set(scope.get("images", {}).get("user_original_sha256", [])) | set(scope.get("images", {}).get("masked_office_sha256", []))
@@ -252,22 +272,93 @@ class CorporateAnonymizer(CustomGuardrail):
         elif not self.inject_advisory_message(data, MODEL_HINT):
             _release(data)
             raise ContextUnavailable("Невозможно передать модели правила сохранения служебных меток.")
+        try:
+            replay = self._saved_call_slots(data, state)
+        except BaseException:
+            _release(data)
+            raise
         if call_type in ("responses", "aresponses"):
             try:
-                return await ResponsesInputHandler().process_input_messages(
+                result = await ResponsesInputHandler().process_input_messages(
                     data=data, guardrail_to_apply=self, litellm_logging_obj=owner
                 )
+                self._finish_input(result, state, replay)
+                return result
             except BaseException:
                 _release(data)
                 raise
         data["guardrail_to_apply"] = self
         try:
-            return await unified_guardrail.async_pre_call_hook(
+            result = await unified_guardrail.async_pre_call_hook(
                 user_api_key_dict=user_api_key_dict, cache=cache, data=data, call_type=call_type
             )
+            self._finish_input(result, state, replay)
+            return result
         except BaseException:
             _release(data)
             raise
+
+    @staticmethod
+    def _saved_call_slots(data, state):
+        slots = []
+        for field in ("messages", "input"):
+            messages = data.get(field)
+            for index, message in enumerate(messages if isinstance(messages, list) else []):
+                if not isinstance(message, dict):
+                    continue
+                if message.get("type") == "function_call" and message.get("role") in (None, "assistant"):
+                    calls = [(None, message, message.get("call_id"))]
+                elif message.get("role") == "assistant":
+                    calls = [(offset, call.get("function") or {}, call.get("id"))
+                        for offset, call in enumerate(message.get("tool_calls") or []) if isinstance(call, dict)]
+                else:
+                    calls = []
+                for offset, function, call_id in calls:
+                    raw = state.session.replay_arguments(call_id, function.get("name"), function.get("arguments"),
+                                                         sources=state.replay_sources, projected_ids=state.api == "responses")
+                    if raw is not None:
+                        slots.append((field, index, offset, call_id, function.get("name"), raw))
+                    elif state.scope.get("saved_checkpoint") is True:
+                        raise ContextUnavailable("Нет проверенного raw источника прежнего вызова; история сохранена, запрос модели не отправлен.")
+        return slots
+
+    @staticmethod
+    def _opaque_bindings(value, state):
+        accessor = getattr(state.auth_owner, "anonymizer_opaque_bindings", None)
+        if not callable(accessor):
+            raise ContextUnavailable("Проверка источника скрытого состояния недоступна.")
+        return accessor(value.model_dump() if hasattr(value, "model_dump") else value)
+
+    def _finish_input(self, data, state, replay):
+        self._apply_saved_calls(data, replay)
+        if state.checkpoint_producer is not None:
+            prepared = {key: data[key] for key in ("model", "messages", "input", "instructions", "tools",
+                        "response_format", "text", "extra_body", "metadata") if key in data}
+            state.input_sha256 = hashlib.sha256(json.dumps(prepared, ensure_ascii=False, sort_keys=True,
+                separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+    def _record_opaque(self, response, state):
+        if state.checkpoint_producer is not None:
+            state.session.record_opaque(self._opaque_bindings(response, state), state.checkpoint_producer,
+                                        state.scope["model"], state.api, state.input_sha256)
+
+    @staticmethod
+    def _apply_saved_calls(data, slots):
+        for field, index, offset, call_id, name, raw in slots:
+            try:
+                message = data[field][index]
+                if offset is None:
+                    valid = message.get("type") == "function_call" and message.get("role") in (None, "assistant") and message.get("call_id") == call_id
+                    function = message
+                else:
+                    call = message["tool_calls"][offset]
+                    valid = message.get("role") == "assistant" and call.get("id") == call_id
+                    function = call["function"]
+                if not valid or function.get("name") != name:
+                    raise ValueError()
+                function["arguments"] = raw
+            except (KeyError, TypeError, IndexError, AttributeError, ValueError):
+                raise ContextUnavailable("Штатное поле прежнего вызова изменилось; raw повтор остановлен.") from None
 
     @staticmethod
     def _images(data):
@@ -325,6 +416,7 @@ class CorporateAnonymizer(CustomGuardrail):
                     raise HTTPException(status_code=503, detail={"error": {
                         "code": "provider_responses_refusal",
                         "message": "Модель отказалась отвечать; текст и вызовы инструментов не приняты."}})
+            self._record_opaque(response, _state(data))
             result = await unified_guardrail.async_post_call_success_hook(
                 data=data, user_api_key_dict=user_api_key_dict, response=response
             )
@@ -352,8 +444,7 @@ class CorporateAnonymizer(CustomGuardrail):
                 if _get(part, "type") == "refusal":
                     _set(part, "refusal", state.restore(_get(part, "refusal", "")))
 
-    @staticmethod
-    def _record_protocol(state, call_id, name, raw_arguments):
+    def _record_protocol(self, state, call_id, name, raw_arguments):
         """Bind the finalized raw masked call at its existing transform owner."""
         if not state.saved_receipt:
             return
@@ -370,6 +461,9 @@ class CorporateAnonymizer(CustomGuardrail):
         if call_id not in state.protocol_calls and len(state.protocol_calls) >= 64:
             raise ContextUnavailable("Превышен лимит привязок инструментов.")
         state.protocol_calls[call_id] = descriptor
+        if state.checkpoint_producer is not None:
+            served = self._arguments(raw_arguments, state, name=name)
+            state.session.record_call(state.checkpoint_producer, call_id, name, raw_arguments, served)
 
     @staticmethod
     def _attach_receipt(event, state):
@@ -377,23 +471,33 @@ class CorporateAnonymizer(CustomGuardrail):
             return event
         fields = _get(event, "provider_specific_fields")
         if (fields is not None and not isinstance(fields, dict)) or (
-                isinstance(fields, dict) and "corporate_anonymizer_receipt" in fields):
+                isinstance(fields, dict) and {"corporate_anonymizer_receipt", "corporate_anonymizer_checkpoint"}.intersection(fields)):
             raise ContextUnavailable("Недоверенный источник квитанции обезличивания.")
         inventory = state.session.inventory()
         snapshot = (tuple(inventory), tuple(sorted((key, item["name"], item["arguments_sha256"])
-                    for key, item in state.protocol_calls.items())))
+                    for key, item in state.protocol_calls.items())), state.session.revision)
         if snapshot == state.receipt_snapshot:
             return event
         signer = getattr(state.auth_owner, "anonymizer_receipt_signer", None)
         if not callable(signer):
             raise ContextUnavailable("Подпись квитанции обезличивания недоступна.")
-        receipt = signer(state.auth, inventory=inventory, protocol_calls=dict(state.protocol_calls))
+        checkpoint = state.session.checkpoint(state.checkpoint_producer) if state.checkpoint_producer is not None else None
+        options = {"checkpoint_sha256": hashlib.sha256(checkpoint.encode("ascii")).hexdigest()} if checkpoint is not None else {}
+        if checkpoint is not None:
+            if state.input_sha256 is None:
+                raise ContextUnavailable("Нет подтверждения обезличенного входа для checkpoint.")
+            options.update(request_sha256=state.input_sha256, native_api="aresponses" if state.api == "responses" else "acompletion",
+                opaque_protocol=sorted({proof["binding"] for proof in state.session.opaque_protocol.values()
+                    if proof["producer"] == state.checkpoint_producer
+                    and (proof["model"], proof["api"]) == (state.scope["model"], state.api)}))
+        receipt = signer(state.auth, inventory=inventory, protocol_calls=dict(state.protocol_calls), **options)
         if not isinstance(receipt, dict):
             raise ContextUnavailable("Квитанция сохранённого чата не подтверждена.")
         # Internal delta snapshots and native raw SDK/Logging objects keep their
         # masked representation. Only this served copy acquires the carrier.
         served = copy.deepcopy(event)
-        _set(served, "provider_specific_fields", {**(fields or {}), "corporate_anonymizer_receipt": receipt})
+        _set(served, "provider_specific_fields", {**(fields or {}), "corporate_anonymizer_receipt": receipt,
+            **({"corporate_anonymizer_checkpoint": checkpoint} if checkpoint is not None else {})})
         state.receipt_snapshot = snapshot
         return served
 
@@ -903,6 +1007,7 @@ class CorporateAnonymizer(CustomGuardrail):
                     yield event
                 return
             async for event in response:
+                self._record_opaque(event, state)
                 event = copy.deepcopy(event)
                 kind = _get(event, "type")
                 if kind is not None and _get(event, "sequence_number") is not None:

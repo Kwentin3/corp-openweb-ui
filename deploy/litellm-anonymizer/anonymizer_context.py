@@ -39,10 +39,14 @@ def kind_for(entity):
 
 class Session:
     def __init__(self, secret, actor, context, reserve=None):
+        self.actor, self.context = actor, context
         self.key = hmac.digest(secret, json.dumps([actor, context], ensure_ascii=False).encode("utf-8"), "sha256")
         self.values = {}
         self.kinds = {}
         self.urls = {}
+        self.raw_calls = {}
+        self.opaque_protocol = {}
+        self.revision = 0
         self.users = 0
         self.size = 1024
         self.touched = time.monotonic()
@@ -62,8 +66,7 @@ class Session:
                 raise ContextUnavailable("Контекст обезличивания утрачен.")
             return sorted(self.values)
 
-    def token(self, value, entity="TEXT"):
-        kind = kind_for(entity)
+    def _marker(self, value, kind):
         digest = hmac.digest(self.key, json.dumps([kind, value], ensure_ascii=False).encode("utf-8"), "sha256")
         length, count = "", len(value)
         if not 0 < count <= 100000:
@@ -72,6 +75,11 @@ class Session:
             count, digit = divmod(count, 36)
             length = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"[digit] + length
         marker = "[[" + kind + ":" + length + ":" + base64.b32encode(digest[:8]).decode().rstrip("=") + "]]"
+        return marker
+
+    def token(self, value, entity="TEXT"):
+        kind = kind_for(entity)
+        marker = self._marker(value, kind)
         with self._lock:
             if self.closed:
                 raise ContextUnavailable("Контекст обезличивания утрачен; требуется восстановление из исходного контекста портала.")
@@ -84,6 +92,7 @@ class Session:
                 self.values[marker] = value
                 self.kinds[marker] = kind
                 self._pattern = None
+                self.revision += 1
             return marker
 
     def prepare(self, text):
@@ -175,6 +184,7 @@ class Session:
                             self.values[match.group()] = rendered
                             self.kinds[match.group()] = "PER"
                             self._pattern = None
+                            self.revision += 1
                 value = self.values[match.group()]
             return json.dumps(value, ensure_ascii=False)[1:-1] if json_fragment else value
         return MARKER.sub(replace, text)
@@ -189,12 +199,197 @@ class Session:
                 self._reserve(amount)
                 self.size += amount
                 self.urls[masked] = original
+                self.revision += 1
+
+    def record_call(self, producer, call_id, name, raw_arguments, served_arguments):
+        """Retain the actual masked JSON, never invert employee-facing forms."""
+        if self.closed:
+            raise ContextUnavailable("Контекст обезличивания утрачен.")
+        raw, served = json.loads(raw_arguments), json.loads(served_arguments)
+        if not isinstance(raw, dict) or not isinstance(served, dict):
+            raise ContextUnavailable("Неизвестная форма аргументов сохранённого вызова.")
+        def protected(value):
+            if isinstance(value, str):
+                self.validate_markers(value)
+                if self.mask_known(value) != value:
+                    raise ContextUnavailable("Raw история инструмента содержит исходное значение; точный повтор запрещён.")
+            elif type(value) in (int, float):
+                if self.mask_known(str(value)) != str(value):
+                    raise ContextUnavailable("Raw история инструмента содержит исходный реквизит; точный повтор запрещён.")
+            elif isinstance(value, list):
+                for item in value:
+                    protected(item)
+            elif isinstance(value, dict):
+                for key, item in value.items():
+                    protected(key)
+                    protected(item)
+        protected(raw)
+        descriptor = {"producer": dict(producer), "call_id": call_id, "name": name,
+            "raw_arguments": raw_arguments, "served_arguments_sha256": self._arguments_digest(served)}
+        identifier = producer["call_id"] + ":" + call_id
+        with self._lock:
+            previous = self.raw_calls.get(identifier)
+            if previous is not None and previous != descriptor:
+                raise ContextUnavailable("Raw источник завершённого вызова изменён.")
+            if previous is None:
+                amount = len(json.dumps(descriptor, ensure_ascii=False).encode()) * 4 + 512
+                self._reserve(amount)
+                self.size += amount
+                self.raw_calls[identifier] = descriptor
+                self.revision += 1
+
+    @staticmethod
+    def _arguments_digest(value):
+        return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+    def _fernet(self):
+        from cryptography.fernet import Fernet
+        return Fernet(base64.urlsafe_b64encode(hmac.digest(self.key, b"anonymizer-checkpoint-v1", "sha256")))
+
+    def record_opaque(self, bindings, producer, model, api, request_sha256):
+        """Origin is an actual response to this owner's protected input."""
+        with self._lock:
+            if self.closed or bindings and (not isinstance(request_sha256, str) or not re.fullmatch("[a-f0-9]{64}", request_sha256)):
+                raise ContextUnavailable("Нет подтверждения обезличенного входа для скрытого состояния.")
+            additions = {}
+            for digest in bindings:
+                identifier = producer["call_id"] + ":" + digest
+                proof = {"binding": digest, "producer": dict(producer), "model": model, "api": api, "request_sha256": request_sha256}
+                if identifier in self.opaque_protocol and self.opaque_protocol[identifier] != proof:
+                    raise ContextUnavailable("Источник скрытого состояния изменён.")
+                if identifier not in self.opaque_protocol:
+                    additions[identifier] = proof
+            if additions:
+                amount = sum(len(json.dumps(item, ensure_ascii=False).encode()) * 4 + 512 for item in additions.values())
+                self._reserve(amount)
+                self.size += amount
+                self.opaque_protocol.update(additions)
+                self.revision += 1
+
+    def admit_opaque(self, bindings, model, api, sources):
+        with self._lock:
+            for digest in bindings:
+                if not any("opaque:" + key in sources and proof["binding"] == digest
+                           and (proof["model"], proof["api"]) == (model, api)
+                           for key, proof in self.opaque_protocol.items()):
+                    raise ContextUnavailable("Нет проверенного источника скрытого состояния на обезличенном входе; история сохранена, запрос модели не отправлен.")
+
+    def checkpoint(self, producer):
+        """Fernet owns authenticated encryption; the portal only stores its token."""
+        with self._lock:
+            if self.closed:
+                raise ContextUnavailable("Контекст обезличивания утрачен.")
+            value = {"schema": 1, "actor_id": self.actor, "context_id": self.context,
+                "producer": dict(producer), "values": self.values, "kinds": self.kinds,
+                "urls": self.urls,
+                "calls": {key: item for key, item in self.raw_calls.items() if item["producer"] == producer},
+                "opaque_protocol": {key: item for key, item in self.opaque_protocol.items() if item["producer"] == producer}}
+            raw = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+            if len(raw) > 4 * 1024 * 1024:
+                raise ContextUnavailable("Checkpoint превышает лимит защищённого контекста; ответ остановлен.")
+            return self._fernet().encrypt(raw).decode("ascii")
+
+    def import_checkpoint(self, checkpoint, producer):
+        from cryptography.fernet import InvalidToken
+        if self.closed:
+            raise ContextUnavailable("Контекст обезличивания утрачен.")
+        try:
+            if not isinstance(checkpoint, str) or len(checkpoint) > 4 * ((4 * 1024 * 1024 + 258) // 3):
+                raise ValueError()
+            raw = self._fernet().decrypt(checkpoint.encode("ascii"))
+            if len(raw) > 4 * 1024 * 1024:
+                raise ValueError()
+            value = json.loads(raw)
+            if (not isinstance(value, dict) or set(value) != {"schema", "actor_id", "context_id", "producer", "values", "kinds", "urls", "calls", "opaque_protocol"}
+                    or type(value["schema"]) is not int or value["schema"] != 1
+                    or (value["actor_id"], value["context_id"], value["producer"]) != (self.actor, self.context, producer)):
+                raise ValueError()
+            values, kinds, urls, calls = (value[key] for key in ("values", "kinds", "urls", "calls"))
+            opaque = value["opaque_protocol"]
+            if not all(isinstance(item, dict) for item in (values, kinds, urls, calls, opaque)) or set(values) != set(kinds):
+                raise ValueError()
+            # Check every base against its exact owned HMAC. Case forms come
+            # from the authenticated prior state, not current morphology/NER.
+            for marker, original in values.items():
+                parsed = MARKER.fullmatch(marker)
+                if parsed is None or not isinstance(original, str) or not original or kinds[marker] != parsed["kind"]:
+                    raise ValueError()
+                base = "[[" + parsed["kind"] + ":" + parsed["size"] + ":" + parsed["proof"] + "]]"
+                if parsed["case"]:
+                    if parsed["kind"] != "PER" or base not in values:
+                        raise ValueError()
+                else:
+                    if self._marker(original, parsed["kind"]) != marker:
+                        raise ValueError()
+            for identifier, proof in opaque.items():
+                if (not isinstance(proof, dict) or set(proof) != {"binding", "producer", "model", "api", "request_sha256"}
+                        or not isinstance(proof["binding"], str) or not re.fullmatch("[a-f0-9]{64}", proof["binding"])
+                        or proof["producer"] != producer or proof["producer"].get("model") != proof["model"]
+                        or identifier != producer["call_id"] + ":" + proof["binding"]
+                        or proof["api"] not in ("chat", "responses")
+                        or not isinstance(proof["request_sha256"], str) or not re.fullmatch("[a-f0-9]{64}", proof["request_sha256"])):
+                    raise ValueError()
+            if not all(isinstance(key, str) and isinstance(item, str) for key, item in urls.items()):
+                raise ValueError()
+            for identifier, call in calls.items():
+                if (not isinstance(call, dict) or set(call) != {"producer", "call_id", "name", "raw_arguments", "served_arguments_sha256"}
+                        or call["producer"] != producer or not isinstance(call["call_id"], str)
+                        or identifier != call["producer"].get("call_id", "") + ":" + call["call_id"]
+                        or not isinstance(call["name"], str) or not isinstance(call["raw_arguments"], str)
+                        or not isinstance(json.loads(call["raw_arguments"]), dict)
+                        or not isinstance(call["served_arguments_sha256"], str)
+                        or not re.fullmatch("[a-f0-9]{64}", call["served_arguments_sha256"])):
+                    raise ValueError()
+        except (InvalidToken, UnicodeError, ValueError, TypeError, KeyError):
+            raise ContextUnavailable("Checkpoint обезличивания повреждён или принадлежит другому пользователю/чату.") from None
+        with self._lock:
+            for old, incoming in ((self.values, values), (self.kinds, kinds), (self.urls, urls), (self.raw_calls, calls), (self.opaque_protocol, opaque)):
+                if any(key in old and old[key] != item for key, item in incoming.items()):
+                    raise ContextUnavailable("Checkpoint конфликтует с точным защищённым состоянием.")
+            amount = sum(len(item.encode()) * 4 + len(key) * 2 + 512 for key, item in values.items() if key not in self.values)
+            amount += sum((len(key.encode()) + len(item.encode())) * 4 + 256 for key, item in urls.items() if key not in self.urls)
+            amount += sum(len(json.dumps(item, ensure_ascii=False).encode()) * 4 + 512 for key, item in calls.items() if key not in self.raw_calls)
+            amount += sum(len(json.dumps(item, ensure_ascii=False).encode()) * 4 + 512 for key, item in opaque.items() if key not in self.opaque_protocol)
+            if amount:
+                self._reserve(amount)
+                self.size += amount
+                self.values.update(values)
+                self.kinds.update(kinds)
+                self.urls.update(urls)
+                self.raw_calls.update(calls)
+                self.opaque_protocol.update(opaque)
+                self._pattern = None
+                self.revision += 1
+            return set(calls) | {"opaque:" + digest for digest in opaque}
+
+    def replay_arguments(self, call_id, name, arguments, *, sources=None, projected_ids=False):
+        """Only authenticated saved sources can restore a provider protocol slot."""
+        with self._lock:
+            if self.closed:
+                raise ContextUnavailable("Контекст обезличивания утрачен.")
+            candidates = [item for key, item in self.raw_calls.items() if (item["call_id"] == call_id or projected_ids
+                          and len(item["call_id"]) > 64 and hashlib.sha256(item["call_id"].encode()).hexdigest() == call_id)
+                          and (sources is None or key in sources)]
+            if not candidates:
+                return None
+            try:
+                digest = self._arguments_digest(json.loads(arguments))
+                raw = {item["raw_arguments"] for item in candidates if item["name"] == name
+                    and digest in (item["served_arguments_sha256"], self._arguments_digest(json.loads(item["raw_arguments"])))}
+            except (TypeError, ValueError):
+                raw = set()
+            if len(raw) != 1:
+                raise ContextUnavailable("Аргументы/источник прежнего вызова изменены или неоднозначны; повтор остановлен.")
+            return next(iter(raw))
 
     def clear(self):
         self.closed = True
         self.values.clear()
         self.kinds.clear()
         self.urls.clear()
+        self.raw_calls.clear()
+        self.opaque_protocol.clear()
         self.key = b""
         self._pattern = None
 

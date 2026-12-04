@@ -314,14 +314,29 @@ class Filter:
             root_chat_id, root_answer_id = chat_id, answer_id
             context[ROOT_CAPSULE] = encode_root(secret, user_id=user_id,
                 root_chat_id=root_chat_id, root_answer_id=root_answer_id)
-            setattr(__request__.state, ROOT_STATE, context[ROOT_CAPSULE])
+        # Native saved-session fan-out copies per-model metadata, including for
+        # an internal child. Bind the already verified parent/primary capsule
+        # on this request before the native permission adapter consumes it.
+        setattr(__request__.state, ROOT_STATE, context[ROOT_CAPSULE])
 
         # Replace client-carried scope. Existing model messages/tools/params stay untouched.
         permissions = None
+        # The community inner loop does not invoke this response consumer.
+        # Its existing receipt gap does not authorize a new opaque bulk wire.
+        saved_checkpoint = self.valves.anonymizer_response_barrier and metadata.get("task") != "sub_agent"
         if self.valves.anonymizer_operations:
             from employee_budget_anonymizer_native import native_anonymizer_permissions
             permissions = await native_anonymizer_permissions(body, metadata, __request__, user, root_chat_id,
-                __event_emitter__, secret=secret, office_workflow=self.valves.anonymizer_office_workflow)
+                __event_emitter__, secret=secret, office_workflow=self.valves.anonymizer_office_workflow,
+                saved_checkpoint=saved_checkpoint, wire_model=wire_model)
+        elif saved_checkpoint:
+            from employee_budget_anonymizer_native import native_history_context
+            history = await native_history_context(body, __request__, user, root_chat_id, secret, model=wire_model)
+            permissions = {"operations": {}, "url_hashes": [], "inventory": sorted(history["inventory"]),
+                "protocol_calls": history["protocol_calls"], "continuity": history["continuity"],
+                **({"checkpoint_sha256": history["checkpoint_sha256"]} if "checkpoint_sha256" in history else {})}
+        if saved_checkpoint:
+            permissions = {**permissions, "saved_checkpoint": True}
         token = encode_call(secret, user_id=user_id,
             chat_id=chat_id, answer_id=answer_id, root_chat_id=root_chat_id,
             root_answer_id=root_answer_id, model=wire_model, anonymizer=permissions)

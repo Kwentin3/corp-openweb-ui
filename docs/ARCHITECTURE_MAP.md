@@ -145,8 +145,36 @@ auth signer и carrier. Service Pipe проверяет actor/chat/call/model/ta
 получает права серверного исполнителя; неизвестный входной encrypted reasoning
 отклоняется до конвертации без переписывания. В изолированной native среде
 приняты четыре Service Tasks и 13 API-сценариев с фиксированными внешними
-ответами. API credential ingress, восстановление старого контекста и конечная
-приёмка на портале не подтверждены. Включение остаётся OFF.
+ответами. Дополнительные четыре TCP HTTP-сценария прошли через штатную
+авторизацию API-ключа без подмены auth: изолированный admin и явно включённая
+endpoint policy, с фиксированными provider/detector/financial leaves.
+Production policy, обычный пользователь и конечная приёмка на портале ещё не
+подтверждены. Включение остаётся OFF.
+
+Локальный кандидат восстановления сохраняет зашифрованный пакет соответствий
+и точных исходных аргументов через тот же carrier и атомарную запись квитанции
+в `Chats.meta`. `Session` остаётся единственным владельцем отображения и
+воспроизведения; стандартный Fernet использует существующий секрет только
+шлюза. OpenWebUI хранит непрозрачный пакет. При следующем запросе существующий
+native history owner читает его с ACL и подписью, внутренний metadata carrier
+проверяется и удаляется custom auth до Logging/provider, а guardrail
+восстанавливает Session. Бюджет карты и raw replay остаётся 4 MiB, JWT/receipt —
+64 KiB; отдельный внутренний bulk ограничен 6 MiB. Для API без чата, Tasks и
+community inner loop этот saved-chat режим не включается.
+Копии метаданных primary и штатного internal child привязываются к существующему
+проверенному root-контексту; дочерний чат сохраняет собственные IDs.
+Native primary приёмка подтвердила настоящий перезапуск, TTL и eviction:
+усечённая история, пропуск известной компании детектором, точные raw JSON и
+падежи, сохранность выданного opaque state и запись пакета до выдачи. Подмена
+аргументов/пакета/actor/root и неизвестный opaque state остановлены до провайдера;
+ошибка хранения не выпускает защищённый ответ. Provider/detector/financial
+leaves фиксированы. Отдельный focused OFF-сценарий подтвердил завершённый чат
+без нового checkpoint в wire/SQL; прежний observer-interfered результат сохранён.
+Native child и конечная приёмка портала ещё не пройдены.
+Неизвестное legacy opaque состояние не считается безопасным; отказ не удаляет
+историю/reasoning.
+Источники, условия и границы приведены в
+[отчёте восстановления](reports/2026-12-04/GOAL623_SAVED_HISTORY_RECOVERY.md).
 Новый сервис, база соответствий и парсер потока не
 добавляются. Кандидат не установлен на рабочем портале; изолированная проверка
 не заменяет приёмку качества, всего каталога и конечных пользовательских сценариев.
@@ -154,8 +182,9 @@ auth signer и carrier. Service Pipe проверяет actor/chat/call/model/ta
 ```mermaid
 flowchart LR
   G["CustomGuardrail LiteLLM\nкандидат, чаты ещё не переключены"] -->|"проверенный HTTPS /analyze + bearer"| A["Отдельный VPS · systemd активен\nPresidio + готовый NER"]
-  G -.->|"Session inventory → auth signer → native carrier"| R
-  R["provider-response-v0.12.2\nизолированный кандидат"] -.->|"проверенная квитанция"| H["OpenWebUI Chats\nштатная история и инструменты"]
+  G -.->|"inventory + Fernet checkpoint → signer/carrier"| R
+  R["provider-response-v0.12.2\nизолированный кандидат"] -.->|"квитанция + opaque packet · атомарно"| H["OpenWebUI Chats\nштатная история и инструменты"]
+  H -.->|"ACL + signed digest → internal metadata"| G
   R -.->|"кандидат Tasks / unsaved API"| Q["Service Pipe / request state\nприём без фиктивной истории"]
 ```
 

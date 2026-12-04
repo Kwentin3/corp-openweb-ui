@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import hashlib
+import json
 
 import pytest
 
@@ -153,3 +155,140 @@ def test_ram_loss_with_full_original_history_exposes_reconstruction_gap():
     # this value from the ciphertext/marker without a trustworthy source binding.
     assert after.token(original, "ORGANIZATION") == old_marker
     assert after.restore(old_marker) == original
+
+
+@pytest.mark.parametrize("loss", ["restart", "ttl", "eviction"])
+def test_checkpoint_recovers_exact_mapping_and_raw_case_call_after_cache_loss(loss):
+    async def run():
+        now = [0]
+        cache = ContextCache(SECRET, ttl=10, max_contexts=1, clock=lambda: now[0])
+        first, _ = cache.acquire("actor", "root")
+        company = 'ООО "Ромашка"'
+        org = first.token(company, "ORG")
+        person = first.token("Иван", "PER")
+        first.token("Ивана", "PER")
+        variant = person[:-2] + "|gent]]"
+        # The actual morphology leaf's rendered output, as in the existing
+        # ambiguity witness. Recovery must retain it instead of inflecting again.
+        first.values[variant], first.kinds[variant] = "Ивана", "PER"
+        producer = {"call_id": "dispatch-1", "model": "test", "chat_id": "root", "message_id": "answer"}
+        raw = '{\n  "query": "' + variant + '", "company": "' + org + '", "role": "покупатель"\n}'
+        served = json.dumps({"query": "Ивана", "company": company, "role": "покупатель"}, ensure_ascii=False)
+        first.record_call(producer, "call-1", "research", raw, served)
+        first.bind_url("https://example.org/" + org, "https://example.org/company")
+        checkpoint = first.checkpoint(producer)
+        assert company not in checkpoint and "Ивана" not in checkpoint
+        cache.release("actor", "root", first)
+        if loss == "restart":
+            cache = ContextCache(SECRET)
+        elif loss == "ttl":
+            now[0] = 11
+        else:
+            other, _ = cache.acquire("actor", "another-root")
+            cache.release("actor", "another-root", other)
+        resumed, fresh = cache.acquire("actor", "root")
+        assert fresh and resumed.values == {}
+        sources = resumed.import_checkpoint(checkpoint, producer)
+        # The prepared payload has no original first user message. The new
+        # detector can return no entities; exact known matching is back already.
+        prepared = [{"role": "assistant", "tool_calls": [{"id": "call-1", "function": {"name": "research", "arguments": served}}]},
+                    {"role": "tool", "tool_call_id": "call-1", "content": "ready"},
+                    {"role": "user", "content": "Продолжи с " + company}]
+        assert resumed.mask_known(prepared[-1]["content"]) == "Продолжи с " + org
+        assert resumed.known_recognizers([company])
+        assert resumed.restore(variant) == "Ивана"
+        assert resumed.replay_arguments("call-1", "research", served, sources=sources) == raw
+        assert resumed.urls == {"https://example.org/" + org: "https://example.org/company"}
+        assert resumed.replay_arguments("call-1", "research", served, sources=set()) is None
+        for name, arguments in (("foreign", served), ("research", '{"query":"changed"}')):
+            with pytest.raises(ContextUnavailable):
+                resumed.replay_arguments("call-1", name, arguments, sources=sources)
+        cache.release("actor", "root", resumed)
+    asyncio.run(run())
+
+
+def test_checkpoint_authentication_actor_root_producer_and_conflicts():
+    producer = {"call_id": "dispatch", "model": "test", "chat_id": "root", "message_id": "answer"}
+    source = Session(SECRET, "actor", "root")
+    marker = source.token('ООО "Ромашка"', "ORG")
+    checkpoint = source.checkpoint(producer)
+    for session, token, bound in (
+        (Session(SECRET, "other", "root"), checkpoint, producer),
+        (Session(SECRET, "actor", "other"), checkpoint, producer),
+        (Session(SECRET, "actor", "root"), checkpoint[:-8] + "mutated!", producer),
+        (Session(SECRET, "actor", "root"), checkpoint, {**producer, "message_id": "foreign"}),
+    ):
+        with pytest.raises(ContextUnavailable):
+            session.import_checkpoint(token, bound)
+        assert session.values == {}
+    conflicting = Session(SECRET, "actor", "root")
+    conflicting.values[marker], conflicting.kinds[marker] = "wrong", "ORG"
+    with pytest.raises(ContextUnavailable, match="конфликт"):
+        conflicting.import_checkpoint(checkpoint, producer)
+    forged = json.loads(source._fernet().decrypt(checkpoint.encode()))
+    forged["values"][marker] = "A different exact value"
+    mutated = source._fernet().encrypt(json.dumps(forged).encode()).decode()
+    assert mutated != checkpoint
+    with pytest.raises(ContextUnavailable):
+        Session(SECRET, "actor", "root").import_checkpoint(mutated, producer)
+
+
+def test_checkpoint_raw_replay_uses_the_same_context_budget_and_never_guesses():
+    async def run():
+        producer = {"call_id": "dispatch", "model": "test", "chat_id": "root", "message_id": "answer"}
+        source = Session(SECRET, "actor", "root")
+        marker = source.token("Иван", "PER")
+        raw = json.dumps({"query": marker})
+        served = json.dumps({"query": "Иван"})
+        source.record_call(producer, "call", "research", raw, served)
+        with pytest.raises(ContextUnavailable, match="исходное"):
+            source.record_call(producer, "unsafe", "research", served, served)
+        # Same served value may have two authenticated raw sources. Guessing
+        # one would corrupt signed/provider history, even within the same actor.
+        source.record_call({**producer, "call_id": "other-dispatch"}, "call", "research", "  " + raw, served)
+        with pytest.raises(ContextUnavailable, match="неоднозначны"):
+            source.replay_arguments("call", "research", served)
+        cold = Session(SECRET, "actor", "root")
+        owned = cold.import_checkpoint(source.checkpoint(producer), producer)
+        other_producer = {**producer, "call_id": "other-dispatch"}
+        owned.update(cold.import_checkpoint(source.checkpoint(other_producer), other_producer))
+        with pytest.raises(ContextUnavailable, match="неоднозначны"):
+            cold.replay_arguments("call", "research", served, sources=owned)
+        limited = ContextCache(SECRET, max_context_bytes=1200)
+        target, _ = limited.acquire("actor", "root")
+        before = target.size
+        with pytest.raises(ContextUnavailable, match="лимит"):
+            target.import_checkpoint(source.checkpoint(producer), producer)
+        assert target.size == before and target.values == {} and target.raw_calls == {}
+        limited.release("actor", "root", target)
+    asyncio.run(run())
+
+
+def test_cold_opaque_origin_requires_protected_input_and_exact_model_and_verified_source():
+    producer = {"call_id": "dispatch", "model": "test", "chat_id": "root", "message_id": "answer"}
+    source = Session(SECRET, "actor", "root")
+    with pytest.raises(ContextUnavailable):
+        source.record_opaque(["a" * 64], producer, "test", "responses", None)
+    assert source.opaque_protocol == {}
+    source.record_opaque(["a" * 64], producer, "test", "responses", "b" * 64)
+    resumed = Session(SECRET, "actor", "root")
+    owned = resumed.import_checkpoint(source.checkpoint(producer), producer)
+    resumed.admit_opaque(["a" * 64], "test", "responses", owned)
+    for bindings, model, api, proof in ((["a" * 64], "test", "responses", set()),
+            (["c" * 64], "test", "responses", owned), (["a" * 64], "foreign", "responses", owned),
+            (["a" * 64], "test", "chat", owned)):
+        with pytest.raises(ContextUnavailable, match="источника"):
+            resumed.admit_opaque(bindings, model, api, proof)
+
+
+def test_exact_raw_call_binding_accepts_only_the_existing_responses_id_projection():
+    source = Session(SECRET, "actor", "root")
+    marker = source.token("Иван", "PER")
+    producer = {"call_id": "dispatch", "model": "test", "chat_id": "root", "message_id": "answer"}
+    identifier = "native-call" + "opaque-provider-signature" * 8
+    raw, served = json.dumps({"query": marker}, indent=2), json.dumps({"query": "Иван"})
+    source.record_call(producer, identifier, "research", raw, served)
+    projected = hashlib.sha256(identifier.encode()).hexdigest()
+    assert source.replay_arguments(projected, "research", served) is None
+    assert source.replay_arguments(projected, "research", served, projected_ids=True) == raw
+    assert next(iter(source.raw_calls.values()))["call_id"] == identifier

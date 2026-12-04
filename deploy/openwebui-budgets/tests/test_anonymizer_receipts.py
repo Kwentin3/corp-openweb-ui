@@ -62,6 +62,80 @@ class ReceiptCodecTests(unittest.TestCase):
         with self.assertRaises(protocol.ProtocolError):
             protocol.sign_anonymizer_receipt(SECRET, {**payload, "inventory": ["forged marker"]})
 
+    def checkpoint_packet(self):
+        session = grammar_owner().Session(b"synthetic-mapping-secret-at-least-32-bytes", USER, CHAT)
+        marker = session.token('ООО "Ромашка"', "ORG")
+        payload = receipt_payload()
+        token = session.checkpoint(payload["producer"])
+        payload.update(inventory=[marker], checkpoint_sha256=protocol.anonymizer_checkpoint_digest(token))
+        return {"receipt": protocol.sign_anonymizer_receipt(SECRET, payload), "checkpoint": token}
+
+    def test_checkpoint_is_opaque_and_only_digest_enters_receipt_and_call_token(self):
+        packet = self.checkpoint_packet()
+        digest = protocol.anonymizer_checkpoint_bundle_digest([packet])
+        token = protocol.encode_call(SECRET, user_id=USER, chat_id=CHAT, answer_id=ANSWER,
+            root_chat_id=CHAT, root_answer_id=ANSWER, model=MODEL,
+            anonymizer={"operations": {}, "url_hashes": [], "checkpoint_sha256": digest, "saved_checkpoint": True})
+        self.assertLessEqual(len(token), 65536)
+        self.assertNotIn('ООО', json.dumps(packet, ensure_ascii=False))
+        self.assertNotIn(packet["checkpoint"], json.dumps(packet["receipt"]))
+        self.assertNotIn(packet["checkpoint"], json.dumps(protocol.decode_call(token, SECRET, user_id=USER, model=MODEL)))
+        with self.assertRaises(protocol.ProtocolError):
+            protocol.anonymizer_checkpoint_digest("x" * (6 * 1024 * 1024 + 1))
+        for producer in ({"call_id": ROOT_ANSWER, "model": MODEL, "operation_id": CHAT},
+                         {**packet["receipt"]["producer"], "message_id": None, "service_task": "query_generation"}):
+            with self.subTest(producer=producer), self.assertRaises(protocol.ProtocolError):
+                protocol.sign_anonymizer_receipt(SECRET,
+                    {**receipt_payload(), "producer": producer, "checkpoint_sha256": digest})
+
+    def test_typed_opaque_binding_changes_with_handle_signature_or_signed_text(self):
+        item = {"type": "reasoning", "id": "rs1", "encrypted_content": "opaque-exact-bytes", "summary": []}
+        binding = protocol.anonymizer_opaque_bindings({"messages": [{"role": "assistant", "output": [item]}]})
+        self.assertEqual(len(binding), 1)
+        for changes in ({"id": "foreign"}, {"encrypted_content": "mutated"}):
+            self.assertNotEqual(protocol.anonymizer_opaque_bindings({"input": [{**item, **changes}]}), binding)
+        thinking = {"type": "thinking", "thinking": "masked text", "signature": "opaque-signature"}
+        bound = protocol.anonymizer_opaque_bindings({"messages": [{"role": "assistant", "thinking_blocks": [thinking]}]})
+        for changes in ({"signature": "changed"}, {"thinking": "changed"}):
+            self.assertNotEqual(protocol.anonymizer_opaque_bindings({"messages": [{"thinking_blocks": [{**thinking, **changes}]}]}), bound)
+        self.assertEqual(protocol.anonymizer_opaque_bindings({"messages": [{"role": "user",
+            "content": json.dumps({"type": "reasoning", "encrypted_content": "ordinary source JSON"})}]}), [])
+
+    def test_auth_consumes_exact_bulk_binding_before_native_logging_body(self):
+        from starlette.datastructures import Headers
+        packet = self.checkpoint_packet()
+        loader = ModuleType("litellm.proxy.types_utils.utils")
+        loader.get_instance_fn = lambda name, **kwargs: getattr(protocol, name.split(".")[-1])
+        for mutation in (None, "cipher", "actor", "root"):
+            candidate = deepcopy(packet)
+            if mutation in {"actor", "root"}:
+                field, value = ("actor_id", OTHER) if mutation == "actor" else ("root_chat_id", ROOT_CHAT)
+                payload = {key: value for key, value in candidate["receipt"].items() if key != "signature"}
+                payload[field] = value
+                candidate["receipt"] = protocol.sign_anonymizer_receipt(SECRET, payload)
+            digest = protocol.anonymizer_checkpoint_bundle_digest([candidate])
+            token = protocol.encode_call(SECRET, user_id=USER, chat_id=CHAT, answer_id=ANSWER,
+                root_chat_id=CHAT, root_answer_id=ANSWER, model=MODEL,
+                anonymizer={"operations": {}, "url_hashes": [], "checkpoint_sha256": digest, "saved_checkpoint": True})
+            if mutation == "cipher":
+                candidate["checkpoint"] = candidate["checkpoint"][:-8] + "mutated!"
+            data = {"model": MODEL, "messages": [], "litellm_metadata": {
+                "owui_budget_provenance": token, protocol.ANONYMIZER_CHECKPOINT_INPUT: [candidate]}}
+            request = SimpleNamespace(state=SimpleNamespace(), headers=Headers())
+            with patch.dict(sys.modules, {"litellm.proxy.types_utils.utils": loader}):
+                if mutation is not None:
+                    with self.assertRaises(auth.HTTPException):
+                        auth._apply_provenance(request, data, shared_gateway=True, required=True, secret=SECRET,
+                            user_id=USER, model=MODEL, decoder=protocol.decode_call, chain_id=None,
+                            metadata_slot="metadata", metadata_session_id=None)
+                else:
+                    auth._apply_provenance(request, data, shared_gateway=True, required=True, secret=SECRET,
+                        user_id=USER, model=MODEL, decoder=protocol.decode_call, chain_id=None,
+                        metadata_slot="metadata", metadata_session_id=None)
+                    self.assertEqual(request.state._corp_anonymizer_checkpoints, [packet])
+            self.assertNotIn(protocol.ANONYMIZER_CHECKPOINT_INPUT, json.dumps(data))
+            self.assertNotIn(candidate["checkpoint"], json.dumps(data))
+
     def test_same_producer_merge_preserves_inventory_and_immutable_execution_evidence(self):
         first = receipt_payload()
         first["inventory"] = [MARKER]
@@ -201,7 +275,8 @@ class NativeApiReceiptTests(unittest.IsolatedAsyncioTestCase):
         owner = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "CorporateAnonymizer")
         nodes.append(next(node for node in owner.body if getattr(node, "name", None) == "_attach_receipt"))
         grammar = grammar_owner()
-        namespace = {"copy": SimpleNamespace(deepcopy=deepcopy), "ContextUnavailable": grammar.ContextUnavailable}
+        namespace = {"copy": SimpleNamespace(deepcopy=deepcopy), "ContextUnavailable": grammar.ContextUnavailable,
+                     "hashlib": hashlib}
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), namespace)
         scope = auth._anonymizer_context(self.claims, {}, validate=protocol.validate_anonymizer_context,
             digest=protocol.tool_schema_digest)
@@ -221,6 +296,29 @@ class NativeApiReceiptTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("provider_specific_fields", raw)
         admitted = await issuer.accept_native_anonymizer_receipt(served, self.metadata, self.request, required=True)
         self.assertNotIn("corporate_anonymizer_receipt", admitted["provider_specific_fields"])
+        self.assertNotIn(protocol.ANONYMIZER_CHECKPOINT_FIELD, served["provider_specific_fields"])
+        # Full personal IDs alone (OFF or a community loop without this native
+        # consumer) keep their old receipt wire and never acquire opaque bulk.
+        for selected in (False, True):
+            claims = protocol.decode_call(protocol.encode_call(SECRET, user_id=USER, chat_id=CHAT,
+                answer_id=ANSWER, root_chat_id=CHAT, root_answer_id=ANSWER, model=MODEL,
+                anonymizer={"operations": {}, "url_hashes": [], **({"saved_checkpoint": True} if selected else {})}),
+                SECRET, user_id=USER, model=MODEL)
+            personal_scope = auth._anonymizer_context(claims, {}, validate=protocol.validate_anonymizer_context,
+                digest=protocol.tool_schema_digest)
+            personal_auth = SimpleNamespace(authenticated_by_custom_auth=True,
+                _corp_anonymizer_verified=(auth._ANONYMIZER_MARKER, personal_scope))
+            state = namespace["_RequestState"](session, personal_scope, None, object(), auth_owner=auth.gateway_auth, auth=personal_auth)
+            state.input_sha256, state.api = "a" * 64, "chat"
+            with patch.dict(sys.modules, {"litellm.proxy.types_utils.utils": loader}), \
+                    patch.dict(auth.os.environ, {"OWUI_BUDGET_GATEWAY_SECRET": SECRET}):
+                event = namespace["_attach_receipt"](raw, state)
+            fields = event["provider_specific_fields"]
+            self.assertEqual(protocol.ANONYMIZER_CHECKPOINT_FIELD in fields, selected)
+            self.assertEqual("checkpoint_sha256" in fields["corporate_anonymizer_receipt"], selected)
+        with self.assertRaises(auth.HTTPException):
+            auth._anonymizer_context({**self.claims, "anonymizer": {"operations": {}, "url_hashes": [], "saved_checkpoint": True}},
+                {}, validate=protocol.validate_anonymizer_context, digest=protocol.tool_schema_digest)
         for changes in ({"continuity": None}, {"operation_id": ROOT_CHAT}, {"chat_id": CHAT}):
             unqualified = namespace["_RequestState"](session, {**scope, **changes}, None, object())
             self.assertFalse(unqualified.saved_receipt)
@@ -346,6 +444,57 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
         claims = protocol.decode_call(token, SECRET, user_id=USER, model=MODEL)
         issuer.bind_native_anonymizer_producer(self.request, self.metadata, claims, SECRET, self.user)
 
+    async def test_native_session_metadata_copy_uses_existing_signed_root(self):
+        # main.py fan-out copies chat_context, changes task_id/message_id and
+        # leaves request.state.metadata at the original server metadata.
+        native = {"user_id": USER, "chat_id": CHAT, "message_id": ANSWER,
+                  "session_id": "native-session", "chat_context": {}}
+        metadata = {**native, "chat_context": deepcopy(native["chat_context"]), "task_id": "native-task"}
+        capsule = protocol.encode_root(SECRET, user_id=USER, root_chat_id=CHAT, root_answer_id=ANSWER)
+        metadata["chat_context"]["owui_budget_root"] = capsule
+        request = SimpleNamespace(state=SimpleNamespace(metadata=native, _owui_budget_root=capsule))
+        tools = ModuleType("open_webui.tools")
+        tools.builtin = SimpleNamespace()
+        body = {"model": MODEL, "messages": [{"role": "user", "content": "Continue"}]}
+        with patch.dict(sys.modules, {"open_webui.tools": tools}):
+            result = await issuer.native_anonymizer_permissions(body, metadata, request, self.user, CHAT, secret=SECRET)
+            self.assertEqual(result["operations"], {})
+            self.assertIsNot(metadata, native)
+            for field, value in (("user_id", OTHER), ("chat_id", OTHER), ("message_id", OTHER),
+                                 ("session_id", "foreign-session"), ("task", "sub_agent")):
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, "anonymizer_native_context"):
+                    await issuer.native_anonymizer_permissions(body, {**metadata, field: value}, request,
+                        self.user, CHAT, secret=SECRET)
+            for user_id, chat_id, answer_id in ((OTHER, CHAT, ANSWER), (USER, OTHER, ANSWER), (USER, CHAT, OTHER)):
+                foreign = protocol.encode_root(SECRET, user_id=user_id, root_chat_id=chat_id, root_answer_id=answer_id)
+                request.state._owui_budget_root = foreign
+                with self.assertRaisesRegex(ValueError, "anonymizer_native_context"):
+                    await issuer.native_anonymizer_permissions(body,
+                        {**metadata, "chat_context": {"owui_budget_root": foreign}}, request, self.user, CHAT, secret=SECRET)
+            request.state._owui_budget_root = None
+            with self.assertRaisesRegex(ValueError, "anonymizer_native_context"):
+                await issuer.native_anonymizer_permissions(body, metadata, request, self.user, CHAT, secret=SECRET)
+
+    async def test_native_internal_child_copy_keeps_verified_parent_root(self):
+        capsule = protocol.encode_root(SECRET, user_id=USER, root_chat_id=CHAT, root_answer_id=ANSWER)
+        native = {"user_id": USER, "chat_id": OTHER, "message_id": OTHER,
+                  "session_id": "native-child-session", "internal": True, "chat_context": {}}
+        metadata = {**native, "chat_context": {"owui_budget_root": capsule}, "task_id": "native-child-task"}
+        request = SimpleNamespace(state=SimpleNamespace(metadata=native, internal=True, _owui_budget_root=capsule))
+        tools = ModuleType("open_webui.tools")
+        tools.builtin = SimpleNamespace()
+        body = {"model": MODEL, "messages": [{"role": "user", "content": "Continue"}]}
+        with patch.dict(sys.modules, {"open_webui.tools": tools}):
+            result = await issuer.native_anonymizer_permissions(body, metadata, request, self.user, CHAT, secret=SECRET)
+            self.assertEqual(result["operations"], {})
+            request.state.internal = False
+            with self.assertRaisesRegex(ValueError, "anonymizer_native_context"):
+                await issuer.native_anonymizer_permissions(body, metadata, request, self.user, CHAT, secret=SECRET)
+            request.state.internal = True
+            with self.assertRaisesRegex(ValueError, "anonymizer_native_context"):
+                await issuer.native_anonymizer_permissions(body, {**metadata, "internal": False}, request,
+                    self.user, CHAT, secret=SECRET)
+
     async def test_service_acceptance_cannot_enter_personal_message_history(self):
         payload = receipt_payload()
         payload["producer"] = {**payload["producer"], "message_id": None, "service_task": "title_generation"}
@@ -354,6 +503,61 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
             await issuer.persist_native_anonymizer_receipt(self.request, self.metadata, signed)
         self.assertEqual(self.normalized, {})
         self.assertNotIn(issuer.RECEIPT_META_KEY, self.chat.chat["history"]["messages"][ANSWER]["meta"])
+
+    async def test_checkpoint_and_receipt_share_native_transaction_and_fresh_acl_source(self):
+        source = grammar_owner().Session(b"synthetic-mapping-secret-at-least-32-bytes", USER, CHAT)
+        marker = source.token('ООО "Ромашка"', "ORG")
+        own = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]["receipt"]
+        checkpoint = source.checkpoint(own["producer"])
+        payload = {**own, "inventory": [marker], "checkpoint_sha256": protocol.anonymizer_checkpoint_digest(checkpoint)}
+        receipt = protocol.sign_anonymizer_receipt(SECRET, payload)
+        event = {"choices": [], "provider_specific_fields": {"corporate_anonymizer_receipt": receipt,
+            protocol.ANONYMIZER_CHECKPOINT_FIELD: checkpoint}}
+        corrupted = deepcopy(event)
+        corrupted["provider_specific_fields"][protocol.ANONYMIZER_CHECKPOINT_FIELD] += "changed"
+        with self.assertRaises(ValueError):
+            await issuer.accept_native_anonymizer_receipt(corrupted, self.metadata, self.request, required=True)
+        self.assertEqual(self.normalized, {})
+        self.assertNotIn(issuer.CHECKPOINT_META_KEY, self.chat.chat["history"]["messages"][ANSWER]["meta"])
+        await issuer.accept_native_anonymizer_receipt(event, self.metadata, self.request, required=True)
+        self.assertEqual(event["provider_specific_fields"], {})
+        saved = self.normalized[(CHAT, ANSWER)]
+        self.assertEqual(saved["meta"][issuer.CHECKPOINT_META_KEY][own["producer"]["call_id"]], checkpoint)
+        self.assertEqual(saved["meta"]["voice"], "keep")
+        prepared = {"messages": [{"role": "user", "content": "Продолжай."}]}
+        history = await issuer.native_history_context(prepared, SimpleNamespace(state=SimpleNamespace()), self.user, CHAT, SECRET)
+        packet = prepared["litellm_metadata"][protocol.ANONYMIZER_CHECKPOINT_INPUT][0]
+        self.assertEqual(packet, {"receipt": receipt, "checkpoint": checkpoint})
+        self.assertEqual(history["checkpoint_sha256"], protocol.anonymizer_checkpoint_bundle_digest([packet]))
+        self.assertEqual(history["inventory"], {marker})
+        self.assertEqual(prepared["messages"], [{"role": "user", "content": "Продолжай."}])
+        self.assertNotIn('ООО', json.dumps(prepared, ensure_ascii=False))
+
+    async def test_saved_opaque_origin_requires_issued_proof_before_conversion(self):
+        opaque = {"type": "reasoning", "id": "rs-source", "summary": [], "encrypted_content": "opaque-original-bytes"}
+        body = {"messages": [{"role": "assistant", "output": [opaque]}, {"role": "user", "content": "Continue"}]}
+        before = deepcopy(body)
+        with self.assertRaisesRegex(ValueError, "anonymizer_history_opaque_origin"):
+            await issuer.native_history_context(body, self.request, self.user, CHAT, SECRET, model=MODEL)
+        self.assertEqual(body["messages"], before["messages"])
+        source = grammar_owner().Session(b"synthetic-mapping-secret-at-least-32-bytes", USER, CHAT)
+        own = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]["receipt"]
+        bindings = protocol.anonymizer_opaque_bindings(body)
+        source.record_opaque(bindings, own["producer"], MODEL, "responses", "a" * 64)
+        checkpoint = source.checkpoint(own["producer"])
+        receipt = protocol.sign_anonymizer_receipt(SECRET, {**own, "request_sha256": "a" * 64,
+            "native_api": "aresponses", "checkpoint_sha256": protocol.anonymizer_checkpoint_digest(checkpoint),
+            "opaque_protocol": bindings})
+        await issuer.persist_native_anonymizer_receipt(self.request, self.metadata, receipt, checkpoint)
+        await issuer.native_history_context(body, self.request, self.user, CHAT, SECRET, model=MODEL)
+        self.assertEqual(body["messages"], before["messages"])
+        for changed in ("opaque-mutated-bytes",):
+            body["messages"][0]["output"][0]["encrypted_content"] = changed
+            with self.assertRaisesRegex(ValueError, "anonymizer_history_opaque_origin"):
+                await issuer.native_history_context(body, self.request, self.user, CHAT, SECRET, model=MODEL)
+        body["messages"] = before["messages"]
+        with self.assertRaisesRegex(ValueError, "anonymizer_history_opaque_origin"):
+            await issuer.native_history_context(body, self.request, self.user, CHAT, SECRET, model="foreign-model")
 
     async def test_source_checkpoint_survives_cancel_and_a_fresh_http_request(self):
         params = {"file_id": ROOT_CHAT, "command_payload": {"command": "get", "path": "/body"}}

@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 import sys
@@ -20,7 +21,7 @@ import tempfile
 from unittest.mock import patch
 from uuid import uuid4
 
-from saved_chat_receipt_fixture import ARTIFACT_TEXT, MODELS, PERSON, SECRET, SERVICE_PAYER, TOOL_NAME, USER
+from saved_chat_receipt_fixture import ARTIFACT_TEXT, COMPANY, MODELS, OPAQUE, PERSON, PERSON_DATV, SECRET, SERVICE_PAYER, TOOL_NAME, USER
 
 TOOL_ID = "receipt_native_artifact"
 FILTER_ID = "employee_budget_cost"
@@ -128,7 +129,7 @@ class SavedChatProof:
             "parentId": None, "childrenIds": [self.answer]}, self.answer: {"id": self.answer,
             "role": "assistant", "content": "", "model": model, "parentId": self.user_message,
             "childrenIds": [], "done": False}}
-        saved = await self.Chats.insert_new_chat(self.chat, USER, self.ChatForm(chat={"title": "Receipt qualification",
+        saved = await self.Chats.insert_new_chat(self.chat, self.user.id, self.ChatForm(chat={"title": "Receipt qualification",
             "history": {"messages": messages, "currentId": self.answer}}))
         self.check("actual SQLite chat inserted", saved is not None, model=model)
 
@@ -926,6 +927,327 @@ class SavedChatProof:
         self.check("ordinary next provider payload preserves accepted tool output", len(next_calls) == 1
             and ARTIFACT_TEXT in json.dumps(next_calls[0]["body"], ensure_ascii=False), calls=next_calls)
         self.report["history"] = {"failed_round_saved": saved, "continuation_calls": calls, "next_calls": next_calls}
+
+    async def recovery_off(self):
+        await self.recovery(off_only=True)
+
+    async def recovery(self, *, off_only=False):
+        """Actual saved-chat HTTP/SQL continuation; only provider/NER leaves fixed.
+
+        The request observer applies one explicit prepared-history truncation.
+        It never supplies mapping, signs a receipt or replaces auth/admission.
+        """
+        import aiohttp
+        from open_webui.models.config import Config
+        from open_webui.models.functions import Functions
+        from open_webui.models.users import Users
+        from open_webui.socket import main as socket_main
+        from employee_budget_provenance import (ANONYMIZER_CHECKPOINT_FIELD, ANONYMIZER_CHECKPOINT_INPUT,
+            anonymizer_checkpoint_digest, verify_anonymizer_receipt)
+        from open_webui.routers.openai import convert_to_responses_payload, convert_responses_result
+        model = MODELS[1]
+        native_item = {"type": "reasoning", "id": "rs_native_witness", "summary": [], "encrypted_content": "unverified-witness-bytes"}
+        represented = convert_to_responses_payload({"model": model, "messages": [
+            {"role": "assistant", "content": "", "output": [copy.deepcopy(native_item)]},
+            {"role": "user", "content": "Continue"}]})
+        nonstream = convert_responses_result({"id": "r-native-witness", "model": model, "output": [copy.deepcopy(native_item)]})
+        self.report["opaque_representation_witness"] = {"actual_input": represented, "actual_nonstream_result": nonstream,
+            "origin_qualified": False, "scope": "pure native representation only; no provider or admission claim"}
+        self.check("existing composite native stored-output path preserves opaque item", represented["input"][0] == native_item)
+        self.models[model]["urlIdx"] = 1
+        self.models[model]["info"]["meta"]["capabilities"].update(builtin_tools=True, web_search=True)
+        self.models[model]["info"]["meta"]["builtinTools"] = {name: False for name in (
+            "time", "user_input", "knowledge", "chats", "files", "subagents", "memory", "image_generation",
+            "code_interpreter", "notes", "channels", "automations", "calendar", "user_webhooks", "skills")}
+        self.models[model]["info"]["meta"]["builtinTools"]["web_search"] = True
+        await Config.upsert({"web.search.enable": True})
+        common = await Functions.get_function_valves_by_id(FILTER_ID)
+        self.installed.valves = self.installed.Valves(**{**common,
+            "anonymizer_operations": True, "anonymizer_response_barrier": True})
+        await Functions.update_function_by_id(FILTER_ID, {"valves": self.installed.valves.model_dump()})
+        projection = {"active": False, "mutate": False}
+        prepared_views, emission_reads, results = [], [], []
+        original_request, original_response = self.installed.request, self.installed.provider_response
+        original_enabled = self.installed.provider_response_enabled
+        selected_case = {"request": None, "enabled": None, "chat": None, "answer": None}
+
+        async def observe_enabled(body: dict, __metadata__: dict = None, __request__=None) -> bool:
+            enabled = await original_enabled(body, __metadata__=__metadata__, __request__=__request__)
+            if selected_case["request"] is __request__:
+                selected_case.update(enabled=enabled, chat=__metadata__.get("chat_id"),
+                                     answer=__metadata__.get("message_id"))
+            return enabled
+
+        def committed_checkpoint(saved):
+            meta = saved.get("meta") or {}
+            for receipt in meta.get("owui_anonymizer", []):
+                verified = verify_anonymizer_receipt(SECRET, receipt, actor_id=self.user.id, root_chat_id=self.chat)
+                token = meta.get("owui_anonymizer_checkpoints", {}).get(verified["producer"]["call_id"])
+                if token and anonymizer_checkpoint_digest(token) == verified.get("checkpoint_sha256"):
+                    return True
+            return False
+
+        async def observe_response(body: dict, __body__: dict = None, __metadata__: dict = None, __request__=None):
+            admitted = await original_response(body, __body__=__body__, __metadata__=__metadata__, __request__=__request__)
+            if not (isinstance(admitted, dict) and admitted.get("error")):
+                saved = await self.Chats.get_message_by_id_and_message_id(self.chat, self.answer)
+                self.check("checkpoint committed before native response consumer", committed_checkpoint(saved))
+                self.check("both response carriers consumed before native consumer", ANONYMIZER_CHECKPOINT_FIELD not in
+                    json.dumps(admitted) and "corporate_anonymizer_receipt" not in json.dumps(admitted))
+            return admitted
+
+        async def prepared_request(body: dict, __user__: dict = None, __metadata__: dict = None,
+                                   __request__=None, __model__: dict = None, __event_emitter__=None):
+            if projection["active"]:
+                original = copy.deepcopy(body["messages"])
+                reasoning = [copy.deepcopy(item) for message in original for item in message.get("output") or []
+                             if item.get("type") == "reasoning" and item.get("encrypted_content")]
+                self.check("native prepared payload retains actual stored opaque reasoning", bool(reasoning))
+                call = copy.deepcopy(self.recovery_call)
+                if projection["mutate"]:
+                    call["function"]["arguments"] = '{"query":"changed source"}'
+                body["messages"] = [*[message for message in original if message.get("role") == "system"],
+                    {"role": "assistant", "content": "", "output": reasoning},
+                    {"role": "assistant", "content": "", "tool_calls": [call]},
+                    {"role": "tool", "tool_call_id": call["id"], "content": "Поставщик " + PERSON_DATV},
+                    {"role": "user", "content": body["messages"][-1]["content"]}]
+                prepared_views.append({"original": original, "truncated": copy.deepcopy(body["messages"])})
+                self.check("prepared history truncation omits original seed prompt", "RECOVERY_REASONING_SEED" not in
+                    json.dumps(body["messages"], ensure_ascii=False))
+            return await original_request(body, __user__=__user__, __metadata__=__metadata__, __request__=__request__,
+                __model__=__model__, __event_emitter__=__event_emitter__)
+
+        async def emit(event, data=None, **kwargs):
+            kind = (data.get("data") or {}).get("type") if isinstance(data, dict) else None
+            public = json.dumps(data, ensure_ascii=False, default=str)
+            if (selected_case["enabled"] is True and selected_case["chat"] == self.chat
+                    and selected_case["answer"] == self.answer
+                    and kind in {"chat:completion", "response:completion"}
+                    and ("Принято:" in public or "call_recovery_seed" in public or OPAQUE in public)):
+                with sqlite3.connect(Path(os.environ["DATA_DIR"]) / "webui.db") as sql:
+                    row = sql.execute("SELECT chat FROM chat WHERE id=?", (self.chat,)).fetchone()
+                saved = json.loads(row[0])["history"]["messages"][self.answer]
+                self.check("independent SQL checkpoint precedes native output", committed_checkpoint(saved))
+                emission_reads.append({"chat": self.chat, "answer": self.answer, "kind": kind})
+            return await original_emit(event, data, **kwargs)
+
+        async def control(action):
+            async with aiohttp.ClientSession(trust_env=False, timeout=aiohttp.ClientTimeout(total=5)) as session:
+                async with session.post(self.gateway.replace(":4000", ":4001") + "/recovery-control", json={"action": action}) as response:
+                    self.check("bounded isolated recovery control", response.status == 200, action=action)
+                    return await response.json()
+
+        async def advance(prompt):
+            parent = self.answer
+            self.user_message, self.answer = identifier(), identifier()
+            for mid, message in ((self.user_message, {"id": self.user_message, "role": "user", "parentId": parent,
+                    "childrenIds": [self.answer], "content": prompt}),
+                    (self.answer, {"id": self.answer, "role": "assistant", "parentId": self.user_message,
+                    "childrenIds": [], "content": "", "model": model, "done": False})):
+                await self.Chats.upsert_message_to_chat_by_id_and_message_id(self.chat, mid, message)
+            body = self.body(model, prompt, stream=False)
+            body["user_message"]["parentId"] = parent
+            return body
+
+        async def call(body, label, *, success=True, provider_calls=1, checkpoint=True):
+            body.update(session_id="isolated-recovery-session", features={"web_search": True})
+            before = await self.observation()
+            request = self.request()
+            selected_case.update(request=request, enabled=None, chat=None, answer=None)
+            # A saved chat with a socket session dispatches native tasks. Keep
+            # the actual owner's returned Task references, including tasks that
+            # finish before dispatch returns; registry cleanup may already run.
+            owned_tasks = {}
+            native_create_task = self.main.create_task
+            async def observe_task(*args, **kwargs):
+                task_id, task = await native_create_task(*args, **kwargs)
+                owned_tasks[task_id] = task
+                return task_id, task
+            dispatch = None
+            try:
+                with patch.object(self.main, "create_task", observe_task):
+                    result = await self.main.chat_completion(request, body, self.user)
+                    if isinstance(result, dict) and result.get("task_ids"):
+                        dispatch = copy.deepcopy(result)
+                        native_results = await asyncio.wait_for(asyncio.gather(
+                            *(owned_tasks[task_id] for task_id in result["task_ids"])), timeout=90)
+                        self.check("actual native dispatched tasks reached terminal", all(
+                            owned_tasks[task_id].done() for task_id in result["task_ids"]), label=label)
+                        result = native_results[0] if len(native_results) == 1 else native_results
+                outcome = {"type": type(result).__name__, "status": getattr(result, "status_code", None),
+                    "body": json.loads(result.body) if hasattr(result, "body") else result}
+            except Exception as exc:
+                outcome = {"type": type(exc).__name__, "error": str(exc)}
+            after = await self.observation()
+            saved = await self.Chats.get_message_by_id_and_message_id(self.chat, self.answer)
+            observed = {"label": label, "dispatch": dispatch, "outcome": outcome, "saved": saved,
+                "barrier_selected": selected_case["enabled"],
+                "calls": after["requests"][len(before["requests"]):], "before": before, "after": after}
+            results.append(observed)
+            # Keep completed native calls if the external process lifecycle
+            # interrupts this fixture before its final report writer runs.
+            self.report["recovery"] = {"results": results, "prepared": prepared_views, "emission_sql": emission_reads}
+            (self.output / "saved-chat-receipt.safe.json").write_text(
+                json.dumps(self.report, ensure_ascii=False, indent=2), encoding="utf-8")
+            self.check("actual recovery provider call count", len(observed["calls"]) == provider_calls, label=label)
+            if success:
+                self.check("native saved continuation accepted", not saved.get("error")
+                    and (committed_checkpoint(saved) if checkpoint else not (saved.get("meta") or {}).get("owui_anonymizer_checkpoints")), label=label)
+                wire = json.dumps(observed["calls"], ensure_ascii=False)
+                self.check("originals and internal bulk absent from actual provider input", not any(original in wire
+                    for original in (PERSON, PERSON_DATV, COMPANY, ANONYMIZER_CHECKPOINT_INPUT, ANONYMIZER_CHECKPOINT_FIELD)), label=label)
+            else:
+                public = json.dumps({"outcome": outcome, "assistant": saved}, ensure_ascii=False, default=str)
+                self.check("recovery failure has no completed output or original release", bool(saved.get("error"))
+                    and not saved.get("content") and not saved.get("output") and "Принято:" not in public, label=label)
+            return observed
+
+        async def off_case():
+            self.installed.valves.anonymizer_response_barrier = False
+            await Functions.update_function_by_id(FILTER_ID, {"valves": self.installed.valves.model_dump()})
+            projection["active"] = False
+            await self.create_chat(model, PERSON + " RECOVERY_OFF")
+            off = await call(self.body(model, PERSON + " RECOVERY_OFF", stream=False), "off", checkpoint=False)
+            self.check("OFF retains prior wire without new opaque carrier", ANONYMIZER_CHECKPOINT_FIELD not in
+                json.dumps(off["outcome"]) and "checkpoint_sha256" not in json.dumps(off["outcome"]))
+            self.check("OFF native consumer completes saved nonstream session without checkpoint", off["barrier_selected"] is False
+                and off["saved"].get("done") is True and not off["saved"].get("error")
+                and any(item.get("type") == "message" for item in off["saved"].get("output", [])))
+
+        self.installed.request, self.installed.provider_response = prepared_request, observe_response
+        self.installed.provider_response_enabled = observe_enabled
+        original_emit = socket_main.sio.emit
+        try:
+            with patch.object(socket_main.sio, "emit", emit):
+                if off_only:
+                    await off_case()
+                    return
+                seed_prompt = "Покупатель " + PERSON + "; поставщик " + PERSON_DATV + "; компания " + COMPANY + ". RECOVERY_REASONING_SEED"
+                await self.create_chat(model, seed_prompt)
+                reason_seed = await call(self.body(model, seed_prompt, stream=True), "reasoning_seed")
+                self.check("new safe-origin reasoning stored in actual assistant output", any(item.get("encrypted_content") == OPAQUE
+                    for item in reason_seed["saved"].get("output", [])))
+                self.check("opaque bytes have signed protected-input source proof", any(receipt.get("opaque_protocol")
+                    and receipt.get("request_sha256") and receipt.get("checkpoint_sha256")
+                    for receipt in reason_seed["saved"]["meta"]["owui_anonymizer"]))
+                tool_seed = await call(await advance(COMPANY + " RECOVERY_TOOL_SEED"), "tool_seed")
+                self.recovery_call = tool_seed["outcome"]["body"]["choices"][0]["message"]["tool_calls"][0]
+                raw_calls = [item for record in tool_seed["after"]["raw_sdk"][len(tool_seed["before"]["raw_sdk"]):]
+                             if record["kind"] == "nonstream" for item in record["before"].get("output", [])
+                             if item.get("type") == "function_call"]
+                raw_arguments = raw_calls[-1]["arguments"]
+                self.check("native served case is ambiguous without raw source", PERSON_DATV in self.recovery_call["function"]["arguments"]
+                    and "|datv]]" in raw_arguments and raw_arguments != self.recovery_call["function"]["arguments"])
+                self.check("nonstream call source is checkpoint rather than invented saved call slot", not any(
+                    item.get("type") == "function_call" for item in tool_seed["saved"].get("output", [])))
+                await control("miss_company")
+                old_process = await control("restart")
+                old_identity = old_process["pid"], old_process["process_start_ticks"]
+                deadline = asyncio.get_running_loop().time() + 60
+                while True:
+                    try:
+                        fresh = await self.observation()
+                        async with aiohttp.ClientSession(trust_env=False, timeout=aiohttp.ClientTimeout(total=2)) as session:
+                            async with session.get(self.gateway + "/health/liveliness") as ready:
+                                if (fresh["pid"], fresh["process_start_ticks"]) != old_identity and ready.status == 200:
+                                    break
+                    except (OSError, asyncio.TimeoutError):
+                        pass
+                    if asyncio.get_running_loop().time() >= deadline:
+                        raise AssertionError("Exact owned gateway restart deadline exceeded")
+                    await asyncio.sleep(0.5)
+                self.check("actual gateway process restarted with native Fernet available",
+                    (fresh["pid"], fresh["process_start_ticks"]) != old_identity
+                    and fresh["crypto"]["native_fernet"])
+                projection["active"] = True
+                for mode in ("restart", "ttl", "eviction"):
+                    if mode == "ttl":
+                        await asyncio.sleep(5.2)
+                    if mode == "eviction":
+                        own = self.chat, self.user_message, self.answer
+                        projection["active"] = False
+                        await self.create_chat(model, PERSON + " RECOVERY_EVICT")
+                        await call(self.body(model, PERSON + " RECOVERY_EVICT", stream=False), "evicting_chat")
+                        self.chat, self.user_message, self.answer = own
+                        projection["active"] = True
+                    result = await call(await advance(COMPANY + " Продолжи. RECOVERY_CONTINUE " + mode), mode)
+                    item = result["calls"][0]["body"]
+                    inputs = item["input"]
+                    actual = next(value for value in inputs if value.get("type") == "function_call")
+                    self.check("exact prior raw tool JSON replayed after RAM loss", actual["arguments"] == raw_arguments, mode=mode)
+                    self.check("safe-origin encrypted reasoning reused verbatim", any(value.get("encrypted_content") == OPAQUE for value in inputs), mode=mode)
+                    buyer = re.search(r"\[\[PER:[^\[\]]+\]\]", actual["arguments"]).group()
+                    supplier = re.search(r"\[\[PER:[^\[\]]+\]\]", json.dumps(inputs[2])).group()
+                    self.check("roles and different exact raw forms survive truncated payload", [value.get("type") for value in inputs]
+                        == ["reasoning", "function_call", "function_call_output", "message"]
+                        and inputs[-1]["role"] == "user" and "|datv]]" in actual["arguments"]
+                        and buyer != supplier and "Поставщик" in json.dumps(inputs[2], ensure_ascii=False), mode=mode)
+                    contexts = [event for event in result["after"]["contexts"] if event["context"] == self.chat]
+                    self.check("native cold Session restores inventory before provider", contexts[-1]["present_before"] is False
+                        and contexts[-1]["inventory_after"] >= 4 and contexts[-1]["opaque_after"] >= 1, mode=mode)
+                    self.check("missed company recovered through native known recognizer", any(COMPANY in entry.get("deny_list", [])
+                        for batch in result["after"]["detector_batches"] for entry in batch.get("ad_hoc_recognizers") or []), mode=mode)
+                self.check("native TTL and idle eviction both occurred", any(event["context"] == self.chat and event["age"] >= event["ttl"]
+                    for event in result["after"]["removals"]) and any(event["context"] == self.chat and event["age"] < event["ttl"]
+                    for event in result["after"]["removals"]))
+                projection["mutate"] = True
+                await call(await advance(COMPANY + " RECOVERY_CHANGED_ARGS"), "changed_args", success=False, provider_calls=0)
+                projection["mutate"] = False
+                source_answer = tool_seed["saved"]["id"]
+                original_source = await self.Chats.get_message_by_id_and_message_id(self.chat, source_answer)
+                async with self.Chats.edit_message_output(self.chat, source_answer) as message:
+                    key = next(iter(message["meta"]["owui_anonymizer_checkpoints"]))
+                    message["meta"]["owui_anonymizer_checkpoints"][key] += "mutated"
+                await call(await advance(COMPANY + " RECOVERY_TAMPERED_CHECKPOINT"), "tampered_checkpoint", success=False, provider_calls=0)
+                await self.Chats.upsert_message_to_chat_by_id_and_message_id(self.chat, source_answer, original_source)
+                # Source packet copied into another root/actor is an actual
+                # native SQL artifact mutation, not a forged expected digest.
+                source_meta = copy.deepcopy(original_source["meta"])
+                root = self.chat, self.user_message, self.answer, self.user
+                projection["active"] = False
+                for foreign_actor in (False, True):
+                    if foreign_actor:
+                        self.user = await Users.insert_new_user(SERVICE_PAYER, "Other fixed user", "other@example.invalid", role="admin")
+                    await self.create_chat(model, PERSON + " RECOVERY_FOREIGN_SOURCE")
+                    async with self.Chats.edit_message_output(self.chat, self.answer) as message:
+                        message["meta"] = copy.deepcopy(source_meta)
+                    await call(self.body(model, PERSON + " RECOVERY_FOREIGN_SOURCE", stream=False),
+                        "foreign_actor" if foreign_actor else "foreign_root", success=False, provider_calls=0)
+                    self.chat, self.user_message, self.answer, self.user = root
+                projection["active"] = True
+                seed_source = await self.Chats.get_message_by_id_and_message_id(self.chat, reason_seed["saved"]["id"])
+                async with self.Chats.edit_message_output(self.chat, reason_seed["saved"]["id"]) as message:
+                    next(item for item in message["output"] if item.get("type") == "reasoning")["encrypted_content"] = "legacy-unverified-opaque"
+                await call(await advance(COMPANY + " RECOVERY_UNKNOWN_OPAQUE"), "unknown_opaque", success=False, provider_calls=0)
+                await self.Chats.upsert_message_to_chat_by_id_and_message_id(self.chat, reason_seed["saved"]["id"], seed_source)
+                projection["active"] = False
+                original_edit = self.Chats.edit_message_output
+                storage_attempts = []
+                @asynccontextmanager
+                async def fail_commit(chat, answer):
+                    async with original_edit(chat, answer) as message:
+                        yield message
+                        if (message.get("meta") or {}).get("owui_anonymizer_checkpoints"):
+                            storage_attempts.append({"chat": chat, "answer": answer})
+                            raise OSError("Fixed native checkpoint commit failure")
+                with patch.object(self.Chats, "edit_message_output", fail_commit):
+                    failed = await call(await advance(COMPANY + " RECOVERY_TOOL_SEED"), "checkpoint_storage_failure", success=False)
+                self.check("failed checkpoint transaction released no receipt or bulk", bool(storage_attempts)
+                    and not (failed["saved"].get("meta") or {}).get("owui_anonymizer")
+                    and not (failed["saved"].get("meta") or {}).get("owui_anonymizer_checkpoints"))
+                logs = json.dumps((await self.observation())["native_logging"], ensure_ascii=False)
+                self.check("internal bulk absent from native Logging", ANONYMIZER_CHECKPOINT_FIELD not in logs
+                    and ANONYMIZER_CHECKPOINT_INPUT not in logs and COMPANY not in logs)
+                history = await self.Chats.get_messages_map_by_chat_id(self.chat)
+                self.check("native history and used reasoning retained through recovery", reason_seed["saved"]["id"] in history
+                    and tool_seed["saved"]["id"] in history
+                    and any(item.get("encrypted_content") == OPAQUE
+                        for item in history[reason_seed["saved"]["id"]].get("output", [])))
+                await off_case()
+        finally:
+            self.installed.request, self.installed.provider_response = original_request, original_response
+            self.installed.provider_response_enabled = original_enabled
+            self.report["recovery"] = {"results": results, "prepared": prepared_views, "emission_sql": emission_reads}
 
 
 async def execute(args):

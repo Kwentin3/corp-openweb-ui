@@ -2,15 +2,19 @@
 
 Follow-up to [review 7381873745](https://github.com/Kwentin3/corp-openweb-ui/issues/630#issuecomment-7381873745)
 and [review 7384682221](https://github.com/Kwentin3/corp-openweb-ui/issues/630#issuecomment-7384682221).
-Feature remains OFF; detector quality remains **221/226 FAIL**. This is a narrow
-source/native-runtime result, not completion of #623 or production acceptance.
-OpenWebUI handlers are invoked with a fixture `Request` and a real native DB
-user; API cases set the trusted auth state in that fixture. Gateway HTTP/auth
-and the native receipt decisions are real. External portal API-key verification,
-browser login and real middleware/financial IO are not qualified by this entry.
+Feature remains OFF; detector quality remains **FAIL**. The last measured
+production API2067 result is 221/226 on an already seen development corpus.
+This is a scoped source/native-runtime record, not completion of #623.
+The original handlers below use a fixture `Request` and native DB user;
+gateway HTTP/auth and receipt decisions are real. A later four-case TCP HTTP
+API-key phase appears below with its separate admin/policy boundary.
+Browser login and real middleware/financial IO remain unqualified.
 The baseline and terminal-only observations below precede the owner's explicit
 approval of the two-line router carrier projection. The approved package and
-its isolated image are identified at the end; production remains unchanged.
+its isolated image are identified below; production remains unchanged.
+Saved-history restart/TTL/eviction and the focused OFF observation are recorded
+in the separate [recovery report](GOAL623_SAVED_HISTORY_RECOVERY.md), without
+relabeling the earlier carrier-only runs as recovery acceptance.
 
 ## Existing owners and observed baseline
 

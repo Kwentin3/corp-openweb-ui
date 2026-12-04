@@ -62,8 +62,9 @@ in request state, strips the carrier before release and does not write Chats.
 Neither variant grants a server executor. Unknown incoming opaque reasoning is
 rejected for protected unsaved API calls without rewriting it; outgoing opaque
 provider state remains intact. Four native Tasks and 13 API consumer scenarios
-passed in the isolated fixed-leaf scope described below. This does not qualify
-external API-key ingress or continuation/recovery of old encrypted context.
+passed in the isolated fixed-leaf scope described below. Four additional native
+TCP HTTP API-key cases passed with an isolated admin and explicit endpoint
+policy; production policy and ordinary-user permissions remain unqualified.
 The principal must already be marked authenticated by native custom auth.
 Client metadata cannot supply this context. A native Logging request holds a
 lease on actor/context-scoped RAM. Defaults: 128 contexts, 32 MiB overall,
@@ -83,8 +84,9 @@ refusal part before originals are restored or a receipt is signed. Other outcome
 use the existing native HTTP503 branch with a fixed Russian message, without
 partial text, receipt or Tool effects. Streaming `in_progress` and CC are outside
 this narrow check. The [native follow-up](../../docs/reports/2026-12-04/GOAL623_RESPONSES_TERMINAL_FOLLOWUP.md)
-records the actual outcomes; completed nonstream Responses still fail receipt
-admission until the converter addition is explicitly approved and implemented.
+records the actual outcomes. The original converter failed receipt admission;
+the separately approved two-line addition and its five native cases are recorded
+below, without relabelling that historical failure.
 
 Markers have the form `[[PER:A:ABCDEFGHIJKLM]]`: type, base-36 exact source
 length and 64 HMAC proof bits scoped to verified actor/context and server key.
@@ -212,7 +214,7 @@ Component tests use actual native translators/models. The Gemini raw-output test
 compares native converter payload/signature before and after making a restored
 delivery copy. It does not establish next-request protocol replay from plaintext.
 
-### Saved-chat receipt emission qualification
+### Saved-chat receipt emission: original converter baseline
 
 The isolated saved-personal-chat run executes the production `cost_filter`
 Function, native main/provider/response handlers and SQLite Chats, together with
@@ -270,13 +272,51 @@ external provider/detector/financial IO are fixed leaves. The 38 behavior and
 Production is unchanged. Exact source, image mapping and evidence are in the
 [native follow-up](../../docs/reports/2026-12-04/GOAL623_RESPONSES_TERMINAL_FOLLOWUP.md).
 
+### Saved-history checkpoint candidate
+
+The existing Session owns exact mappings, rendered cases, approved URL pairs and
+finalized raw tool JSON. It emits a standard Fernet token with the existing
+gateway-only `ANONYMIZER_MAPPING_SECRET`; the receipt binds its digest and
+actor/root/producer. The same native carrier and atomic Chats transaction store
+both before release. Native ACL-owned history supplies the opaque token to the
+existing custom auth, which validates and strips the internal bulk before
+Logging/provider snapshots. Session imports it and replays only an authenticated
+call source with a matching prepared argument digest. No new endpoint, database
+or recovery service is introduced.
+
+The full Session and raw replay share the existing 4 MiB budget. JWT and receipt
+limits remain 64 KiB; the additional internal bulk is capped at 6 MiB. The server
+selects this mode only for the saved personal response consumer, including the
+supported native internal-child binding. Unsaved API, service Tasks and the
+community inner loop do not acquire it. Legacy unbound opaque state is rejected
+without deleting history; a matching opaque handle must have a verified source
+on protected input, model and API.
+
+The scoped native primary run passed restart, TTL and eviction with truncated
+prepared history, a detector miss of a known company, exact raw argument/case
+replay and preserved issued opaque state. Tamper/foreign scope/unknown opaque
+stop before the provider; a storage failure releases no protected output.
+Provider/detector/financial leaves are fixed. Native child, Research/Office,
+production/API policy, ordinary-user browser and complete GOAL acceptance remain
+open. A separate focused OFF case confirmed the native server selection was
+false, the saved chat completed and neither wire nor SQL acquired a new
+checkpoint. Its earlier observer-interfered wire observation remains retained.
+See the [contract](proposals/saved-history-checkpoint.md) and
+[scoped native report](../../docs/reports/2026-12-04/GOAL623_SAVED_HISTORY_RECOVERY.md).
+
+Preserve the existing mapping secret with the normal protected operator backup;
+the OpenWebUI process does not get its key. Losing or replacing that key makes old Fernet
+packets unreadable. Restoring the original gateway secret is required; repeated
+NER or silent plaintext forwarding is not a key-recovery mechanism.
+
 These remain explicit gaps, not inferred success:
 
 - Unsaved API, auxiliary ServicePipe calls and the community sub-agent's inner
   loop are outside the saved-personal receipt contract. Separate `service_tasks`
   and `unsaved_api` phases qualified four Tasks and 13 API consumer scenarios
   against the native main/gateway/codec/adapter with fixed external leaves;
-  external API-key ingress remains separate. Missing IDs are not replaced with
+  four HTTP ingress cases additionally qualify an isolated admin/key policy;
+  production policy and ordinary-user permissions remain separate. Missing IDs are not replaced with
   invented saved-chat identities. The native
   Office child candidate uses real child Chats instead of the community loop;
   its separate fixed-leaf proof does not establish the full Office workflow.
@@ -296,13 +336,14 @@ These remain explicit gaps, not inferred success:
   equals a previously rendered case of another name. Plaintext assistant history
   alone cannot reconstruct that earlier raw case marker. Verified raw protocol
   source binding is required for exact replay. Saved-chat receipt emission now
-  records finalized raw output bindings; reconstruction from plaintext alone
-  and general prior-protocol replay remain unqualified.
+  records finalized raw output bindings; the selected saved-history checkpoint
+  candidate qualifies exact scoped replay, rather than inversion of display text.
 - RAM loss needs verified issued-marker inventory plus available ACL-owned
   originals. Repeated NER on full plaintext history can miss a previously known
   value. Personal receipts now persist inventory/protocol bindings in Chats;
-  reconstruction and admission after cache loss remain unqualified.
-  Unknown-marker refusal alone is not a recovery workflow.
+  the selected checkpoint candidate qualifies restart/TTL/eviction recovery in
+  its bounded native primary scope. Other consumers and the real portal still
+  require acceptance. Unknown-marker refusal alone is not recovery.
 - Signed thinking with old raw PII cannot be rewritten while preserving its
   signature. Input scanning rejects that change. Unsigned thinking, visible
   reasoning/refusal and reasoning-item summaries are covered. Separate display
@@ -316,7 +357,8 @@ These remain explicit gaps, not inferred success:
   Saved-chat paths retain encrypted reasoning, whose historical plaintext
   exposure remains unqualified. Protected unsaved API rejects unknown incoming
   opaque state instead of rewriting it; this does not provide recovery.
-  Case inversion after cache loss is unproven.
+  Native primary exact-case replay is qualified only from its authenticated raw
+  checkpoint; arbitrary legacy state and all live portal workflows are not.
 - Real Research/delegate/Office/API payloads, image notices, logging privacy,
   final quality and browser workflows require integrated acceptance. Synthetic
   HTTP/component success cannot replace those checks.

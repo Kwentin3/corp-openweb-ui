@@ -19,6 +19,7 @@ from uuid import uuid4
 
 
 RECEIPT_META_KEY = "owui_anonymizer"
+CHECKPOINT_META_KEY = "owui_anonymizer_checkpoints"
 
 
 def bind_native_anonymizer_producer(request, metadata, claims, secret, user):
@@ -41,9 +42,9 @@ def bind_native_anonymizer_producer(request, metadata, claims, secret, user):
             "inventory": [], "url_hashes": [], "protocol_calls": {}, "executions": {}}}
 
 
-async def persist_native_anonymizer_receipt(request, metadata, receipt):
+async def persist_native_anonymizer_receipt(request, metadata, receipt, checkpoint=None):
     """Retain API acceptance locally or merge under the native Chats owner."""
-    from employee_budget_provenance import verify_anonymizer_receipt, merge_anonymizer_receipts
+    from employee_budget_provenance import verify_anonymizer_receipt, merge_anonymizer_receipts, anonymizer_checkpoint_digest
     context = getattr(request.state, "_corp_anonymizer_native_producers", {}).get(id(metadata))
     require(context is not None, "anonymizer_receipt_producer")
     own = context["receipt"]
@@ -52,6 +53,7 @@ async def persist_native_anonymizer_receipt(request, metadata, receipt):
     require(verified["producer"] == own["producer"] and verified["context_id"] == own["context_id"],
             "anonymizer_receipt_producer")
     if "operation_id" in own["producer"]:
+        require(checkpoint is None, "anonymizer_api_checkpoint_forbidden")
         # The API consumer owns this HTTP request only; no chat/history is invented.
         require(getattr(request.state, "metadata", None) is metadata
                 and getattr(request.state, "auth_type", None) == "api_key"
@@ -71,6 +73,8 @@ async def persist_native_anonymizer_receipt(request, metadata, receipt):
         require(isinstance(meta, dict), "anonymizer_receipt_metadata")
         saved = meta.get(RECEIPT_META_KEY) or []
         require(isinstance(saved, list), "anonymizer_receipt_metadata")
+        require(isinstance(meta.get(CHECKPOINT_META_KEY, {}), dict), "anonymizer_checkpoint_metadata")
+        checkpoints = dict(meta.get(CHECKPOINT_META_KEY) or {})
         combined, replaced = [], False
         for existing in saved:
             existing = verify_anonymizer_receipt(secret, existing, actor_id=user.id, root_chat_id=own["root_chat_id"])
@@ -83,10 +87,20 @@ async def persist_native_anonymizer_receipt(request, metadata, receipt):
                 combined.append(existing)
         if not replaced:
             combined.append(verified)
-        message["meta"] = {**meta, RECEIPT_META_KEY: combined}
+        if "checkpoint_sha256" in verified:
+            stored = checkpoint if checkpoint is not None else checkpoints.get(verified["producer"]["call_id"])
+            require(anonymizer_checkpoint_digest(stored) == verified["checkpoint_sha256"], "anonymizer_checkpoint_binding")
+            checkpoints[verified["producer"]["call_id"]] = stored
+        else:
+            require(checkpoint is None, "anonymizer_checkpoint_without_receipt")
+        message["meta"] = {**meta, RECEIPT_META_KEY: combined,
+            **({CHECKPOINT_META_KEY: checkpoints} if checkpoints else {})}
     readback = await Chats.get_message_by_id_and_message_id(own["root_chat_id"], context["root_message_id"])
     require(isinstance(readback, dict) and verified in (readback.get("meta") or {}).get(RECEIPT_META_KEY, []),
             "anonymizer_receipt_not_saved")
+    if "checkpoint_sha256" in verified:
+        require((readback.get("meta") or {}).get(CHECKPOINT_META_KEY, {}).get(verified["producer"]["call_id"]) == stored,
+                "anonymizer_checkpoint_not_saved")
 
 
 def pure_native_provider_error(event):
@@ -109,11 +123,15 @@ def pure_native_provider_error(event):
 
 async def accept_native_anonymizer_receipt(event, metadata, request, *, required=False):
     """Consume the signed native response extension before tool dispatch."""
+    from employee_budget_provenance import ANONYMIZER_CHECKPOINT_FIELD
     fields = event.get("provider_specific_fields") if isinstance(event, dict) else None
     receipt = fields.get("corporate_anonymizer_receipt") if isinstance(fields, dict) else None
+    checkpoint = fields.get(ANONYMIZER_CHECKPOINT_FIELD) if isinstance(fields, dict) else None
+    require(checkpoint is None or receipt is not None, "anonymizer_checkpoint_without_receipt")
     if receipt is not None:
-        await persist_native_anonymizer_receipt(request, metadata, receipt)
+        await persist_native_anonymizer_receipt(request, metadata, receipt, checkpoint)
         fields.pop("corporate_anonymizer_receipt", None)
+        fields.pop(ANONYMIZER_CHECKPOINT_FIELD, None)
         context = getattr(request.state, "_corp_anonymizer_native_producers", {}).get(id(metadata))
         require(context is not None, "anonymizer_receipt_producer")
         context["response_accepted"] = True
@@ -156,9 +174,10 @@ async def native_service_anonymizer_permissions(body, request, user, chat_id, se
             and all(isinstance(message, dict) and message.get("role") in {"system", "user"}
                     and isinstance(message.get("content"), str) for message in messages),
             "anonymizer_service_text_task_required")
-    history = await native_history_context(body, request, user, chat_id, secret)
+    history = await native_history_context(body, request, user, chat_id, secret, checkpoints_enabled=False)
     return validate_anonymizer_context({"operations": {}, "url_hashes": [],
-        "inventory": sorted(history["inventory"]), "protocol_calls": {}, "continuity": history["continuity"]})
+        "inventory": sorted(history["inventory"]), "protocol_calls": {}, "continuity": history["continuity"],
+        **({"checkpoint_sha256": history["checkpoint_sha256"]} if "checkpoint_sha256" in history else {})})
 
 
 def _native_tool_text(result):
@@ -218,9 +237,11 @@ def _native_output_slots(message):
     return {call_id: (*call, results[call_id]) for call_id, call in calls.items() if call_id in results}
 
 
-async def native_history_context(body, request, user, root_chat_id, secret):
+async def native_history_context(body, request, user, root_chat_id, secret, *, checkpoints_enabled=True, model=None):
     """Recover signed source/inventory evidence from native ACL-owned history."""
-    from employee_budget_provenance import verify_anonymizer_receipt, execution_arguments_digest
+    from employee_budget_provenance import (verify_anonymizer_receipt, execution_arguments_digest,
+        anonymizer_checkpoint_digest, anonymizer_checkpoint_bundle_digest, anonymizer_opaque_bindings,
+        ANONYMIZER_CHECKPOINT_INPUT)
     from open_webui.models.chats import Chats
 
     require(await Chats.get_chat_by_id_and_user_id(root_chat_id, user.id) is not None, "anonymizer_history_owner")
@@ -240,6 +261,8 @@ async def native_history_context(body, request, user, root_chat_id, secret):
             except (KeyError, TypeError, ValueError):
                 continue
     result = {"inventory": set(), "url_hashes": set(), "protocol_calls": {}, "trusted_inputs": {}, "continuity": "new"}
+    checkpoints = {}
+    opaque_origins = set()
     source_messages = {(root_chat_id, mid): message for mid, message in messages.items()}
     for message in messages.values():
         if not isinstance(message, dict):
@@ -251,6 +274,15 @@ async def native_history_context(body, request, user, root_chat_id, secret):
             receipt = verify_anonymizer_receipt(secret, receipt, actor_id=user.id, root_chat_id=root_chat_id)
             result["continuity"] = "existing"
             result["inventory"].update(receipt["inventory"])
+            if checkpoints_enabled and "checkpoint_sha256" in receipt:
+                require(message.get("role") == "assistant", "anonymizer_checkpoint_message_owner")
+                saved = (message.get("meta") or {}).get(CHECKPOINT_META_KEY)
+                require(isinstance(saved, dict), "anonymizer_checkpoint_missing")
+                checkpoint = saved.get(receipt["producer"]["call_id"])
+                require(anonymizer_checkpoint_digest(checkpoint) == receipt["checkpoint_sha256"], "anonymizer_checkpoint_binding")
+                checkpoints[receipt["checkpoint_sha256"]] = {"receipt": receipt, "checkpoint": checkpoint}
+                if model is None or receipt["producer"]["model"] == model:
+                    opaque_origins.update(receipt.get("opaque_protocol", []))
             for call_id, descriptor in receipt["protocol_calls"].items():
                 if call_id in prepared:
                     require(call_id not in result["protocol_calls"] or result["protocol_calls"][call_id] == descriptor,
@@ -286,6 +318,16 @@ async def native_history_context(body, request, user, root_chat_id, secret):
                             and texts.get(call_id) == execution["text_sha256"]):
                         result["trusted_inputs"][call_id] = {key: execution[key]
                             for key in ("kind", "text_sha256", "file_id", "source_sha256")}
+    carrier = body.setdefault("litellm_metadata", {})
+    require(isinstance(carrier, dict), "anonymizer_checkpoint_metadata")
+    carrier.pop(ANONYMIZER_CHECKPOINT_INPUT, None)
+    if checkpoints_enabled:
+        require(not (set(anonymizer_opaque_bindings(body)) - opaque_origins),
+                "anonymizer_history_opaque_origin: hidden state has no verified source on protected input; history is retained")
+    if checkpoints:
+        bundle = list(checkpoints.values())
+        result["checkpoint_sha256"] = anonymizer_checkpoint_bundle_digest(bundle)
+        carrier[ANONYMIZER_CHECKPOINT_INPUT] = bundle
     return result
 
 
@@ -784,7 +826,7 @@ async def native_api_return_permissions(body, metadata, request, user, event_emi
 
 
 async def native_anonymizer_permissions(body, metadata, request, user, root_chat_id, event_emitter=None,
-                                        *, secret=None, office_workflow=False):
+                                        *, secret=None, office_workflow=False, saved_checkpoint=False, wire_model=None):
     """Adapt the actual resolved executor registry, not client tool names.
 
     Only the native builtin identities are admitted here. A custom Tool that
@@ -794,7 +836,32 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
     from employee_budget_provenance import tool_schema_digest, validate_anonymizer_context, ANONYMIZER_MAX_URL_HASHES
     from open_webui.tools import builtin
 
-    require(getattr(request.state, "metadata", None) is metadata, "anonymizer_native_context")
+    native_metadata = getattr(request.state, "metadata", None)
+    if native_metadata is not metadata:
+        # Native saved-session fan-out copies metadata per model. The existing
+        # cost signer has already ACL/model-checked this turn and bound its
+        # signed root capsule on this request; object identity cannot bind it.
+        from employee_budget_provenance import decode_root
+        capsule = (metadata.get("chat_context") or {}).get("owui_budget_root")
+        require(isinstance(native_metadata, dict) and user is not None and secret
+                and metadata.get("task") in (None, "")
+                and not metadata.get("direct") and bool(metadata.get("session_id"))
+                and all(metadata.get(key) == native_metadata.get(key)
+                        for key in ("user_id", "chat_id", "session_id"))
+                and isinstance(capsule, str) and bool(capsule)
+                and getattr(request.state, "_owui_budget_root", None) == capsule,
+                "anonymizer_native_context")
+        root = decode_root(capsule, secret)
+        require(root["sub"] == user.id == metadata.get("user_id")
+                and root["root_chat_id"] == root_chat_id, "anonymizer_native_context")
+        if metadata.get("internal") is True:
+            # The native child owns its own chat/message; the existing cost
+            # signer verified the signed parent's ACL/model before binding it.
+            require(getattr(request.state, "internal", False) is True, "anonymizer_native_context")
+        else:
+            require(not metadata.get("internal")
+                    and root["root_chat_id"] == metadata.get("chat_id")
+                    and root["root_answer_id"] == metadata.get("message_id"), "anonymizer_native_context")
     require(not getattr(request.state, "_corp_anonymizer_source_error", False),
             "native source context could not be saved; model continuation is stopped")
     resolved = metadata.get("tools") or {}
@@ -816,7 +883,8 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
     approved.update(await native_user_url_hashes(body, user, root_chat_id))
     history = None
     if secret and user is not None:
-        history = await native_history_context(body, request, user, root_chat_id, secret)
+        history = await native_history_context(body, request, user, root_chat_id, secret,
+            checkpoints_enabled=saved_checkpoint, model=wire_model)
         approved.update(history["url_hashes"])
 
     operations = {}
@@ -903,6 +971,7 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
     return validate_anonymizer_context({"operations": operations, "url_hashes": sorted(approved),
         **({"trusted_inputs": trusted_inputs} if trusted_inputs else {}),
         **({"inventory": sorted(history["inventory"]), "protocol_calls": history["protocol_calls"],
-             "continuity": history["continuity"]} if history is not None else {}),
+             "continuity": history["continuity"],
+             **({"checkpoint_sha256": history["checkpoint_sha256"]} if "checkpoint_sha256" in history else {})} if history is not None else {}),
         "images": {"user_original_sha256": user_images,
                    "masked_office_sha256": sorted(getattr(request.state, "_corp_anonymizer_masked_office_images", set()))}})

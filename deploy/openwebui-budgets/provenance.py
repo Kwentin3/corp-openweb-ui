@@ -34,6 +34,78 @@ ANONYMIZER_OPERATIONS = frozenset({"research_search", "research_fetch", "office_
 ANONYMIZER_MAX_URL_HASHES = 512
 MAX_PROVENANCE_TOKEN_BYTES = 65536
 ANONYMIZER_RECEIPT_MAX_MARKERS = 4096
+ANONYMIZER_CHECKPOINT_MAX_BYTES = 6 * 1024 * 1024
+ANONYMIZER_CHECKPOINT_FIELD = "corporate_anonymizer_checkpoint"
+ANONYMIZER_CHECKPOINT_INPUT = "owui_anonymizer_checkpoints"
+
+
+def anonymizer_checkpoint_digest(checkpoint: str) -> str:
+    """Bind an opaque native Fernet token without giving the portal its key."""
+    _check(isinstance(checkpoint, str) and 0 < len(checkpoint) <= ANONYMIZER_CHECKPOINT_MAX_BYTES
+           and checkpoint.isascii())
+    return hashlib.sha256(checkpoint.encode("ascii")).hexdigest()
+
+
+def anonymizer_checkpoint_bundle_digest(bundle: list) -> str:
+    """One bounded internal bulk field; JWT/receipt still carry only digests."""
+    _check(isinstance(bundle, list))
+    total = 2
+    for item in bundle:
+        _check(isinstance(item, dict) and set(item) == {"receipt", "checkpoint"}
+               and isinstance(item["receipt"], dict))
+        _check(anonymizer_checkpoint_digest(item["checkpoint"]) == item["receipt"].get("checkpoint_sha256"))
+        receipt_bytes = len(json.dumps(item["receipt"], ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode())
+        _check(receipt_bytes <= MAX_PROVENANCE_TOKEN_BYTES)
+        total += len(item["checkpoint"]) + receipt_bytes
+        _check(total <= ANONYMIZER_CHECKPOINT_MAX_BYTES)
+    raw = json.dumps(bundle, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    _check(len(raw) <= ANONYMIZER_CHECKPOINT_MAX_BYTES)
+    return hashlib.sha256(raw).hexdigest()
+
+
+def anonymizer_opaque_bindings(value: dict) -> list[str]:
+    """Hash only native opaque/signature slots, never ordinary JSON keys.
+
+    Responses summaries stay visible text; the encrypted item ID/content is its
+    opaque handle. Signed thinking binds its actual text as well as signature.
+    These are source proofs, not evidence that arbitrary ciphertext is safe.
+    """
+    found = set()
+    def bind(item):
+        if not isinstance(item, dict):
+            return
+        proof = None
+        if item.get("type") == "reasoning" and item.get("encrypted_content"):
+            proof = {key: item.get(key) for key in ("type", "id", "encrypted_content")}
+        elif item.get("type") == "redacted_thinking" and item.get("data"):
+            proof = {"type": "redacted_thinking", "data": item["data"]}
+        elif item.get("signature") and (item.get("type") == "thinking" or item.get("format") == "anthropic-claude-v1"):
+            proof = {"type": "signed_thinking", "signature": item["signature"],
+                     "text": item.get("thinking", item.get("text", ""))}
+        if proof is not None:
+            found.add(hashlib.sha256(json.dumps(proof, ensure_ascii=False, sort_keys=True,
+                separators=(",", ":"), allow_nan=False).encode()).hexdigest())
+        for key in ("output", "reasoning_items", "thinking_blocks", "reasoning_details"):
+            for child in item.get(key) or []:
+                bind(child)
+        provider = item.get("provider_specific_fields") or {}
+        for invocation in provider.get("server_side_tool_invocations") or []:
+            if not isinstance(invocation, dict):
+                continue
+            for signature, field in (("thought_signature", "args"), ("response_thought_signature", "response")):
+                if invocation.get(signature):
+                    proof = {"type": signature, "signature": invocation[signature], "value": invocation.get(field)}
+                    found.add(hashlib.sha256(json.dumps(proof, ensure_ascii=False, sort_keys=True,
+                        separators=(",", ":"), allow_nan=False).encode()).hexdigest())
+    bind(value)
+    bind(value.get("item"))
+    bind(value.get("response"))
+    for key in ("messages", "input"):
+        for item in value.get(key) or []:
+            bind(item)
+    for choice in value.get("choices") or []:
+        bind(choice.get("message") or choice.get("delta") or {})
+    return sorted(found)
 
 
 def execution_arguments_digest(arguments: dict) -> str:
@@ -48,7 +120,15 @@ def _anonymizer_receipt_payload(value: dict) -> dict:
     required = {"schema", "actor_id", "root_chat_id", "context_id", "producer", "inventory",
                 "url_hashes", "protocol_calls", "executions"}
     _check(isinstance(value, dict) and required <= set(value)
-           and set(value) <= required | {"request_sha256", "native_api"})
+           and set(value) <= required | {"request_sha256", "native_api", "checkpoint_sha256", "opaque_protocol"})
+    if "checkpoint_sha256" in value:
+        _sha256(value["checkpoint_sha256"])
+    if "opaque_protocol" in value:
+        _check(isinstance(value["opaque_protocol"], list) and "checkpoint_sha256" in value
+               and "request_sha256" in value and all(isinstance(item, str) for item in value["opaque_protocol"]))
+        _check(len(set(value["opaque_protocol"])) == len(value["opaque_protocol"]))
+        for digest in value["opaque_protocol"]:
+            _sha256(digest)
     _check(("request_sha256" in value) == ("native_api" in value))
     if "request_sha256" in value:
         _sha256(value["request_sha256"])
@@ -61,6 +141,8 @@ def _anonymizer_receipt_payload(value: dict) -> dict:
         {"call_id", "model", "operation_id"},
         {"call_id", "model", "chat_id", "message_id"},
         {"call_id", "model", "chat_id", "message_id", "service_task"}))
+    if "checkpoint_sha256" in value:
+        _check("operation_id" not in producer and "service_task" not in producer)
     _uuid(producer["call_id"])
     if "operation_id" in producer:
         _uuid(producer["operation_id"])
@@ -156,6 +238,10 @@ def merge_anonymizer_receipts(secret: str, left: dict, right: dict) -> dict:
         _check("request_sha256" not in second or (first["request_sha256"], first["native_api"])
                == (second["request_sha256"], second["native_api"]))
         result.update(request_sha256=first["request_sha256"], native_api=first["native_api"])
+    if "checkpoint_sha256" not in second and "checkpoint_sha256" in first:
+        result["checkpoint_sha256"] = first["checkpoint_sha256"]
+    if "opaque_protocol" in first or "opaque_protocol" in second:
+        result["opaque_protocol"] = sorted(set(first.get("opaque_protocol", [])) | set(second.get("opaque_protocol", [])))
     for field in ("inventory", "url_hashes"):
         result[field] = sorted(set(first[field]) | set(second[field]))
     for field in ("protocol_calls", "executions"):
@@ -244,7 +330,7 @@ def tool_schema_digest(schema: dict) -> str:
 def validate_anonymizer_context(value: dict) -> dict:
     """Bound signed operation permissions; this does not establish their origin."""
     _check(isinstance(value, dict) and {"operations", "url_hashes"} <= set(value)
-           and set(value) <= {"operations", "url_hashes", "images", "trusted_inputs", "inventory", "protocol_calls", "continuity"})
+           and set(value) <= {"operations", "url_hashes", "images", "trusted_inputs", "inventory", "protocol_calls", "continuity", "checkpoint_sha256", "saved_checkpoint"})
     operations, urls = value["operations"], value["url_hashes"]
     _check(isinstance(operations, dict) and len(operations) <= 32)
     for name, descriptor in operations.items():
@@ -300,6 +386,12 @@ def validate_anonymizer_context(value: dict) -> dict:
     if "continuity" in value:
         _check(value["continuity"] in ("new", "existing"))
         result["continuity"] = value["continuity"]
+    if "checkpoint_sha256" in value:
+        _sha256(value["checkpoint_sha256"])
+        result["checkpoint_sha256"] = value["checkpoint_sha256"]
+    if "saved_checkpoint" in value:
+        _check(value["saved_checkpoint"] is True)
+        result["saved_checkpoint"] = True
     return result
 
 

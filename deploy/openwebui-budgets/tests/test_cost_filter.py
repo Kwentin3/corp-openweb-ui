@@ -552,6 +552,7 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
         claims = protocol.decode_call(signed["litellm_metadata"]["owui_budget_provenance"], SECRET, user_id=USER, model=MODEL)
         self.assertEqual((claims["chat_id"], claims["answer_id"]), (CHILD_CHAT, CHILD_ANSWER))
         self.assertEqual((claims["root_chat_id"], claims["root_answer_id"]), (CHAT, ANSWER))
+        self.assertEqual(getattr(self.request.state, extension.ROOT_STATE, None), capsule)
         self.metadata["chat_context"][extension.ROOT_CAPSULE] = "imported-fake-root"
         # Reader tests also load the real module under its deployed alias.
         # Assert the class used by the Filter's native import, not an old load.
