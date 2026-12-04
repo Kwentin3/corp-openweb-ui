@@ -484,9 +484,12 @@ class SavedChatProof:
             "pipe_source_sha256": hashlib.sha256((self.source / "service_pipe.py").read_bytes()).hexdigest()}
 
     async def unsaved_api_remaining(self):
-        await self.unsaved_api(remaining=True)
+        await self.unsaved_api(remaining={"missing", "operation", "encrypted", "off"})
 
-    async def unsaved_api(self, remaining=False):
+    async def unsaved_api_final(self):
+        await self.unsaved_api(remaining={"encrypted", "off"})
+
+    async def unsaved_api(self, remaining=None):
         """Actual native main/API return boundary; no saved IDs or tool executor."""
         from employee_budget_provenance import decode_api_call, sign_anonymizer_receipt
         from open_webui.models.config import Config
@@ -533,7 +536,7 @@ class SavedChatProof:
         cases += [(MODELS[0], False, False, "operation"), (MODELS[1], False, False, "encrypted"),
                   (MODELS[0], False, False, "off")]
         if remaining:
-            cases = [case for case in cases if case[3] not in ("valid",) and not (case[3] == "missing" and case[1] is False)]
+            cases = [case for case in cases if case[3] in remaining and not (case[3] == "missing" and case[1] is False)]
         records = []
         self.report["unsaved_api"] = records
         with patch.object(self.installed, "request", observed_request), patch.object(self.installed, "provider_response", observed_response):
@@ -577,7 +580,8 @@ class SavedChatProof:
                 public = json.dumps(released, ensure_ascii=False)
                 if mutation == "encrypted":
                     self.check("API unknown encrypted input rejected before provider without losing original payload",
-                        error is not None and not calls and PERSON not in public
+                        error is not None and "anonymizer_api_opaque_history" in error["message"]
+                        and "запрос модели не отправлен" in error["message"] and not calls and PERSON not in public
                         and "opaque-original-api-bytes" in json.dumps(current_inputs, ensure_ascii=False))
                     records.append({"model": model, "stream": stream, "mutation": mutation, "request": body,
                         "filter_inputs": current_inputs, "provider_requests": calls, "released": released, "error": error})
