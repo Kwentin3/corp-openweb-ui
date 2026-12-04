@@ -1,8 +1,13 @@
-# Inactive addition to provider-response-v0.12.2: Responses carrier
+# Approved Responses carrier: historical proposal and baseline analysis
 
-This proposal is not applied, installed, imported or executed. New core changes
-are not authorized by the saved-chat receipt-emission task. Production, the
-qualified `9fc` middleware and retained image `6dc14aa9...` remain unchanged.
+On 2026-12-04 the owner explicitly approved “implement and test in isolation”.
+The two-line projection is now implemented inside the existing
+[`provider-response-v0.12.2` package](../../openwebui-patches/provider-response-v0.12.2/README.md),
+with one installer and both-file pins/retirement in that package's manifest.
+Affected native qualification is pending its standard isolated image export.
+Production, feature OFF and middleware `9fc…` are unchanged. This file and its
+original diff retain the pre-approval baseline/rationale below; statements about
+the inactive proposal describe that earlier state, not current authorization.
 
 ## Observed boundary
 

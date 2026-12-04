@@ -97,6 +97,7 @@ class RuntimeContextPackaging(unittest.TestCase):
             ('tool-context/apply_context.py', 'tool-context-v0.12.2/apply_context.py'),
             ('media-upload/apply_media.py', 'media-upload-v0.12.2/apply_media.py'),
             ('provider-response/apply_response.py', 'provider-response-v0.12.2/apply_response.py'),
+            ('provider-response/verify_installer.py', 'provider-response-v0.12.2/verify_installer.py'),
             ('provider-response/manifest.json', 'provider-response-v0.12.2/manifest.json'),
         ):
             self.assertEqual((self.output / destination).read_bytes(),

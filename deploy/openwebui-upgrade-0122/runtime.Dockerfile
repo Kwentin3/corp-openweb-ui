@@ -19,7 +19,8 @@ RUN python /usr/local/lib/openwebui-provider-capture/apply_capture.py --check \
     && python /usr/local/lib/openwebui-provider-capture/apply_capture.py \
     && python -m unittest discover -s /usr/local/lib/openwebui-provider-capture -p verify_capture.py -v
 COPY provider-response/ /usr/local/lib/openwebui-provider-response/
-RUN python /usr/local/lib/openwebui-provider-response/apply_response.py --check \
+RUN python /usr/local/lib/openwebui-provider-response/verify_installer.py \
+    && python /usr/local/lib/openwebui-provider-response/apply_response.py --check \
     && python /usr/local/lib/openwebui-provider-response/apply_response.py \
     && python /usr/local/lib/openwebui-provider-response/apply_response.py --check
 FROM backend AS runtime

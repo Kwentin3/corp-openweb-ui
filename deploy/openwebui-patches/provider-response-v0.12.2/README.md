@@ -6,12 +6,31 @@ working portal. The existing four production overlays remain the production
 baseline. The anonymizer and its new response barrier are disabled by default.
 Full GOAL #623 acceptance remains open.
 
-`apply_response.py` modifies only `open_webui/utils/middleware.py`. It accepts the
-exact installed middleware hash in `manifest.json`, checks each exact seam once,
-fails on drift, and accepts its own result without another modification. The
-public diff is `middleware.patch`. The ordinary image owner is
+On 2026-12-04 the owner separately approved implementing and qualifying the
+nonstream Responses carrier projection in isolation. `apply_response.py` now owns
+both `open_webui/utils/middleware.py` and `open_webui/routers/openai.py` in this
+same package. Middleware remains exactly `9fc3dcd8…`; the router's only new change
+is the approved two-line `provider_specific_fields` projection, `0039f04d…` to
+`7b6278d4…`. Public diffs are `middleware.patch` and `router.patch`.
+
+The installer validates both native baselines/candidates before writing either,
+checks exact seams and final pins, rejects drift and accepts its own results
+without another modification. `manifest.json.files` carries the separate pins
+and retirement conditions; legacy top-level pins continue to describe middleware.
+`verify_installer.py` exercises baseline/dry-run/idempotence/either-file drift
+against actual pinned native files and executes the actual converter before/after
+on representative text/tool/usage with present and absent extension fields.
+The ordinary image owner is
 `deploy/openwebui-upgrade-0122/runtime.Dockerfile`; its existing context packager
-and mandatory `active-ci` component selection include this bundle.
+and mandatory `active-ci` component selection include this bundle and its affected
+installer check. No second installer, builder or package is introduced.
+
+The router projection performs no receipt parsing or provider-status decision.
+The existing gateway post hook rejects nonstream Responses non-completed/error/
+refusal terminals before original restoration and receipt signing. The response
+filter remains the receipt verification/persistence/removal owner. The previous
+`0039` carrier failure is established; affected runtime acceptance of the approved
+router candidate is pending the standard isolated image export and qualification.
 
 ## Boundary contract
 
@@ -146,3 +165,7 @@ Retire the overlay when a pinned upstream native seam provides equivalent
 selection, pre-output dispatch, terminal failure propagation and durable accepted
 tool progress. Repeat the same affected native route and SQL/history acceptance
 on stock upstream before removing it; an identically named hook is insufficient.
+Independently retire the router projection when pinned upstream preserves the
+same native extension through main nonstream Responses conversion and the
+affected real carrier/storage/terminal qualification passes without it. Removing
+one part requires its own evidence and does not imply retiring the other part.

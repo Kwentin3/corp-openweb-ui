@@ -1,5 +1,5 @@
 {
-  "status": "inactive proposal; not applied/imported/executed",
+  "status": "owner approved 2026-12-04; implemented in existing provider-response package; isolated runtime qualification pending",
   "baseline_sha256": "0039f04db833b705f2e64b9ed168efdcd93bb07b699a96e5ebb898f75960a829",
   "candidate_sha256": "7b6278d472896100bfabae81221842e219058c329d33bc68ff0927586a2ded5d",
   "patch_sha256": "ad4deb3e78b6b4fabefba3bfcba4cb8d61e3d577ffd7f71500cdf481c5b57ed3",
@@ -11,7 +11,7 @@
   "added_lines": 2,
   "removed_lines": 0,
   "logical_package": "provider-response-v0.12.2",
-  "builder_manifest_status": "existing builder/installer/middleware manifest unchanged; router extension requires separate owner approval",
+  "builder_manifest_status": "existing builder/installer/package manifest extended to both files; no additional package or installer",
   "package_files": [
     {
       "path": "backend/open_webui/utils/middleware.py",
@@ -23,11 +23,12 @@
     },
     {
       "path": "backend/open_webui/routers/openai.py",
-      "status": "inactive proposal; not applied/imported/executed",
+      "status": "owner approved; existing package installer implements projection; isolated runtime qualification pending",
       "baseline_sha256": "0039f04db833b705f2e64b9ed168efdcd93bb07b699a96e5ebb898f75960a829",
       "candidate_sha256": "7b6278d472896100bfabae81221842e219058c329d33bc68ff0927586a2ded5d",
-      "patch_sha256": "ad4deb3e78b6b4fabefba3bfcba4cb8d61e3d577ffd7f71500cdf481c5b57ed3",
-      "retirement": "pinned upstream preserves provider_specific_fields on main nonstream Responses conversion; affected real carrier/storage/terminal acceptance passes without this part"
+      "patch_sha256": "cb42e21a37ce33922ac486a6fb959030358274851681c90b463e85f6afc4eb42",
+      "retirement": "pinned upstream preserves provider_specific_fields on main nonstream Responses conversion; affected real carrier/storage/terminal acceptance passes without this part",
+      "patch_owner": "deploy/openwebui-patches/provider-response-v0.12.2/router.patch"
     }
   ]
 }
