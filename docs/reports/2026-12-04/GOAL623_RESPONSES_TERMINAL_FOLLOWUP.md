@@ -356,3 +356,10 @@ This qualifies the request-local consumer in the stated fixture scope. It does
 not qualify external API-key ingress, durable API continuation, old encrypted
 state recovery, real 1C/Research/Office workflows or production activation.
 Detector quality remains FAIL and the whole GOAL remains open.
+
+The first required CI on `ad2889bc` passed native gateway lifecycle, provenance,
+context, receipt, response and Service suites, then failed to load an obsolete
+cost-filter test name. API admission had replaced that former unconditional
+refusal test. The workflow selector now names the current binding, rejection
+and trusted opaque-admission cases; its exact seven-case command passed locally.
+No product expectation or runtime code was weakened for this CI repair.

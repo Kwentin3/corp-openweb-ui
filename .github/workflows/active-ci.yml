@@ -264,7 +264,9 @@ jobs:
           python -m unittest discover -s deploy/openwebui-budgets/tests -p test_service_pipe.py -v
           PYTHONPATH="$PWD/deploy/openwebui-budgets/tests" python -m unittest \
             test_cost_filter.CostFilterTests.test_response_barrier_flag_is_separate_and_binds_each_signed_round \
-            test_cost_filter.CostFilterTests.test_response_barrier_on_unsaved_api_refuses_before_issuing_provider_proof \
+            test_cost_filter.CostFilterTests.test_response_barrier_on_unsaved_api_binds_native_operation_and_preserves_input \
+            test_cost_filter.CostFilterTests.test_response_barrier_api_refuses_missing_receipt_and_resolved_executor \
+            test_cost_filter.CostFilterTests.test_api_opaque_admission_uses_trusted_server_barrier_flag_before_signing \
             test_cost_filter.CostFilterTests.test_response_barrier_saved_chat_api_principal_keeps_chat_contract \
             test_cost_filter.CostFilterTests.test_response_barrier_on_other_native_connection_refuses_instead_of_exempting \
             test_cost_filter.CostFilterTests.test_native_followup_replaces_body_proof_and_verified_private_producer -v
