@@ -120,7 +120,8 @@ class Boundary(BaseHTTPRequestHandler):
             self.wfile.flush()
 
     def chat(self, payload, text, tool):
-        call = {"id": "call_saved_623", "type": "function", "function": {"name": tool, "arguments": "{}"}}
+        arguments = json.dumps({"command": text + ' "quoted" \\folder\nline'}, ensure_ascii=False) if tool == "api_command" else "{}"
+        call = {"id": "call_saved_623", "type": "function", "function": {"name": tool, "arguments": arguments}}
         message = {"role": "assistant", "content": text, **({"tool_calls": [call]} if tool else {})}
         result = {"id": "chatcmpl-saved-623", "object": "chat.completion", "created": 1,
                   "model": payload["model"], "choices": [{"index": 0, "message": message,
@@ -143,7 +144,8 @@ class Boundary(BaseHTTPRequestHandler):
         output = [message]
         if tool:
             output.append({"type": "function_call", "id": "fc_saved_623", "call_id": "call_saved_623",
-                           "name": tool, "arguments": "{}", "status": "completed"})
+                           "name": tool, "arguments": json.dumps({"command": text + ' "quoted" \\folder\nline'}, ensure_ascii=False)
+                               if tool == "api_command" else "{}", "status": "completed"})
         result = {"id": "resp_saved_623", "object": "response", "created_at": 1, "model": payload["model"],
                   "status": "completed", "output": output, "parallel_tool_calls": False,
                   "tool_choice": "auto", "tools": payload.get("tools", []),
@@ -175,8 +177,8 @@ class Boundary(BaseHTTPRequestHandler):
         if tool:
             call = output[1]
             events += [{"type": "response.output_item.added", "output_index": 1, "item": {**call, "status": "in_progress", "arguments": ""}},
-                       {"type": "response.function_call_arguments.delta", "output_index": 1, "item_id": call["id"], "delta": "{}"},
-                       {"type": "response.function_call_arguments.done", "output_index": 1, "item_id": call["id"], "arguments": "{}"},
+                       {"type": "response.function_call_arguments.delta", "output_index": 1, "item_id": call["id"], "delta": call["arguments"]},
+                       {"type": "response.function_call_arguments.done", "output_index": 1, "item_id": call["id"], "arguments": call["arguments"]},
                        {"type": "response.output_item.done", "output_index": 1, "item": call}]
         events.append({"type": "response.completed", "response": result})
         for number, event in enumerate(events):

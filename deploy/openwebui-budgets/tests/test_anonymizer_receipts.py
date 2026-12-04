@@ -148,6 +148,156 @@ class ReceiptCodecTests(unittest.TestCase):
                 SimpleNamespace(authenticated_by_custom_auth=True, metadata=scope), inventory=[MARKER]))
 
 
+class NativeApiReceiptTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.modules = patch.dict(sys.modules, {"employee_budget_provenance": protocol})
+        self.modules.start()
+        self.addCleanup(self.modules.stop)
+        grammar_owner()
+        self.user = SimpleNamespace(id=USER, role="user")
+        self.metadata = {"user_id": USER}
+        self.request = SimpleNamespace(state=SimpleNamespace(metadata=self.metadata, auth_type="api_key", user=self.user))
+        token = protocol.encode_api_call(SECRET, user_id=USER, operation_id=CHAT, model=MODEL,
+            anonymizer={"operations": {}, "url_hashes": [], "continuity": "new"})
+        self.claims = protocol.decode_api_call(token, SECRET, user_id=USER, model=MODEL)
+        issuer.bind_native_anonymizer_producer(self.request, self.metadata, self.claims, SECRET, self.user)
+        self.payload = deepcopy(self.request.state._corp_anonymizer_native_producers[id(self.metadata)]["receipt"])
+
+    async def test_api_exact_binding_strips_carrier_without_importing_native_storage(self):
+        # No open_webui.models.chats module is installed by this test.
+        scope = auth._anonymizer_context(self.claims, {}, validate=protocol.validate_anonymizer_context,
+            digest=protocol.tool_schema_digest)
+        principal = SimpleNamespace(authenticated_by_custom_auth=True,
+            _corp_anonymizer_verified=(auth._ANONYMIZER_MARKER, scope))
+        loader = ModuleType("litellm.proxy.types_utils.utils")
+        loader.get_instance_fn = lambda name, **kwargs: getattr(protocol, name.split(".")[-1])
+        with patch.dict(sys.modules, {"litellm.proxy.types_utils.utils": loader}), \
+                patch.dict(auth.os.environ, {"OWUI_BUDGET_GATEWAY_SECRET": SECRET}):
+            signed = auth.gateway_auth.anonymizer_receipt_signer(principal, inventory=[MARKER],
+                protocol_calls={"call-1": {"name": "client_tool", "arguments_sha256": "a" * 64}})
+            self.assertEqual(auth.gateway_auth.anonymizer_receipt_verifier(principal, signed), signed)
+            foreign = {key: deepcopy(value) for key, value in signed.items() if key != "signature"}
+            foreign["context_id"] = foreign["producer"]["operation_id"] = ROOT_CHAT
+            from fastapi import HTTPException
+            with self.assertRaises(HTTPException):
+                auth.gateway_auth.anonymizer_receipt_verifier(principal, protocol.sign_anonymizer_receipt(SECRET, foreign))
+        self.assertEqual(signed["context_id"], CHAT)
+        self.assertIsNone(signed["root_chat_id"])
+        self.assertEqual(signed["producer"], self.payload["producer"])
+        event = {"choices": [{"delta": {"content": "accepted"}}],
+            "provider_specific_fields": {"corporate_anonymizer_receipt": signed, "other": "keep"}}
+        admitted = await issuer.accept_native_anonymizer_receipt(event, self.metadata, self.request, required=True)
+        self.assertEqual(admitted["provider_specific_fields"], {"other": "keep"})
+        self.assertEqual(admitted["choices"][0]["delta"]["content"], "accepted")
+        await issuer.accept_native_anonymizer_receipt({"choices": [{"delta": {"content": "next"}}]},
+            self.metadata, self.request, required=True)
+
+    async def test_changed_gateway_emitter_selects_verified_api_and_copies_only_served_event(self):
+        # Execute the changed class and existing emitter bodies, without importing
+        # an unavailable LiteLLM runtime or replacing their selection/signing logic.
+        source = HERE.parent / "litellm-anonymizer/guardrail.py"
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        nodes = [node for node in tree.body if getattr(node, "name", None) in {"_get", "_set", "_RequestState"}]
+        owner = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "CorporateAnonymizer")
+        nodes.append(next(node for node in owner.body if getattr(node, "name", None) == "_attach_receipt"))
+        grammar = grammar_owner()
+        namespace = {"copy": SimpleNamespace(deepcopy=deepcopy), "ContextUnavailable": grammar.ContextUnavailable}
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), namespace)
+        scope = auth._anonymizer_context(self.claims, {}, validate=protocol.validate_anonymizer_context,
+            digest=protocol.tool_schema_digest)
+        principal = SimpleNamespace(authenticated_by_custom_auth=True,
+            _corp_anonymizer_verified=(auth._ANONYMIZER_MARKER, scope))
+        session = grammar.Session(SECRET.encode(), USER, CHAT)
+        marker = session.token("Synthetic private value", "PERSON")
+        state = namespace["_RequestState"](session, scope, None, object(), auth_owner=auth.gateway_auth, auth=principal)
+        self.assertTrue(state.saved_receipt)
+        raw = {"choices": [{"delta": {"content": marker}}]}
+        loader = ModuleType("litellm.proxy.types_utils.utils")
+        loader.get_instance_fn = lambda name, **kwargs: getattr(protocol, name.split(".")[-1])
+        with patch.dict(sys.modules, {"litellm.proxy.types_utils.utils": loader}), \
+                patch.dict(auth.os.environ, {"OWUI_BUDGET_GATEWAY_SECRET": SECRET}):
+            served = namespace["_attach_receipt"](raw, state)
+        self.assertIsNot(served, raw)
+        self.assertNotIn("provider_specific_fields", raw)
+        admitted = await issuer.accept_native_anonymizer_receipt(served, self.metadata, self.request, required=True)
+        self.assertNotIn("corporate_anonymizer_receipt", admitted["provider_specific_fields"])
+        for changes in ({"continuity": None}, {"operation_id": ROOT_CHAT}, {"chat_id": CHAT}):
+            unqualified = namespace["_RequestState"](session, {**scope, **changes}, None, object())
+            self.assertFalse(unqualified.saved_receipt)
+
+    async def test_api_opaque_input_rejection_uses_existing_typed_walk_and_never_rewrites_payload(self):
+        source = HERE.parent / "litellm-anonymizer/guardrail.py"
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        owner = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "CorporateAnonymizer")
+        methods = [node for node in owner.body if getattr(node, "name", None) in {"_strings", "_extra_strings"}]
+        walk = ast.ClassDef(name="CorporateAnonymizer", bases=[], keywords=[], body=methods, decorator_list=[])
+        helpers = [node for node in tree.body if getattr(node, "name", None) == "_get"]
+        grammar = grammar_owner()
+        namespace = {"ContextUnavailable": grammar.ContextUnavailable}
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[*helpers, walk], type_ignores=[])), str(source), "exec"), namespace)
+        native = namespace["CorporateAnonymizer"]()
+        cases = [
+            {"input": [{"type": "reasoning", "encrypted_content": "opaque-exact-bytes"}]},
+            {"messages": [{"role": "assistant", "reasoning_items": [{"type": "reasoning", "encrypted_content": "opaque-exact-bytes"}]}]},
+            {"messages": [{"role": "assistant", "thinking_blocks": [{"type": "thinking", "thinking": "keep", "signature": "opaque-exact-bytes"}]}]},
+            {"messages": [{"role": "assistant", "provider_specific_fields": {"server_side_tool_invocations": [{"args": {}, "thought_signature": "opaque-exact-bytes"}]}}]},
+        ]
+        for value in cases:
+            before = deepcopy(value)
+            with self.subTest(value=value), self.assertRaises(grammar.ContextUnavailable):
+                native._extra_strings(value, [], reject_opaque=True)
+            self.assertEqual(value, before)
+            native._extra_strings(value, [])  # Other/native output paths preserve opaque fields.
+            self.assertEqual(value, before)
+        ordinary = {"input": [{"type": "message", "signature": "ordinary data", "content": []}],
+            "metadata": {"signature": "ordinary JSON"},
+            "messages": [{"role": "user", "content": '{"signature":"ordinary JSON"}'}]}
+        before = deepcopy(ordinary)
+        native._extra_strings(ordinary, [], reject_opaque=True)
+        self.assertEqual(ordinary, before)
+
+    async def test_api_rejects_signed_foreign_actor_operation_call_model_and_forged_signature(self):
+        variants = []
+        for field, value in (("actor_id", OTHER), ("context_id", ROOT_CHAT)):
+            payload = deepcopy(self.payload)
+            payload[field] = value
+            if field == "context_id":
+                payload["producer"]["operation_id"] = value
+            variants.append(protocol.sign_anonymizer_receipt(SECRET, payload))
+        for field, value in (("call_id", ROOT_ANSWER), ("model", "other-model")):
+            payload = deepcopy(self.payload)
+            payload["producer"][field] = value
+            variants.append(protocol.sign_anonymizer_receipt(SECRET, payload))
+        variants.append({**protocol.sign_anonymizer_receipt(SECRET, self.payload), "signature": "0" * 64})
+        for signed in variants:
+            with self.subTest(producer=signed["producer"]), self.assertRaises(ValueError):
+                await issuer.accept_native_anonymizer_receipt({"choices": [{"message": {"content": "withheld"}}],
+                    "provider_specific_fields": {"corporate_anonymizer_receipt": signed}},
+                    self.metadata, self.request, required=True)
+        with self.assertRaisesRegex(ValueError, "anonymizer_response_receipt_required"):
+            await issuer.accept_native_anonymizer_receipt({"choices": []}, self.metadata, self.request, required=True)
+
+    async def test_api_cannot_claim_history_or_executor_evidence_and_off_cannot_sign(self):
+        for changes in ({"root_chat_id": CHAT}, {"context_id": ROOT_CHAT},
+                {"producer": {**self.payload["producer"], "chat_id": CHAT}},
+                {"executions": {ROOT_CHAT: {"kind": "masked_office"}}}):
+            with self.subTest(changes=changes), self.assertRaises(protocol.ProtocolError):
+                protocol.sign_anonymizer_receipt(SECRET, {**self.payload, **changes})
+        loader = ModuleType("litellm.proxy.types_utils.utils")
+        loader.get_instance_fn = lambda name, **kwargs: getattr(protocol, name.split(".")[-1])
+        for permissions in (None, {"operations": {}, "url_hashes": []}):
+            claims = {key: value for key, value in self.claims.items() if key != "anonymizer"}
+            if permissions is not None:
+                claims["anonymizer"] = permissions
+            scope = auth._anonymizer_context(claims, {"metadata": {"continuity": "new"}},
+                validate=protocol.validate_anonymizer_context, digest=protocol.tool_schema_digest)
+            principal = SimpleNamespace(authenticated_by_custom_auth=True,
+                _corp_anonymizer_verified=(auth._ANONYMIZER_MARKER, scope))
+            with patch.dict(sys.modules, {"litellm.proxy.types_utils.utils": loader}):
+                self.assertIsNone(auth.gateway_auth.anonymizer_receipt_signer(principal, inventory=[]))
+
+
+
 class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.modules = patch.dict(sys.modules)

@@ -244,8 +244,6 @@ class Filter:
         # Native API auth owns this principal. An unsaved operation is never a chat.
         if (getattr(__request__.state, "auth_type", None) == "api_key"
                 and metadata.get("chat_id") in (None, "") and metadata.get("message_id") in (None, "")):
-            require(not self.valves.anonymizer_response_barrier,
-                    "anonymizer_response_unsaved_api_attestation_not_qualified")
             require(getattr(getattr(__request__.state, "user", None), "id", None) == user_id
                     and getattr(__request__.state, "metadata", None) is metadata
                     and metadata.get("task") in (None, "")
@@ -260,15 +258,22 @@ class Filter:
             operation = canonical_uuid(operation, "api_operation")
             secret, wire_model = binding
             permissions = None
-            if self.valves.anonymizer_operations:
+            if self.valves.anonymizer_operations or self.valves.anonymizer_response_barrier:
                 from employee_budget_anonymizer_native import native_api_return_permissions
                 permissions = await native_api_return_permissions(body, metadata, __request__, user, __event_emitter__)
+            if self.valves.anonymizer_response_barrier:
+                permissions = {**permissions, "continuity": "new"}
             token = encode_api_call(secret, user_id=user_id, operation_id=operation, model=wire_model,
                                     anonymizer=permissions)
             claims = decode_api_call(token, secret, user_id=user_id, model=wire_model)
+            if self.valves.anonymizer_response_barrier:
+                from employee_budget_anonymizer_native import bind_native_anonymizer_producer
+                bind_native_anonymizer_producer(__request__, metadata, claims, secret, user)
             replace_provenance(body, token)
             metadata[ISSUED_SCOPE] = {"category": "api", "user_id": user_id,
                 "operation_id": operation, "call_id": claims["jti"], "model": wire_model}
+            response_scopes[id(metadata)] = {"metadata": metadata, "protected": self.valves.anonymizer_response_barrier,
+                "scope": metadata[ISSUED_SCOPE], "token": token}
             return body
         chat_id = canonical_uuid(metadata.get("chat_id"), "chat_id")
         answer_id = canonical_uuid(metadata.get("message_id"), "answer_id")

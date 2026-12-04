@@ -54,19 +54,26 @@ def _anonymizer_receipt_payload(value: dict) -> dict:
         _sha256(value["request_sha256"])
         _check(value["native_api"] in ("acompletion", "aresponses"))
     _check(type(value["schema"]) is int and value["schema"] == 1)
-    for name in ("actor_id", "root_chat_id", "context_id"):
+    for name in ("actor_id", "context_id"):
         _uuid(value[name])
     producer = value["producer"]
     _check(isinstance(producer, dict) and set(producer) in (
+        {"call_id", "model", "operation_id"},
         {"call_id", "model", "chat_id", "message_id"},
         {"call_id", "model", "chat_id", "message_id", "service_task"}))
-    for name in ("call_id", "chat_id"):
-        _uuid(producer[name])
+    _uuid(producer["call_id"])
+    if "operation_id" in producer:
+        _uuid(producer["operation_id"])
+        _check(value["root_chat_id"] is None and value["context_id"] == producer["operation_id"]
+               and value["executions"] == {})
+    else:
+        _uuid(value["root_chat_id"])
+        _uuid(producer["chat_id"])
     if "service_task" in producer:
         _check(producer["service_task"] in SERVICE_TASKS and producer["message_id"] is None
                and value["root_chat_id"] == value["context_id"] == producer["chat_id"]
                and value["protocol_calls"] == {} and value["executions"] == {})
-    else:
+    elif "operation_id" not in producer:
         _uuid(producer["message_id"])
     _model(producer["model"])
     _anonymizer_inventory(value["inventory"])
@@ -128,7 +135,7 @@ def sign_anonymizer_receipt(secret: str, value: dict) -> dict:
     return {**payload, "signature": hmac.new(secret.encode(), encoded, hashlib.sha256).hexdigest()}
 
 
-def verify_anonymizer_receipt(secret: str, value: dict, *, actor_id: str, root_chat_id: str) -> dict:
+def verify_anonymizer_receipt(secret: str, value: dict, *, actor_id: str, root_chat_id: str | None) -> dict:
     _check(isinstance(value, dict) and "signature" in value)
     signature = value["signature"]
     _sha256(signature)

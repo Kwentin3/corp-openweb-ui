@@ -27,6 +27,13 @@ def bind_native_anonymizer_producer(request, metadata, claims, secret, user):
     if producers is None:
         producers = {}
         request.state._corp_anonymizer_native_producers = producers
+    if "operation_id" in claims:
+        producers[id(metadata)] = {"secret": secret, "user": user,
+            "receipt": {"schema": 1, "actor_id": claims["sub"], "root_chat_id": None,
+                "context_id": claims["operation_id"], "producer": {"call_id": claims["jti"], "model": claims["model"],
+                    "operation_id": claims["operation_id"]},
+                "inventory": [], "url_hashes": [], "protocol_calls": {}, "executions": {}}}
+        return
     producers[id(metadata)] = {"secret": secret, "user": user, "root_message_id": claims["root_answer_id"],
         "receipt": {"schema": 1, "actor_id": claims["sub"], "root_chat_id": claims["root_chat_id"],
             "context_id": claims["root_chat_id"], "producer": {"call_id": claims["jti"], "model": claims["model"],
@@ -35,16 +42,26 @@ def bind_native_anonymizer_producer(request, metadata, claims, secret, user):
 
 
 async def persist_native_anonymizer_receipt(request, metadata, receipt):
-    """Merge one producer under the native root-message transaction/ACL owner."""
+    """Retain API acceptance locally or merge under the native Chats owner."""
     from employee_budget_provenance import verify_anonymizer_receipt, merge_anonymizer_receipts
-    from open_webui.models.chats import Chats
-
     context = getattr(request.state, "_corp_anonymizer_native_producers", {}).get(id(metadata))
     require(context is not None, "anonymizer_receipt_producer")
     own = context["receipt"]
     secret, user = context["secret"], context["user"]
     verified = verify_anonymizer_receipt(secret, receipt, actor_id=user.id, root_chat_id=own["root_chat_id"])
-    require(verified["producer"] == own["producer"], "anonymizer_receipt_producer")
+    require(verified["producer"] == own["producer"] and verified["context_id"] == own["context_id"],
+            "anonymizer_receipt_producer")
+    if "operation_id" in own["producer"]:
+        # The API consumer owns this HTTP request only; no chat/history is invented.
+        require(getattr(request.state, "metadata", None) is metadata
+                and getattr(request.state, "auth_type", None) == "api_key"
+                and getattr(getattr(request.state, "user", None), "id", None) == user.id,
+                "anonymizer_api_return_context")
+        previous = context.get("accepted_receipt")
+        context["accepted_receipt"] = merge_anonymizer_receipts(secret, previous, verified) if previous else verified
+        return
+    from open_webui.models.chats import Chats
+
     require(await Chats.get_chat_by_id_and_user_id(own["root_chat_id"], user.id) is not None,
             "anonymizer_receipt_chat_owner")
     async with Chats.edit_message_output(own["root_chat_id"], context["root_message_id"]) as message:

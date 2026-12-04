@@ -118,14 +118,46 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(before["receipt"]["producer"]["call_id"], after["receipt"]["producer"]["call_id"])
         self.assertNotIn("response_accepted", after)
 
-    async def test_response_barrier_on_unsaved_api_refuses_before_issuing_provider_proof(self):
+    async def test_response_barrier_on_unsaved_api_binds_native_operation_and_preserves_input(self):
+        load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")
         self.api_context()
         self.filter.valves.anonymizer_response_barrier = True
-        body = self.body()
-        with self.assertRaisesRegex(ValueError, "unsaved_api_attestation_not_qualified"):
-            await self.sign(body)
-        self.assertNotIn("litellm_metadata", body)
-        self.assertNotIn(extension.ISSUED_SCOPE, self.metadata)
+        for stream in (False, True):
+            body = self.body()
+            body["stream"] = stream
+            before = copy.deepcopy(body)
+            prepared = await self.sign(body)
+            self.assertEqual({key: value for key, value in prepared.items() if key != "litellm_metadata"}, before)
+            self.assertTrue(await self.filter.provider_response_enabled(prepared, self.metadata, self.request))
+            claims = protocol.decode_api_call(prepared["litellm_metadata"]["owui_budget_provenance"], SECRET,
+                user_id=USER, model=MODEL)
+            self.assertEqual(claims["anonymizer"]["continuity"], "new")
+            self.assertEqual(claims["anonymizer"]["operations"]["fixture"]["operation"], "client_return")
+            private = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]
+            self.assertEqual(private["receipt"]["producer"], {"call_id": claims["jti"], "model": MODEL,
+                "operation_id": claims["operation_id"]})
+            self.assertIsNone(private["receipt"]["root_chat_id"])
+            self.assertNotIn("root_message_id", private)
+            self.assertNotIn("response_accepted", private)
+            event = {"choices": [{"message": {"content": "accepted"}}], "provider_specific_fields": {
+                "corporate_anonymizer_receipt": protocol.sign_anonymizer_receipt(SECRET, private["receipt"])}}
+            admitted = await self.filter.provider_response(event, prepared, self.metadata, self.request)
+            self.assertEqual(admitted["choices"][0]["message"]["content"], "accepted")
+            self.assertNotIn("corporate_anonymizer_receipt", admitted["provider_specific_fields"])
+            self.chats.get_chat_by_id_and_user_id.assert_not_called()
+            self.chats.get_message_by_id_and_message_id.assert_not_called()
+
+    async def test_response_barrier_api_refuses_missing_receipt_and_resolved_executor(self):
+        load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")
+        self.api_context()
+        self.filter.valves.anonymizer_response_barrier = True
+        prepared = await self.sign()
+        with self.assertRaisesRegex(ValueError, "anonymizer_response_receipt_required"):
+            await self.filter.provider_response({"choices": [{"message": {"content": "withheld"}}]},
+                prepared, self.metadata, self.request)
+        self.metadata["tools"] = {"fixture": {"callable": lambda: None}}
+        with self.assertRaisesRegex(ValueError, "anonymizer_api_return_context"):
+            await self.sign()
 
     async def test_response_barrier_saved_chat_api_principal_keeps_chat_contract(self):
         load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")

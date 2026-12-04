@@ -94,20 +94,32 @@ def anonymizer_receipt_signer(auth, *, inventory: list, protocol_calls: dict | N
     from litellm.proxy.types_utils.utils import get_instance_fn
 
     scope = verified_anonymizer_context(auth)
-    if not scope or not all(scope.get(key) for key in ("root_chat_id", "chat_id")):
+    if not scope:
+        return None
+    api = scope.get("category") == "api"
+    if api:
+        if (scope.get("continuity") not in ("new", "existing")
+                or scope.get("operation_id") != scope.get("context_id")
+                or not scope.get("operation_id")
+                or any(scope.get(key) is not None for key in ("root_chat_id", "chat_id", "message_id", "root_message_id"))):
+            return None
+    elif not all(scope.get(key) for key in ("root_chat_id", "chat_id")):
         return None
     service = scope.get("category") == "service" and bool(scope.get("service_task"))
     # Only the ON Pipe issues this history contract inside signed provenance.
     # Client metadata never grants receipt emission; OFF keeps its native wire.
     if service and scope.get("continuity") not in ("new", "existing"):
         return None
-    if not service and not scope.get("message_id"):
+    if not service and not api and not scope.get("message_id"):
         return None
     value = {"schema": 1, "actor_id": scope["actor_id"], "root_chat_id": scope["root_chat_id"],
         "context_id": scope["context_id"], "producer": {"call_id": scope["call_id"], "model": scope["model"],
             "chat_id": scope["chat_id"], "message_id": scope["message_id"]},
         "inventory": inventory, "url_hashes": scope["url_hashes"], "protocol_calls": protocol_calls or {}, "executions": {}}
-    if service:
+    if api:
+        value["producer"] = {"call_id": scope["call_id"], "model": scope["model"],
+                             "operation_id": scope["operation_id"]}
+    elif service:
         value["producer"]["service_task"] = scope["service_task"]
     if request_sha256 is not None or native_api is not None:
         value.update(request_sha256=request_sha256, native_api=native_api)
@@ -120,12 +132,17 @@ def anonymizer_receipt_verifier(auth, receipt: dict) -> dict | None:
     from litellm.proxy.types_utils.utils import get_instance_fn
 
     scope = verified_anonymizer_context(auth)
-    if not scope or not scope.get("root_chat_id"):
+    if not scope or not (scope.get("root_chat_id") or scope.get("category") == "api" and scope.get("operation_id")):
         return None
     secret = os.environ.get("OWUI_BUDGET_GATEWAY_SECRET", "")
     _require(bool(secret), 503, "Anonymizer receipt signing secret unavailable")
-    return get_instance_fn("provenance.verify_anonymizer_receipt", config_file_path=__file__)(
+    verified = get_instance_fn("provenance.verify_anonymizer_receipt", config_file_path=__file__)(
         secret, receipt, actor_id=scope["actor_id"], root_chat_id=scope["root_chat_id"])
+    if scope.get("category") == "api":
+        _require(verified["context_id"] == scope["operation_id"] and verified["producer"] == {
+            "call_id": scope["call_id"], "model": scope["model"], "operation_id": scope["operation_id"]},
+            403, "Anonymizer API receipt scope mismatch")
+    return verified
 
 
 def _require_managed_guardrails(data: dict, auth) -> None:
@@ -184,7 +201,8 @@ def _anonymizer_context(claims: dict, data: dict, *, validate, digest) -> dict:
             "call_id": claims["jti"], "model": claims["model"],
             "chat_id": claims.get("chat_id"), "message_id": claims.get("answer_id"),
             "root_message_id": claims.get("root_answer_id"),
-            "category": category, "service_task": claims.get("task"),
+            "category": category, **({"operation_id": claims["operation_id"]} if category == "api" else {}),
+            "service_task": claims.get("task"),
             "service_operation": "document_ocr" if claims.get("task") == "document_ocr" else None,
             **permissions}
 

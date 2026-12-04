@@ -66,7 +66,11 @@ class _RequestState:
             scope.get(key) for key in ("root_chat_id", "chat_id", "message_id", "call_id", "model"))
             or scope.get("category") == "service" and bool(scope.get("service_task"))
             and scope.get("continuity") in ("new", "existing")
-            and all(scope.get(key) for key in ("root_chat_id", "chat_id", "call_id", "model")))
+            and all(scope.get(key) for key in ("root_chat_id", "chat_id", "call_id", "model"))
+            or scope.get("category") == "api" and scope.get("continuity") in ("new", "existing")
+            and scope.get("operation_id") == scope.get("context_id")
+            and all(scope.get(key) for key in ("operation_id", "call_id", "model"))
+            and all(scope.get(key) is None for key in ("root_chat_id", "chat_id", "message_id", "root_message_id")))
         self.protocol_calls = {}
         self.receipt_snapshot = None
 
@@ -575,7 +579,7 @@ class CorporateAnonymizer(CustomGuardrail):
             raise ContextUnavailable("Не найдено точное поле проверенного результата файла.")
         return trusted
 
-    def _extra_strings(self, request_data, slots):
+    def _extra_strings(self, request_data, slots, *, reject_opaque=False):
         # These are actual outbound provider-data surfaces, not LiteLLM's
         # internal litellm_metadata/proxy snapshots or credential headers.
         if "input" in request_data and isinstance(request_data.get("metadata"), dict):
@@ -588,10 +592,16 @@ class CorporateAnonymizer(CustomGuardrail):
                 if isinstance(_get(message, field), str):
                     self._strings(message, field, slots)
             for item in _get(message, "reasoning_items", []) or []:
+                if (reject_opaque and _get(item, "type") in ("reasoning", "thinking", "redacted_thinking")
+                        and any(_get(item, field) for field in ("encrypted_content", "signature", "thought_signature"))):
+                    raise ContextUnavailable("Unsaved API requires original history; opaque reasoning has no verified source.")
                 for part in _get(item, "summary", []) or []:
                     if _get(part, "type") == "summary_text":
                         self._strings(part, "text", slots)
             for block in _get(message, "thinking_blocks", []) or []:
+                if (reject_opaque and _get(block, "type") in ("reasoning", "thinking", "redacted_thinking")
+                        and any(_get(block, field) for field in ("encrypted_content", "signature", "thought_signature"))):
+                    raise ContextUnavailable("Unsaved API requires original history; opaque reasoning has no verified source.")
                 if _get(block, "type") != "thinking" or not isinstance(_get(block, "thinking"), str):
                     continue
                 if _get(block, "signature"):
@@ -604,12 +614,17 @@ class CorporateAnonymizer(CustomGuardrail):
             provider = _get(message, "provider_specific_fields")
             invocations = _get(provider, "server_side_tool_invocations", [])
             for invocation in invocations if isinstance(invocations, list) else []:
+                if reject_opaque and any(_get(invocation, field) for field in ("thought_signature", "response_thought_signature")):
+                    raise ContextUnavailable("Unsaved API requires original history; opaque reasoning has no verified source.")
                 # Exact pinned Gemini reinjection fields. IDs, tool_type and
                 # signatures remain opaque; signed args/results are immutable.
                 for field, signature in (("args", "thought_signature"), ("response", "response_thought_signature")):
                     if isinstance(invocation, dict) and field in invocation:
                         self._strings(invocation, field, slots, protocol=bool(invocation.get(signature)), json_context=True)
         for item in request_data.get("input") or [] if isinstance(request_data.get("input"), list) else []:
+            if (reject_opaque and _get(item, "type") in ("reasoning", "thinking", "redacted_thinking")
+                    and any(_get(item, field) for field in ("encrypted_content", "signature", "thought_signature"))):
+                raise ContextUnavailable("Unsaved API requires original history; opaque reasoning has no verified source.")
             for part in _get(item, "summary", []) or []:
                 if _get(part, "type") == "summary_text":
                     self._strings(part, "text", slots)
@@ -840,7 +855,8 @@ class CorporateAnonymizer(CustomGuardrail):
                 self._record_protocol(state, _get(call, "id"), _get(function, "name"), raw)
                 _set(function, "arguments", self._arguments(raw, state, name=_get(function, "name")))
         if masking:
-            self._extra_strings(request_data, slots)
+            self._extra_strings(request_data, slots, reject_opaque=state.scope.get("category") == "api"
+                and state.scope.get("continuity") in ("new", "existing"))
             originals = [slot[2] for slot in slots]
             masked = await self._mask_many(originals, state, protocol=[
                 index for index, slot in enumerate(slots) if slot[3] in ("protocol", "trusted")],

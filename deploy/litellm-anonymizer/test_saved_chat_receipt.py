@@ -96,6 +96,7 @@ class SavedChatProof:
         self.main.app.state.redis = None
         from open_webui.utils import filter as native_filter
         installed = await native_filter.get_function_module(self.request(), FILTER_ID)
+        self.installed = installed
         original_response = installed.provider_response
         async def observed_response(body: dict, __body__: dict = None, __metadata__: dict = None, __request__=None) -> dict:
             observations = getattr(__request__.state, "receipt_proof_carriers", None)
@@ -343,6 +344,8 @@ class SavedChatProof:
         await Functions.update_function_by_id(function_id, {"is_active": True,
             "valves": {"target_model_id": model}})
         common = await Functions.get_function_valves_by_id(FILTER_ID)
+        original_config = await Config.get_many(
+            "task.model.default", "task.model.external", "task.title.enable", "task.title.prompt_template", "openai.api_configs")
         await Functions.update_function_by_id(FILTER_ID, {"valves": {**common, "service_payer_id": SERVICE_PAYER}})
         await Config.upsert({"task.model.default": function_id, "task.model.external": function_id,
             "task.title.enable": True, "task.title.prompt_template": "",
@@ -462,6 +465,8 @@ class SavedChatProof:
                         "result": result if isinstance(result, dict) else result.body.decode()})
         finally:
             installed.pipe = original_pipe
+            await Functions.update_function_by_id(FILTER_ID, {"valves": common})
+            await Config.upsert(original_config)
         self.check("native task metadata and complete template reach Pipe", len(pipe_inputs) == 4 and all(
             value["task"] == "title_generation" and value["task_body"] == task_body
             and value["actor"]["id"] == USER and value["metadata"]["chat_id"] == self.chat
@@ -469,6 +474,138 @@ class SavedChatProof:
         self.report["service_tasks"] = {"pipe_inputs": pipe_inputs, "acceptance_boundaries": boundaries,
             "admitted": admitted, "tasks_sha256": hashlib.sha256(Path(tasks.__file__).read_bytes()).hexdigest(),
             "pipe_source_sha256": hashlib.sha256((self.source / "service_pipe.py").read_bytes()).hexdigest()}
+
+    async def unsaved_api(self):
+        """Actual native main/API return boundary; no saved IDs or tool executor."""
+        from employee_budget_provenance import decode_api_call, sign_anonymizer_receipt
+        from open_webui.models.config import Config
+        from open_webui.models.functions import Functions
+        common = await Functions.get_function_valves_by_id(FILTER_ID)
+        await Config.upsert({"chat.tool_search.enable": False})
+        with sqlite3.connect(Path(os.environ["DATA_DIR"]) / "webui.db") as sql:
+            chats_before = sql.execute("SELECT id, chat FROM chat ORDER BY id").fetchall()
+        original_request = self.installed.request
+        original_response = self.installed.provider_response
+        inputs, admissions = [], []
+        async def observed_request(body: dict, __user__: dict = None, __metadata__: dict = None,
+                __request__=None, __model__: dict = None, __event_emitter__=None) -> dict:
+            before = copy.deepcopy(body)
+            result = await original_request(body, __user__, __metadata__, __request__, __model__, __event_emitter__)
+            inputs.append({"before": before, "after": copy.deepcopy(result), "metadata": copy.deepcopy(__metadata__)})
+            return result
+        async def observed_response(body: dict, __body__: dict = None, __metadata__: dict = None, __request__=None) -> dict:
+            before = copy.deepcopy(body)
+            if mutation == "missing":
+                (body.get("provider_specific_fields") or {}).pop("corporate_anonymizer_receipt", None)
+            elif mutation == "operation":
+                receipt = (body.get("provider_specific_fields") or {}).get("corporate_anonymizer_receipt")
+                if receipt:
+                    receipt = {key: value for key, value in receipt.items() if key != "signature"}
+                    other = identifier()
+                    receipt["context_id"] = other
+                    receipt["producer"]["operation_id"] = other
+                    body["provider_specific_fields"]["corporate_anonymizer_receipt"] = sign_anonymizer_receipt(SECRET, receipt)
+            result = await original_response(body, __body__, __metadata__, __request__)
+            admissions.append({"input": before, "accepted": copy.deepcopy(result)})
+            return result
+        cases = [(model, stream, tool, "valid") for model in MODELS for stream in (False, True) for tool in (False, True)]
+        cases += [(MODELS[0], stream, False, "missing") for stream in (False, True)]
+        cases += [(MODELS[0], False, False, "operation"), (MODELS[1], False, False, "encrypted"),
+                  (MODELS[0], False, False, "off")]
+        records = []
+        with patch.object(self.installed, "request", observed_request), patch.object(self.installed, "provider_response", observed_response):
+            for model, stream, tool, mutation in cases:
+                if mutation == "off":
+                    await Functions.update_function_by_id(FILTER_ID, {"valves": {**common, "anonymizer_response_barrier": False}})
+                body = {"model": model, "stream": stream, "messages": [
+                    {"role": "system", "content": "Keep complete chronology and return the requested command."},
+                    {"role": "user", "content": PERSON + " original source"},
+                    {"role": "assistant", "content": "Prior literal answer"},
+                    {"role": "user", "content": PERSON + " accepts native API"}],
+                    "temperature": 0.2, "max_tokens": 128,
+                    **({"tools": [{"type": "function", "function": {"name": "api_command",
+                        "description": "Return a command to this API caller.", "parameters": {"type": "object",
+                        "properties": {"command": {"type": "string"}}, "required": ["command"]}}}]} if tool else {})}
+                if mutation == "encrypted":
+                    body["messages"][2]["reasoning_items"] = [{"type": "reasoning", "summary": [],
+                        "encrypted_content": "opaque-original-api-bytes"}]
+                request = self.request()
+                request.state.auth_type = "api_key"
+                before = await self.observation()
+                initial_inputs, initial_admissions = len(inputs), len(admissions)
+                released, error = [], None
+                try:
+                    result = await self.main.chat_completion(request, copy.deepcopy(body), self.user)
+                    if hasattr(result, "body_iterator"):
+                        async for item in result.body_iterator:
+                            text = item.decode() if isinstance(item, bytes) else item
+                            released.append(text)
+                            if PERSON in text or "call_saved_623" in text:
+                                producers = getattr(request.state, "_corp_anonymizer_native_producers", {})
+                                self.check("API receipt accepted before visible original or command",
+                                    bool(producers) and all(value.get("response_accepted") for value in producers.values()))
+                    else:
+                        released.append(json.loads(result.body) if hasattr(result, "body") else result)
+                except Exception as exc:
+                    error = {"type": type(exc).__name__, "status": getattr(exc, "status_code", None), "message": str(exc)}
+                after = await self.observation()
+                calls = after["requests"][len(before["requests"]):]
+                current_inputs, current_admissions = inputs[initial_inputs:], admissions[initial_admissions:]
+                public = json.dumps(released, ensure_ascii=False)
+                if mutation == "encrypted":
+                    self.check("API unknown encrypted input rejected before provider without losing original payload",
+                        error is not None and not calls and PERSON not in public
+                        and "opaque-original-api-bytes" in json.dumps(current_inputs, ensure_ascii=False))
+                    records.append({"model": model, "stream": stream, "mutation": mutation, "request": body,
+                        "filter_inputs": current_inputs, "provider_requests": calls, "released": released, "error": error})
+                    continue
+                self.check("API dispatch uses one actual native provider route", len(calls) == 1
+                    and calls[0]["path"] == ("/v1/responses" if model == MODELS[1] else "/v1/chat/completions"))
+                self.check("API provider receives full masked chronology and advertised schema", PERSON not in json.dumps(calls, ensure_ascii=False)
+                    and "Prior literal answer" in json.dumps(calls, ensure_ascii=False)
+                    and "Keep complete chronology" in json.dumps(calls, ensure_ascii=False)
+                    and (not tool or "api_command" in json.dumps(calls, ensure_ascii=False)))
+                self.check("API has no native saved identities", bool(current_inputs) and all(
+                    not value["metadata"].get("chat_id") and not value["metadata"].get("message_id") for value in current_inputs))
+                signed_body = current_inputs[-1]["after"]
+                claims = decode_api_call(signed_body["litellm_metadata"]["owui_budget_provenance"], SECRET, user_id=USER, model=model)
+                if mutation == "valid":
+                    self.check("API accepts actual signed result", error is None and PERSON in public, error=error)
+                    self.check("API caller does not receive internal carrier", "corporate_anonymizer_receipt" not in public)
+                    self.check("API actual receipt binds actor operation call model", any(
+                        (value["input"].get("provider_specific_fields") or {}).get("corporate_anonymizer_receipt", {}).get("producer")
+                        == {"call_id": claims["jti"], "model": model, "operation_id": claims["operation_id"]}
+                        for value in current_admissions))
+                    if tool:
+                        chunks = []
+                        if stream:
+                            for text in released:
+                                for line in text.splitlines():
+                                    if line.startswith("data:") and line[5:].strip() != "[DONE]":
+                                        value = json.loads(line[5:])
+                                        if value.get("type") == "response.function_call_arguments.delta":
+                                            chunks.append(value["delta"])
+                                        for choice in value.get("choices", []):
+                                            chunks += [call.get("function", {}).get("arguments", "") for call in choice.get("delta", {}).get("tool_calls", [])]
+                        else:
+                            chunks = [call["function"]["arguments"] for call in released[0]["choices"][0]["message"].get("tool_calls", [])]
+                        self.check("API raw JSON command preserves quotes slash newline", json.loads("".join(chunks))["command"]
+                            == "\u041f\u0440\u0438\u043d\u044f\u0442\u043e: " + PERSON + ' "quoted" \\folder\nline')
+                elif mutation == "off":
+                    self.check("API OFF keeps native authenticated wire", error is None and PERSON in public
+                        and not current_admissions and not claims.get("anonymizer", {}).get("continuity")
+                        and "corporate_anonymizer_receipt" not in public, error=error)
+                else:
+                    self.check("API invalid or missing receipt blocks release", error is not None
+                        and PERSON not in public and "call_saved_623" not in public, error=error, released=released)
+                records.append({"model": model, "stream": stream, "tool": tool, "mutation": mutation,
+                    "request": body, "filter_inputs": current_inputs, "admissions": current_admissions,
+                    "provider_requests": calls, "released": released, "error": error})
+        with sqlite3.connect(Path(os.environ["DATA_DIR"]) / "webui.db") as sql:
+            self.check("API neither invents nor mutates native chats", sql.execute("SELECT id, chat FROM chat ORDER BY id").fetchall() == chats_before)
+        self.check("API custom schemas never execute the saved native tool", not (self.output / "accepted-artifact.txt").exists())
+        await Functions.update_function_by_id(FILTER_ID, {"valves": common})
+        self.report["unsaved_api"] = records
 
     async def responses_storage_failure(self):
         await self.storage_failure(model=MODELS[1], streams=(False,))
