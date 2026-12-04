@@ -5,10 +5,12 @@ These tests qualify the packaged inputs, not a Docker build or a deployed UI.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -115,6 +117,27 @@ class RuntimeContextPackaging(unittest.TestCase):
         self.assertNotIn('private_operator_note', receipt)
         self.assertFalse((self.output / 'private.env').exists())
         self.assertFalse((self.output / 'provider-context/capture.json').exists())
+
+    def test_committed_export_inputs_supply_the_response_package(self):
+        spec = importlib.util.spec_from_file_location('native_webui_builder',
+            REPO / 'scripts/goal584-budget-proof/build_office_profile.py')
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+        archive = self.root / 'git-inputs.tar'
+        subprocess.run(['git', '-C', str(REPO), 'archive', '--format=tar', '--output', str(archive),
+                        'HEAD', *builder.INPUTS], check=True, timeout=30)
+        exported = self.root / 'committed-source'
+        exported.mkdir()
+        with tarfile.open(archive) as bundle:
+            bundle.extractall(exported, filter='data')
+        result = subprocess.run([sys.executable,
+            str(exported / 'deploy/openwebui-upgrade-0122/make_runtime_context.py'),
+            '--frontend', str(self.frontend), '--output', str(self.output)],
+            capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in ('apply_response.py', 'verify_installer.py', 'manifest.json'):
+            self.assertEqual((self.output / 'provider-response' / name).read_bytes(),
+                (exported / 'deploy/openwebui-patches/provider-response-v0.12.2' / name).read_bytes())
 
     def test_failed_frontend_binding_leaves_no_runtime_context(self):
         for failure in ('changed_body', 'changed_manifest', 'extra_file', 'missing_file',
