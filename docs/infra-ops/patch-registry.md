@@ -77,6 +77,12 @@ blob SHA `f330d7fc6d4716e82b8de9c0e756683a735de77f` и
 внешних ответах. Непотоковый Responses теряет `provider_specific_fields` до
 барьера. [Дополнительное двухстрочное предложение](../../deploy/litellm-anonymizer/proposals/responses-receipt-carrier-v0.12.2.md)
 для `routers/openai.py` **не согласовано и не применено**; в сборку не включено.
+При согласовании эти две строки сопровождаются в существующем логическом пакете
+`provider-response-v0.12.2`, с pins и условием удаления каждой части, без отдельного
+слоя установки. [Follow-up отзывов](../reports/2026-12-04/GOAL623_RESPONSES_TERMINAL_FOLLOWUP.md)
+подтвердил и исправил в существующем guardrail отказ nonstream Responses
+incomplete/error/refusal до восстановления и квитанции; ядро для этой правки не
+менялось. Положительный completed-путь по-прежнему блокируется потерей carrier.
 Качество детектора FAIL; изолированная пригодность механизма не означает полную
 приёмку всех API, Research/Office, восстановления и пользовательского маршрута.
 

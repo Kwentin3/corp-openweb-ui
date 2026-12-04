@@ -68,6 +68,14 @@ database end-to-end acceptance.
 
 ## Replacement and restoration
 
+Nonstream Responses must be completed, have no native error and contain no
+refusal part before originals are restored or a receipt is signed. Other outcomes
+use the existing native HTTP503 branch with a fixed Russian message, without
+partial text, receipt or Tool effects. Streaming `in_progress` and CC are outside
+this narrow check. The [native follow-up](../../docs/reports/2026-12-04/GOAL623_RESPONSES_TERMINAL_FOLLOWUP.md)
+records the actual outcomes; completed nonstream Responses still fail receipt
+admission until the converter addition is explicitly approved and implemented.
+
 Markers have the form `[[PER:A:ABCDEFGHIJKLM]]`: type, base-36 exact source
 length and 64 HMAC proof bits scoped to verified actor/context and server key.
 Collisions reject without overwriting. Exact known values become native detector
