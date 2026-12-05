@@ -53,6 +53,10 @@ COMPANY_SLOT = re.compile(rf'^[ \t]*(?P<label>(?i:{ORG}))[ \t]+(?=[А-ЯЁA-Z]{{
 LEGAL_FORM = r"(?:ООО|АО|ПАО|ОАО|ЗАО)"
 QUOTED_COMPANY = re.compile(rf'(?<!\w){LEGAL_FORM}[ \t]+(?:«(?P<guillemet>[^«»\n]+)»|"(?P<quoted>[^"\n]+)")')
 SENSITIVE_NUMBER = re.compile(rf"(?i)(?<!\w)(?P<label>{SENSITIVE}|{BANK_CONTEXT})[ \t]+(?=[+0-9ОоOoІіIlLЗз])")
+# A qualified account caption supplies only the existing native bank context,
+# not permission to declare arbitrary numeric/OCR values as a bank account.
+# Capitalized names and quoted owners remain outside this generic label path.
+BANK_SLOT = re.compile(rf"(?i)(?<!\w)(?P<label>{BANK_CONTEXT})(?:[ \t]+(?-i:[а-яё]+)){{1,4}}[ \t]*:[ \t]*")
 RAW_NUMBER = re.compile(r"[+0-9ОоOoІіIlLЗз]+(?:[ \t\r\n()/.-]+[0-9ОоOoІіIlLЗз]+)*")
 NEXT_VALUE_HEADER = re.compile(r"[^\W\d_]+(?:[ \t]+[^\W\d_]+){0,4}[ \t]*:")
 SEPARATOR = r"[:№—–]"
@@ -254,7 +258,12 @@ def source_fields(text):
         if not body.strip() or line.start() in table_rows or "|" in body:
             continue
         headers = list(HEADER.finditer(body))
-        for extra in [*ADDRESS_SLOT.finditer(body), *SENSITIVE_NUMBER.finditer(body), *COMPANY_SLOT.finditer(body)]:
+        for extra in [*ADDRESS_SLOT.finditer(body), *SENSITIVE_NUMBER.finditer(body),
+                      *COMPANY_SLOT.finditer(body), *BANK_SLOT.finditer(body)]:
+            if extra.re is BANK_SLOT and any(
+                    company.start() < extra.start() < company.end()
+                    for company in QUOTED_COMPANY.finditer(body)):
+                continue
             if not any(h.start() <= extra.start() < h.end() for h in headers):
                 headers.append(extra)
         for business in BUSINESS_HEADER.finditer(body):
@@ -650,6 +659,12 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
             owner = (result.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY)
             for field in fields:
                 if field.kind in METADATA_KINDS or id(result) in known:
+                    continue
+                # A lowercase owner can itself be a native person/company.
+                # Account context must not turn that supplied private span
+                # into public caption text. Crossing spans keep normal bounds.
+                if (field.kind == "BANK_CONTEXT" and result.entity_type in {"PERSON", "ORGANIZATION"}
+                        and field.header < result.start < result.end <= field.start):
                     continue
                 # A typed plain-table cell owns its value, not the following
                 # delimiter or column. Use these existing source coordinates.

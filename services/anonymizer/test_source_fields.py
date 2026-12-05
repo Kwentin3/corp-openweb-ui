@@ -301,6 +301,29 @@ class SourceFieldTest(unittest.TestCase):
                 with self.subTest(value=value, heading=heading):
                     self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in self.analyze(f"{heading} {value}")))
 
+    def test_qualified_account_context_keeps_only_its_ready_native_value(self):
+        value = "40702810987654321098"
+        for heading in ("Счёт получателя:", "Счёт отдела расчётов :", "Счёт для возврата:"):
+            text = f"Средства перечислить на {heading} {value}; позднее указан другой номер {value}."
+            with self.subTest(heading=heading):
+                hits = [r for r in self.analyze(text) if r.entity_type == "BANK_ACCOUNT_RF"]
+                self.assertEqual([(r.start, r.end, r.score) for r in hits],
+                                 [(text.index(value), text.index(value) + len(value), .3)])
+                # Ambiguous account wording still supplies context only. The
+                # ready bank recognizer owns the result and its native format.
+                self.assertEqual(SignedFieldRecognizer().analyze(text, ["BANK_ACCOUNT_RF"]), [])
+
+    def test_qualified_account_context_does_not_declare_short_or_ocr_values(self):
+        for value in ("12345", "40702 810 98765 4321098", "407028109876543210О8"):
+            with self.subTest(value=value):
+                text = f"Счёт отдела расчётов: {value}."
+                self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in self.analyze(text)))
+        value = "40702810987654321098"
+        for heading in ("Счёт на оплату:", "Код заказа:", "Счёт получателя"):
+            with self.subTest(heading=heading):
+                text = f"{heading} {value}."
+                self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in self.analyze(text)))
+
     def test_bank_context_json_key_and_business_precedence_are_source_local(self):
         value = "40702810654321098765"
         for key in ("Счёт", "Банк", "Р/с", "Банковский счёт владельца"):
@@ -1038,6 +1061,41 @@ class SourceSemanticBoundaryTest(unittest.TestCase):
         start = text.index(value)
         return RecognizerResult(entity, start, start + len(value), .73,
             recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: owner})
+
+    def test_qualified_bank_context_preserves_native_people_and_companies_in_caption(self):
+        value = "40702810987654321098"
+        for person, entity in (("серов виктор семёнович", "PERSON"),
+                               ("учебный центр", "ORGANIZATION")):
+            with self.subTest(entity=entity):
+                text = f"Счёт {person}: {value}."
+                raw = self.native(text, person, entity)
+                before = (raw.start, raw.end, raw.entity_type, raw.score)
+                output = SourceFieldContextEnhancer().enhance_using_context(text, [raw], None, [])
+                self.assertEqual(output, [raw])
+                self.assertEqual((raw.start, raw.end, raw.entity_type, raw.score), before)
+        for owner, entity in (("Серов Виктор Семёнович", "PERSON"),
+                              ('ООО «Учебный центр»', "ORGANIZATION")):
+            with self.subTest(owner=owner):
+                text = f"Счёт {owner}: {value}."
+                self.assertFalse(any(f.kind == "BANK_CONTEXT" for f in source_fields(text)))
+                known = self.native(text, owner, entity, "KnownSession0")
+                self.assertEqual(SourceFieldContextEnhancer().enhance_using_context(text, [known], None, []), [known])
+
+    def test_qualified_bank_context_preserves_signed_child_and_semicolon_bounds(self):
+        value, inn = "40702810987654321098", "7707083893"
+        text = f"Счёт получателя: ИНН: {inn}; Счёт отдела: {value}; другой номер {value}."
+        fields = source_fields(text)
+        self.assertEqual([text[f.start:f.end] for f in fields if f.kind == "SENSITIVE"], [inn])
+        self.assertEqual([text[f.start:f.end] for f in fields if f.kind == "BANK_CONTEXT"], [value])
+
+    def test_qualified_bank_caption_inside_quoted_company_is_not_a_new_field(self):
+        value = "40702810987654321098"
+        company = f'АО «Счёт команды: {value}»'
+        text = f"Организация: {company}; Счёт отдела: {value}."
+        fields = source_fields(text)
+        self.assertEqual([text[f.start:f.end] for f in fields if f.kind == "ORGANIZATION"], [company])
+        self.assertEqual([(f.start, f.end) for f in fields if f.kind == "BANK_CONTEXT"],
+                         [(text.rindex(value), text.rindex(value) + len(value))])
 
     def test_slash_pair_keeps_two_complete_native_people_without_merging_them(self):
         first, second = "Антонов И. Р.", "Зимина Л. П."
