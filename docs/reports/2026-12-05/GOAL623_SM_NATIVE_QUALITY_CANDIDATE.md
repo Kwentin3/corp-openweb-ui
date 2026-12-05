@@ -113,6 +113,35 @@ measures numeric source intervals and keeps the strict typed roundtrip failure.
 No v6 inference or production change occurred. The repair belongs to the existing
 gateway/Session owner; detector data types and acceptance thresholds stay fixed.
 
+The numeric repair is now integrated locally at
+`c7145377e72295f4f7f25ca81ad427e4cfbc1173` after a focused native acceptance.
+Existing Session values/kinds hold issued `|jint`/`|jfloat` occurrence forms with
+the same entity base/HMAC. An unissued form/base fails closed; ordinary strings
+and numeric values remain distinct. A sensitive interval in a real JSON number
+protects that atomic scalar; no partial orphan markers are issued. Detector
+transport remains `str(number)` plus its immediate field context. Plain text and
+keys remain strings, complete JSON values regain their original numeric type.
+The existing encrypted checkpoint and known-value owner are reused.
+
+All 27 local actual Session tests passed. Native run
+`8e85ebb47ace43109ca30eda0220340a` in the existing gateway image executed ten
+actual guardrail tests (12.207s, OK) and the strict echo/checkpoint/known-number
+probe. Root read the retained outputs: decoded roundtrip, checkpoint roundtrip,
+shared base, distinct issued numeric occurrence, known-number recovery and
+ordinary types were all true, with no mismatches. Result SHA-256:
+`1b4b8e3d22d5e16b9eac4d2413a31e0279a666c0d2de5f2c316ed4fd0ee432c8`.
+The container and owned stage were removed. This is focused acceptance, not a
+fresh corpus, provider-role, browser or API latency result. Concatenated freeform
+assistant text deltas retain text semantics; typed restoration is established for
+complete JSON values, completed Responses snapshots, collected function arguments
+and the verified client-return path. No custom stream parser was introduced.
+
+Native guard/context/detector bytes match canonical. The probe's morphology
+file differs only by CRLF versus canonical LF; normalized bytes and Git blob
+match exactly. The six detector-service files are unchanged by this numeric
+repair. Current-source independent v6 requires a new capture and the corrected
+strict numeric projection; the earlier v5 result remains bound to its old source.
+
 ## Historical composition and measurements
 
 **Independent v4 acceptance failed.** This report records the candidate published
