@@ -171,6 +171,8 @@ class Boundary(BaseHTTPRequestHandler):
                     candidates.update((("PERSON", RESEARCH_RECIPIENT), ("ORGANIZATION", RESEARCH_COMPANY)))
                 else:
                     candidates.update({("ORGANIZATION", COMPANY), ("ORGANIZATION", COMPANY_GUILLEMETS)})
+                if getattr(self.server, "catalog", None):
+                    candidates.update({("ORGANIZATION", COMPANY), ("ORGANIZATION", COMPANY_GUILLEMETS)})
                 if self.server.recovery:
                     candidates.add(("PERSON", PERSON_DATV))
                     if not self.server.miss_company:
@@ -182,10 +184,12 @@ class Boundary(BaseHTTPRequestHandler):
                         for kind, original in sorted(candidates) for match in re.finditer(re.escape(original), text)]
             texts = value["text"]
             return self.send_json([analyze(text) for text in texts] if isinstance(texts, list) else analyze(texts))
-        if self.path not in ("/v1/chat/completions", "/v1/responses"):
+        catalog = getattr(self.server, "catalog", None)
+        catalog_wire = catalog_provider_wire(self.path) if catalog else None
+        if self.path not in ("/v1/chat/completions", "/v1/responses") and not catalog_wire:
             return self.send_json({"error": "Unknown isolated provider route"}, 404)
         research = "RESEARCH_NATIVE_" in json.dumps(value, ensure_ascii=False)
-        if len(self.server.requests) >= (12 if research else 24):
+        if len(self.server.requests) >= (catalog["provider_call_cap"] if catalog else 12 if research else 24):
             return self.send_json({"error": "Provider call bound exceeded"}, 503)
         self.server.requests.append({"path": self.path, "body": copy.deepcopy(value)})
         self.server.evidence.write_text(json.dumps(self.server.requests, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -194,6 +198,19 @@ class Boundary(BaseHTTPRequestHandler):
         marker = re.search(r"\[\[[^\[\]\n]+\]\]", raw)
         if PERSON in raw or marker is None or self.server.recovery and any(original in raw for original in (COMPANY, PERSON_DATV)):
             return self.send_json({"error": "Actual protected provider input absent"}, 400)
+        if catalog:
+            # Only the HTTP provider leaf is fixed. Native provider-specific
+            # LiteLLM transforms, gateway auth, guardrail and codec still run.
+            text = "CATALOG_RESULT " + marker.group() + " CATALOG_TAIL_623"
+            if contains_native_fixture_original(value):
+                return self.send_json({"error": "Catalog input contains an original fixture entity"}, 400)
+            if catalog_wire == "anthropic":
+                return self.catalog_anthropic(value, text)
+            if catalog_wire == "gemini":
+                return self.catalog_gemini(value, text)
+            if self.path == "/v1/responses":
+                return self.send_responses(value, text, None)
+            return self.chat(value, text, None)
         if self.server.native_child is not None:
             if self.path != "/v1/responses" or contains_native_fixture_original(value):
                 return self.send_json({"error": "Native child fixed provider requires protected Responses input"}, 400)
@@ -232,6 +249,32 @@ class Boundary(BaseHTTPRequestHandler):
         if self.path == "/v1/chat/completions":
             return self.chat(value, text, tool_name)
         return self.send_responses(value, text, tool_name, mode)
+
+    def catalog_anthropic(self, payload, text):
+        result = {"id": "msg_catalog_623", "type": "message", "role": "assistant",
+                  "model": payload["model"], "content": [{"type": "text", "text": text}],
+                  "stop_reason": "end_turn", "stop_sequence": None,
+                  "usage": {"input_tokens": 10, "output_tokens": 5}}
+        if not payload.get("stream"):
+            return self.send_json(result)
+        return self.sse([
+            {"type": "message_start", "message": {**result, "content": [], "stop_reason": None,
+                "usage": {"input_tokens": 10, "output_tokens": 0}}},
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                "usage": {"output_tokens": 5}},
+            {"type": "message_stop"}])
+
+    def catalog_gemini(self, payload, text):
+        result = {"candidates": [{"content": {"role": "model", "parts": [{"text": text}]},
+                    "finishReason": "STOP", "index": 0, "safetyRatings": []}],
+                  "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5,
+                    "totalTokenCount": 15}, "modelVersion": "fixed-catalog-http-leaf"}
+        if ":streamGenerateContent" in self.path:
+            return self.sse([result])
+        return self.send_json(result)
 
     def research_reply(self, payload):
         """Fixed model leaf chooses only from its actual protected input/tools."""
@@ -306,9 +349,11 @@ class Boundary(BaseHTTPRequestHandler):
             arguments = json.dumps({"command": text + ' "quoted" \\folder\nline'}, ensure_ascii=False) if tool == "api_command" else "{}"
         research = "RESEARCH_NATIVE_" in json.dumps(payload, ensure_ascii=False)
         suffix = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
+        if getattr(self.server, "catalog", None):
+            suffix += "_" + str(len(self.server.requests))
         call = {"id": "call_research_" + suffix if research else "call_saved_623", "type": "function", "function": {"name": tool, "arguments": arguments}}
         message = {"role": "assistant", "content": text, **({"tool_calls": [call]} if tool else {})}
-        result = {"id": "chatcmpl-research-" + suffix if research else "chatcmpl-saved-623", "object": "chat.completion", "created": 1,
+        result = {"id": "chatcmpl-research-" + suffix if research or getattr(self.server, "catalog", None) else "chatcmpl-saved-623", "object": "chat.completion", "created": 1,
                   "model": payload["model"], "choices": [{"index": 0, "message": message,
                   "finish_reason": "tool_calls" if tool else "stop"}],
                   "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}
@@ -330,7 +375,9 @@ class Boundary(BaseHTTPRequestHandler):
             arguments = json.dumps({"command": text + ' "quoted" \\folder\nline'}, ensure_ascii=False) if tool == "api_command" else "{}"
         research = "RESEARCH_NATIVE_" in json.dumps(payload, ensure_ascii=False)
         suffix = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
-        message = {"type": "message", "id": "msg_research_" + suffix if research else "msg_saved_623", "role": "assistant", "status": "completed",
+        if getattr(self.server, "catalog", None):
+            suffix += "_" + str(len(self.server.requests))
+        message = {"type": "message", "id": "msg_research_" + suffix if research or getattr(self.server, "catalog", None) else "msg_saved_623", "role": "assistant", "status": "completed",
                    "content": [{"type": "output_text", "text": text, "annotations": []}]}
         output = [message]
         if tool:
@@ -346,9 +393,11 @@ class Boundary(BaseHTTPRequestHandler):
             output[1]["call_id"] = "call_recovery_seed"
             output[1]["arguments"] = json.dumps({"query": "Покупатель " + person + "; компания " + org},
                                                   ensure_ascii=False, indent=2)
-        if self.server.recovery and "RECOVERY_REASONING_SEED" in mode:
-            output.insert(0, {"type": "reasoning", "id": "rs_recovery_623", "summary": [], "encrypted_content": OPAQUE})
-        result = {"id": "resp_research_" + suffix if research else "resp_saved_623", "object": "response", "created_at": 1, "model": payload["model"],
+        catalog_reasoning = bool(getattr(self.server, "catalog", None)) and "CATALOG_TASK_SOURCE_623" not in raw
+        if (self.server.recovery and "RECOVERY_REASONING_SEED" in mode) or catalog_reasoning:
+            output.insert(0, {"type": "reasoning", "id": "rs_catalog_" + suffix if catalog_reasoning else "rs_recovery_623",
+                "summary": [], "encrypted_content": OPAQUE + "-" + payload["model"] + "-" + suffix if catalog_reasoning else OPAQUE})
+        result = {"id": "resp_research_" + suffix if research or catalog_reasoning else "resp_saved_623", "object": "response", "created_at": 1, "model": payload["model"],
                   "status": "completed", "output": output, "parallel_tool_calls": False,
                   "tool_choice": "auto", "tools": payload.get("tools", []),
                   "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}}
@@ -375,7 +424,7 @@ class Boundary(BaseHTTPRequestHandler):
                   {"type": "response.output_text.done", "item_id": message["id"], "output_index": 0, "content_index": 0, "text": text},
                   {"type": "response.content_part.done", "item_id": message["id"], "output_index": 0, "content_index": 0, "part": message["content"][0]},
                   {"type": "response.output_item.done", "output_index": 0, "item": message}]
-        if self.server.recovery and "RECOVERY_REASONING_SEED" in mode:
+        if (self.server.recovery and "RECOVERY_REASONING_SEED" in mode) or catalog_reasoning:
             reasoning = output[0]
             for event in events:
                 if event.get("output_index") == 0:
@@ -394,7 +443,55 @@ class Boundary(BaseHTTPRequestHandler):
         return self.sse(events)
 
 
-async def serve_gateway(output, port, boundary_port, recovery=False, native_child=False, native_office=False):
+CATALOG_ADMIN = "62100000-0000-4000-8000-000000000099"
+
+
+def catalog_provider_wire(path):
+    """Recognize only real provider HTTP paths on the existing isolated leaf."""
+    path = urlsplit(path).path
+    if path == "/v1/messages":
+        return "anthropic"
+    if re.fullmatch(r"/v1(?:alpha|beta)/models/[^/:]+:(?:streamGenerateContent|generateContent)", path):
+        return "gemini"
+    if path in ("/v1/chat/completions", "/v1/responses"):
+        return "openai"
+    return None
+
+
+def load_catalog_fixture(path):
+    """Private pinned input; full native rows, not a second runtime registry."""
+    value = json.loads(path.read_text(encoding="utf-8"))
+    assert value["version"] == 1 and value["scope"] == "engineering-fixed-http-leaves"
+    assert 0 < value["provider_call_cap"] <= 128
+    for kind in ("models", "functions", "tools", "skills"):
+        rows = value[kind]
+        assert len(rows) <= 64 and len({row["id"] for row in rows}) == len(rows), kind
+    aliases = value["gateway_models"]
+    assert 0 < len(aliases) <= 32 and len({row["model_name"] for row in aliases}) == len(aliases)
+    allowed = {"openai", "anthropic", "deepseek", "gemini"}
+    for row in aliases:
+        params = row["litellm_params"]
+        assert params["model"].split("/", 1)[0] in allowed
+        assert not {"api_key", "api_base", "base_url", "headers"}.intersection(params)
+    return value
+
+
+def catalog_gateway_models(catalog, local):
+    """Supported api_base override retains every native provider adapter."""
+    rows = copy.deepcopy(catalog["gateway_models"])
+    for row in rows:
+        row.pop("redacted_param_names", None)
+        params = row["litellm_params"]
+        provider = params["model"].split("/", 1)[0]
+        params.update(api_key="synthetic-provider-key", api_base=local + "/v1beta" if provider == "gemini"
+                      else local if provider == "anthropic" else local + "/v1")
+        # Explicit fixed financial data, not removal of native price admission.
+        row.setdefault("model_info", {}).update(input_cost_per_token=0.000001,
+                                                output_cost_per_token=0.000001)
+    return rows
+
+
+async def serve_gateway(output, port, boundary_port, recovery=False, native_child=False, native_office=False, catalog=None):
     """Use native initialization and HTTP app; retain real auth decision code."""
     import litellm
     from litellm.proxy import proxy_server
@@ -405,6 +502,14 @@ async def serve_gateway(output, port, boundary_port, recovery=False, native_chil
     import uvicorn
     import cryptography
     from cryptography.fernet import Fernet
+    if catalog:
+        provider_root = Path(litellm.__file__).parent
+        expected = catalog["source_pins"]["provider_sources"]
+        actual = {name: hashlib.sha256((provider_root / name).read_bytes()).hexdigest() for name in expected}
+        (output / "catalog-provider-pins.safe.json").write_text(json.dumps({"expected": expected,
+            "actual": actual, "matches": actual == expected}, indent=2), encoding="utf-8")
+        if actual != expected:
+            raise RuntimeError("Catalog provider owner differs from pinned source; no HTTP/model leaf started")
     primitive = Fernet(Fernet.generate_key())
     assert primitive.decrypt(primitive.encrypt(b"native-dependency")) == b"native-dependency"
 
@@ -419,6 +524,7 @@ async def serve_gateway(output, port, boundary_port, recovery=False, native_chil
     if recovery and boundary.evidence.exists():
         boundary.requests = json.loads(boundary.evidence.read_text())
     boundary.recovery = recovery
+    boundary.catalog = catalog
     boundary.native_child = None
     boundary.native_office, boundary.admissions = native_office, []
     if native_child:
@@ -453,6 +559,8 @@ async def serve_gateway(output, port, boundary_port, recovery=False, native_chil
         "litellm_settings": {"num_retries": 0, "request_timeout": 15, "turn_off_message_logging": True,
             "block_requests_for_models_without_pricing": True, "callbacks": ["saved_chat_receipt_fixture.capture"]},
     }
+    if catalog:
+        config["model_list"] = catalog_gateway_models(catalog, local)
     if recovery:
         config["guardrails"][0]["litellm_params"].update(context_ttl=5, context_max_items=1)
     config_path = output / "gateway-config.json"
@@ -577,7 +685,7 @@ async def serve_gateway(output, port, boundary_port, recovery=False, native_chil
         fields = ("messages", "input", "instructions", "tools")
         research = "RESEARCH_NATIVE_" in json.dumps({key: data[key] for key in fields if key in data},
                                                    ensure_ascii=False, default=str)
-        selected = observed_pre if research else observed_recovery_pre if recovery or native_child else original_pre
+        selected = observed_pre if research or catalog else observed_recovery_pre if recovery or native_child else original_pre
         return await selected(self, user_api_key_dict, cache, data, call_type)
 
     guardrail_class.async_pre_call_hook = route_pre
@@ -585,12 +693,12 @@ async def serve_gateway(output, port, boundary_port, recovery=False, native_chil
     guardrail_class.async_post_call_streaming_iterator_hook = observed_stream
     assignment = get_instance_fn("assignment.assignment_alias", config_file_path=str(config_path))
     metadata = get_instance_fn("assignment.assignment_metadata", config_file_path=str(config_path))
-    model_names = [row[0] for row in model_rows]
+    model_names = [row["model_name"] for row in config["model_list"]]
     rows = {(payer, name): UserAPIKeyAuth(token=hashlib.sha256(("fixed-" + payer + name).encode()).hexdigest(),
         user_id=payer, key_alias=assignment(payer, name), metadata=metadata(name), models=[name],
-        team_id=None, max_budget=None, spend=0) for payer in (USER, SERVICE_PAYER) for name in model_names}
+        team_id=None, max_budget=None, spend=0) for payer in ((USER, SERVICE_PAYER, CATALOG_ADMIN) if catalog else (USER, SERVICE_PAYER)) for name in model_names}
     user_rows = {payer: LiteLLM_UserTable(user_id=payer, max_budget=None, spend=0, models=model_names)
-                 for payer in (USER, SERVICE_PAYER)}
+                 for payer in ((USER, SERVICE_PAYER, CATALOG_ADMIN) if catalog else (USER, SERVICE_PAYER))}
 
     async def find_many(**kwargs):
         boundary.auth_reads.append({"leaf": "assignment_rows", "query": kwargs})
@@ -637,8 +745,12 @@ if __name__ == "__main__":
     parser.add_argument("--recovery", action="store_true")
     parser.add_argument("--native-child", action="store_true")
     parser.add_argument("--native-office", action="store_true")
+    parser.add_argument("--catalog-fixture", type=Path)
     args = parser.parse_args()
     if args.native_office and not args.native_child:
         parser.error("--native-office requires --native-child")
     args.output.mkdir(parents=True, exist_ok=True)
-    asyncio.run(serve_gateway(args.output, args.port, args.boundary_port, args.recovery, args.native_child, args.native_office))
+    if args.catalog_fixture and (args.recovery or args.native_child or args.native_office):
+        parser.error("catalog is a separate bounded phase")
+    asyncio.run(serve_gateway(args.output, args.port, args.boundary_port, args.recovery, args.native_child, args.native_office,
+                              load_catalog_fixture(args.catalog_fixture) if args.catalog_fixture else None))

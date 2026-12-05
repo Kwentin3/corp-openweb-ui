@@ -22,6 +22,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from saved_chat_receipt_fixture import ARTIFACT_TEXT, COMPANY, MODELS, OPAQUE, PERSON, PERSON_DATV, SECRET, SERVICE_PAYER, TOOL_NAME, USER
+from saved_chat_receipt_fixture import CATALOG_ADMIN, catalog_provider_wire, load_catalog_fixture
 
 TOOL_ID = "receipt_native_artifact"
 FILTER_ID = "employee_budget_cost"
@@ -49,6 +50,56 @@ def identifier():
     return str(uuid4())
 
 
+def catalog_strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from catalog_strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from catalog_strings(item)
+
+
+def catalog_objects(value):
+    if isinstance(value, dict):
+        yield value
+        for item in value.values():
+            yield from catalog_objects(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from catalog_objects(item)
+
+
+def catalog_function_schemas(tools):
+    """CC -> Responses wrapper change is native; schema content is not dropped."""
+    return {item.get("function", item)["name"]: {key: value for key, value in item.get("function", item).items()
+            if key in ("name", "description", "parameters", "strict")}
+            for item in tools or [] if item.get("type", "function") == "function"}
+
+
+def catalog_wire_schemas(body, wire):
+    if wire == "gemini":
+        tools = [item for group in body.get("tools", [])
+                 for item in group.get("functionDeclarations", group.get("function_declarations", []))]
+    elif wire == "anthropic":
+        tools = [{"name": item["name"], "description": item.get("description", ""),
+                  "parameters": item["input_schema"]} for item in body.get("tools", [])]
+    else:
+        tools = list(catalog_function_schemas(body.get("tools")).values())
+    def normalize(value):
+        if isinstance(value, dict):
+            return {key: (child.lower() if key == "type" and isinstance(child, str) else normalize(child))
+                    for key, child in value.items() if key != "strict"}
+        if isinstance(value, list):
+            return [normalize(item) for item in value]
+        return value
+    # Provider wire has no OpenAI strict flag; schema properties/requirements,
+    # names and descriptions must remain complete. Gemini enum case is native.
+    return {item["name"]: normalize({key: item[key] for key in ("name", "description", "parameters") if key in item})
+            for item in tools}
+
+
 class SavedChatProof:
     def __init__(self, output, gateway, source):
         self.output, self.gateway, self.source = output, gateway.rstrip("/"), source
@@ -60,6 +111,413 @@ class SavedChatProof:
             raise AssertionError(name + ": " + repr(details))
         self.report["checks"].append({"name": name, **details})
         print("PASS: " + name, flush=True)
+
+    async def prepare_catalog(self, fixture_path):
+        """Seed native owners; native startup/resolver owns both model caches."""
+        from types import SimpleNamespace
+        from uuid import UUID
+        from open_webui import main
+        from open_webui.models import auths
+        from open_webui.models.auths import Auths
+        from open_webui.models.chats import Chats, ChatForm
+        from open_webui.models.config import Config
+        from open_webui.models.functions import Functions, FunctionForm, FunctionMeta
+        from open_webui.models.models import Models, ModelForm
+        from open_webui.models.skills import Skills, SkillForm
+        from open_webui.models.tools import Tools, ToolForm, ToolMeta
+        from open_webui.utils import auth, middleware
+        from starlette.requests import Request
+        self.catalog = load_catalog_fixture(fixture_path)
+        self.main, self.mw, self.Chats, self.ChatForm, self.Request = main, middleware, Chats, ChatForm, Request
+        self.report["scope"] = "Full pinned native catalog/auth/resolver/Filters/gateway/provider adapters/Chats; fixed HTTP/detector/financial leaves; no browser or real inference PASS"
+        self.report["catalog_source"] = self.catalog["source_pins"]
+        self.report["catalog_fixture_sha256"] = hashlib.sha256(fixture_path.read_bytes()).hexdigest()
+        self.actors = {}
+        for label, actor_id in (("employee", USER), ("admin", CATALOG_ADMIN)):
+            original_uuid = auths.uuid
+            first = iter([UUID(actor_id)])
+            with patch.object(auths, "uuid", SimpleNamespace(uuid4=lambda: next(first, None) or original_uuid.uuid4())):
+                actor = await Auths.insert_new_auth(label + "@catalog.invalid", auth.get_password_hash("isolated-catalog-password"),
+                    "Synthetic catalog " + label, role="user" if label == "employee" else "admin")
+            self.check("native catalog Auths owns isolated actor", actor.id == actor_id, role=actor.role)
+            self.actors[label] = actor
+        self.user = self.actors["employee"]
+        for row in self.catalog["models"]:
+            form = {key: row[key] for key in ("id", "base_model_id", "name", "params", "meta", "is_active", "access_grants")}
+            result = await Models.insert_new_model(ModelForm(**form), row["user_id"])
+            self.check("full native Model row seeded", result is not None, model=row["id"])
+        for row in self.catalog["skills"]:
+            await Skills.insert_new_skill(row["user_id"], SkillForm(**{key: row[key] for key in ("id", "name", "content", "access_grants")}))
+        for row in self.catalog["tools"]:
+            await Tools.insert_new_tool(row["user_id"], ToolForm(id=row["id"], name=row["name"], content=row["content"],
+                meta=ToolMeta(**(row.get("meta") or {})), access_grants=row["access_grants"]), specs=row["specs"])
+        for row in self.catalog["functions"]:
+            content = (self.source / "cost_filter.py").read_text(encoding="utf-8") if row["id"] == FILTER_ID else row["content"]
+            await Functions.insert_new_function(row["user_id"], row["type"], FunctionForm(id=row["id"], name=row["name"],
+                content=content, meta=FunctionMeta(**(row.get("meta") or {}))))
+            valves = copy.deepcopy(row["valves"])
+            if row["id"] == FILTER_ID:
+                valves.update(ledger_base_url=self.gateway, read_wait_seconds=0,
+                    anonymizer_response_barrier=True, service_payer_id=SERVICE_PAYER)
+            await Functions.update_function_by_id(row["id"], {"is_active": bool(row["is_active"]),
+                "is_global": bool(row["is_global"]), "valves": valves})
+        config = copy.deepcopy(self.catalog["config"])
+        connections = config["openai.api_configs"]
+        for entry in connections.values():
+            entry.setdefault("headers", {}).update({"X-OpenWebUI-User-Id": "{{USER_ID}}", "X-OpenWebUI-Task": "{{TASK}}"})
+        config.update({"openai.api_base_urls": [self.gateway + "/v1"] * len(connections),
+            "openai.api_keys": [SECRET] * len(connections), "models.base_models_cache": False,
+            "chat.tool_search.enable": False, "rag.embedding_engine": "", "rag.embedding_model": "",
+            "rag.enable_hybrid_search": False, "rag.reranking_engine": "", "rag.reranking_model": ""})
+        for entry in config.get("tool_server.connections", []):
+            entry.update(url=self.gateway.replace(":4000", ":4001") + "/office", auth_type="none")
+        await Config.upsert(config)
+        self.report["auth_policy"] = {key: copy.deepcopy(config.get(key)) for key in (
+            "user.permissions", "auth.enable_api_keys", "auth.api_key.endpoint_restrictions", "auth.api_key.allowed_endpoints")}
+        self.main.app.state.redis = None
+        # Same accepted no-NN startup factories; never instantiate NER/retrieval NN.
+        from open_webui.routers.retrieval import get_ef, get_embedding_function, get_reranking_function
+        self.main.app.state.ef = get_ef("", "")
+        self.main.app.state.rf = None
+        self.main.app.state.EMBEDDING_FUNCTION = get_embedding_function("", "", self.main.app.state.ef,
+            url="", key="", embedding_batch_size=1)
+        self.main.app.state.RERANKING_FUNCTION = get_reranking_function("", "", None)
+        self.check("catalog startup has no NN models", self.main.app.state.ef is None
+                   and self.main.app.state.RERANKING_FUNCTION is None)
+
+    async def catalog_all(self):
+        """One bounded phase; native HTTP/auth and resolver, no injected caches."""
+        import aiohttp
+        import socket
+        import uvicorn
+        from open_webui.models.config import Config
+        from open_webui.models.models import Models, ModelForm
+        from open_webui.models.users import Users
+        from open_webui.utils import auth as native_auth
+        from open_webui.utils import filter as native_filter
+        from open_webui.utils.models import get_all_models
+        from anonymizer_context import MARKER
+        records, filter_inputs, pipelines = [], [], []
+        api_key = None
+        self.report["catalog_cases"] = records
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0)); listener.listen(32); listener.setblocking(False)
+        server = uvicorn.Server(uvicorn.Config(self.main.app, log_level="warning", lifespan="on",
+            access_log=False, timeout_graceful_shutdown=10))
+        server_task = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            deadline = asyncio.get_running_loop().time() + 60
+            while not server.started:
+                if server_task.done():
+                    await server_task
+                    raise RuntimeError("Catalog native lifespan ended before startup")
+                if asyncio.get_running_loop().time() > deadline:
+                    raise TimeoutError("Catalog startup budget exceeded")
+                await asyncio.sleep(.05)
+            self.check("catalog native auth has no dependency overrides", not self.main.app.dependency_overrides)
+            base = "http://127.0.0.1:" + str(listener.getsockname()[1])
+            tokens = {}
+            async with aiohttp.ClientSession(trust_env=False, cookie_jar=aiohttp.DummyCookieJar(),
+                    timeout=aiohttp.ClientTimeout(total=25)) as client:
+                for label in self.actors:
+                    async with client.post(base + "/api/v1/auths/signin", json={"email": label + "@catalog.invalid",
+                            "password": "isolated-catalog-password"}) as response:
+                        signed = await response.json()
+                        self.check("catalog genuine native signin", response.status == 200 and bool(signed.get("token")), actor=label)
+                        tokens[label] = "Bearer " + signed["token"]
+                self.check("ordinary API-key policy is the pinned actual disabled feature",
+                    self.catalog["config"]["user.permissions"]["features"]["api_keys"] is False)
+                api_key = native_auth.create_api_key()
+                self.check("native Users creates isolated key for admission-negative only",
+                    await Users.update_user_api_key_by_id(USER, api_key))
+                key_cases = self.report["ordinary_api_key_policy"] = []
+                calls_before_keys = len((await self.observation())["requests"])
+                for endpoint in ("/api/chat/completions", "/api/v1/chat/completions"):
+                    async with client.post(base + endpoint, headers={"Authorization": "Bearer " + api_key},
+                            json={"model": "gpt-5.4-mini", "stream": False, "messages": [{"role": "user", "content": PERSON}]}) as response:
+                        await response.read()
+                        key_cases.append({"path": endpoint, "status": response.status, "expected": 403})
+                        self.check("actual ordinary key feature denies before provider", response.status == 403, endpoint=endpoint)
+                self.check("disabled ordinary key makes zero provider calls",
+                    len((await self.observation())["requests"]) == calls_before_keys)
+                # Only the actual resolver writes MODELS/OPENAI_MODELS.
+                await get_all_models(self.request(), refresh=True, user=self.actors["admin"])
+                self.models = self.main.app.state.MODELS
+                for label, expected in self.catalog["catalog"].items():
+                    async with client.get(base + "/api/models", headers={"Authorization": tokens[label]}) as response:
+                        value = await response.json()
+                        rows = value.get("data", value) if isinstance(value, dict) else value
+                        self.check("native served catalog exactly equals pinned snapshot", response.status == 200
+                            and {row["id"] for row in rows} == {row["id"] for row in expected}, actor=label)
+                installed = await native_filter.get_function_module(self.request(), FILTER_ID)
+                original_request = installed.request
+                async def observed_request(body: dict, __user__: dict = None, __metadata__: dict = None,
+                        __request__=None, __model__: dict = None, __event_emitter__=None) -> dict:
+                    item = {"before": copy.deepcopy(body), "metadata": copy.deepcopy(__metadata__),
+                        "actor": __user__.get("id"), "auth_type": getattr(__request__.state, "auth_type", None),
+                        "model": copy.deepcopy(__model__), "path": __request__.url.path}
+                    filter_inputs.append(item)
+                    result = await original_request(body, __user__, __metadata__, __request__, __model__, __event_emitter__)
+                    item["after"] = copy.deepcopy(result)
+                    return result
+
+                native_pipeline = native_filter.resolve_filter_pipeline
+                async def observed_pipeline(request, model, enabled_filter_ids=None):
+                    result = await native_pipeline(request, model, enabled_filter_ids)
+                    pipelines.append({"model": model.get("id"), "ids": list(result[0])})
+                    return result
+
+                async def turn(model, endpoint, stream, actor="employee", expected="PASS", *, reuse=False, arena=None):
+                    self.user = self.actors[actor]
+                    prompt = PERSON + " CATALOG_CONTEXT_623 " + ("Complete source fact. " * 256) + " CATALOG_TAIL_623"
+                    if not reuse:
+                        await self.create_chat(model, prompt)
+                        # Representative stored source history, not a claim of a
+                        # previous real model/tool execution. Native DB reload,
+                        # serializers and privacy mapping must preserve it.
+                        prior_user, prior_assistant = identifier(), identifier()
+                        call_id = "call_catalog_source_623"
+                        await self.Chats.upsert_message_to_chat_by_id_and_message_id(self.chat, prior_user, {
+                            "id": prior_user, "role": "user", "content": PERSON + " CATALOG_HISTORY_USER_623",
+                            "parentId": None, "childrenIds": [prior_assistant]})
+                        await self.Chats.upsert_message_to_chat_by_id_and_message_id(self.chat, prior_assistant, {
+                            "id": prior_assistant, "role": "assistant", "model": model, "content": "CATALOG_HISTORY_ASSISTANT_623",
+                            "parentId": prior_user, "childrenIds": [self.user_message], "done": True,
+                            "output": [{"type": "message", "role": "assistant", "id": "msg_catalog_source_623", "status": "completed",
+                                "content": [{"type": "output_text", "text": "CATALOG_HISTORY_ASSISTANT_623", "annotations": []}]},
+                                {"type": "function_call", "id": "fc_catalog_source_623", "call_id": call_id,
+                                "name": "my_budget", "arguments": "{}", "status": "completed"},
+                                {"type": "function_call_output", "call_id": call_id,
+                                 "output": "CATALOG_TOOL_RESULT_623 " + PERSON, "status": "completed"}]})
+                        await self.Chats.upsert_message_to_chat_by_id_and_message_id(self.chat, self.user_message,
+                            {"parentId": prior_assistant})
+                        body_parent = prior_assistant
+                    else:
+                        parent = self.answer
+                        self.user_message, self.answer = identifier(), identifier()
+                        await self.Chats.upsert_message_to_chat_by_id_and_message_id(self.chat, self.user_message, {
+                            "id": self.user_message, "role": "user", "content": prompt, "parentId": parent,
+                            "childrenIds": [self.answer]})
+                        await self.Chats.upsert_message_to_chat_by_id_and_message_id(self.chat, self.answer, {
+                            "id": self.answer, "role": "assistant", "model": model, "content": "",
+                            "parentId": self.user_message, "childrenIds": [], "done": False})
+                        await self.Chats.upsert_message_to_chat_by_id_and_message_id(self.chat, parent,
+                            {"childrenIds": [self.user_message]})
+                        body_parent = parent
+                    body = self.body(model, prompt, stream=stream)
+                    body["user_message"]["parentId"] = body_parent
+                    body.update(filter_ids=[], tool_ids=(next((row for row in self.catalog["models"] if row["id"] == model), {})
+                        .get("meta", {}).get("toolIds", [])))
+                    before = await self.observation()
+                    start = len(filter_inputs)
+                    pipeline_start = len(pipelines)
+                    async with client.post(base + endpoint, headers={"Authorization": tokens[actor]}, json=body) as response:
+                        status, served = response.status, await response.text()
+                    after = await self.observation()
+                    calls = after["requests"][len(before["requests"]):]
+                    record = {"model": model, "endpoint": endpoint, "stream": stream, "actor": actor,
+                        "expected": expected, "status": status, "served": served, "provider": calls,
+                        "filter_inputs": copy.deepcopy(filter_inputs[start:]), "chat": self.chat,
+                        "answer": self.answer, "user_message": self.user_message,
+                        "pipelines": copy.deepcopy(pipelines[pipeline_start:])}
+                    records.append(record)
+                    if expected != "PASS":
+                        if expected == "unsupported_gateway":
+                            denied = status == 400 and "gateway_configuration" in served and bool(record["filter_inputs"])
+                        elif expected == "guarded_pipe_main":
+                            denied = "unsupported_task" in served and (status in (400, 403)
+                                or status == 200 and "error" in served.lower())
+                        else:
+                            denied = status in (400, 403, 404) and not record["filter_inputs"]
+                        self.check("native excluded/unsupported row rejects at its declared owner without provider", denied and not calls,
+                            model=model, expected=expected)
+                        record["verdict"] = "EXPECTED_NATIVE_DENIAL"
+                        return
+                    self.check("native catalog HTTP finishes", status == 200, model=model)
+                    saved = await self.Chats.get_message_by_id_and_message_id(self.chat, self.answer)
+                    record["saved"] = copy.deepcopy(saved)
+                    self.check("catalog atomic native Chat is restored and terminal", saved.get("done") is True
+                        and not saved.get("error") and PERSON in saved.get("content", "")
+                        and "CATALOG_TAIL_623" in saved.get("content", "") and not MARKER.search(saved.get("content", "")), model=model)
+                    self.check("catalog provider has exactly one protected call", len(calls) == 1
+                        and PERSON not in json.dumps(calls, ensure_ascii=False) and "CATALOG_TAIL_623" in json.dumps(calls), model=model)
+                    selected = arena or model
+                    row = next((row for row in self.catalog["models"] if row["id"] == selected), {})
+                    wire_model = row.get("base_model_id") or selected
+                    backend = next(item for item in self.catalog["gateway_models"] if item["model_name"] == wire_model)
+                    provider = backend["litellm_params"]["model"].split("/", 1)[0]
+                    wanted = provider if provider in ("gemini", "anthropic") else "openai"
+                    self.check("real provider adapter reaches its actual HTTP wire", catalog_provider_wire(calls[0]["path"]) == wanted,
+                        model=model, provider=provider)
+                    observations = after["protection_observations"][len(before["protection_observations"]):]
+                    record["protection"] = observations
+                    self.check("full provider-bound context reconstructs without loss", bool(observations)
+                        and all(item["full_context_equal"] for item in observations), model=model)
+                    self.check("complete prior user assistant and tool source reach protected provider input",
+                        all(flag in json.dumps(observations[0]["before"], ensure_ascii=False)
+                            and flag in json.dumps(calls[0]["body"], ensure_ascii=False) for flag in (
+                            "CATALOG_HISTORY_USER_623", "CATALOG_HISTORY_ASSISTANT_623", "CATALOG_TOOL_RESULT_623", "CATALOG_TAIL_623")), model=model)
+                    self.check("all actual global Filters remain selected without client filter IDs",
+                        bool(record["pipelines"]) and all({FILTER_ID, "officecli_auto_attach_filter", "stage2_audio_context_filter"}
+                            <= set(item["ids"]) for item in record["pipelines"]), model=model)
+                    self.check("native actor root and parent references survive", saved.get("parentId") == self.user_message
+                        and bool(record["filter_inputs"]) and all(item["actor"] == self.user.id for item in record["filter_inputs"])
+                        and all(item["scope"]["actor_id"] == self.user.id and item["scope"]["root_chat_id"] == self.chat
+                            for item in observations), model=model)
+                    profile_system = (row.get("params") or {}).get("system")
+                    if profile_system:
+                        actual_systems = [item["content"] for item in record["filter_inputs"][0]["before"].get("messages", [])
+                            if item.get("role") in ("system", "developer") and isinstance(item.get("content"), str)]
+                        self.check("complete selected profile system survives exactly once",
+                            bool(actual_systems) and all(sum(fragment.count(system) for fragment in catalog_strings(observations[0]["before"])) == 1
+                                and sum(fragment.count(system) for fragment in catalog_strings(calls[0]["body"])) == 1
+                                for system in actual_systems if system), model=model)
+                    for skill_id in row.get("meta", {}).get("skillIds", []):
+                        skill = next(item for item in self.catalog["skills"] if item["id"] == skill_id)
+                        self.check("complete native selected Skill source reaches provider exactly once",
+                            sum(fragment.count(skill["content"].strip()) for fragment in catalog_strings(calls[0]["body"])) == 1,
+                            model=model, skill=skill_id)
+                    prepared_tools = record["filter_inputs"][0]["before"].get("tools")
+                    if prepared_tools:
+                        self.check("native final tool schema survives CC or Responses conversion in full",
+                            catalog_function_schemas(prepared_tools) == catalog_function_schemas(observations[0]["before"].get("tools")), model=model)
+                    self.check("provider wire retains complete actual function schemas",
+                        catalog_wire_schemas(observations[0]["before"], "openai") == catalog_wire_schemas(calls[0]["body"], wanted), model=model)
+                    if wanted != "openai" or backend.get("model_info", {}).get("mode") != "responses":
+                        self.check("provider-specific opaque Responses state never crosses to CC wire",
+                            OPAQUE not in json.dumps(calls, ensure_ascii=False)
+                            and all("encrypted_content" not in item and item.get("type") != "reasoning"
+                                for item in catalog_objects(calls[0]["body"]))
+                            and "previous_response_id" not in calls[0]["body"], model=model)
+                    else:
+                        own_opaque_prefix = OPAQUE + "-" + backend["litellm_params"]["model"].split("/", 1)[1] + "-"
+                        self.check("Responses reasoning belongs to the currently selected provider model",
+                            all(item["encrypted_content"].startswith(own_opaque_prefix)
+                                for item in catalog_objects(calls[0]["body"]) if "encrypted_content" in item), model=model)
+                    self.check("provider usage reaches native stored message", bool(saved.get("usage")), model=model)
+                    with sqlite3.connect(Path(os.environ["DATA_DIR"]) / "webui.db") as sql:
+                        stored_owner, stored_chat = sql.execute("SELECT user_id,chat FROM chat WHERE id=?", (self.chat,)).fetchone()
+                    stored = json.loads(stored_chat)["history"]["messages"][self.answer]
+                    self.check("independent SQLite reader observes committed native content usage and parent",
+                        stored_owner == self.user.id and all(stored.get(key) == saved.get(key) for key in (
+                            "content", "done", "usage", "parentId", "output", "meta")), model=model)
+                    self.check("API output has no private protocol carriers", all(key not in served for key in (
+                        "corporate_anonymizer_receipt", "corporate_anonymizer_checkpoint")), model=model)
+                    record["verdict"] = "PASS"
+
+                endpoints = ("/api/chat/completions", "/api/v1/chat/completions")
+                expected_admin = {row["id"] for row in self.catalog["catalog"]["admin"]}
+                expected_employee = {row["id"] for row in self.catalog["catalog"]["employee"]}
+                with patch.object(installed, "request", observed_request), \
+                     patch.object(native_filter, "resolve_filter_pipeline", observed_pipeline):
+                    for model in sorted(expected_admin):
+                        for endpoint in endpoints:
+                            for stream in (False, True):
+                                actor = "employee" if model in expected_employee else "admin"
+                                if model == "employee_budget_service":
+                                    await turn(model, endpoint, stream, actor, "guarded_pipe_main")
+                                elif model == "arena-model":
+                                    from open_webui.utils import middleware
+                                    for submodel in ("gpt-5.4-mini", "deepseek-flash"):
+                                        with patch.object(middleware.random, "choice", lambda rows: submodel):
+                                            await turn(model, endpoint, stream, actor, arena=submodel)
+                                else:
+                                    await turn(model, endpoint, stream, actor)
+                                if model not in expected_employee:
+                                    await turn(model, endpoint, stream, "employee", "native_model_acl")
+                    absent = {row["id"] for row in self.catalog["models"] if row["is_active"]} - expected_admin
+                    hidden = {row["model_name"] for row in self.catalog["gateway_models"]} - expected_admin
+                    for model in sorted(absent | hidden):
+                        for endpoint in endpoints:
+                            for stream in (False, True):
+                                await turn(model, endpoint, stream, "admin", "native_absent_or_inactive")
+                    # Native registration on existing connections, never cache injection.
+                    for model in sorted(hidden):
+                        row = next(row for row in self.catalog["models"] if row["id"] == model)
+                        form = {key: row[key] for key in ("id", "base_model_id", "name", "params", "meta", "access_grants")}
+                        await Models.update_model_by_id(model, ModelForm(**form, is_active=True))
+                    await get_all_models(self.request(), refresh=True, user=self.actors["admin"])
+                    for model in sorted(hidden):
+                        for endpoint in endpoints:
+                            for stream in (False, True):
+                                await turn(model, endpoint, stream, "admin")
+                    fresh = "goal623-catalog-workspace"
+                    await Models.insert_new_model(ModelForm(id=fresh, name=fresh, base_model_id="gpt-6.1-terra",
+                        params={"system": "CATALOG_NEW_WORKSPACE_SYSTEM_623"}, meta={"filterIds": []},
+                        access_grants=[{"principal_type": "user", "principal_id": USER, "permission": "read"}]), CATALOG_ADMIN)
+                    # Keep the new native row as the expected input, not a cache.
+                    native = await Models.get_model_by_id(fresh)
+                    self.catalog["models"].append(native.model_dump())
+                    fresh_row = self.catalog["models"][-1]
+                    for base_model in ("gpt-6.1-terra", "gpt-6.1-sol", "deepseek-flash", "gpt-6.1-terra"):
+                        form = {key: fresh_row[key] for key in ("id", "name", "params", "meta", "access_grants")}
+                        native = await Models.update_model_by_id(fresh, ModelForm(**form, base_model_id=base_model))
+                        fresh_row.update(native.model_dump())
+                        await get_all_models(self.request(), refresh=True, user=self.actors["admin"])
+                        for endpoint in endpoints:
+                            for stream in (False, True):
+                                await turn(fresh, endpoint, stream)
+                    for endpoint in endpoints:
+                        for index, model in enumerate(("gpt-5.4-mini", "models/gemini-3.5-flash", "deepseek-flash", fresh, "gpt-5.4-mini")):
+                            await turn(model, endpoint, True, reuse=index > 0)
+                    urls = await Config.get("openai.api_base_urls")
+                    try:
+                        await Config.upsert({"openai.api_base_urls": ["http://unsupported.invalid/v1", *urls[1:]]})
+                        for endpoint in endpoints:
+                            for stream in (False, True):
+                                await turn(fresh, endpoint, stream, expected="unsupported_gateway")
+                    finally:
+                        await Config.upsert({"openai.api_base_urls": urls})
+                    # The actual guarded Pipe's supported entry, not an invented
+                    # direct-chat bypass or a repeat of old malformed-policy cases.
+                    self.user = self.actors["employee"]
+                    for source_model in ("gpt-5.4-mini", "deepseek-flash"):
+                        await self.create_chat(source_model, PERSON + " CATALOG_TASK_SOURCE_623 CATALOG_TAIL_623")
+                        before = await self.observation()
+                        async with client.post(base + "/api/v1/tasks/title/completions",
+                                headers={"Authorization": tokens["employee"]}, json={"model": source_model,
+                                    "chat_id": self.chat, "messages": [{"role": "user", "content": PERSON + " CATALOG_TASK_SOURCE_623 CATALOG_TAIL_623"}]}) as response:
+                            status, served = response.status, await response.text()
+                        after = await self.observation()
+                        calls = after["requests"][len(before["requests"]):]
+                        protected = after["protection_observations"][len(before["protection_observations"]):]
+                        records.append({"model": "employee_budget_service", "source_model": source_model,
+                            "endpoint": "/api/v1/tasks/title/completions", "actor": "employee", "status": status,
+                            "served": served, "provider": calls, "protection": protected, "verdict": "PENDING"})
+                        self.check("actual native Tasks and guarded Pipe complete with restored title",
+                            status == 200 and PERSON in served and not MARKER.search(served))
+                        target = self.catalog["config"]["task.model.default"]
+                        self.check("catalog task still resolves the native service Pipe", target == "employee_budget_service")
+                        self.check("actual service target adapter and full context are protected",
+                            len(calls) == 1 and calls[0]["path"] == "/v1/responses"
+                            and calls[0]["body"]["model"] == "gpt-6-luna" and PERSON not in json.dumps(calls, ensure_ascii=False)
+                            and bool(protected) and all(item["full_context_equal"] and item["scope"]["actor_id"] == USER
+                                and item["scope"]["root_chat_id"] == self.chat for item in protected))
+                        self.check("service financial user remains separately attributed",
+                            any(item.get("payer") == SERVICE_PAYER for item in after["auth_reads"][len(before["auth_reads"]):]))
+                        records[-1]["verdict"] = "PASS_SERVICE_TASK"
+                covered = {item["model"] for item in records}
+                self.check("no current active served Workspace orphan or hidden alias is omitted",
+                    expected_admin | absent | hidden <= covered)
+                self.report["catalog_filter_inputs"] = filter_inputs
+                self.report["catalog_pipelines"] = pipelines
+                self.report["catalog_runtime_calls"] = len((await self.observation())["requests"])
+                self.check("catalog provider budget retained", self.report["catalog_runtime_calls"] <= self.catalog["provider_call_cap"])
+                self.check("every frozen matrix case reached a terminal verdict", len(records) == 164
+                    and self.report["catalog_runtime_calls"] == 116)
+        finally:
+            server.should_exit = True
+            try:
+                await asyncio.wait_for(server_task, 20)
+            finally:
+                listener.close()
+                if api_key is not None:
+                    await Users.delete_user_api_key_by_id(USER)
+                with sqlite3.connect(Path(os.environ["DATA_DIR"]) / "webui.db") as sql:
+                    deleted = sql.execute("SELECT count(*) FROM api_key WHERE user_id=?", (USER,)).fetchone()[0] == 0
+                self.report["catalog_cleanup"] = {"task_done": server_task.done(), "listener_closed": listener.fileno() == -1,
+                    "native_key_deleted": deleted}
+            self.check("catalog native listener and server close", all(self.report["catalog_cleanup"].values()))
 
     async def prepare(self):
         from importlib import import_module
@@ -1599,7 +2057,10 @@ class SavedChatProof:
 async def execute(args):
     proof = SavedChatProof(args.output, args.gateway, args.budget_source)
     try:
-        await proof.prepare()
+        if args.catalog_fixture:
+            await proof.prepare_catalog(args.catalog_fixture)
+        else:
+            await proof.prepare()
         for phase in args.phases.split(","):
             await getattr(proof, phase)()
         proof.report["success"] = True
@@ -1608,6 +2069,13 @@ async def execute(args):
         proof.report["failure"] = {"type": type(exc).__name__, "message": str(exc)}
         raise
     finally:
+        if hasattr(proof, "catalog"):
+            required = ({row["id"] for row in proof.catalog["models"] if row["is_active"]}
+                        | {row["id"] for row in proof.catalog["catalog"]["admin"]}
+                        | {row["model_name"] for row in proof.catalog["gateway_models"]})
+            cases = proof.report.get("catalog_cases", [])
+            proof.report["catalog_unrun_models"] = sorted(required - {row["model"] for row in cases})
+            proof.report["catalog_unfinished_case_count"] = max(0, 164 - len(cases))
         if hasattr(proof, "http_observer"):
             proof.http_observer.stop()
         from open_webui.utils import session_pool
@@ -1622,7 +2090,10 @@ if __name__ == "__main__":
     parser.add_argument("--gateway", required=True)
     parser.add_argument("--budget-source", type=Path, required=True)
     parser.add_argument("--phases", default="carriers,storage_failure,history,responses")
+    parser.add_argument("--catalog-fixture", type=Path)
     args = parser.parse_args()
+    if bool(args.catalog_fixture) != (args.phases == "catalog_all"):
+        parser.error("catalog_all requires its pinned fixture and is a separate bounded phase")
     args.output.mkdir(parents=True, exist_ok=True)
     if any(phase in ("research_native", "research_native_remaining", "research_native_legacy") for phase in args.phases.split(",")):
         # Match the observed native policy; fixed transport is not a local-fetch bypass.
