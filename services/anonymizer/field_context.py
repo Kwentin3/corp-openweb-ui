@@ -44,7 +44,6 @@ SENSITIVE_TYPES = (
 )
 SENSITIVE = r"(?:" + "|".join(head for _, head in SENSITIVE_TYPES) + r")(?:[ \t]+[а-яёa-z]+){0,4}"
 ADDRESS_INTRODUCER = r"(?:по[ \t]+адресу|адрес(?=[ \t]+[0-9]))"
-ADDRESS_SLOT = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS_INTRODUCER})(?:[ \t]*:[ \t]*|[ \t]+)")
 CITY = r"(?:город|city)"
 # A typed line can omit the colon before an abbreviated, quoted company.
 # The source heading supplies its meaning; no legal-form/name catalogue is used.
@@ -66,6 +65,9 @@ STANDALONE = re.compile(rf"(?i)^[ \t]*(?P<label>{ADDRESS}|{CITY}|{ORG}|{PERSON}|
 ORDER = r"заказ(?:а|у|ом|е)?(?:[-–]наряд(?:а|у|ом|е)?)?"
 ORDER_SLOT = re.compile(rf"(?i)(?<!\w){ORDER}(?!\w)[ \t]+(?:№[ \t]*)?")
 PARTY_ROLE = r"(?:(?:поставщик|заказчик|подрядчик|клиент|плательщик|перевозчик)(?:а|у|ом|е)?|(?:покупател|исполнител|отправител|получател)(?:ь|я|ю|ем|е)|продав(?:ец|ца|цу|цом|це))"
+# Reuse the existing field-role semantics for a colon-qualified address head.
+# An unknown owner, quoted name or lowercase place stays part of the value.
+ADDRESS_SLOT = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS_INTRODUCER})(?:[ \t]+{PARTY_ROLE}[ \t]*:[ \t]*|[ \t]*:[ \t]*|[ \t]+)")
 PARTY_ALIAS = re.compile(rf"(?i){QUOTED_COMPANY.pattern}[ \t]*\([ \t]*далее[ \t]*[—–-][ \t]*(?P<role>{PARTY_ROLE})[ \t]*\)")
 REQUISITES = re.compile(rf"(?i)(?<!\w)реквизиты[ \t]+{PARTY_ROLE}[ \t]*:")
 IDENTIFIER = r"[^\W_]+(?:[-/.][^\W_]+)*"
@@ -373,7 +375,15 @@ def source_fields(text):
             if kind == "BUSINESS":
                 token = re.match(r"[^\s;:,]+", text[start:end])
                 end = start + len(token.group()) if token else start
-                if re.fullmatch(DOCUMENT, label, re.I) and not any(c.isdecimal() for c in text[start:end]):
+                # The heading alone cannot make a city/name an ordinary ID.
+                # Retain numeric/mixed IDs and visibly structured uppercase
+                # codes; an unstructured alphabetic word remains ambiguous.
+                value = text[start:end]
+                if not re.fullmatch(IDENTIFIER, value):
+                    continue
+                if not any(c.isdecimal() for c in value) and (
+                        re.fullmatch(DOCUMENT, label, re.I)
+                        or not re.fullmatch(r"[A-ZА-ЯЁ]{2,}(?:[-/.][A-ZА-ЯЁ]{2,})+", value)):
                     continue
             if start < end:
                 fields.append(Field(kind, start, end, line.start() + header.start(), entity, declared))

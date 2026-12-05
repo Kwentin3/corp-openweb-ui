@@ -8,7 +8,7 @@ from presidio_ru_recognizers import inn10
 from presidio_ru_recognizers.checksums import ogrn
 
 from detector import create_registry
-from field_context import SourceFieldContextEnhancer, source_fields
+from field_context import SignedFieldRecognizer, SourceFieldContextEnhancer, source_fields
 
 
 class SourceFieldTest(unittest.TestCase):
@@ -1029,6 +1029,82 @@ class SourceFieldTest(unittest.TestCase):
         person = RecognizerResult("PERSON", text.index("Серов"), address.end, .85)
         SourceFieldContextEnhancer().enhance_using_context(text, [*parts, person], None, [])
         self.assertEqual(parts[-1].end, text.index("г. Киров") + len("г. Киров"))
+
+
+class SourceSemanticBoundaryTest(unittest.TestCase):
+    """Field/context behavior only: no registry, morphology or neural model."""
+
+    def native(self, text, value, entity="LOCATION", owner="SpacyRecognizer"):
+        start = text.index(value)
+        return RecognizerResult(entity, start, start + len(value), .73,
+            recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: owner})
+
+    def test_address_role_qualifier_ends_at_colon_before_the_value(self):
+        address = "654321, г. Киров, ул. Учебная, д. 42"
+        for heading in ("по адресу заказчика:", "по адресу получателя :",
+                        "ПО АДРЕСУ ПОКУПАТЕЛЯ:", "по адресу:", "по адресу"):
+            with self.subTest(heading=heading):
+                text = f"Объект расположен {heading} {address}; Телефон: +7 925 234-56-78"
+                fields = [f for f in source_fields(text) if f.kind == "LOCATION"]
+                self.assertEqual([text[f.start:f.end] for f in fields], [address])
+                results = SignedFieldRecognizer().analyze(text, ["LOCATION"])
+                self.assertEqual([(r.start, r.end) for r in results],
+                                 [(text.index(address), text.index(address) + len(address))])
+
+    def test_address_colon_does_not_promote_a_place_or_named_owner_to_a_label(self):
+        for value in ("деревня малая поляна, улица центральная: участок 7",
+                      "деревня тихая: участок 7", 'ООО «Учебный центр»: участок 7',
+                      "Серов Виктор Семёнович: участок 7"):
+            with self.subTest(value=value):
+                text = f"Объект по адресу {value}; Телефон: +7 925 234-56-78"
+                fields = [f for f in source_fields(text) if f.kind == "LOCATION"]
+                self.assertEqual([text[f.start:f.end] for f in fields], [value])
+                known = self.native(text, value, "LITERAL", "KnownSession0")
+                output = SourceFieldContextEnhancer().enhance_using_context(text, [known], None, [])
+                self.assertEqual(output, [known])
+                self.assertEqual((known.start, known.end, known.entity_type, known.score),
+                                 (text.index(value), text.index(value) + len(value), "LITERAL", .73))
+
+    def test_address_role_qualifier_preserves_a_signed_child_field(self):
+        email, company = "desk@unit.example.invalid", 'АО «Учебный стенд»'
+        text = f"По адресу получателя: почта: {email}; Организация: {company}"
+        fields = source_fields(text)
+        self.assertFalse(any(f.kind == "LOCATION" for f in fields))
+        self.assertEqual([(f.entity, text[f.start:f.end]) for f in fields if f.kind == "SENSITIVE"],
+                         [("EMAIL_ADDRESS", email)])
+        self.assertEqual([text[f.start:f.end] for f in fields if f.kind == "ORGANIZATION"], [company])
+
+    def test_route_heading_keeps_both_native_cities_without_changing_results(self):
+        for heading in ("Маршрут:", "Маршрут", "Номер заказа:"):
+            with self.subTest(heading=heading):
+                text = f"{heading} Казань — Тверь; Телефон: +7 925 234-56-78"
+                self.assertFalse(any(f.kind == "BUSINESS" for f in source_fields(text)))
+                raw = [self.native(text, city, owner=owner)
+                       for city in ("Казань", "Тверь")
+                       for owner in ("SpacyRecognizer", "SlovnetRecognizer")]
+                before = [(r.start, r.end, r.entity_type, r.score) for r in raw]
+                output = SourceFieldContextEnhancer().enhance_using_context(text, raw, None, [])
+                self.assertEqual(output, raw)
+                self.assertEqual([(r.start, r.end, r.entity_type, r.score) for r in output], before)
+
+    def test_business_ids_keep_local_whole_token_scope_and_known_literal_priority(self):
+        for value in ("12345678901234567890", "XR-62018", "МСК-СПБ"):
+            with self.subTest(value=value):
+                text = f"Маршрут: {value}; Казань получает груз. Позднее {value} указан без заголовка."
+                fields = [f for f in source_fields(text) if f.kind == "BUSINESS"]
+                self.assertEqual([text[f.start:f.end] for f in fields], [value])
+                first = self.native(text, value, "ORGANIZATION")
+                city = self.native(text, "Казань")
+                known = self.native(text, value, "LITERAL", "KnownSession0")
+                repeated_start = text.rindex(value)
+                repeated = RecognizerResult("ORGANIZATION", repeated_start, repeated_start + len(value), .73,
+                    recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: "SpacyRecognizer"})
+                output = SourceFieldContextEnhancer().enhance_using_context(text, [first, city, known, repeated], None, [])
+                self.assertEqual(output, [city, known, repeated])
+                crossing = self.native(text, f"{value}; Казань", "ORGANIZATION")
+                output = SourceFieldContextEnhancer().enhance_using_context(text, [crossing], None, [])
+                self.assertEqual(output, [crossing])
+                self.assertEqual(text[crossing.start:crossing.end], f"{value}; Казань")
 
 
 if __name__ == "__main__":
