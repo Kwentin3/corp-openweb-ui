@@ -207,13 +207,46 @@ class Proof:
         self.main.app.state.OPENAI_MODELS = {name: {"id": name, "urlIdx": 0} for name in (*parents, base)}
         self.main.app.state.redis = None
         self.effects = []
+
+    @staticmethod
+    def office_protocol_committed(receipts, bindings, actor, root, name, served_sha256, current):
+        return any(
+            receipt.get("actor_id") == actor and receipt.get("root_chat_id") == root
+            and receipt.get("context_id") == root and row.get("actor_id") == actor
+            and current.get("actor_id") == actor and current.get("root_chat_id") == root
+            and row.get("root_chat_id") == root
+            and row.get("producer") == receipt.get("producer") == current.get("producer")
+            and row.get("call_id") == call_id == current.get("call_id")
+            and row.get("name") == descriptor.get("name") == name == current.get("name")
+            and row.get("raw_arguments_sha256") == descriptor.get("arguments_sha256")
+            and row.get("served_arguments_sha256") == served_sha256 == current.get("arguments_sha256")
+            for receipt in receipts for call_id, descriptor in receipt.get("protocol_calls", {}).items()
+            for row in bindings)
+
     async def real_office_effect(self, **kwargs):
         """Observe the genuine native executor; no File/HTTP/CLI replacement."""
-        from employee_budget_provenance import execution_arguments_digest
-        receipts = self.root_sql("before actual OfficeCLI effect")
-        self.check("actual Office protocol committed before effect", any(
-            value.get("name") == kwargs["name"] and value.get("arguments_sha256") == execution_arguments_digest(kwargs["params"])
-            for item in receipts for value in item.get("protocol_calls", {}).values()))
+        from employee_budget_provenance import execution_arguments_digest, verify_anonymizer_receipt
+        attempt = {"name": kwargs["name"], "served_arguments": copy.deepcopy(kwargs["params"])}
+        self.report.setdefault("office_attempts", []).append(attempt)
+        try:
+            receipts = self.root_sql("before actual OfficeCLI effect")
+            attempt["signed_receipts"] = copy.deepcopy(receipts)
+            receipts = [verify_anonymizer_receipt(SECRET, item, actor_id=self.user.id, root_chat_id=self.chat)
+                for item in receipts]
+            self.check("Office effect belongs to one observed native child", len(self.report["child_inputs"]) == 1)
+            child = self.report["child_inputs"][0]["body"]
+            current = self.report["office_served_calls"][-1]
+            attempt["current_served_call"] = copy.deepcopy(current)
+            self.check("current served command belongs to the actual native child",
+                current["producer"]["chat_id"] == child["chat_id"] and current["producer"]["message_id"] == child["id"])
+            bindings = (await self.native_observation())["office_protocol_bindings"]
+            attempt["gateway_digest_bindings"] = bindings
+            self.check("actual Office protocol committed before effect", self.office_protocol_committed(
+                receipts, bindings, self.user.id, self.chat, kwargs["name"], execution_arguments_digest(kwargs["params"]), current))
+        finally:
+            (self.args.output / "office-emission-boundaries.safe.json").write_text(json.dumps({
+                "attempts": self.report["office_attempts"], "sql": self.report.get("office_sql_snapshots", [])},
+                ensure_ascii=False, indent=2), encoding="utf-8")
         authorization = kwargs["headers"].get("Authorization")
         self.check("native Tool server forwards its stock child credential", isinstance(authorization, str) and authorization.startswith("Bearer "))
         self.check("forwarded credential is the actual stock child request token", any(
@@ -428,8 +461,12 @@ class Proof:
         """Independent SQL reader at the actual consumer/effect release seam."""
         with sqlite3.connect(Path(os.environ["DATA_DIR"]) / "webui.db") as sql:
             row = sql.execute("SELECT user_id, chat FROM chat WHERE id=?", (self.chat,)).fetchone()
+        meta = (json.loads(row[1])["history"]["messages"][self.answer].get("meta") or {}) if row else {}
+        if getattr(self.args, "office_url", None):
+            self.report.setdefault("office_sql_snapshots", []).append({"boundary": boundary,
+                "actor_id": row[0] if row else None, "root_chat_id": self.chat, "root_answer_id": self.answer,
+                "meta": {key: copy.deepcopy(meta.get(key)) for key in ("owui_anonymizer", "owui_anonymizer_checkpoints")}})
         self.check("independent root SQL retains native actor", row is not None and row[0] == self.user.id)
-        meta = json.loads(row[1])["history"]["messages"][self.answer].get("meta") or {}
         receipts = meta.get("owui_anonymizer") or []
         if producer_chat:
             receipts = [item for item in receipts if item["producer"]["chat_id"] == producer_chat]
@@ -746,6 +783,16 @@ class Proof:
         original = installed.provider_response
         async def consumer(body: dict, __body__: dict = None, __metadata__: dict = None, __request__=None) -> dict:
             result = await original(body, __body__, __metadata__, __request__)
+            item = result.get("item") if isinstance(result, dict) else None
+            if (case == "OFFICE_REAL" and isinstance(item, dict)
+                    and result.get("type") == "response.output_item.done" and item.get("type") == "function_call"):
+                from employee_budget_provenance import execution_arguments_digest
+                context = __request__.state._corp_anonymizer_native_producers[id(__metadata__)]
+                self.report.setdefault("office_served_calls", []).append({"actor_id": context["user"].id,
+                    "root_chat_id": context["receipt"]["root_chat_id"], "producer": copy.deepcopy(context["receipt"]["producer"]),
+                    "call_id": item.get("call_id") or item.get("id"), "name": item["name"],
+                    "arguments_sha256": execution_arguments_digest(json.loads(item["arguments"])),
+                    "arguments": item["arguments"]})
             if contains_native_fixture_original(result):
                 self.root_sql("actual provider consumer before restored output", __metadata__["chat_id"])
             return result

@@ -42,6 +42,21 @@ RESEARCH_DETAIL_URL = "https://" + RESEARCH_HOST + "/detail?recipient=" + quote(
 RESEARCH_FACT = "Договор поставки РК-204; Иван Петров — поставщик, Ольга Смирнова — получатель. Срок поставки 12.05.2027."
 
 
+def office_protocol_bindings(sessions):
+    """Digest-only projection from the gateway's existing Session authority."""
+    from employee_budget_provenance import execution_arguments_digest
+    rows = []
+    for session in list(sessions):
+        for call in list(session.raw_calls.values()):
+            if len(rows) >= 64:
+                raise AssertionError("Bounded Office protocol projection exceeded")
+            rows.append({"actor_id": session.actor, "root_chat_id": session.context,
+                "producer": copy.deepcopy(call["producer"]), "call_id": call["call_id"], "name": call["name"],
+                "raw_arguments_sha256": execution_arguments_digest(json.loads(call["raw_arguments"])),
+                "served_arguments_sha256": call["served_arguments_sha256"]})
+    return rows
+
+
 def contains_native_fixture_original(value):
     """Read actual JSON string values, including nested JSON tool arguments."""
     if isinstance(value, str):
@@ -90,7 +105,7 @@ class Boundary(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/observation":
             logging_path = Path(os.environ["GOAL623_NATIVE_LOG_CAPTURE"])
-            return self.send_json({"requests": self.server.requests,
+            observation = {"requests": self.server.requests,
                                    "detector_batches": self.server.detector_batches,
                                    "auth_reads": self.server.auth_reads,
                                    "raw_sdk": self.server.raw_sdk,
@@ -104,7 +119,12 @@ class Boundary(BaseHTTPRequestHandler):
                                    "resource_peaks": {name: (Path("/sys/fs/cgroup") / name).read_text().strip()
                                        for name in ("memory.peak", "pids.peak") if (Path("/sys/fs/cgroup") / name).exists()},
                                    "native_logging": [json.loads(line) for line in logging_path.read_text(encoding="utf-8").splitlines()]
-                                       if logging_path.exists() else []})
+                                       if logging_path.exists() else []}
+            if getattr(self.server, "native_office", False):
+                observation["office_protocol_bindings"] = self.server.office_protocol_bindings()
+                (self.server.evidence.parent / "office-protocol-bindings.safe.json").write_text(
+                    json.dumps(observation["office_protocol_bindings"], indent=2), encoding="utf-8")
+            return self.send_json(observation)
         if urlsplit(self.path).path == "/research/search":
             if len(self.server.research_queries) >= 3:
                 return self.send_json({"error": "Search leaf call bound exceeded"}, 503)
@@ -438,6 +458,7 @@ async def serve_gateway(output, port, boundary_port, recovery=False, native_chil
     config_path.write_text(json.dumps(config), encoding="utf-8")
     await proxy_server.initialize(config=str(config_path))
     guardrail_class = get_instance_fn("guardrail.CorporateAnonymizer", config_file_path=str(config_path))
+    boundary.office_protocol_bindings = lambda: office_protocol_bindings(guardrail_class.contexts.entries.values())
     original_success = guardrail_class.async_post_call_success_hook
     original_pre = guardrail_class.async_pre_call_hook
     original_stream = guardrail_class.async_post_call_streaming_iterator_hook
