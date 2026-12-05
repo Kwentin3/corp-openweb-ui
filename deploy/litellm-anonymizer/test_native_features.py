@@ -214,7 +214,7 @@ def test_known_json_tool_result_does_not_depend_on_repeated_ner():
         await guardrail.apply_guardrail(inputs={"texts": [COMPANY]}, request_data=first, input_type="request")
         _release(first)
         calls = []
-        async def miss(texts, *, ad_hoc_recognizers=(), context=()):
+        async def miss(texts, *, ad_hoc_recognizers=(), context=(), source_kind="text"):
             calls.append((list(texts), ad_hoc_recognizers, list(context)))
             return [fixture_detector_spans(text, ad_hoc_recognizers=ad_hoc_recognizers,
                                            context=context, base_ner=False) for text in texts]
@@ -322,7 +322,7 @@ def test_known_json_scalar_result_has_no_ancestor_or_caller_context_exemption(va
         await guardrail.apply_guardrail(inputs={"texts": ["ИНН: " + KNOWN_INN, COMPANY]},
                                         request_data=first, input_type="request")
         _release(first)
-        async def miss(texts, *, ad_hoc_recognizers=(), context=()):
+        async def miss(texts, *, ad_hoc_recognizers=(), context=(), source_kind="text"):
             assert not context  # No immediate JSON field exists for this scalar.
             return [fixture_detector_spans(text, ad_hoc_recognizers=ad_hoc_recognizers,
                                            base_ner=False) for text in texts]
