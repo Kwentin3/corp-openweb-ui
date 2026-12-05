@@ -649,9 +649,12 @@ def _plain_office_creation(params):
         props = command.get("props") or command.get("prop") or {}
         if not isinstance(props, dict) or set(props) - {
                 "text", "value", "find", "replace", "type", "name", "style", "styleId", "font", "fontName", "fontSize", "size",
-                "bold", "italic", "underline", "color", "fill", "align", "alignment", "valign", "numberFormat",
+                "bold", "italic", "underline", "color", "fill", "align", "alignment", "valign", "numberFormat", "wrap",
                 "x", "y", "width", "height", "left", "top", "rotation", "marginTop", "marginBottom",
                 "marginLeft", "marginRight", "spaceBefore", "spaceAfter", "lineSpacing", "border", "header"}:
+            return False
+        if "wrap" in props and not (isinstance(props["wrap"], bool)
+                or isinstance(props["wrap"], str) and props["wrap"] in {"true", "false"}):
             return False
         if (isinstance(props.get("type"), str) and props["type"].lower() == "formula"
                 or isinstance(props.get("value"), str) and props["value"].lstrip().startswith("=")):

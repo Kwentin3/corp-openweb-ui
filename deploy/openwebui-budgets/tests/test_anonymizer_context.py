@@ -25,6 +25,25 @@ issuer = load("employee_budget_anonymizer_native", Path(__file__).parents[1] / "
 
 
 class SignedExecutorTests(unittest.TestCase):
+    def test_plain_office_wrap_is_only_a_boolean_cell_style(self):
+        command = {"command": "set", "path": "/Sheet1/B2",
+            "props": {"value": "[[PER:B:AAAAAAAAAAAAA]]", "type": "string", "wrap": "true"}}
+        for value in (True, False, "true", "false"):
+            with self.subTest(wrap=value):
+                candidate = copy.deepcopy(command)
+                candidate["props"]["wrap"] = value
+                self.assertTrue(issuer._plain_office_creation({"commands": [candidate]}))
+        for value in (None, 0, 1, [], {}, "TRUE", "=IMPORTDATA()", "original content", "https://example.org/image.png"):
+            with self.subTest(unsafe_wrap=value):
+                candidate = copy.deepcopy(command)
+                candidate["props"]["wrap"] = value
+                self.assertFalse(issuer._plain_office_creation({"commands": [candidate]}))
+        for change in ({"command": "import"}, {"command": "raw-set"}, {"type": "picture"},
+                {"props": {"wrap": True, "src": "https://example.org/image.png"}},
+                {"props": {"wrap": True, "type": "formula", "value": "=1+1"}}):
+            with self.subTest(unsafe_command=change):
+                self.assertFalse(issuer._plain_office_creation({"commands": [command | change]}))
+
     def test_research_url_bound_uses_body_proof_with_existing_64k_decoder_limit(self):
         permission = {"operations": {}, "url_hashes": [hashlib.sha256(str(n).encode()).hexdigest() for n in range(512)]}
         token = protocol.encode_call(SECRET, user_id=USER, chat_id=CHAT, answer_id=ANSWER,
