@@ -5,6 +5,7 @@ import unittest
 from presidio_analyzer import AnalyzerEngine, RecognizerResult
 from presidio_analyzer.nlp_engine import NoOpNlpEngine
 from presidio_ru_recognizers import inn10
+from presidio_ru_recognizers.checksums import ogrn
 
 from detector import create_registry
 from field_context import SourceFieldContextEnhancer, source_fields
@@ -552,6 +553,84 @@ class SourceFieldTest(unittest.TestCase):
         self.assert_span(f"Счёт для перечисления: {value}; Код проекта: 2080", "BANK_ACCOUNT_RF", value)
         self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in self.analyze(f"Счёт на оплату № {value}")))
         self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in self.analyze(value)))
+
+    def test_printed_rf_headings_preserve_values_and_original_offsets(self):
+        cases = (("И H H", "INN_RU", "12О  48 73"),
+                 ("К П П", "KPP_RU", "56AО  AB  21"),
+                 ("Б И K", "BIK_RU", "04О 77 125"),
+                 ("О Г Р H", "OGRN", "12777О0000317"),
+                 ("О Г Р H И П", "OGRNIP", "32777О000000317"),
+                 ("С H И Л C", "SNILS", "123-ООО-49 0"),
+                 ("ПАCП0РT", "PASSPORT_RF", "46 О2 731845"),
+                 ("p / c", "BANK_ACCOUNT_RF", "40817 810 2 ОООО 00421"))
+        for label, entity, value in cases:
+            with self.subTest(label=label):
+                text = f"🙂\n{label}: {value}; Код детали: Z-928"
+                self.assert_span(text, entity, value)
+                self.assertTrue(any(f.entity == entity and (f.start, f.end) ==
+                                    (text.index(value), text.index(value) + len(value))
+                                    for f in source_fields(text)))
+                # The same owner interprets immediate keys and typed columns.
+                output = self.analyzer.analyze(value, "ru", context=[label])
+                self.assertTrue(any(r.entity_type == entity and (r.start, r.end) == (0, len(value)) for r in output))
+                table = f"{label}\tСумма\n{value}\t7300"
+                self.assert_span(table, entity, value)
+                self.assertFalse(any("7300" in table[r.start:r.end] for r in self.analyze(table)))
+
+    def test_rf_heading_equivalence_does_not_change_bare_validators_or_business_ids(self):
+        value = next(f"127991234567{d}" for d in range(10) if not ogrn(f"127991234567{d}"))
+        self.assertFalse(any(r.entity_type == "OGRN" for r in self.analyze(value)))
+        self.assert_span(f"О Г Р H: {value}", "OGRN", value)
+        ordinary = "40702810654321098765"
+        for text in (ordinary, f"Код заказа: {ordinary}", f"Счёт на оплату № {ordinary}",
+                     "Код детали: ПАСП0РТ-Г17"):
+            with self.subTest(text=text):
+                self.assertFalse(any(r.entity_type in {"BANK_ACCOUNT_RF", "PASSPORT_RF"} for r in self.analyze(text)))
+
+    def test_inline_sensitive_dash_keeps_account_scope_local(self):
+        ordinary, private = "40702810654321098765", "40817 810 2 ОООО 00421"
+        for label in ("расчётный счёт получателя", "р / c"):
+            text = f"Код заказа: {ordinary}; исходный {label} — {private}."
+            with self.subTest(label=label):
+                self.assert_span(text, "BANK_ACCOUNT_RF", private)
+                start = text.index(ordinary)
+                self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" and r.start < start + len(ordinary)
+                                     and start < r.end for r in self.analyze(text)))
+        self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in
+                             self.analyze(f"В письме счёт — {ordinary}.")))
+
+    def test_explicit_city_values_keep_plaintext_json_and_table_bounds(self):
+        city, person, ordinary = "Учебноград", "Виктор Леонидович Громов", "40702810654321098765"
+        self.assert_span(f"Город:\n{city}\nСумма: 7300", "LOCATION", city)
+        for key in ("city", "город"):
+            output = self.analyzer.analyze(city, "ru", context=[key])
+            self.assertTrue(any(r.entity_type == "LOCATION" and (r.start, r.end) == (0, len(city)) for r in output))
+        for key in ("city_id", "city_ref", "код города"):
+            self.assertFalse(any(r.entity_type == "LOCATION" for r in self.analyzer.analyze(city, "ru", context=[key])))
+        text = f"Контактное лицо\tГород\tКод заказа\n{person}\t{city}\t{ordinary}"
+        self.assert_span(text, "LOCATION", city)
+        raw = RecognizerResult("PERSON", text.index(person), text.index(city) + len(city), .73)
+        declared = self.analyze(text)
+        output = SourceFieldContextEnhancer().enhance_using_context(text, [raw, *declared], None, [])
+        self.assertEqual((raw.start, raw.end, raw.entity_type, raw.score),
+                         (text.index(person), text.index(person) + len(person), "PERSON", .73))
+        self.assertTrue(any(r.entity_type == "LOCATION" and text[r.start:r.end] == city for r in output))
+        self.assertFalse(any(ordinary in text[r.start:r.end] for r in output))
+
+    def test_address_introducer_colon_keeps_the_full_declared_value(self):
+        address = "654321, г. Учебный, ул. Лабораторная, д. 9, секция 12"
+        text = f"Объект расположен по адресу: {address}. Передать 28 чертежей."
+        self.assert_span(text, "LOCATION", address)
+        self.assertFalse(any("Передать" in text[r.start:r.end] or "28" in text[r.start:r.end] for r in self.analyze(text)))
+
+    def test_numeric_continuation_cannot_take_the_prefix_of_an_ordinary_word(self):
+        value = "1234 5678\n90О1 234"
+        for ordinary in ("Обработка завершена завтра.", "Invoice prepared tomorrow.", "O_ordinary stays public."):
+            text = f"Банковский счёт:\n{value}\n{ordinary}"
+            with self.subTest(ordinary=ordinary):
+                self.assert_span(text, "BANK_ACCOUNT_RF", value)
+                start = text.index(ordinary)
+                self.assertFalse(any(r.start < len(text) and start < r.end for r in self.analyze(text)))
 
     def test_bare_numeric_address_slot_keeps_wrapped_tail_and_next_sentence(self):
         address = "654321, г. Киров, ул. Учебная,\nд. 42, блок Г, техническое помещение 8"

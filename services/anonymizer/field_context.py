@@ -23,18 +23,29 @@ BUSINESS = rf"(?:(?:номер|код)\s+(?:заказа|партии|детал
 # An ambiguous account/invoice heading supplies context only: it must never
 # declare an arbitrary short or OCR value to be a bank account by itself.
 BANK_CONTEXT = r"сч[её]т"
+
+
+def _rf_label(token):
+    """Equivalent printed RF heading, never a transformation of source values."""
+    equivalents = {"А": "АA", "К": "КK", "Н": "НH", "О": "ОO0",
+                   "Р": "РP", "С": "СC", "Т": "ТT"}
+    return r"[ \t]*".join("[" + equivalents[letter] + "]" if letter in equivalents
+                         else re.escape(letter) for letter in token.upper())
+
+
 SENSITIVE_TYPES = (
-    ("INN_RU", r"ИНН"), ("KPP_RU", r"КПП"), ("BIK_RU", r"БИК"),
-    ("OGRNIP", r"ОГРНИП"), ("OGRN", r"ОГРН"), ("SNILS", r"СНИЛС"),
-    ("PASSPORT_RF", r"(?:паспорт(?:а|у|ом|е)?|серия[ \t]+паспорта)"),
-    ("BANK_ACCOUNT_RF", r"(?:[рк]/с|(?:лицевой|расч[её]тный|корреспондентский|банковский)[ \t]+сч[её]т|сч[её]т[ \t]+для[ \t]+перечисления)"),
+    ("INN_RU", _rf_label("ИНН")), ("KPP_RU", _rf_label("КПП")), ("BIK_RU", _rf_label("БИК")),
+    ("OGRNIP", _rf_label("ОГРНИП")), ("OGRN", _rf_label("ОГРН")), ("SNILS", _rf_label("СНИЛС")),
+    ("PASSPORT_RF", rf"(?:{_rf_label('паспорт')}(?:а|у|ом|е)?|серия[ \t]+паспорта)"),
+    ("BANK_ACCOUNT_RF", rf"(?:{_rf_label('р/с')}|{_rf_label('к/с')}|(?:лицевой|расч[её]тный|корреспондентский|банковский)[ \t]+сч[её]т|сч[её]т[ \t]+для[ \t]+перечисления)"),
     ("CREDIT_CARD", r"(?:карта|номер[ \t]+карты)"),
     ("PHONE_RF", r"(?:телефон|тел\.)"),
     ("EMAIL_ADDRESS", r"(?:(?:эл\.?[ \t]*)?почта|e-mail)"),
 )
 SENSITIVE = r"(?:" + "|".join(head for _, head in SENSITIVE_TYPES) + r")(?:[ \t]+[а-яёa-z]+){0,4}"
 ADDRESS_INTRODUCER = r"(?:по[ \t]+адресу|адрес(?=[ \t]+[0-9]))"
-ADDRESS_SLOT = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS_INTRODUCER})[ \t]+")
+ADDRESS_SLOT = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS_INTRODUCER})(?:[ \t]*:[ \t]*|[ \t]+)")
+CITY = r"(?:город|city)"
 # A typed line can omit the colon before an abbreviated, quoted company.
 # The source heading supplies its meaning; no legal-form/name catalogue is used.
 COMPANY_SLOT = re.compile(rf'^[ \t]*(?P<label>(?i:{ORG}))[ \t]+(?=[А-ЯЁA-Z]{{2,}}[ \t]*[«"])')
@@ -45,9 +56,9 @@ SENSITIVE_NUMBER = re.compile(rf"(?i)(?<!\w)(?P<label>{SENSITIVE}|{BANK_CONTEXT}
 RAW_NUMBER = re.compile(r"[+0-9ОоOoІіIlLЗз]+(?:[ \t\r\n()/.-]+[0-9ОоOoІіIlLЗз]+)*")
 NEXT_VALUE_HEADER = re.compile(r"[^\W\d_]+(?:[ \t]+[^\W\d_]+){0,4}[ \t]*:")
 SEPARATOR = r"[:№—–]"
-HEADER = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS}|{ORG}|{PERSON}|{BUSINESS}|{SENSITIVE}|{BANK_CONTEXT})(?!\w)[ \t]*(?P<sep>{SEPARATOR})[ \t]*")
+HEADER = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS}|{CITY}|{ORG}|{PERSON}|{BUSINESS}|{SENSITIVE}|{BANK_CONTEXT})(?!\w)[ \t]*(?P<sep>{SEPARATOR})[ \t]*")
 BUSINESS_HEADER = re.compile(rf"(?i)(?<!\w)(?P<label>{BUSINESS})(?!\w)[ \t]+(?:{SEPARATOR}[ \t]*)?")
-STANDALONE = re.compile(rf"(?i)^[ \t]*(?P<label>{ADDRESS}|{ORG}|{PERSON}|{SENSITIVE}|{BANK_CONTEXT})[ \t]*{SEPARATOR}?[ \t]*$")
+STANDALONE = re.compile(rf"(?i)^[ \t]*(?P<label>{ADDRESS}|{CITY}|{ORG}|{PERSON}|{SENSITIVE}|{BANK_CONTEXT})[ \t]*{SEPARATOR}?[ \t]*$")
 
 
 @dataclass(frozen=True)
@@ -71,13 +82,15 @@ _CONTEXT_FIELDS = {
     "legal_name": ("ORGANIZATION", None),
     "short_name": ("ORGANIZATION", None),
     "registered_address": ("LOCATION", None),
+    "city": ("LOCATION", None),
+    "город": ("LOCATION", None),
 }
 
 
 def _kind(label):
     if label.casefold() in _CONTEXT_FIELDS:
         return _CONTEXT_FIELDS[label.casefold()][0]
-    for expression, kind in ((rf"(?:{ADDRESS}|{ADDRESS_INTRODUCER})", "LOCATION"), (ORG, "ORGANIZATION"), (PERSON, "PERSON"), (BUSINESS, "BUSINESS"), (SENSITIVE, "SENSITIVE"), (BANK_CONTEXT, "BANK_CONTEXT")):
+    for expression, kind in ((rf"(?:{ADDRESS}|{ADDRESS_INTRODUCER}|{CITY})", "LOCATION"), (ORG, "ORGANIZATION"), (PERSON, "PERSON"), (BUSINESS, "BUSINESS"), (SENSITIVE, "SENSITIVE"), (BANK_CONTEXT, "BANK_CONTEXT")):
         if re.fullmatch(expression, label, re.I):
             return kind
     return None
@@ -147,7 +160,10 @@ def _table_fields(lines):
             # declare no entity type. Semicolon prose keeps the typed rule.
             following = _plain_cells(lines[index + 1].group().rstrip("\r\n"), delimiter) if index + 1 < len(lines) else None
             structural = columns is None and delimiter in {"|", "\t"} and len(labels) >= 2 and following is not None and len(following) == len(cells)
-            if (len(exact) >= 2 or structural) and labels and all(not any(c.isdigit() or c in ":№@" for c in label) for label in labels):
+            if (len(exact) >= 2 or structural) and labels and all(
+                    not any(c in ":№@" for c in label)
+                    and (not any(c.isdigit() for c in label) or _kind(label) is not None)
+                    for label in labels):
                 header = (delimiter, [(_column_kind(value), _field_entity(value)) for value, _, _ in cells])
                 break
         if header:
@@ -194,7 +210,7 @@ def source_fields(text):
                 headers.append(business)
         # A dash inside a name or narrative is not a field delimiter. Reuse
         # the existing explicit-address boundary: line/sentence start only.
-        headers = [h for h in headers if not re.search(r"[—–]", h.group())
+        headers = [h for h in headers if not re.search(r"[—–]", h.group()) or _kind(h.group("label")) == "SENSITIVE"
                    or _starts_field(text, line.start() + h.start(), sentences)]
         # A document ID introducer must start a native sentence. A wrapped
         # company name is not a new document merely because its next line
@@ -211,7 +227,7 @@ def source_fields(text):
             entity = _field_entity(label)
             start = line.start() + header.end()
             end = line.start() + (headers[pos + 1].start() if pos + 1 < len(headers) else len(body))
-            declared = header.re is ADDRESS_SLOT
+            declared = header.re is ADDRESS_SLOT or re.fullmatch(CITY, label, re.I) is not None
             # A header alone binds the next nonempty line, never an entire page.
             if not text[start:end].strip() and index + 1 < len(lines):
                 # An inline child heading owns the value here. The outer
@@ -265,7 +281,8 @@ def source_fields(text):
                         raw = following.group().rstrip("\r\n")
                         padding = len(raw) - len(raw.lstrip())
                         number = RAW_NUMBER.match(raw, padding)
-                        if number is None:
+                        if number is None or (number.end() < len(raw) and
+                                              (raw[number.end()].isalnum() or raw[number.end()] == "_")):
                             break
                         end = following.start() + number.end()
                         next_index += 1
