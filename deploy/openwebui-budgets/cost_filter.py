@@ -200,6 +200,11 @@ class Filter:
 
         metadata = __metadata__
         require(isinstance(metadata, dict) and __request__ is not None and isinstance(__user__, dict), "server_context")
+        # Browser-managed direct completions never reach the protected proxy.
+        # Reject before client model fields can select a non-provider/Pipe skip.
+        require(not self.valves.anonymizer_response_barrier
+                or not (metadata.get("direct") or getattr(__request__.state, "direct", False)),
+                "unsupported_task_or_direct")
         # Request-local decisions are issued here after native route resolution.
         # Neither incoming metadata nor a missing receipt can exempt a round.
         response_scopes = getattr(__request__.state, RESPONSE_SCOPES, None)

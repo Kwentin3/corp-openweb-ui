@@ -430,6 +430,42 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
             __user__=self.actor, __event_emitter__=emitter), body)
         emitter.assert_not_called()
 
+    async def test_privacy_barrier_rejects_direct_before_client_route_skip(self):
+        self.filter.valves.anonymizer_response_barrier = True
+        for model in ({"id": MODEL, "owned_by": "openai"},
+                      {"id": MODEL, "owned_by": "ollama"},
+                      {"id": MODEL, "owned_by": "arena"},
+                      {"id": MODEL, "owned_by": "openai", "pipe": {"id": "client-pipe"}}):
+            self.model = model
+            for server_direct, metadata_direct in ((True, False), (False, True)):
+                self.request.state.direct = server_direct
+                self.metadata["direct"] = metadata_direct
+                body = self.body()
+                before = copy.deepcopy(body)
+                with self.subTest(model=model, server_direct=server_direct):
+                    with self.assertRaisesRegex(ValueError, "unsupported_task_or_direct"):
+                        await self.sign(body)
+                    self.assertEqual(body, before)
+        self.connection.assert_not_awaited()
+        self.models.get_model_by_id.assert_not_awaited()
+        self.chats.get_accessible_chat_by_id.assert_not_awaited()
+
+    async def test_privacy_barrier_off_preserves_direct_nonprovider_and_pipe_skip(self):
+        self.filter.valves.anonymizer_response_barrier = False
+        self.request.state.direct = True
+        self.metadata["direct"] = True
+        self.metadata["anonymizer_response_barrier"] = True
+        for model in ({"id": MODEL, "owned_by": "ollama"},
+                      {"id": MODEL, "owned_by": "openai", "pipe": {"id": "client-pipe"}}):
+            self.model = model
+            body = self.body()
+            before = copy.deepcopy(body)
+            with self.subTest(model=model):
+                self.assertIs(await self.sign(body), body)
+                self.assertEqual(body, before)
+                self.assertTrue(self.metadata[extension.SKIPPED_SCOPE])
+        self.connection.assert_not_awaited()
+
     async def test_global_scope_skips_native_nonopenai_and_pipe_routes_without_changing_context(self):
         for model in ({"id": MODEL, "owned_by": "ollama"},
                       {"id": MODEL, "owned_by": "openai", "pipe": {"id": "native-pipe"}}):
