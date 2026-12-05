@@ -21,12 +21,12 @@ class SlovnetRecognizer(EntityRecognizer):
 
     LABELS = {"PER": "PERSON", "ORG": "ORGANIZATION", "LOC": "LOCATION"}
 
-    def __init__(self, model_dir: Path, morph=None, supported_entities=None):
+    def __init__(self, model_dir: Path, morph=None, primary_entities=()):
         self.model_dir = model_dir
         self.morph = morph
+        self.primary_entities = frozenset(primary_entities)
         super().__init__(
-            supported_entities=(list(self.LABELS.values()) if supported_entities is None
-                                else list(supported_entities)), supported_language="ru"
+            supported_entities=list(self.LABELS.values()), supported_language="ru"
         )
 
     def load(self):
@@ -56,6 +56,11 @@ class SlovnetRecognizer(EntityRecognizer):
     def analyze(self, text, entities, nlp_artifacts=None):
         # No normalization: source Unicode offsets remain valid for the gateway.
         entities = set(entities) & set(self.supported_entities)
+        # Native NoOp artifacts for isolated JSON keys have no primary NLP
+        # tokens. Retain full legacy detection there; only actual primary NLP
+        # artifacts activate the configured supplemental entity ownership.
+        if nlp_artifacts is not None and nlp_artifacts.tokens:
+            entities.difference_update(self.primary_entities)
         if not entities or not text.strip():
             return []
         results = [
@@ -187,7 +192,7 @@ def create_spacy_analyzer(model_dir: Path | None = None, pinned_model: str = "ru
         # supplemental person/full-name and location recognizer without a
         # second competing organization output or score-based arbitration.
         registry.add_recognizer(SlovnetRecognizer(
-            model_dir, morph, supported_entities=["PERSON", "LOCATION"]
+            model_dir, morph, primary_entities=["ORGANIZATION"]
         ))
     registry.add_recognizer(
         SpacyRecognizer(

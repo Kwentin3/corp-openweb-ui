@@ -146,11 +146,11 @@ class NerFieldBoundaryTest(unittest.TestCase):
 class SupplementalEntityScopeTest(unittest.TestCase):
     """Recognizer contract with fixed external NN output; not NER quality."""
 
-    def recognizer(self, supported_entities=None):
+    def recognizer(self, primary_entities=()):
         # Model loading is the external boundary. Execute the actual constructor
         # and analyze/filter contract with fixed decoded source-coordinate spans.
         with patch.object(SlovnetRecognizer, "load"):
-            recognizer = SlovnetRecognizer(Path("unused-models"), supported_entities=supported_entities)
+            recognizer = SlovnetRecognizer(Path("unused-models"), primary_entities=primary_entities)
         recognizer.ner = lambda text: SimpleNamespace(spans=[
             SimpleNamespace(type="PER", start=0, stop=5),
             SimpleNamespace(type="ORG", start=6, stop=10),
@@ -167,17 +167,30 @@ class SupplementalEntityScopeTest(unittest.TestCase):
                          [("PERSON", 0, 5, .85), ("ORGANIZATION", 6, 10, .85), ("LOCATION", 11, 15, .85)])
 
     def test_supplemental_scope_excludes_only_unowned_type_without_relabeling(self):
-        recognizer = self.recognizer(["PERSON", "LOCATION"])
-        output = recognizer.analyze("Антон Роща Омск", ["PERSON", "ORGANIZATION", "LOCATION"])
+        recognizer = self.recognizer(["ORGANIZATION"])
+        output = recognizer.analyze("Антон Роща Омск", ["PERSON", "ORGANIZATION", "LOCATION"],
+                                    SimpleNamespace(tokens=["primary-NLP-token"]))
         self.assertEqual([(r.entity_type, r.start, r.end, r.score) for r in output],
                          [("PERSON", 0, 5, .85), ("LOCATION", 11, 15, .85)])
 
     def test_disjoint_request_does_not_invoke_a_model_outside_its_declared_scope(self):
-        recognizer = self.recognizer(["PERSON", "LOCATION"])
+        recognizer = self.recognizer(["ORGANIZATION"])
         def outside_scope(text):
             raise AssertionError("An excluded type must not invoke this model")
         recognizer.ner = outside_scope
-        self.assertEqual(recognizer.analyze("Учебное название", ["ORGANIZATION"]), [])
+        self.assertEqual(recognizer.analyze("Учебное название", ["ORGANIZATION"],
+                                           SimpleNamespace(tokens=["primary-NLP-token"])), [])
+
+    def test_native_noop_key_artifacts_keep_organization_detection(self):
+        from presidio_analyzer.nlp_engine import NoOpNlpEngine
+
+        recognizer = self.recognizer(["ORGANIZATION"])
+        engine = NoOpNlpEngine(models=[{"lang_code": "ru", "model_name": ""}])
+        engine.load()
+        artifacts = engine.process_text("Антон Роща Омск", "ru")
+        output = recognizer.analyze("Антон Роща Омск", ["ORGANIZATION"], artifacts)
+        self.assertEqual([(r.entity_type, r.start, r.end, r.score) for r in output],
+                         [("ORGANIZATION", 6, 10, .85)])
 
 
 if __name__ == "__main__":
