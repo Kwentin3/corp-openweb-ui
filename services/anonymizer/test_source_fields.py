@@ -219,6 +219,39 @@ class SourceFieldTest(unittest.TestCase):
         self.assert_covered(text, "LOCATION", address)
         self.assertFalse(any("1800" in text[r.start:r.end] for r in self.analyze(text)))
 
+    def test_inline_child_heading_does_not_borrow_the_next_line_for_its_parent(self):
+        phone, email, account = "+7 (999) 246-80-12", "boundary@example.org", "40702810654321098765"
+        text = (f"Контакт получателя: телефон {phone}, e-mail {email}. "
+                f"Расчётный счёт исполнителя: {account}.\nОсмотр завершён завтра.")
+        self.assertFalse(any(f.kind == "PERSON" for f in source_fields(text)))
+        self.assert_covered(text, "PHONE_RF", phone)
+        self.assert_covered(text, "EMAIL_ADDRESS", email)
+        self.assert_covered(text, "BANK_ACCOUNT_RF", account)
+        # A physically standalone heading still owns its next source line.
+        person = "Виктор Леонидович Громов"
+        standalone = f"Контактное лицо:\n{person}\nСумма: 2500"
+        self.assert_span(standalone, "PERSON", person)
+        self.assertFalse(any("2500" in standalone[r.start:r.end] for r in self.analyze(standalone)))
+
+    def test_complete_quoted_company_bounds_prose_without_a_later_person(self):
+        company, recipient = 'ООО «Учебная форма»', 'АО «Пробный получатель»'
+        for heading in ("Плательщик", "Поставщик:"):
+            text = f"{heading} {company} просит получателя {recipient} вернуть 2750 руб. по заказу AB-150."
+            with self.subTest(heading=heading):
+                field = next(f for f in source_fields(text) if f.kind == "ORGANIZATION")
+                self.assertEqual(text[field.start:field.end], company)
+                self.assert_span(text, "ORGANIZATION", company)
+                # Retain representative raw DTOs at the native context seam:
+                # one crossing ORG and a distinct second company, no PERSON.
+                start, other_start = text.index(company), text.index(recipient)
+                raw = RecognizerResult("ORGANIZATION", start, len(text) - 1, .85)
+                other = RecognizerResult("ORGANIZATION", other_start, other_start + len(recipient), .73)
+                output = SourceFieldContextEnhancer().enhance_using_context(text, [raw, other], None, [])
+                self.assertEqual([(r.start, r.end) for r in output],
+                                 [(start, start + len(company)), (other_start, other_start + len(recipient))])
+                self.assertEqual((raw.entity_type, raw.score, other.entity_type, other.score),
+                                 ("ORGANIZATION", .85, "ORGANIZATION", .73))
+
     def test_pipe_and_tsv_columns_keep_empty_cells_and_repeated_offsets(self):
         for separator in ("|", "\t"):
             lines = [separator.join(("Компания", "Представитель", "Роль", "Сумма")), separator.join(("Тестовая мастерская", "Зотов Пётр Ильич", "исполнитель", "3405073817")), separator.join(("Тестовая мастерская", "", "заказчик", "3405073817"))]

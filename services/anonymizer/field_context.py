@@ -57,6 +57,7 @@ class Field:
     end: int
     header: int
     entity: str | None = None
+    # A source address slot or complete legal/quoted company owns full bounds.
     declared: bool = False
 
 
@@ -210,8 +211,13 @@ def source_fields(text):
             entity = _field_entity(label)
             start = line.start() + header.end()
             end = line.start() + (headers[pos + 1].start() if pos + 1 < len(headers) else len(body))
+            declared = header.re is ADDRESS_SLOT
             # A header alone binds the next nonempty line, never an entire page.
             if not text[start:end].strip() and index + 1 < len(lines):
+                # An inline child heading owns the value here. The outer
+                # empty heading must not turn that child into its header.
+                if pos + 1 < len(headers):
+                    continue
                 following = lines[index + 1]
                 if not following.group().strip() or HEADER.search(following.group()):
                     continue
@@ -278,7 +284,14 @@ def source_fields(text):
             # lexical value, so narrative after them cannot become an exemption.
             end = min(end, text.find(";", start, end) if ";" in text[start:end] else end)
             if kind == "ORGANIZATION":
-                role = re.search(r",[ \t]*(?:(?:генеральный[ \t]+)?директор|представитель)[ \t]+", text[start:end], re.I)
+                value_start = start + len(text[start:end]) - len(text[start:end].lstrip())
+                quoted = QUOTED_COMPANY.match(text, value_start, end)
+                if quoted:
+                    # The complete legal/quoted value owns its source bounds;
+                    # following prose or a second company is not its value.
+                    end = quoted.end()
+                    declared = True
+                role = None if quoted else re.search(r",[ \t]*(?:(?:генеральный[ \t]+)?директор|представитель)[ \t]+", text[start:end], re.I)
                 if role:
                     # A separately signed person role ends this company field;
                     # it can also stop an overgrown native ORG span, without
@@ -296,7 +309,7 @@ def source_fields(text):
                 if re.fullmatch(DOCUMENT, label, re.I) and not any(c.isdecimal() for c in text[start:end]):
                     continue
             if start < end:
-                fields.append(Field(kind, start, end, line.start() + header.start(), entity, header.re is ADDRESS_SLOT))
+                fields.append(Field(kind, start, end, line.start() + header.start(), entity, declared))
 
     # A label-looking fragment inside an explicitly typed value cannot make
     # that value public. Keep one field owner, including multiline declarations.
@@ -431,6 +444,8 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                 # A typed plain-table cell owns its value, not the following
                 # delimiter or column. Use these existing source coordinates.
                 if field.kind != "HEADER" and field.header == field.start and field.start <= result.start < field.end:
+                    result.end = min(result.end, field.end)
+                if field.kind == "ORGANIZATION" and field.declared and field.start <= result.start < field.end:
                     result.end = min(result.end, field.end)
                 if field.header <= result.start < field.start:
                     if result.end <= field.start:
