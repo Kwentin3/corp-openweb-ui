@@ -83,8 +83,8 @@ def catalog_contains_tool_text(value, text):
 
 def catalog_function_schemas(tools):
     """CC -> Responses wrapper change is native; schema content is not dropped."""
-    return {item.get("function", item)["name"]: {key: value for key, value in item.get("function", item).items()
-            if key in ("name", "description", "parameters", "strict")}
+    return {item.get("function", item)["name"]: {"strict": False, **{key: value for key, value in item.get("function", item).items()
+            if key in ("name", "description", "parameters", "strict")}}
             for item in tools or [] if item.get("type", "function") == "function"}
 
 
@@ -365,7 +365,7 @@ class SavedChatProof:
                     calls = after["requests"][len(before["requests"]):]
                     warmups[actor] = {"chat": self.chat, "user_message": self.user_message, "answer": self.answer,
                         "status": status, "served": served, "saved": copy.deepcopy(saved), "tool_outputs": outputs,
-                        "provider": calls, "branch": None,
+                        "provider": calls, "branch": [],
                         "tool_scope": "Actual configured Tool result only, possibly unavailable; no budget availability or all-catalog sensitive Tool result acceptance"}
                     self.check("honest native warmup executes configured Tool and commits real raw checkpoint",
                         status == 200 and saved.get("done") is True and not saved.get("error")
@@ -382,11 +382,15 @@ class SavedChatProof:
                         self.chat = source["chat"]
                         self.check("warmup root remains owned by the actual actor",
                             await self.Chats.get_chat_by_id_and_user_id(self.chat, self.user.id) is not None)
-                        if source["branch"]:
-                            deleted = await self.Chats.delete_message_from_chat_by_id_and_message_id(self.chat, source["branch"])
+                        # The native method deletes one user/assistant pair.
+                        # Delete this proof's tested chain leaf-first; its real
+                        # warmup root and signed source remain untouched.
+                        for message_id in reversed(source["branch"]):
+                            deleted = await self.Chats.delete_message_from_chat_by_id_and_message_id(self.chat, message_id)
                             self.check("previous recorded case branch is removed by its native owner",
-                                deleted is not None and await self.Chats.get_message_by_id_and_message_id(
-                                    self.chat, source["branch"]) is None)
+                                deleted is not None and not await self.Chats.get_message_by_id_and_message_id(
+                                    self.chat, message_id))
+                        source["branch"] = []
                         body_parent = source["answer"]
                     else:
                         body_parent = self.answer
@@ -394,8 +398,7 @@ class SavedChatProof:
                     await self.Chats.insert_chat_turn(self.chat, self.user,
                         {"id": self.user_message, "role": "user", "content": prompt, "parentId": body_parent},
                         [{"model_id": model, "message_id": self.answer}])
-                    if not reuse:
-                        source["branch"] = self.user_message
+                    source["branch"].append(self.user_message)
                     body = self.body(model, prompt, stream=stream)
                     body["user_message"]["parentId"] = body_parent
                     body.update(filter_ids=[], tool_ids=(next((row for row in self.catalog["models"] if row["id"] == model), {})
