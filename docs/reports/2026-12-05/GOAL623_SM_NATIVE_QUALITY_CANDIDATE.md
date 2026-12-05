@@ -1,5 +1,57 @@
 # GOAL #623: minimal native SM quality candidate
 
+## Current source after the independent v5 failure
+
+The [first independent v5 FAIL](GOAL623_FRESH_V5_FAILURE.md) remains the quality
+decision: 66/71 identity values, 51/51 labelled requisites/contacts, 99/4002 extra
+ordinary alphanumeric characters, four changed negatives and one cross-subject
+marker. A previous seen-v4 PASS does not supersede it. Feature/API selection is
+unchanged. The historical measurements below are not results for the new source.
+
+Source `771e81cb954a84e90cb0be64508cf77c31c49f37` contains these corrections:
+
+- The existing address-field owner excludes a known party-role qualifier before
+  the colon from the value. A BUSINESS heading alone no longer exempts a city:
+  the bounded value must have an identifier shape. Numeric/mixed identifiers and
+  uppercase delimited codes remain supported; bare alphabetic IDs and uppercase
+  place/code ambiguity still need corpus assessment.
+- In the SM composition, primary NLP owns organization detection; supplemental
+  Slovnet retains persons/full-name grammar and locations. This is native
+  recognizer composition, not score adjustment or relabeling. NoOp artifacts
+  used for isolated JSON keys retain all Slovnet entity types; removing their
+  organization detection would regress the accepted structural-key contract.
+  The default legacy Slovnet backend keeps all its original entity types.
+- A broad Slovnet PERSON over a slash pair is discarded only when two separate
+  spaCy PERSON results have the exact outer endpoints and the sole intervening
+  source is whitespace/slash. The separate original results remain untouched.
+  Lone candidates, partial witnesses, prose and known Session literals retain
+  their original treatment; no participant identity is inferred.
+- Existing native Natasha/Yargy address facts admit structural premises with
+  numeric or letter values and agreed adjective/noun building descriptions.
+  Unnumbered facts cannot anchor a cluster. Existing address context, source
+  coordinates, structured anchors and paragraph/semicolon boundaries remain
+  responsible for acceptance; an arbitrary prose tail is never joined.
+
+One bounded Linux unit invocation ran **124 tests, all PASS**: complete
+`test_source_fields`, `test_detection_rules` and
+`test_ner_field_boundaries.SupplementalEntityScopeTest`. This exercises the real
+Natasha extractor, prior RF/address/source contracts, new field and slash
+boundaries, native NoOp behavior and the supplemental scope contract with fixed
+external decoded NN output. It does not load neural weights, measure recognition
+quality or qualify actual API latency. No third NER, dependency or service was
+added. The earlier incorrect flat staging layout failed Session imports; that
+failure was retained and the corrected run used the actual repository layout.
+
+Private evidence: `source-units-20261205-125632.private.json` and its full log,
+with exact nine-file SHA-256 bindings. Native unit
+`goal623-source-units-20261205-125632` exited 0; unittest time 20.238s, service
+runtime 29.679s. Limits were 1 GiB, one CPU, swap 0, 96 tasks and 90 seconds,
+with network restricted to AF_UNIX. MainPID=0 and staging removal were confirmed;
+the Windows managed owner also completed with cleanup confirmed. The limit is
+not a measured minimum RAM requirement. No production/API change occurred.
+
+## Historical composition and measurements
+
 **Independent v4 acceptance failed.** This report records the candidate published
 at `43b9c7ffadaafda345c363e8f46fece1cc4cd41d`; its seen-v3 PASS is development
 evidence. The [fresh failure and subsequent bounded field corrections](GOAL623_FRESH_V4_FAILURE.md)

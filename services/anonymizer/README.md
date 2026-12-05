@@ -8,14 +8,17 @@ The gateway owns replacements, overlap resolution and failure policy.
 The current opt-in SM candidate uses the existing
 `requirements-spacy-candidate.txt`, `ANONYMIZER_NER_BACKEND=spacy`,
 `ANONYMIZER_SPACY_MODEL=ru_core_news_sm` and the existing model directory.
-`app.create_app` retains Slovnet/full-name/RF/field/address recognizers in one
-native Registry and adds the pinned spaCy engine. Source-local potential-name
+`app.create_app` uses one native Registry. With actual primary NLP artifacts,
+spaCy owns organization NER; Slovnet retains person/full-name and location
+detection. Native NoOp artifacts for isolated JSON keys retain full Slovnet
+detection. RF/field/address recognizers keep their existing owners. Source-local potential-name
 masks use complete actual legal/quoted ORG anchors, exact case/whole words and
 stock literal recognition; they do not resolve participant identity. Only actual
 masked literals enter the existing gateway Session. The default remains Slovnet.
-The known development corpus passed 134/134 values, 93/93 identities and 41/41
-labelled contacts/requisites with 0/67 changed negatives and 0.73455% extra.
-Fresh holdout, role utility and actual API/p95 acceptance remain open; see the
+The latest independently tested prior source failed v5: 66/71 identities,
+51/51 labelled contacts/requisites and 2.47376% extra masking. The subsequent
+source changes passed 124 native rule/context/unit checks, not corpus acceptance.
+Quality, role utility and actual API/p95 acceptance remain open; see the
 [source, assets, bounds and evidence report](../../docs/reports/2026-12-05/GOAL623_SM_NATIVE_QUALITY_CANDIDATE.md).
 
 `POST /analyze` additionally accepts `source_kind` (`text` by default or
@@ -205,9 +208,12 @@ small second candidate; it does not establish a general corpus score.
 
 The default remains `ANONYMIZER_NER_BACKEND=slovnet`. Setting it explicitly to
 `spacy` selects `create_spacy_analyzer(existing_model_dir, "ru_core_news_sm")`.
-The current API candidate retains Slovnet alongside the native `SpacyNlpEngine`
+The current source candidate retains Slovnet alongside the native `SpacyNlpEngine`
 and `SpacyRecognizer` in one Presidio Registry, with the same RF/contact and
-source-field owners. Earlier spaCy-only measurements below remain historical.
+source-field owners. Organization output belongs to the primary NLP engine when
+its artifacts contain tokens; isolated native NoOp key artifacts retain full
+Slovnet output. The default legacy backend is unchanged. Earlier measurements
+below describe their explicitly named historical compositions.
 
 The candidate uses the official MIT CPU model
 [`ru_core_news_sm` 3.8.0](https://github.com/explosion/spacy-models/releases/tag/ru_core_news_sm-3.8.0),
