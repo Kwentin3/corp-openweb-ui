@@ -170,6 +170,88 @@ class SourceFieldTest(unittest.TestCase):
         second = f'{core} передал материалы.'
         self.assertEqual(self.document_repeats(second, [], enhancer=enhancer), [])
 
+    def test_explicit_org_alias_uses_source_known_bare_full_core_without_local_ner(self):
+        company, core = 'АО «Медный Компас»', "Медный Компас"
+        for clause, literal in (("использует сокращение мк", "мк"),
+                                ("— сокращение ЯР", "ЯР"),
+                                ('обозначается как «Команда Восток»', "Команда Восток")):
+            for direct in (False, True):
+                prefix = company if direct else f"{company} передало материалы. {core}"
+                text = f"{prefix} {clause}. {literal} поставило оборудование."
+                with self.subTest(clause=clause, direct=direct):
+                    raw = self.native_result(text, company, score=.85)
+                    before = (raw.start, raw.end, raw.entity_type, raw.score)
+                    output = SourceFieldContextEnhancer().enhance_using_context(text, [raw], None, [])
+                    self.assertTrue(any(r.entity_type == "ORGANIZATION" and (r.start, r.end) ==
+                                        (text.index(literal), text.index(literal) + len(literal)) for r in output))
+                    self.assertTrue(any(r.entity_type == "ORGANIZATION" and (r.start, r.end) ==
+                                        (text.rindex(literal), text.rindex(literal) + len(literal)) for r in output))
+                    if not direct:
+                        self.assertTrue(any(r.start == text.rindex(core) and r.end == text.rindex(core) + len(core) for r in output))
+                    self.assertEqual((raw.start, raw.end, raw.entity_type, raw.score), before)
+
+    def test_explicit_org_alias_requires_full_known_core_and_closed_literal(self):
+        company, core = 'АО «Медный Компас»', "Медный Компас"
+        cases = ((f"{core} обозначается как ЯР.", []),
+                 (f"{core} обозначается как ЯР. {company} передало материалы.", [company]),
+                 (f"{company}. Компас обозначается как ЯР.", [company]),
+                 (f"{company}. {core} обозначается как Новая организация для писем.", [company]),
+                 (f"{company}. {core} использует сокращение ЯР-418.", [company]),
+                 (f"{company} (далее — Исполнитель).", [company]))
+        for text, anchors in cases:
+            with self.subTest(text=text):
+                output = self.document_repeats(text, anchors)
+                for value in ("ЯР", "Новая", "Исполнитель"):
+                    if value in text:
+                        start = text.index(value)
+                        self.assertFalse(any(r.start <= start and start + len(value) <= r.end for r in output))
+
+    def test_explicit_org_alias_later_uses_and_native_known_collision_are_distinct(self):
+        from field_context import known_value_recognizer
+
+        company, core, alias = 'АО «Медный Компас»', "Медный Компас", "ЯР"
+        text = (f"{alias} указан ранее. {company}. {core} использует сокращение {alias}. {alias} поставило материалы. "
+                f"Код заказа: {alias}-418; без подписи {alias}-519; {alias} — обычное учебное условие.")
+        output = self.document_repeats(text, [company])
+        declared = text.index(alias, text.index("сокращение"))
+        aliases = [r for r in output if text[r.start:r.end] == alias]
+        later = text.index(alias, text.index("поставило") - len(alias) - 1)
+        untyped_id, ordinary = text.index(alias + "-519"), text.rindex(alias)
+        self.assertEqual([(r.start, r.end) for r in aliases],
+                         [(start, start + len(alias)) for start in (declared, later, untyped_id, ordinary)])
+        typed_id = text.index(alias + "-418")
+        self.assertFalse(any(r.start < typed_id + len(alias) + 4 and typed_id < r.end for r in aliases))
+        # Native word-boundary matching masks two ordinary homographs here.
+        # Their four letters are EXTRA, not true organization occurrences.
+        self.assertEqual(sum(r.end - r.start for r in aliases if r.start in {untyped_id, ordinary}), 4)
+        self.assertEqual(self.document_repeats(f"{core} обозначается как {alias}.", []), [])
+        # First-source filtering is not an end-to-end ID guarantee: once the
+        # actual declared alias is in Session, native known-literal semantics
+        # match its prefix in a future compound ID. Preserve known priority and
+        # expose the two ordinary extra letters rather than claim ID PASS.
+        session = self.actual_session()
+        session.token(alias, "ORGANIZATION")
+        following = f"Код заказа: {alias}-418"
+        payload = session.known_recognizers([following])
+        known = [known_value_recognizer(item["supported_entity"], item["deny_list"], name=f"KnownSession{index}")
+                 for index, item in enumerate(payload)]
+        hits = self.analyzer.analyze(following, "ru", ad_hoc_recognizers=known)
+        collision = [r for r in hits if r.entity_type == "ORG"]
+        self.assertEqual([(r.start, r.end) for r in collision], [(following.index(alias), following.index(alias) + 2)])
+
+    def test_explicit_org_alias_preserves_raw_owner_and_ambiguous_orgs(self):
+        first, second = 'АО «Медный Компас»', 'ООО «Льняной Мост»'
+        text = f"{first}. {second}. Медный Компас обозначается как ЯР. Льняной Мост — сокращение ЛМ."
+        raw = self.native_result(text, "ЯР", "PERSON", "SpacyRecognizer", .71)
+        output = self.document_repeats(text, [first, second], other=[raw])
+        self.assertIn(raw, output)
+        self.assertEqual((raw.start, raw.end, raw.entity_type, raw.score), (text.index("ЯР"), text.index("ЯР") + 2, "PERSON", .71))
+        self.assertFalse(any(r.entity_type == "ORGANIZATION" and r.start == raw.start for r in output))
+        self.assertTrue(any(r.entity_type == "ORGANIZATION" and text[r.start:r.end] == "ЛМ" for r in output))
+        companies = ['АО «Учебный Мост»', 'ООО «Учебный Мост»']
+        text = f"{companies[0]}. {companies[1]}. Учебный Мост обозначается как УМ."
+        self.assertFalse(any(text[r.start:r.end] == "УМ" for r in self.document_repeats(text, companies)))
+
     def test_email_syntax_does_not_depend_on_public_suffix(self):
         for email in ("regression+qa@unit.example.invalid", "robot@private.test", "support@sample.org"):
             with self.subTest(email=email):

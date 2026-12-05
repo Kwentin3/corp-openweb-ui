@@ -72,6 +72,7 @@ IDENTIFIER = r"[^\W_]+(?:[-/.][^\W_]+)*"
 DOCUMENT_LINE = re.compile(rf"^[ \t]*(?!{LEGAL_FORM}(?!\w))[А-ЯЁA-Z][А-ЯЁA-Z \t-]{{1,79}}[ \t]+№[ \t]*(?P<id>{IDENTIFIER})(?!\w)")
 DOCUMENT_DATE = r"[0-9]{2}\.[0-9]{2}\.[0-9]{4}(?!\w)"
 METADATA_KINDS = {"METADATA", "DOCUMENT_HEADER", "BUSINESS_ID"}
+ORG_ALIAS_CLAUSE = re.compile(r'[ \t]+(?:использует[ \t]+сокращение|[—–-][ \t]+сокращение|обозначается[ \t]+как)[ \t]+(?:«(?P<guillemet>[^«»\n]+)»|"(?P<quoted>[^"\n]+)"|(?P<plain>[^\W\d_]+(?:-[^\W\d_]+)*))(?=[ \t]*(?:[,;!?)]|\.(?!\w)|$))', re.I)
 
 
 @dataclass(frozen=True)
@@ -396,28 +397,43 @@ def known_value_recognizer(entity, values, name="KnownSourceValues"):
     )
 
 
-def _document_org_repeats(text, native_orgs, raw_results, nlp_artifacts, *, include_covered=False):
+def _document_org_repeats(text, native_orgs, raw_results, nlp_artifacts, fields, *, include_covered=False):
     """Mask source-local literal mentions, without resolving their identity."""
     candidates = {}
+    full_cores = set()
+    declared = {}
+
+    def declare_at(end):
+        line_end = text.find("\n", end)
+        clause = ORG_ALIAS_CLAUSE.match(text, end, len(text) if line_end < 0 else line_end)
+        if clause:
+            group = next(name for name in ("guillemet", "quoted", "plain") if clause.group(name) is not None)
+            literal = clause.group(group)
+            if any(c.isalpha() for c in literal):
+                declared.setdefault(literal, set()).add(clause.span(group))
+
     for match in QUOTED_COMPANY.finditer(text):
         core = (match.group("guillemet") or match.group("quoted")).strip()
         if not core or not any(r.start == match.start() and
                 all(not text[i].isalnum() or i < r.end for i in range(match.start(), match.end()))
                 for r in native_orgs):
             continue
+        declare_at(match.end())
         words = list(re.finditer(r"(?<!\w)[^\W\d_]+(?:-[^\W\d_]+)*(?!\w)", core))
+        full_cores.add(core)
         values = {core, *(word.group() for word in words[:1] + words[-1:])}
         for value in values:
             if value and value[0].isupper():
                 candidates.setdefault(value, []).append((match.end(), match.group(), value != core or len(words) == 1))
-    if not candidates:
+    if not candidates and not declared:
         return []
     repeated = known_value_recognizer("ORGANIZATION", sorted(candidates, key=len, reverse=True)).analyze(
-        text, ["ORGANIZATION"], nlp_artifacts)
+        text, ["ORGANIZATION"], nlp_artifacts) if candidates else []
     output = []
     for result in repeated:
-        sources = [source for source in candidates[text[result.start:result.end]] if source[0] <= result.start]
-        if not sources or (not include_covered and any(r.start <= result.start and result.end <= r.end for r in raw_results)):
+        value = text[result.start:result.end]
+        sources = [source for source in candidates[value] if source[0] <= result.start]
+        if not sources:
             continue
         if all(short for _, _, short in sources):
             # Potential-name masking, not a POS/role/identity decision. A native
@@ -425,8 +441,35 @@ def _document_org_repeats(text, native_orgs, raw_results, nlp_artifacts, *, incl
             # also be masked and must count toward the ordinary-text budget.
             if len({anchor for _, anchor, _ in sources}) != 1:
                 continue
+        # An explicit declaration can follow a bare full core already known
+        # from the actual quoted/native ORG earlier in this same source. It
+        # needs neither a new local NER result nor another legal-form prefix.
+        # Short components and ambiguous cores cannot declare an abbreviation.
+        if value in full_cores and len({anchor for _, anchor, _ in sources}) == 1:
+            declare_at(result.end)
+        if not include_covered and any(r.start <= result.start and result.end <= r.end for r in raw_results):
+            continue
         result.recognition_metadata = {RecognizerResult.RECOGNIZER_NAME_KEY: "KnownSourceValues"}
         output.append(result)
+    if declared:
+        aliases = known_value_recognizer("ORGANIZATION", list(declared)).analyze(text, ["ORGANIZATION"], nlp_artifacts)
+        for result in aliases:
+            declarations = declared[text[result.start:result.end]]
+            if not any(start <= result.start for start, _ in declarations):
+                continue
+            # Source policy for NEW candidates only: a proper fragment of an
+            # explicitly ordinary whole ID is not a company occurrence. This
+            # does not alter native known-literal matching in future rounds.
+            if (result.start, result.end) not in declarations and any(
+                    f.kind in {"BUSINESS", "BUSINESS_ID"} and f.start <= result.start and result.end <= f.end
+                    and (f.start, f.end) != (result.start, result.end)
+                    and re.fullmatch(IDENTIFIER, text[f.start:f.end])
+                    and any(c.isdecimal() for c in text[f.start:f.end]) for f in fields):
+                continue
+            if not include_covered and any(r.start <= result.start and result.end <= r.end for r in raw_results):
+                continue
+            result.recognition_metadata = {RecognizerResult.RECOGNIZER_NAME_KEY: "KnownSourceValues"}
+            output.append(result)
     return output
 
 
@@ -632,7 +675,7 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                 result.end = min(result.end, company_ends[result.start])
         # Generation is source-local. Session receives finalized actual values,
         # preserving normal known-literal recovery, never unseen candidates.
-        repeated = _document_org_repeats(text, native_orgs, raw_results, nlp_artifacts, include_covered=bool(metadata))
+        repeated = _document_org_repeats(text, native_orgs, raw_results, nlp_artifacts, fields, include_covered=bool(metadata))
         protected.extend((r.start, r.end) for r in repeated)
         uncovered = [r for r in repeated if not any(old.start <= r.start and r.end <= old.end for old in raw_results)]
         raw_results.extend(uncovered)
