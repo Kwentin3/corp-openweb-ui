@@ -434,7 +434,7 @@ class Proof:
 
     def formats_tool_step(self, payload, count):
         """Fixed provider leaf: native tool outputs own every File ID/SHA/path."""
-        outputs, inspections, facts, extension = [], [], {}, None
+        outputs, inspections, plans, facts, extension = [], [], [], {}, None
         for item in payload["input"]:
             if item.get("role") == "user":
                 content = item.get("content", [])
@@ -452,11 +452,25 @@ class Proof:
             except (TypeError, ValueError): continue
             if isinstance(value, dict) and "result_file_id" in value: outputs.append(value)
             if isinstance(value, dict) and "officecli_result" in value: inspections.append(value)
+            if isinstance(value, dict) and isinstance(value.get("tasks"), list): plans.append(value["tasks"])
         self.check("format leaf receives its selected format and all seven protected fields",
             extension in ("xlsx", "pptx") and set(facts) == {key for key, _, _ in FORMAT_FACTS})
-        if count == 0: return "load_officecli_skill", {"skill": "excel" if extension == "xlsx" else "pptx"}
+        if count == 0:
+            return "create_tasks", {"tasks": [{"content": "Create an independent " + extension.upper()
+                + " from all seven provided fields (" + ", ".join(key for key, _, _ in FORMAT_FACTS)
+                + "); preserve quotes/LF, literal digits and inside/outside controls; inspect/render the masked copy, "
+                "finalize and deliver its verified native File link", "status": "in_progress"}]}
+        self.check("format child receives its real native Tasks result", bool(plans) and len(plans[0]) == 1
+            and isinstance(plans[0][0].get("id"), str) and bool(plans[0][0]["id"]))
+        if count == 7:
+            self.check("bounded format child completes its native plan after five Office operations", len(outputs) == 2
+                and len(plans) == 2 and len(plans[-1]) == 1 and plans[-1][0]["id"] == plans[0][0]["id"]
+                and plans[-1][0]["status"] == "completed")
+            return None, "Worker native result NATIVE_CHILD_OFFICE_FORMATS NATIVE_CHILD_" + ("FIRST" if extension == "xlsx" else "SECOND") + " " + outputs[1]["download_url"]
+        self.check("native child plan remains active before delivery", plans[-1][0]["status"] in ("pending", "in_progress"))
+        if count == 1: return "load_officecli_skill", {"skill": "excel" if extension == "xlsx" else "pptx"}
         shape_text = "\n".join(key + ": " + facts[key] for key, _, _ in FORMAT_FACTS) + "\nInside-Control-17"
-        if count == 1:
+        if count == 2:
             if extension == "xlsx":
                 commands = [{"command": "set", "path": "/Sheet1/A1", "props": {"value": "FIELD", "type": "string"}},
                     *[{"command": "set", "path": "/Sheet1/col[" + column + "]", "props": {"width": width}}
@@ -475,19 +489,20 @@ class Proof:
                         "x": "1cm", "y": "16cm", "width": "23cm", "height": "2cm", "size": "18"}}]
             return ("create_office_spreadsheet" if extension == "xlsx" else "create_office_presentation"), {
                 "output_name": "goal623-masked." + extension, "commands": commands}
-        if count == 5:
-            self.check("bounded format child stops after five Office operations", len(outputs) == 2)
-            return None, "Worker native result NATIVE_CHILD_OFFICE_FORMATS NATIVE_CHILD_" + ("FIRST" if extension == "xlsx" else "SECOND") + " " + outputs[1]["download_url"]
+        if count == 6:
+            self.check("native plan completion follows actual final File delivery", len(outputs) == 2
+                and isinstance(outputs[1].get("download_url"), str) and bool(outputs[1]["download_url"]))
+            return "update_task", {"id": plans[0][0]["id"], "status": "completed"}
         self.check("format continuation carries its native masked File result", len(outputs) == 1)
         masked = outputs[0]
-        if count == 2:
+        if count == 3:
             return ("inspect_office_spreadsheet" if extension == "xlsx" else "inspect_office_presentation"), {
                 "file_id": masked["result_file_id"], "command_payload":
                 {"command": "view", "mode": "text", "range": "Sheet1!A1:C10"} if extension == "xlsx" else
                 {"command": "query", "selector": "shape", "limit": 50}}
-        if count == 3:
+        if count == 4:
             return "render_office_file", {"file_id": masked["result_file_id"], "format": extension, **({"grid": 1} if extension == "pptx" else {})}
-        if count != 4: raise AssertionError("Fixed format provider step exceeded five operations")
+        if count != 5: raise AssertionError("Fixed format provider step exceeded five Office operations and native plan lifecycle")
         inspected = [row for row in inspections if row["source_sha256"] == masked["result_sha256"]]
         self.check("format finalization follows its actual native masked inspection", len(inspected) == 1)
         if extension == "xlsx":
@@ -1420,7 +1435,7 @@ class Proof:
                     and own_answer != self.answer and saved_chat.user_id == self.user.id
                     and saved_chat.meta["parent_chat_id"] == self.chat and saved_chat.meta["parent_message_id"] == self.answer
                     and child["iterations"] == 12 and saved.get("done") is True)
-            expected = 15 if formats else 9 if case == "OFFICE_REAL" else 4 if case in {"CORPORATE", "PARALLEL", "PARALLEL_ERROR"} else 3
+            expected = 19 if formats else 9 if case == "OFFICE_REAL" else 4 if case in {"CORPORATE", "PARALLEL", "PARALLEL_ERROR"} else 3
             self.check("declared native fixed provider count", len(calls) == expected)
             self.check("all actual provider requests remain protected", not contains_native_fixture_original(calls))
             if formats:
