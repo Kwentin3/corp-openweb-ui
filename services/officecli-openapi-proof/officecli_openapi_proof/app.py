@@ -648,7 +648,30 @@ def _invalid_pptx_source_detail(validation: dict[str, Any]) -> dict[str, Any]:
 def _inspection_result(output: OfficeCliOutput, payload: ObjectReadPayload) -> Any:
     if payload.command == "view" and payload.mode in {"html", "svg"}:
         return {"format": payload.mode, "content": output.text, "adapter_diagnostics": output.diagnostics}
-    return _officecli_json(output, payload.command)
+    result = _officecli_json(output, payload.command)
+    data = result.get("data") if isinstance(result, dict) else None
+    if payload.command not in {"query", "get"} or not isinstance(data, dict) or not isinstance(data.get("results"), list):
+        return result
+
+    def complete_node(node):
+        if not isinstance(node, dict):
+            return node
+        complete = dict(node)
+        text, path = node.get("text"), node.get("path")
+        if (node.get("type") in {"title", "placeholder", "textbox", "shape"}
+                and isinstance(path, str) and re.fullmatch(
+                    r"/slide\[[1-9]\d*\](?:/group\[(?:[1-9]\d*|@id=\d+)\])*/shape\[(?:[1-9]\d*|@id=\d+)\]", path)
+                and isinstance(text, str)):
+            # OfficeCLI 1.0.152 ShapeToNode derives this display-only field
+            # from exactly 50 UTF-16 units. It can cut an intact marker in Text.
+            utf16 = text.encode("utf-16-le", errors="surrogatepass")
+            if len(utf16) > 100 and node.get("preview") == utf16[:100].decode("utf-16-le", errors="replace") + "...":
+                complete.pop("preview")
+        if isinstance(node.get("children"), list):
+            complete["children"] = [complete_node(child) for child in node["children"]]
+        return complete
+
+    return {**result, "data": {**data, "results": [complete_node(node) for node in data["results"]]}}
 
 
 def _bearer(authorization: str | None) -> str:
