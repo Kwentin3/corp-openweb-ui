@@ -228,7 +228,8 @@ class Proof:
         """Native catalog rows/resolver; only fixed external destinations differ."""
         global SECRET
         import aiohttp
-        import open_webui.main as main
+        import importlib
+        main = importlib.import_module("open_webui.main")
         from open_webui.models.models import Models, ModelForm
         from open_webui.models.skills import Skills, SkillForm
         from open_webui.models.chats import Chats, ChatForm
