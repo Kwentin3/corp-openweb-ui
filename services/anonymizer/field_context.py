@@ -68,14 +68,21 @@ STANDALONE = re.compile(rf"(?i)^[ \t]*(?P<label>{ADDRESS}|{CITY}|{ORG}|{PERSON}|
 # document. A public declaration always needs its following local structure.
 ORDER = r"заказ(?:а|у|ом|е)?(?:[-–]наряд(?:а|у|ом|е)?)?"
 ORDER_SLOT = re.compile(rf"(?i)(?<!\w){ORDER}(?!\w)[ \t]+(?:№[ \t]*)?")
-PARTY_ROLE = r"(?:(?:поставщик|заказчик|подрядчик|клиент|плательщик|перевозчик)(?:а|у|ом|е)?|(?:покупател|исполнител|отправител|получател)(?:ь|я|ю|ем|е)|продав(?:ец|ца|цу|цом|це))"
+PARTY_ROLES = tuple(rf"{stem}(?:а|у|ом|е)?" for stem in
+                    ("поставщик", "заказчик", "подрядчик", "клиент", "плательщик", "перевозчик")) + tuple(
+    rf"{stem}(?:ь|я|ю|ем|е)" for stem in ("покупател", "исполнител", "отправител", "получател")) + (
+    r"продав(?:ец|ца|цу|цом|це)",)
+PARTY_ROLE = r"(?:" + "|".join(PARTY_ROLES) + r")"
 # Reuse the existing field-role semantics for a colon-qualified address head.
 # An unknown owner, quoted name or lowercase place stays part of the value.
 ADDRESS_SLOT = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS_INTRODUCER})(?:[ \t]+{PARTY_ROLE}[ \t]*:[ \t]*|[ \t]*:[ \t]*|[ \t]+)")
 PARTY_ALIAS = re.compile(rf"(?i){QUOTED_COMPANY.pattern}[ \t]*\([ \t]*далее[ \t]*[—–-][ \t]*(?P<role>{PARTY_ROLE})[ \t]*\)")
+PARTY_NAMED = re.compile(rf"(?i){QUOTED_COMPANY.pattern}[ \t]*,[ \t]*именуем(?:ый|ая|ое|ые)[ \t]+(?:(?:далее|в[ \t]+дальнейшем)[ \t]+)?(?P<role>{PARTY_ROLE})(?=[ \t]*(?:[,.;)]|$))")
 REQUISITES = re.compile(rf"(?i)(?<!\w)реквизиты[ \t]+{PARTY_ROLE}[ \t]*:")
 IDENTIFIER = r"[^\W_]+(?:[-/.][^\W_]+)*"
 DOCUMENT_LINE = re.compile(rf"^[ \t]*(?!{LEGAL_FORM}(?!\w))[А-ЯЁA-Z][А-ЯЁA-Z \t-]{{1,79}}[ \t]+№[ \t]*(?P<id>{IDENTIFIER})(?!\w)")
+# A complete typed party form is public without inferring any arbitrary title.
+PARTY_DOCUMENT_LINE = re.compile(rf"(?i)^[ \t]*(?:{DOCUMENT}|анкета)[ \t]+{PARTY_ROLE}[ \t]+№[ \t]*(?P<id>{IDENTIFIER})[ \t]*$")
 DOCUMENT_DATE = r"[0-9]{2}\.[0-9]{2}\.[0-9]{4}(?!\w)"
 METADATA_KINDS = {"METADATA", "DOCUMENT_HEADER", "BUSINESS_ID"}
 ORG_ALIAS_CLAUSE = re.compile(r'[ \t]+(?:использует[ \t]+сокращение|[—–-][ \t]+сокращение|обозначается[ \t]+как)[ \t]+(?:«(?P<guillemet>[^«»\n]+)»|"(?P<quoted>[^"\n]+)"|(?P<plain>[^\W\d_]+(?:-[^\W\d_]+)*))(?=[ \t]*(?:[,;!?)]|\.(?!\w)|$))', re.I)
@@ -215,6 +222,8 @@ def _starts_field(text, header, sentences, *, line_start=True):
 def _metadata_fields(text, lines, fields, table_rows):
     """Exact local public syntax; never a whole-line/value allow-list."""
     output = []
+    declared_roles = []
+    typed = [f for f in fields if f.kind in {"PERSON", "ORGANIZATION", "LOCATION", "SENSITIVE"}]
     first = next((line.start() for line in lines if line.group().strip()), None)
     for index, line in enumerate(lines):
         body = line.group().rstrip("\r\n")
@@ -226,11 +235,16 @@ def _metadata_fields(text, lines, fields, table_rows):
                 re.match(rf"[ \t]+от[ \t]+{DOCUMENT_DATE}", body[document.end():])
                 or (not body[document.end():].strip() and index + 1 < len(lines)
                     and re.match(rf"[ \t]*{DOCUMENT_DATE}(?=[ \t]*(?:,|$))", lines[index + 1].group().rstrip("\r\n"))))
-            if dated and any(c.isdecimal() for c in document.group("id")):
+            declared = PARTY_DOCUMENT_LINE.fullmatch(body)
+            if declared is not None:
+                document = declared
+            if (dated or declared is not None) and any(c.isdecimal() for c in document.group("id")):
                 output.append(Field("DOCUMENT_HEADER", line.start(), line.start() + document.end("id"), line.start()))
-        for alias in PARTY_ALIAS.finditer(body):
+        for alias in [*PARTY_ALIAS.finditer(body), *PARTY_NAMED.finditer(body)]:
             start, end = line.start() + alias.start("role"), line.start() + alias.end("role")
             output.append(Field("METADATA", start, end, start))
+            if not any(owner.start < end and start < owner.end for owner in typed):
+                declared_roles.append((text[start:end], end))
         for header in REQUISITES.finditer(body):
             end = line.start() + header.end()
             # Requisite wording alone is insufficient: the next signed RF
@@ -244,8 +258,24 @@ def _metadata_fields(text, lines, fields, table_rows):
             if value and re.fullmatch(IDENTIFIER, value) and any(c.isdecimal() for c in value):
                 start = line.start() + order.end()
                 output.append(Field("BUSINESS_ID", start, start + len(value), start))
-    typed = [f for f in fields if f.kind in {"PERSON", "ORGANIZATION", "LOCATION", "SENSITIVE"}]
-    return [f for f in output if not any(owner.start < f.end and f.start < owner.end for owner in typed)]
+    # A printed role belongs to business grammar only after this document has
+    # declared it beside an actual company. This establishes no subject identity.
+    for field in fields:
+        if (field.kind == "ORGANIZATION" and field.declared
+                and QUOTED_COMPANY.fullmatch(text[field.start:field.end])
+                and not any(owner.start <= field.header < owner.end for owner in typed)):
+            label = text[field.header:field.start].strip(" \t:№—–")
+            if re.fullmatch(PARTY_ROLE, label, re.I):
+                declared_roles.append((label, field.end))
+    for expression in PARTY_ROLES:
+        starts = [end for role, end in declared_roles if re.fullmatch(expression, role, re.I)]
+        if starts:
+            for use in re.finditer(rf"(?<![\w-]){expression}(?![\w-])", text, re.I):
+                if use.start() >= min(starts):
+                    output.append(Field("METADATA", use.start(), use.end(), use.start()))
+    quoted = list(QUOTED_COMPANY.finditer(text))
+    return [f for f in output if not any(owner.start < f.end and f.start < owner.end for owner in typed)
+            and not any(owner.start() < f.end and f.start < owner.end() for owner in quoted)]
 
 
 def source_fields(text):
@@ -345,6 +375,10 @@ def source_fields(text):
                         following = lines[next_index]
                         raw = following.group().rstrip("\r\n")
                         padding = len(raw) - len(raw.lstrip())
+                        # A separately declared company is not an OCR-number
+                        # continuation merely because its legal form uses О.
+                        if QUOTED_COMPANY.match(raw, padding):
+                            break
                         number = RAW_NUMBER.match(raw, padding)
                         if number is None or (number.end() < len(raw) and
                                               (raw[number.end()].isalnum() or raw[number.end()] == "_")):
@@ -462,7 +496,10 @@ def _document_org_repeats(text, native_orgs, raw_results, nlp_artifacts, fields,
             # Potential-name masking, not a POS/role/identity decision. A native
             # NOUN can be a company mention; exact uppercase ordinary uses may
             # also be masked and must count toward the ordinary-text budget.
-            if len({anchor for _, anchor, _ in sources}) != 1:
+            # Ambiguous source-known names still outrank a proposed public
+            # metadata word. Keeping the mask does not resolve their identity.
+            if len({anchor for _, anchor, _ in sources}) != 1 and not any(
+                    f.kind == "METADATA" and f.start <= result.start and result.end <= f.end for f in fields):
                 continue
         # An explicit declaration can follow a bare full core already known
         # from the actual quoted/native ORG earlier in this same source. It

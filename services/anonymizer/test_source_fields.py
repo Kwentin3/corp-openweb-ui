@@ -784,6 +784,30 @@ class SourceFieldTest(unittest.TestCase):
                 start = text.index(ordinary)
                 self.assertFalse(any(r.start < len(text) and start < r.end for r in self.analyze(text)))
 
+    def test_signed_numeric_continuation_stops_before_a_declared_quoted_company(self):
+        account = "30101810987654321098"
+        for company in ('ООО «Пробный модуль»', 'АО "Пробный модуль"',
+                        'ПАО «Пробный модуль»', 'ОАО «Пробный модуль»', 'ЗАО «Пробный модуль»'):
+            with self.subTest(company=company):
+                text = f"Корреспондентский счёт: {account}.\n  {company} передало материалы."
+                fields = [f for f in source_fields(text) if f.entity == "BANK_ACCOUNT_RF"]
+                self.assertEqual([(f.start, f.end) for f in fields],
+                                 [(text.index(account), text.index(account) + len(account))])
+                output = self.analyze(text)
+                self.assertTrue(any(r.entity_type == "BANK_ACCOUNT_RF" and
+                                    text[r.start:r.end] == account for r in output))
+                self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" and
+                                     r.end > text.index(company) for r in output))
+                private = self.native_result(text, company, "ORGANIZATION", "SpacyRecognizer")
+                self.assertIn(private, SourceFieldContextEnhancer().enhance_using_context(
+                    text, [private], None, []))
+
+    def test_signed_numeric_continuation_keeps_ocr_values_without_a_company_declaration(self):
+        for value in ("1234 5678\nООО", "1234 5678\nООО 11", "ООО\nО1О 234"):
+            with self.subTest(value=value):
+                text = f"Банковский счёт:\n{value}\nПроверка завершена."
+                self.assert_span(text, "BANK_ACCOUNT_RF", value)
+
     def test_inflected_order_ids_are_whole_local_values(self):
         value = "ZR-62018"
         for heading in ("по заказу", "из заказа", "к заказ-наряду", "по заказу-наряду"):
@@ -929,6 +953,133 @@ class SourceFieldTest(unittest.TestCase):
         company = self.native_result(text, 'АО «Учебный Атлас»')
         output = SourceFieldContextEnhancer().enhance_using_context(text, [company], None, [])
         self.assertTrue(any(r.start == text.rindex("Атлас") and r.entity_type == "ORGANIZATION" for r in output))
+
+    def test_named_party_declaration_marks_only_its_anchored_role_word(self):
+        company = 'АО «Пробная форма»'
+        for clause, role in (("именуемое Заказчиком", "Заказчиком"),
+                             ("именуемый далее Исполнителем", "Исполнителем"),
+                             ("именуемая в дальнейшем Покупателем", "Покупателем")):
+            with self.subTest(clause=clause):
+                text = f"{company}, {clause}, передало материалы. Позднее {role} указан отдельно."
+                fields = [f for f in source_fields(text) if f.kind == "METADATA"]
+                self.assertEqual([(f.start, f.end) for f in fields],
+                                 [(text.index(role), text.index(role) + len(role)),
+                                  (text.rindex(role), text.rindex(role) + len(role))])
+                public = self.native_result(text, role, "PERSON", "SpacyRecognizer")
+                private = self.native_result(text, company, "ORGANIZATION", "SpacyRecognizer")
+                later = RecognizerResult("PERSON", text.rindex(role), text.rindex(role) + len(role), .85,
+                    recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: "SpacyRecognizer"})
+                known = self.native_result(text, role, "PERSON", "KnownSession0")
+                output = SourceFieldContextEnhancer().enhance_using_context(
+                    text, [public, private, later], None, [])
+                self.assertNotIn(public, output)
+                self.assertIn(private, output)
+                self.assertNotIn(later, output)
+                self.assertIn(known, SourceFieldContextEnhancer().enhance_using_context(
+                    text, [known], None, []))
+
+    def test_named_party_declaration_does_not_make_names_or_private_values_public(self):
+        for text in ('Документ, именуемый Заказчиком, передан.',
+                     'АО «Пробная форма», именуемое Виктором Семёновичем Серовым, передано.',
+                     'АО «именуемое Заказчиком», передано.',
+                     'АО «Пробная форма», именуемое Заказчиком-Серовым, передано.',
+                     'Контактное лицо: АО «Пробная форма», именуемое Заказчиком, передало материалы.'):
+            with self.subTest(text=text):
+                self.assertFalse(any(f.kind == "METADATA" for f in source_fields(text)))
+        text = 'АО «Заказчиком», именуемое Заказчиком, передало материалы.'
+        role = RecognizerResult("PERSON", text.rindex("Заказчиком"), text.rindex("Заказчиком") + len("Заказчиком"), .85,
+            recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: "SpacyRecognizer"})
+        company = self.native_result(text, 'АО «Заказчиком»', "ORGANIZATION", "SpacyRecognizer")
+        self.assertIn(role, SourceFieldContextEnhancer().enhance_using_context(text, [company, role], None, []))
+        text = ('Контактное лицо: АО «Пробная форма», именуемое Заказчиком, передало материалы.\n'
+                'Заказчику направлен аванс.')
+        self.assertFalse(any(f.kind == "METADATA" for f in source_fields(text)))
+        private = self.native_result(text, "Заказчику", "PERSON", "SpacyRecognizer")
+        self.assertIn(private, SourceFieldContextEnhancer().enhance_using_context(text, [private], None, []))
+
+    def test_declared_party_role_uses_are_local_grammatical_words_without_identity_merging(self):
+        company = 'АО «Пробный модуль»'
+        text = (f"Исполнителю передано письмо. Исполнитель: {company}.\n"
+                "Перечислить Исполнителю аванс. Исполнитель получит материалы. Получателю направят копию.")
+        fields = [f for f in source_fields(text) if f.kind == "METADATA"]
+        later = text.index("Исполнителю", text.index(company))
+        subject = text.index("Исполнитель", later)
+        self.assertEqual([(f.start, f.end) for f in fields],
+                         [(later, later + len("Исполнителю")), (subject, subject + len("Исполнитель"))])
+        candidates = [RecognizerResult("PERSON", start, start + len(word), .85,
+            recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: "SpacyRecognizer"})
+            for start, word in ((0, "Исполнителю"), (later, "Исполнителю"),
+                                (subject, "Исполнитель"), (text.index("Получателю"), "Получателю"))]
+        private = self.native_result(text, company, "ORGANIZATION", "SpacyRecognizer")
+        output = SourceFieldContextEnhancer().enhance_using_context(text, [*candidates, private], None, [])
+        self.assertIn(candidates[0], output)
+        self.assertNotIn(candidates[1], output)
+        self.assertNotIn(candidates[2], output)
+        self.assertIn(candidates[3], output)
+        self.assertIn(private, output)
+        text = f"Исполнитель: {company}.\nКонтактное лицо: Исполнителю"
+        private = self.native_result(text, "Исполнителю", "PERSON", "SpacyRecognizer")
+        self.assertIn(private, SourceFieldContextEnhancer().enhance_using_context(text, [private], None, []))
+        text = f"Исполнитель: {company}.\nИсполнитель-Серов получил письмо."
+        self.assertFalse(any(f.kind == "METADATA" for f in source_fields(text)))
+        private = self.native_result(text, "Исполнитель-Серов", "PERSON", "SpacyRecognizer")
+        self.assertIn(private, SourceFieldContextEnhancer().enhance_using_context(text, [private], None, []))
+
+    def test_declared_role_preserves_source_company_cores_fragments_and_native_known_values(self):
+        for companies in (['ООО «Исполнитель»'], ['ООО «Новый Исполнитель»'],
+                          ['ООО «Исполнитель»', 'ООО «Новый Исполнитель»']):
+            with self.subTest(companies=companies):
+                anchor = 'АО «Пробный модуль»'
+                text = f"Исполнитель: {anchor}.\n" + ". ".join(companies) + ". Исполнитель передаст материалы."
+                native_companies = [self.native_result(text, value, "ORGANIZATION", "SpacyRecognizer")
+                                    for value in [anchor, *companies]]
+                start = text.rindex("Исполнитель")
+                role = RecognizerResult("PERSON", start, start + len("Исполнитель"), .85,
+                    recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: "SpacyRecognizer"})
+                output = SourceFieldContextEnhancer().enhance_using_context(
+                    text, [*native_companies, role], None, [])
+                self.assertIn(role, output)
+                self.assertTrue(all(company in output for company in native_companies))
+        for owner in ("KnownSourceValues", "KnownSession0"):
+            with self.subTest(owner=owner):
+                text = 'Исполнитель: АО «Пробный модуль». Исполнителю направлен аванс.'
+                private = self.native_result(text, "Исполнителю", "PERSON", owner)
+                self.assertIn(private, SourceFieldContextEnhancer().enhance_using_context(
+                    text, [private], None, []))
+
+    def test_dateless_typed_party_document_header_has_exact_local_public_bounds(self):
+        company = 'АО «Пробный модуль»'
+        for heading in ("АНКЕТА ПЛАТЕЛЬЩИКА № ТК-927", "Анкета получателя № ТК-927",
+                        "Запрос покупателя № ТК-927", "Авансовый отчёт исполнителя № ТК-927"):
+            with self.subTest(heading=heading):
+                text = f"{heading}\nОрганизация: {company}"
+                fields = [f for f in source_fields(text) if f.kind == "DOCUMENT_HEADER"]
+                self.assertEqual([(f.start, f.end) for f in fields], [(0, len(heading))])
+                public = self.native_result(text, heading, "ORGANIZATION", "SpacyRecognizer")
+                private = self.native_result(text, company, "ORGANIZATION", "SpacyRecognizer")
+                person = self.native_result(text, heading, "PERSON", "SpacyRecognizer")
+                known = self.native_result(text, heading, "ORGANIZATION", "KnownSession0")
+                output = SourceFieldContextEnhancer().enhance_using_context(
+                    text, [public, private, person], None, [])
+                self.assertNotIn(public, output)
+                self.assertIn(private, output)
+                self.assertIn(person, output)
+                self.assertIn(known, SourceFieldContextEnhancer().enhance_using_context(
+                    text, [known], None, []))
+
+    def test_dateless_party_document_requires_the_complete_explicit_type_role_and_number(self):
+        for heading in ("ОПИСЬ ПЛАТЕЛЬЩИКА № ТК-927", "АНКЕТА ВИКТОРА СЕРОВА № ТК-927",
+                        "АНКЕТА ПЛАТЕЛЬЩИКА ТК-927", "АНКЕТА ПЛАТЕЛЬЩИКА № ТК",
+                        'АНКЕТА ООО «Пробный модуль» № ТК-927',
+                        'АНКЕТА ПЛАТЕЛЬЩИКА № ТК-927 АО «Пробный модуль»',
+                        'АО «АНКЕТА ПЛАТЕЛЬЩИКА № ТК-927»',
+                        'Контактное лицо: АНКЕТА ПЛАТЕЛЬЩИКА № ТК-927',
+                        'Материалы готовы.\nАНКЕТА ПЛАТЕЛЬЩИКА № ТК-927'):
+            with self.subTest(heading=heading):
+                self.assertFalse(any(f.kind == "DOCUMENT_HEADER" for f in source_fields(heading)))
+                private = self.native_result(heading, heading, "ORGANIZATION", "SpacyRecognizer")
+                self.assertIn(private, SourceFieldContextEnhancer().enhance_using_context(
+                    heading, [private], None, []))
 
     def test_metadata_never_drops_a_whole_crossing_private_candidate(self):
         company = 'АО «Учебная форма»'
