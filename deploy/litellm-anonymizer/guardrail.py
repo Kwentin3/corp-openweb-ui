@@ -902,11 +902,16 @@ class CorporateAnonymizer(CustomGuardrail):
                 props["type"] = "string"
                 checked = {**props, "value": ""}
             else:
-                if set(props) != {"text"} or not re.fullmatch(r"/slide\[[1-9][0-9]*\]/shape\[(?:[1-9][0-9]*|@id=[0-9]+)\]/(?:p|paragraph)\[[1-9][0-9]*\]/(?:r|run)\[[1-9][0-9]*\]", path) or not isinstance(props.get("text"), str):
-                    raise ContextUnavailable("PPTX подстановка требует точный текстовый run.")
+                if set(props) != {"text"} or not re.fullmatch(r"/slide\[[1-9][0-9]*\]/shape\[(?:[1-9][0-9]*|@id=[0-9]+)\](?:/(?:p|paragraph)\[[1-9][0-9]*\]/(?:r|run)\[[1-9][0-9]*\])?", path) or not isinstance(props.get("text"), str):
+                    raise ContextUnavailable("PPTX подстановка требует точный shape или текстовый run.")
                 if props["text"] != command["expected_masked_value"]:
-                    raise ContextUnavailable("Подстановка должна сохранить исходное обезличенное значение run.")
-                props["text"] = state.restore(props["text"])
+                    raise ContextUnavailable("Подстановка должна сохранить исходное обезличенное значение target.")
+                restored = state.restore(props["text"])
+                # OfficeCLI 1.0.152 rebuilds the whole shape for LF/TAB even
+                # when a run was selected, dropping its other paragraphs.
+                if path.count("/") > 2 and any(char in restored for char in "\r\n\t"):
+                    raise ContextUnavailable("Многострочная PPTX подстановка требует полный shape.")
+                props["text"] = restored
                 checked = {**props, "text": ""}
             checked_command = {**command, "props": checked}
             if "expected_masked_value" in checked_command:

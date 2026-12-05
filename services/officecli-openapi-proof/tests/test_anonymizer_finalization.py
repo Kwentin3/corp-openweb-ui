@@ -31,6 +31,7 @@ SECOND = "[[PER:B:BBBBBBBBBBBBB]]"
 @pytest.mark.parametrize("format,path,key", [
     ("xlsx", "/Sheet1/A1", "value"),
     ("pptx", "/slide[1]/shape[1]/p[1]/r[1]", "text"),
+    ("pptx", "/slide[1]/shape[@id=100000]", "text"),
 ])
 def test_native_target_value_prevents_swapping_two_participants(format, path, key, tmp_path):
     class NativeGet:
@@ -46,6 +47,64 @@ def test_native_target_value_prevents_swapping_two_participants(format, path, ke
     _check_finalization_source(request, "a" * 64, format, tmp_path / ("source." + format), NativeGet())
     assert "expected_masked_value" not in _native_batch_commands(request)[0]
     assert request.commands[0]["expected_masked_value"] == MARKER
+
+
+@pytest.mark.parametrize("path,text,accepted", [
+    ('/slide[1]/shape[@id=100000]', 'ООО "Маяк"\nфилиал "Восток"', True),
+    ('/slide[1]/shape[1]/paragraph[1]/run[1]', 'ООО "Маяк"', True),
+    ('/slide[1]/shape[1]/paragraph[1]/run[1]', 'ООО "Маяк"\nфилиал', False),
+    ('/slide[1]/shape[1]/p[1]/r[1]', 'ООО\tМаяк', False),
+    ('/slide[1]/shape[1]/p[1]', 'ООО Маяк', False),
+    ('/slide[0]/shape[1]', 'ООО Маяк', False),
+    ('/slide[1]/shape[1]/p[1]/r[1]/text', 'ООО Маяк', False),
+])
+def test_pptx_finalization_source_refuses_unsafe_targets_before_cli(path, text, accepted, tmp_path):
+    calls = []
+    class NativeGet:
+        def run(self, *args, **kwargs):
+            calls.append(args)
+            return office_output(*args, payload={'success': True, 'data': {'results': [{'path': path, 'text': MARKER}]}})
+    request = SimpleNamespace(file_id='actual-source', anonymizer_finalize=True,
+        expected_source_sha256='a' * 64, commands=[{'command': 'set', 'path': path,
+        'props': {'text': text}, 'expected_masked_value': MARKER}])
+    if accepted:
+        _check_finalization_source(request, 'a' * 64, 'pptx', tmp_path / 'source.pptx', NativeGet())
+        assert len(calls) == 1 and calls[0][0] == 'get'
+    else:
+        with pytest.raises(OfficeCliFailure):
+            _check_finalization_source(request, 'a' * 64, 'pptx', tmp_path / 'source.pptx', NativeGet())
+        assert calls == []
+
+
+def test_pptx_final_copy_uses_native_paragraph_lf_and_still_checks_global_markers(tmp_path):
+    path = '/slide[1]/shape[@id=100000]'
+    value = 'ООО "Маяк"\nфилиал "Восток"'
+    request = SimpleNamespace(anonymizer_finalize=True, commands=[{'command': 'set', 'path': path,
+        'props': {'text': value}, 'expected_masked_value': MARKER}])
+    package = tmp_path / 'final.pptx'
+    returned = value
+    calls = []
+    class NativeGet:
+        def run(self, *args, **kwargs):
+            calls.append(args)
+            assert args == ('get', str(package), path, '--depth', '0', '--json')
+            return office_output(*args, payload={'success': True, 'data': {'results': [{'path': path, 'text': returned}]}})
+    # A unit XML fixture: actual OfficeCLI output is retained separately by the CLI experiment.
+    def fixture(extra=''):
+        with ZipFile(package, 'w') as archive:
+            archive.writestr('ppt/slides/slide1.xml', '<slide><p><t>ООО "Маяк"</t></p>'
+                '<p><t>филиал "Восток"</t></p><other>' + extra + '</other></slide>')
+    fixture()
+    _check_finalized_copy(request, package, 'pptx', officecli=NativeGet())
+    assert len(calls) == 1
+    returned = 'ООО "Маяк"филиал "Восток"'
+    with pytest.raises(OfficeCliFailure, match='selected participant'):
+        _check_finalized_copy(request, package, 'pptx', officecli=NativeGet())
+    calls.clear()
+    fixture(SECOND)
+    with pytest.raises(OfficeCliFailure, match='unresolved markers'):
+        _check_finalized_copy(request, package, 'pptx', officecli=NativeGet())
+    assert calls == []
 
 
 @pytest.mark.parametrize("kind,extension,path,props", [

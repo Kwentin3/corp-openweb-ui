@@ -14,7 +14,7 @@ from litellm.types.utils import ModelResponseStream
 from litellm.litellm_core_utils.prompt_templates.factory import (
     _encode_tool_call_id_with_signature, convert_to_gemini_tool_call_invoke)
 
-from anonymizer_context import ContextUnavailable, MARKER
+from anonymizer_context import ContextUnavailable, MARKER, Session
 from guardrail import _release
 from proxy_fixture import IMAGE_URL, KNOWN_INN, fixture_detector_spans, stamp_fixture_scope
 from test_native import (COMPANY, PERSON, FixedDetector, bind_component_context,
@@ -531,6 +531,7 @@ def test_tool_policy_blocks_originals_and_only_releases_verified_operation_field
     ("office_finalize_docx", "/body", {"find": "MARKER", "replace": "MARKER"}, "replace"),
     ("office_finalize_xlsx", "/Sheet1/A1", {"value": "MARKER"}, "value"),
     ("office_finalize_pptx", "/slide[1]/shape[@id=100000]/paragraph[1]/run[1]", {"text": "MARKER"}, "text"),
+    ("office_finalize_pptx", "/slide[1]/shape[@id=100000]", {"text": "MARKER"}, "text"),
 ])
 def test_office_finalization_is_bound_to_file_sha_and_literal_field(operation, path, props, field):
     async def run():
@@ -572,3 +573,49 @@ def test_office_finalization_is_bound_to_file_sha_and_literal_field(operation, p
             guardrail._arguments(json.dumps(payload), state, name="office")
         _release(data)
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("path,original,accepted", [
+    ('/slide[1]/shape[@id=100000]', 'ООО "Маяк"\nфилиал "Восток"', True),
+    ('/slide[2]/shape[3]', 'ООО "Маяк"', True),
+    ('/slide[1]/shape[1]/p[1]/r[1]', 'ООО "Маяк"', True),
+    ('/slide[1]/shape[1]/paragraph[2]/run[1]', 'ООО "Маяк"', True),
+    ('/slide[1]/shape[1]/p[1]/r[1]', 'ООО "Маяк"\nфилиал', False),
+    ('/slide[1]/shape[1]/p[1]/r[1]', 'ООО\tМаяк', False),
+    ('/slide[0]/shape[1]', 'ООО Маяк', False),
+    ('/slide[1]/shape[1]/p[1]', 'ООО Маяк', False),
+    ('/slide[1]/shape[1]/p[1]/r[1]/text', 'ООО Маяк', False),
+    ('/slide[1]/shape[1]/shape[2]', 'ООО Маяк', False),
+])
+def test_pptx_finalization_whole_shape_and_legacy_run_contract(path, original, accepted):
+    state = Session(b'synthetic-whole-shape-test-key', 'actor', 'root')
+    marker = state.token(original, 'ORGANIZATION')
+    payload = {'file_id': 'source', 'expected_source_sha256': 'a' * 64, 'anonymizer_finalize': True,
+        'commands': [{'command': 'set', 'path': path, 'props': {'text': marker}, 'expected_masked_value': marker}]}
+    before = copy.deepcopy(payload)
+    capability = {'files': {'source': 'a' * 64}}
+    if not accepted:
+        with pytest.raises(ContextUnavailable):
+            FixedDetector._office_arguments(payload, capability, 'office_finalize_pptx', state)
+        assert payload == before
+        return
+    FixedDetector._office_arguments(payload, capability, 'office_finalize_pptx', state)
+    assert payload['commands'][0]['props']['text'] == original
+    payload['commands'][0]['props']['text'] = marker
+    assert payload == before  # Exact JSON skeleton, including masked expectation, is retained.
+    for mutate in ('source', 'file', 'expected', 'empty', 'empty-key', 'refused'):
+        bad = copy.deepcopy(before)
+        if mutate == 'source':
+            bad['expected_source_sha256'] = 'b' * 64
+        elif mutate == 'file':
+            bad['file_id'] = 'another-source'
+        elif mutate == 'expected':
+            bad['commands'][0]['expected_masked_value'] = 'other'
+        elif mutate == 'empty':
+            bad['commands'][0]['props'] = {}
+        elif mutate == 'empty-key':
+            bad['commands'][0]['props'] = {'': marker}
+        else:
+            bad['commands'][0]['command'] = 'remove'
+        with pytest.raises(ContextUnavailable):
+            FixedDetector._office_arguments(bad, capability, 'office_finalize_pptx', state)

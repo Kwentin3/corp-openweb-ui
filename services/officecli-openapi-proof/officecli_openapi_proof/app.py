@@ -92,9 +92,11 @@ def _check_finalization_source(request, source_sha256: str, format: str, source=
             # Requisites and strings that resemble formulas stay literal values.
             props["type"] = "string"
         elif (not isinstance(path, str)
-              or re.fullmatch(r"/slide\[[1-9][0-9]*\]/shape\[(?:[1-9][0-9]*|@id=[0-9]+)\]/(?:p|paragraph)\[[1-9][0-9]*\]/(?:r|run)\[[1-9][0-9]*\]", path) is None
+              or re.fullmatch(r"/slide\[[1-9][0-9]*\]/shape\[(?:[1-9][0-9]*|@id=[0-9]+)\](?:/(?:p|paragraph)\[[1-9][0-9]*\]/(?:r|run)\[[1-9][0-9]*\])?", path) is None
               or set(props) != {"text"} or not isinstance(props.get("text"), str)):
-            raise OfficeCliFailure("PPTX final restoration requires one explicit existing text run")
+            raise OfficeCliFailure("PPTX final restoration requires one explicit existing shape or text run")
+        if format == "pptx" and path.count("/") > 2 and any(char in props["text"] for char in "\r\n\t"):
+            raise OfficeCliFailure("multiline PPTX final restoration requires the complete shape")
         if format != "docx":
             expected_text = command.get("expected_masked_value")
             if (not isinstance(expected_text, str) or not any(marker.finditer(expected_text))
@@ -149,7 +151,9 @@ def _check_finalized_copy(request, result: Path, format: str, *, source=None, of
     for command in request.commands:
         props = command["props"]
         value = props["replace"] if format == "docx" else props["value"] if format == "xlsx" else props["text"]
-        if value not in text:
+        # PPTX paragraph boundaries are not XML text nodes. Native get keeps
+        # their LF separators and is the authoritative selected-target check.
+        if format != "pptx" and value not in text:
             raise OfficeCliFailure("Office final restoration did not preserve the requested text")
         if format != "docx" and (officecli is None or _native_text_at(officecli, result, command["path"]) != value):
             raise OfficeCliFailure("Office final restoration changed the selected participant target")
@@ -449,7 +453,10 @@ class ApplyPresentationBatchRequest(NativePptxReference):
     # allowing a complete ordinary presentation in one atomic OfficeCLI batch.
     commands: list[dict[str, Any]] = Field(min_length=1, max_length=256, description=(
         "Ordered official batch items. For anonymizer_finalize each text set item must also carry "
-        "expected_masked_value copied exactly from that existing run before restoration."))
+        "expected_masked_value copied exactly from that existing target before restoration. "
+        "Prefer a complete existing /slide[N]/shape[@id=ID] with its full masked text, preserving all paragraphs. "
+        "This restoration scope supports uniform-style text shapes; mixed-run formatting preservation is not guaranteed. "
+        "Legacy paragraph/run targets accept only single-line restored text without tabs."))
 
     @field_validator("commands")
     @classmethod
