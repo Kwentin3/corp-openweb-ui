@@ -32,6 +32,7 @@ GENERIC_SKILL = "synthetic-generic-source-guide"
 TOOL = "corporate_document_delegation"
 FIXED_RESULT = "Fixed accepted native Office tool result 623."
 TEMPLATE_SHA256 = "48b20456e8a8a4d25798d0c40372fd6ce33fff36da69f93d8aa9bbd50771814e"
+FINAL_ARTIFACT_SHA256 = "a5f9f50c0b8600658253169b5b0c1700f3d1f984a1a0e7f3e14c01fa19519308"
 TEMPLATE_MEDIA = {"word/media/image1.png": "857845d84f7ef1ee2b899f15274346079023417ecce292dbb319468496e4504a",
                   "word/media/image2.png": "2a8c539d19f810b65985b5a5d44fb232b5772d2a98b614db6bff08e366924318"}
 READ = [{"principal_type": "user", "principal_id": "*", "permission": "read"}]
@@ -571,8 +572,14 @@ class Proof:
             for subject, authorization in (("human", self.human_authorization), ("stock_subagent", self.child_authorization)):
                 await office("/v1/officecli/skills/load", authorization, {"skill": "word"}, subject=subject)
             await office("/v1/officecli/skills/load", "Bearer invalid-synthetic", {"skill": "word"}, 401, "invalid")
-            await office("/v1/officecli/documents/inspect", self.child_authorization,
-                {"file_id": self.foreign_file["id"], "command_payload": {"command": "view", "mode": "text"}}, 401, "stock_subagent_foreign_file")
+            async with session.get(base_url + "/api/v1/files/" + self.foreign_file["id"] + "/content",
+                    headers={"Authorization": self.child_authorization}) as denied:
+                self.check("native File ACL rejects the stock child foreign File", denied.status == 404)
+            denial = await office("/v1/officecli/documents/inspect", self.child_authorization,
+                {"file_id": self.foreign_file["id"], "command_payload": {"command": "view", "mode": "text"}}, 502, "stock_subagent_foreign_file")
+            self.check("legacy foreign-File translation contains only the native download failure",
+                json.loads(denial) == {"detail": "OpenWebUI public API GET /api/v1/files/"
+                    + self.foreign_file["id"] + "/content failed"})
             for name, file_id in (("source.docx", self.source_file["id"]), ("masked.docx", applied[0]["result_file_id"]),
                                   ("goal623-final.docx", final["result_file_id"])):
                 async with session.get(base_url + "/api/v1/files/" + file_id + "/content",
@@ -651,6 +658,111 @@ class Proof:
         self.check("local final reads/renders and auth negatives make no model call", len(before["requests"]) == len(after["requests"]))
         self.report["office_effects"] = copy.deepcopy(self.effects)
 
+    async def auth_only(self, base_url):
+        """Reupload the retained real result; no model turn or previous File identity is claimed."""
+        import aiohttp
+        from open_webui.models.auths import Auths
+        from open_webui.internal.db import get_async_db_context
+        from open_webui.utils.auth import get_password_hash
+        from open_webui.utils.subagents import _build_request
+        raw = self.args.final_artifact.read_bytes()
+        self.check("auth-only input is the retained actual model-issued final artifact",
+            hashlib.sha256(raw).hexdigest() == FINAL_ARTIFACT_SHA256)
+        report = self.report["auth_only"] = {"scope": "New isolated human File reupload of actual final bytes; not the old cleared File ID or another model workflow",
+            "artifact_sha256": FINAL_ARTIFACT_SHA256, "auth": [], "provider_calls": None, "detector_calls": None,
+            "child_issuer": "Pinned upstream utils.subagents._build_request test-only seam; credential only, no child/model task",
+            "native_issuer_module_sha256": hashlib.sha256(Path(_build_request.__code__.co_filename).read_bytes()).hexdigest(),
+            "office_cli_denial_evidence": "Unchanged inspect source downloads before OfficeCLI; native404 raises before CLI admission. No runtime subprocess counter is claimed."}
+        before = await self.native_observation()
+        self.check("auth-only starts without provider or detector work", not before["requests"] and not before["detector_batches"])
+        password = "Synthetic-Office-auth-only-623!"
+        password_hash = await get_password_hash(password)
+        self.check("native Auth owner sets the isolated ordinary human password",
+            await Auths.update_user_password_by_id(self.user.id, password_hash))
+        foreign = await Auths.insert_new_auth("foreign-auth-only@example.invalid", password_hash,
+            "Foreign auth-only File owner", role="user")
+        self.check("foreign positive-control actor is ordinary", foreign is not None and foreign.role == "user")
+        async with aiohttp.ClientSession(trust_env=False, timeout=aiohttp.ClientTimeout(total=90)) as session:
+            async def login(user):
+                async with session.post(base_url + "/api/v1/auths/signin", json={"email": user.email, "password": password}) as response:
+                    value = await response.json()
+                    self.check("auth-only uses genuine native human signin", response.status == 200 and value.get("token"))
+                    return "Bearer " + value["token"]
+            human = await login(self.user)
+            other = await login(foreign)
+            source = self.Request({"type": "http", "method": "POST", "path": "/", "headers": [], "app": self.main.app})
+            child_request = await _build_request(source, self.user.id, internal=False)
+            child = "Bearer " + child_request.state.token.credentials
+            report["credential_sha256"] = {label: hashlib.sha256(value.encode()).hexdigest()
+                for label, value in (("human", human), ("stock_child", child), ("foreign_owner", other))}
+            async def upload(authorization, name):
+                data = aiohttp.FormData()
+                data.add_field("file", raw, filename=name, content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+                async with session.post(base_url + "/api/v1/files/?process=false", headers={"Authorization": authorization}, data=data) as response:
+                    value = await response.json()
+                    self.check("auth-only reupload is a native File without retrieval processing", response.status == 200 and value.get("id"))
+                    return value["id"]
+            own = await upload(human, "actual-final-reupload.docx")
+            foreign_file = await upload(other, "foreign-final-positive.docx")
+            report.update(human_file_id=own, foreign_file_id=foreign_file)
+            self.check("auth-only Files have distinct fresh identities", own != foreign_file)
+            contexts = {}
+            for actor in (self.user, foreign):
+                aid = str(uuid4())
+                created = await self.Chats.insert_new_chat(actor.id, self.ChatForm(chat={"title": "Auth-only File context",
+                    "history": {"messages": {aid: {"id": aid, "role": "assistant", "content": "", "done": True}}, "currentId": aid}}))
+                contexts[actor.id] = {"X-OpenWebUI-Chat-Id": created.id, "X-OpenWebUI-Message-Id": aid}
+            async def native_file(subject, authorization, file_id, expected):
+                async with session.get(base_url + "/api/v1/files/" + file_id + "/content", headers={"Authorization": authorization}) as response:
+                    data = await response.read()
+                    report["auth"].append({"route": "native File content", "subject": subject, "file_id": file_id, "status": response.status, "expected": expected})
+                    self.check("native File ACL matches own/foreign authority", response.status == expected)
+                    self.check("native File reply is exact artifact or a content-free denial",
+                        hashlib.sha256(data).hexdigest() == FINAL_ARTIFACT_SHA256 if expected == 200
+                        else set(json.loads(data)) == {"detail"} and isinstance(json.loads(data)["detail"], str))
+            for subject, authorization, fid in (("human_own", human, own), ("stock_child_own", child, own),
+                    ("foreign_owner_positive", other, foreign_file)):
+                await native_file(subject, authorization, fid, 200)
+            await native_file("stock_child_foreign", child, foreign_file, 404)
+            async def office(subject, authorization, path, payload, expected=200, actor=None):
+                headers = {"Authorization": authorization, **contexts[(actor or self.user).id]}
+                async with session.post(self.args.office_url + path, headers=headers, json=payload) as response:
+                    data = await response.read()
+                    entry = {"route": path, "subject": subject, "status": response.status, "expected": expected}
+                    report["auth"].append(entry)
+                    self.check("auth-only actual Office status matches the native contract", response.status == expected)
+                    if path.endswith("/render") and response.status == 200:
+                        self.check("human render is bound to the exact reuploaded actual final bytes",
+                            response.headers.get("X-OfficeCLI-Source-SHA256") == FINAL_ARTIFACT_SHA256 and data.startswith(b"\x89PNG\r\n\x1a\n"))
+                    return data
+            for subject, authorization in (("human", human), ("stock_child", child)):
+                await office(subject, authorization, "/v1/officecli/skills/load", {"skill": "word"})
+            payload = lambda fid: {"file_id": fid, "command_payload": {"command": "view", "mode": "text"}}
+            for subject, authorization, fid, actor in (("stock_child_own", child, own, self.user),
+                    ("foreign_owner_positive", other, foreign_file, foreign)):
+                read = json.loads(await office(subject, authorization, "/v1/officecli/documents/inspect", payload(fid), actor=actor))
+                self.check("positive Office read belongs to the exact authorized File", read["file_id"] == fid and read["source_sha256"] == FINAL_ARTIFACT_SHA256)
+            denied = await office("stock_child_foreign", child, "/v1/officecli/documents/inspect", payload(foreign_file), 502)
+            self.check("foreign Office denial exposes no document/CLI output", json.loads(denied)
+                == {"detail": "OpenWebUI public API GET /api/v1/files/" + foreign_file + "/content failed"})
+            await office("invalid", "Bearer invalid-synthetic", "/v1/officecli/skills/load", {"skill": "word"}, 401)
+            png = await office("human_final_reupload_render", human, "/v1/officecli/render", {"file_id": own, "format": "docx", "grid": 2})
+            artifacts = self.args.output / "artifacts"
+            artifacts.mkdir(exist_ok=True)
+            (artifacts / "final-reupload-human-only.png").write_bytes(png)
+            report["human_only_png"] = {"sha256": hashlib.sha256(png).hexdigest(), "bytes": len(png), "model_input": False}
+            async with get_async_db_context() as db:
+                self.check("native Auth owner revokes the real human and child sessions", await Auths.revoke_sessions_by_user_id(self.user.id, db=db))
+                await db.commit()
+            for subject, authorization in (("revoked_human", human), ("revoked_stock_child", child)):
+                async with session.get(base_url + "/api/v1/users/permissions", headers={"Authorization": authorization}) as response:
+                    report["auth"].append({"route": "native permissions", "subject": subject, "status": response.status, "expected": 401})
+                    self.check("native permissions rejects the revoked credential", response.status == 401)
+                await office(subject, authorization, "/v1/officecli/skills/load", {"skill": "word"}, 401)
+        after = await self.native_observation()
+        report.update(provider_calls=len(after["requests"]), detector_calls=len(after["detector_batches"]))
+        self.check("focused auth/render makes zero provider and detector calls", not after["requests"] and not after["detector_batches"])
+
     async def saved_api_http(self, body):
         """The existing native frontdoor fixture pattern, for one saved no-SID call."""
         import aiohttp
@@ -680,7 +792,7 @@ class Proof:
         server = uvicorn.Server(uvicorn.Config(self.main.app, host="0.0.0.0" if real_office else "127.0.0.1", port=port,
             lifespan="on", access_log=False, log_level="warning", timeout_graceful_shutdown=10))
         models, aliases = self.main.app.state.MODELS, self.main.app.state.OPENAI_MODELS
-        handler = self.main.app.state.CHAT_COMPLETION_HANDLER
+        handler = None if self.args.auth_only else self.main.app.state.CHAT_COMPLETION_HANDLER
         task = asyncio.create_task(server.serve(sockets=[listener]))
         try:
             deadline = asyncio.get_running_loop().time() + 60
@@ -692,8 +804,11 @@ class Proof:
                     raise TimeoutError("Native API startup exceeded the fixture budget")
                 await asyncio.sleep(.05)
             self.main.app.state.MODELS, self.main.app.state.OPENAI_MODELS = models, aliases
-            self.main.app.state.CHAT_COMPLETION_HANDLER = handler
+            if not self.args.auth_only:
+                self.main.app.state.CHAT_COMPLETION_HANDLER = handler
             base_url = f"http://127.0.0.1:{port}"
+            if self.args.auth_only:
+                return await self.auth_only(base_url)
             if real_office:
                 self.webui_base_url = base_url
                 await self.prepare_real_office(base_url, body)
@@ -1023,7 +1138,9 @@ async def execute(args):
     proof = Proof(args)
     try:
         await proof.prepare()
-        if args.office_url:
+        if args.auth_only:
+            await proof.saved_api_http({})
+        elif args.office_url:
             await proof.run_native_child("OFFICE_REAL")
         elif args.gateway:
             for case in ((args.case,) if args.case else ("CORPORATE", "PARALLEL", "PARALLEL_ERROR", "SINGLE")):
@@ -1057,12 +1174,17 @@ if __name__ == "__main__":
     parser.add_argument("--case", choices=("CORPORATE", "PARALLEL", "PARALLEL_ERROR", "SINGLE"))
     parser.add_argument("--office-url")
     parser.add_argument("--template", type=Path)
+    parser.add_argument("--auth-only", action="store_true")
+    parser.add_argument("--final-artifact", type=Path)
     args = parser.parse_args()
     if args.gateway and not args.community_source:
         parser.error("--gateway requires the exact installed --community-source")
     if args.office_url and (not args.gateway or not args.template
             or hashlib.sha256(args.template.read_bytes()).hexdigest() != TEMPLATE_SHA256):
         parser.error("--office-url requires gateway and the exact explicitly approved --template")
+    if args.auth_only and (not args.office_url or not args.final_artifact
+            or hashlib.sha256(args.final_artifact.read_bytes()).hexdigest() != FINAL_ARTIFACT_SHA256):
+        parser.error("--auth-only requires real Office and the exact retained actual --final-artifact")
     args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="native-office-proof-") as data:
         os.environ.update(DATA_DIR=data, STATIC_DIR=data + "/static", DATABASE_URL="sqlite:///" + data + "/webui.db",
