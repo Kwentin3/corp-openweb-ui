@@ -98,6 +98,22 @@ Run `509d7fc2243a4a2c8958a1b57014cdf0` ended exit 0; its native unit and stage
 were cleaned. Result SHA256:
 `2d61a4e744d6cf0a07a4f8a79cec5ef59ec54f8d8b4143e8a4e9528b1b6ae49e`.
 
+Canonical `9130fe04` subsequently extends the existing Natasha address owner
+using native `ADDR_PART`, `ADDR_VALUE` and `Room` facts for помещение, склад and
+секция. There is still one extractor. These parts can extend an already qualified
+address cluster; they cannot establish an address from isolated units, an amount
+or an index. Field and prose boundaries remain in force.
+
+Run `8e300e8a60b64496983c64294b01ef4b` passed all 12 focused native grammar
+cases, including existing office/apartment parts, exact Unicode offsets, the
+three added meanings and ordinary-text/cross-field negatives. No neural model,
+full app/Session quality replay or fresh acceptance ran. Product source SHA256 is
+`365652c6991d70b160a1b57ddcf81d63cbffd4ce217f7ab05956d56bc11c6f47`.
+The native unit was inactive/dead with PID0 and an empty ControlGroup; its owned
+stage was removed. Receipt SHA256:
+`35a993d754bb21737450e602c91b5c92714e73603fb9f55b11c0af69209e5153`.
+The latest measured quality remains the FAIL at the start of this report.
+
 ### Execution and bindings
 
 Admission1796457492, deadline1796457672 (+180 s), local TTL240 s. Native limits
