@@ -71,6 +71,16 @@ def catalog_objects(value):
             yield from catalog_objects(item)
 
 
+def catalog_contains_tool_text(value, text):
+    if any(text in part for part in catalog_strings(value)):
+        return True
+    try:
+        decoded = json.loads(text)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(decoded, (dict, list)) and decoded in list(catalog_objects(value))
+
+
 def catalog_function_schemas(tools):
     """CC -> Responses wrapper change is native; schema content is not dropped."""
     return {item.get("function", item)["name"]: {key: value for key, value in item.get("function", item).items()
@@ -356,7 +366,7 @@ class SavedChatProof:
                     warmups[actor] = {"chat": self.chat, "user_message": self.user_message, "answer": self.answer,
                         "status": status, "served": served, "saved": copy.deepcopy(saved), "tool_outputs": outputs,
                         "provider": calls, "branch": None,
-                        "tool_scope": "Actual configured Tool result; no budget availability acceptance"}
+                        "tool_scope": "Actual configured Tool result only, possibly unavailable; no budget availability or all-catalog sensitive Tool result acceptance"}
                     self.check("honest native warmup executes configured Tool and commits real raw checkpoint",
                         status == 200 and saved.get("done") is True and not saved.get("error")
                         and outputs and len(calls) == 2 and all(item["path"] == "/v1/chat/completions" for item in calls)
@@ -449,10 +459,18 @@ class SavedChatProof:
                             and flag in json.dumps(calls[0]["body"], ensure_ascii=False) for flag in (
                             "CATALOG_HISTORY_USER_623", "CATALOG_HISTORY_ASSISTANT_623", "CATALOG_TAIL_623")), model=model)
                     self.check("complete actually executed Tool source survives provider serialization",
-                        all(any(text in part for part in catalog_strings(observations[0]["before"]))
-                            and (any(text in part for part in catalog_strings(calls[0]["body"]))
-                                or json.loads(text) in list(catalog_objects(calls[0]["body"])))
+                        all(catalog_contains_tool_text(observations[0]["before"], text)
                             for text in source["tool_outputs"]), model=model)
+                    protected_outputs = [item.get("content", item.get("output"))
+                        for field in ("messages", "input") for item in observations[0]["after"].get(field, [])
+                        if item.get("role") == "tool" or item.get("type") == "function_call_output"]
+                    # The existing full_context_equal check uses the real Session
+                    # owner to restore every protected field to the original.
+                    # Compare the protected Tool text to the provider wire: an
+                    # original sensitive value must not be required on that wire.
+                    self.check("complete protected Tool output reaches its provider wire",
+                        bool(protected_outputs) and all(catalog_contains_tool_text(calls[0]["body"], text)
+                            for output in protected_outputs for text in catalog_strings(output)), model=model)
                     self.check("all actual global Filters remain selected without client filter IDs",
                         bool(record["pipelines"]) and all({FILTER_ID, "officecli_auto_attach_filter", "stage2_audio_context_filter"}
                             <= set(item["ids"]) for item in record["pipelines"]), model=model)
