@@ -114,6 +114,29 @@ stage was removed. Receipt SHA256:
 `35a993d754bb21737450e602c91b5c92714e73603fb9f55b11c0af69209e5153`.
 The latest measured quality remains the FAIL at the start of this report.
 
+Canonical `b41df942` subsequently bounds unambiguous document/order/contractual
+metadata in the existing field owner and preserves known source literals before
+all structural exclusions. In particular, actual server-owned `KnownSessionN`
+results use short PER/ORG/ACC kinds: treating only LITERAL as known could discard
+an already known account under an order key. The regression exercises the actual
+Session -> Flask `/analyze` -> native Presidio literal path, with the neural
+factory replaced by the existing NoOp analyzer. Legal-company prefixes and
+typed sensitive values retain priority. Name-grammar checks reuse the loaded
+grammar only in affected line windows; a clipping decision additionally needs
+an exact shorter native PERSON witness and an independent verbal sentence.
+
+Run `790b464d9efd4e6a8968b2293d5a9019` passed all 71 changed-owner cases.
+The preceding run `5b43bb9bbc94436c8efcbfe7f71be5f1` stopped before unittest
+because `/usr/bin/time` was unavailable. That measurement prefix was removed;
+its completed source-only probe was retained and reused, not repeated. Native
+PID0/empty ControlGroup/inactive-dead, stage removal and managed cleanup were
+confirmed for both runs. Corrected receipt SHA256:
+`23e9bc0440ad3f2b488cbdd8eae3a64fe9a699dc77eea2067511b90bb01396e4`.
+The source-only probe adds five metadata, four document-header and four order-ID
+intervals on the seen documents; typed-field counts are unchanged. These counts
+are not a quality measurement. No NN or app/Session quality replay followed;
+the last measured FAIL still applies.
+
 ### Execution and bindings
 
 Admission1796457492, deadline1796457672 (+180 s), local TTL240 s. Native limits
