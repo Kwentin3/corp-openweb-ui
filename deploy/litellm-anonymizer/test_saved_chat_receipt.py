@@ -355,8 +355,9 @@ class SavedChatProof:
                                 "content": [{"type": "output_text", "text": "CATALOG_HISTORY_ASSISTANT_623", "annotations": []}]},
                                 {"type": "function_call", "id": "fc_catalog_source_623", "call_id": call_id,
                                 "name": "my_budget", "arguments": "{}", "status": "completed"},
-                                {"type": "function_call_output", "call_id": call_id,
-                                 "output": "CATALOG_TOOL_RESULT_623 " + PERSON, "status": "completed"}]})
+                                {"type": "function_call_output", "id": "fo_catalog_source_623", "call_id": call_id,
+                                 "output": [{"type": "input_text", "text": "CATALOG_TOOL_RESULT_623 " + PERSON}],
+                                 "status": "completed"}]})
                         await self.Chats.upsert_message_to_chat_by_id_and_message_id(self.chat, self.user_message,
                             {"parentId": prior_assistant})
                         body_parent = prior_assistant
