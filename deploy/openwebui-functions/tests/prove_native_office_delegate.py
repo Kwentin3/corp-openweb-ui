@@ -42,6 +42,7 @@ FORMAT_FACTS = (
     ("account", "RU_BANK_ACCOUNT", "40702810000000000001"),
     ("address", "ADDRESS", 'г. Примерск, ул. Тестовая, д. 7\nофис "2-Б"'),
 )
+FORMAT_GUIDE_SHA256 = "c3abf17750e03a943e1b98c6ae0efd24e0d8b297e5b3b1bb6953181723c6a14d"
 TOOL = "corporate_document_delegation"
 FIXED_RESULT = "Fixed accepted native Office tool result 623."
 TEMPLATE_SHA256 = "48b20456e8a8a4d25798d0c40372fd6ce33fff36da69f93d8aa9bbd50771814e"
@@ -420,20 +421,16 @@ class Proof:
             return any(Proof.formats_original_in(item) for item in value)
         return False
 
-    @staticmethod
-    def formats_tool_outputs(payload):
+    def formats_guide_count(self, payload):
+        path = getattr(self.args, "artifact_skill", None) or Path(__file__).parent.parent / "budget/artifact-workflow.md"
+        guide = path.read_text(encoding="utf-8")
+        self.check("format source guide is the accepted complete native Skill", hashlib.sha256(guide.encode()).hexdigest() == FORMAT_GUIDE_SHA256)
+        texts = [payload.get("instructions") or ""]
         for item in payload["input"]:
-            if item.get("type") != "function_call_output":
-                continue
-            text = item.get("output")
-            if isinstance(text, list):
-                text = "".join(part.get("text", "") for part in text if isinstance(part, dict))
-            try:
-                value = json.loads(text)
-            except (ValueError, TypeError):
-                continue
-            if isinstance(value, dict):
-                yield value
+            if item.get("role") in ("system", "developer"):
+                content = item.get("content", [])
+                texts.extend([content] if isinstance(content, str) else [part.get("text", "") for part in content if isinstance(part, dict)])
+        return sum(text.count(guide) for text in texts)
 
     def formats_tool_step(self, payload, count):
         """Fixed provider leaf: native tool outputs own every File ID/SHA/path."""
@@ -457,12 +454,6 @@ class Proof:
             if isinstance(value, dict) and "officecli_result" in value: inspections.append(value)
         self.check("format leaf receives its selected format and all seven protected fields",
             extension in ("xlsx", "pptx") and set(facts) == {key for key, _, _ in FORMAT_FACTS})
-        if count == 0:
-            return "read_skill_file", {"id": "artifact-workflow", "path": "SKILL.md", "offset": 0, "max_chars": 20000}
-        self.check("format child reads one complete native Skill page before Office work", len([
-            row for row in self.formats_tool_outputs(payload) if row.get("path") == "SKILL.md"
-            and row.get("content") and row.get("next_offset") is None]) == 1)
-        count -= 1
         if count == 0: return "load_officecli_skill", {"skill": "excel" if extension == "xlsx" else "pptx"}
         shape_text = "\n".join(key + ": " + facts[key] for key, _, _ in FORMAT_FACTS) + "\nInside-Control-17"
         if count == 1:
@@ -543,18 +534,13 @@ class Proof:
             if case == "OFFICE_FORMATS":
                 self.check("all actual format provider string values exclude all original synthetic facts",
                     not self.formats_original_in(payload))
-                if is_parent and count == 0:
-                    function = {"name": "read_skill_file", "arguments": json.dumps({"id": "artifact-workflow",
-                        "path": "SKILL.md", "offset": 0, "max_chars": 20000})}
-                    native_text = ""
-                elif is_parent and count in (1, 2):
-                    self.check("parent reads the complete selected native Skill before delegating", len([
-                        row for row in self.formats_tool_outputs(payload) if row.get("path") == "SKILL.md"
-                        and row.get("content") and row.get("next_offset") is None]) == 1)
+                self.check("complete selected native Skill reaches each actual format request exactly once",
+                    self.formats_guide_count(payload) == 1)
+                if is_parent and count in (0, 1):
                     fields = "\n".join("FIELD_" + key + "=" + re.search(
                         r"FIELD_" + key + r"=(\[\[[^\[\]\n]+\]\])", raw.replace("\\n", "\n")).group(1)
                         for key, _, _ in FORMAT_FACTS)
-                    extension, label = ("xlsx", "FIRST") if count == 1 else ("pptx", "SECOND")
+                    extension, label = ("xlsx", "FIRST") if count == 0 else ("pptx", "SECOND")
                     function = {"name": "delegate_task", "arguments": json.dumps({"task":
                         "NATIVE_CHILD_OFFICE_FORMATS NATIVE_CHILD_" + label + " NATIVE_FORMAT=" + extension + "\nCreate only this requested independent format file. "
                         "Use the complete selected artifact-workflow and installed format guides. Preserve every field, "
@@ -567,7 +553,7 @@ class Proof:
                     function = {"name": name, "arguments": json.dumps(arguments, ensure_ascii=False)} if name else None
                     native_text = "" if function else arguments
                 else:
-                    self.check("formats parent stops after reading its Skill and two sequential native delegations", count == 3)
+                    self.check("formats parent stops after two sequential native delegations", count == 2)
                     native_text = "Parent native result NATIVE_CHILD_OFFICE_FORMATS " + " ".join(
                         re.findall(r"/api/v1/files/[0-9a-f-]+/content", raw))
             elif case == "OFFICE_REAL":
@@ -671,6 +657,12 @@ class Proof:
             "content": [{"type": "output_text", "text": text, "annotations": []}]}
         output = [message]
         if function:
+            if case == "OFFICE_FORMATS":
+                from jsonschema import validate
+                advertised = [tool.get("function", tool) for tool in payload.get("tools", [])
+                    if tool.get("function", tool).get("name") == function["name"]]
+                self.check("fixed format call is present once in the actual advertised native schema", len(advertised) == 1)
+                validate(json.loads(function["arguments"]), advertised[0]["parameters"])
             output.append({"type": "function_call", "id": "fc_" + suffix, "call_id": "call_" + suffix,
                 "name": function["name"], "arguments": function["arguments"], "status": "completed"})
         result = {"id": "resp_" + suffix, "object": "response", "created_at": 1, "model": model,
@@ -904,6 +896,8 @@ class Proof:
 
     async def prepare_formats_http(self, base_url):
         import aiohttp
+        import importlib
+        import socketio
         from open_webui.utils.models import get_all_models
         from open_webui.utils.access_control import has_connection_access
         from open_webui.models.config import Config
@@ -926,6 +920,21 @@ class Proof:
         self.check("unchanged native Office connection ACL admits the ordinary actor",
             self.user.role == "user" and await has_connection_access(self.user, connection))
         self.report["formats"]["resolved_parent"] = copy.deepcopy(self.main.app.state.MODELS[self.profile["id"]])
+        # Use the installed Socket.IO client against the already owned server;
+        # the native connect/auth handler remains the only session owner.
+        self.socket_http = aiohttp.ClientSession(trust_env=False, timeout=aiohttp.ClientTimeout(total=None, sock_connect=10))
+        self.native_socket = socketio.AsyncClient(http_session=self.socket_http, reconnection=False,
+            logger=False, engineio_logger=False, request_timeout=10, handle_sigint=False)
+        await self.native_socket.connect(base_url, socketio_path="ws/socket.io",
+            auth={"token": self.human_authorization.removeprefix("Bearer ")}, wait_timeout=15)
+        sid = self.native_socket.get_sid("/")
+        socket_owner = importlib.import_module("open_webui.socket.main")
+        actor = await socket_owner.get_socket_session_user(sid, wait_for_disconnect=False)
+        self.check("real native Socket.IO namespace authenticates this ordinary human", self.native_socket.connected
+            and isinstance(sid, str) and bool(sid) and actor is not None and actor["id"] == self.user.id and actor["role"] == "user")
+        self.report["formats"]["socket"] = {"source": "installed AsyncClient/native Socket.IO connect and session auth owner",
+            "namespace_sid_sha256": hashlib.sha256(sid.encode()).hexdigest(), "transport": self.native_socket.transport(),
+            "ordinary_actor": actor["id"], "browser_UX_qualified": False}
 
     async def finish_formats(self, base_url):
         """Read actual Files/OOXML and render locally after the model loop."""
@@ -1226,6 +1235,7 @@ class Proof:
                 self.webui_base_url = base_url
                 if formats:
                     await self.prepare_formats_http(base_url)
+                    body["session_id"] = self.native_socket.get_sid("/")
                 else:
                     await self.prepare_real_office(base_url, body)
             self.check("saved request enters genuine native HTTP auth", (real_office or "session_id" not in body)
@@ -1245,29 +1255,47 @@ class Proof:
                         raise TimeoutError("Native Office parent task did not finish before the bounded deadline")
                     await asyncio.sleep(.05)
                 if formats:
+                    parent = await self.Chats.get_message_by_id_and_message_id(self.chat, self.answer)
+                    self.report["native_cases"][-1]["parent"] = copy.deepcopy(parent)
+                    self.check("native format parent reaches a successful terminal before final artifact checks", not parent.get("error"))
                     await self.finish_formats(base_url)
                 else:
                     await self.finish_real_office(base_url)
             return result
         finally:
-            server.should_exit = True
             try:
-                await asyncio.wait_for(task, 20)
+                if formats:
+                    try:
+                        if getattr(self, "native_socket", None) is not None:
+                            await asyncio.wait_for(self.native_socket.disconnect(), 10)
+                    finally:
+                        if getattr(self, "socket_http", None) is not None:
+                            await self.socket_http.close()
+                        self.report["formats"]["socket_cleanup"] = {
+                            "client_disconnected": not getattr(getattr(self, "native_socket", None), "connected", False),
+                            "owned_http_closed": getattr(getattr(self, "socket_http", None), "closed", True)}
             finally:
-                listener.close()
-                if key is not None:
-                    await Users.delete_user_api_key_by_id(self.user.id)
-                with sqlite3.connect(Path(os.environ["DATA_DIR"]) / "webui.db") as sql:
-                    deleted = sql.execute("SELECT count(*) FROM api_key WHERE user_id=?", (self.user.id,)).fetchone()[0] == 0
-                probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                server.should_exit = True
                 try:
-                    probe.settimeout(1)
-                    closed = probe.connect_ex(("127.0.0.1", port)) != 0
+                    await asyncio.wait_for(task, 20)
                 finally:
-                    probe.close()
-                self.report["http_cleanup"] = {"task_done": task.done(), "listener_closed": listener.fileno() == -1,
-                    "port_closed": closed, "native_key_deleted": deleted}
-                self.check("owned API listener/task/key closed", all(self.report["http_cleanup"].values()))
+                    listener.close()
+                    if key is not None:
+                        await Users.delete_user_api_key_by_id(self.user.id)
+                    with sqlite3.connect(Path(os.environ["DATA_DIR"]) / "webui.db") as sql:
+                        deleted = sql.execute("SELECT count(*) FROM api_key WHERE user_id=?", (self.user.id,)).fetchone()[0] == 0
+                    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    try:
+                        probe.settimeout(1)
+                        closed = probe.connect_ex(("127.0.0.1", port)) != 0
+                    finally:
+                        probe.close()
+                    self.report["http_cleanup"] = {"task_done": task.done(), "listener_closed": listener.fileno() == -1,
+                        "port_closed": closed, "native_key_deleted": deleted}
+                    self.check("owned API listener/task/key closed", all(self.report["http_cleanup"].values()))
+                    if formats:
+                        self.check("owned native Socket.IO client and its HTTP session closed", all(
+                            self.report["formats"]["socket_cleanup"].values()))
 
     async def run_native_child(self, case):
         from open_webui.utils import filter as native_filter
@@ -1385,7 +1413,7 @@ class Proof:
                     and own_answer != self.answer and saved_chat.user_id == self.user.id
                     and saved_chat.meta["parent_chat_id"] == self.chat and saved_chat.meta["parent_message_id"] == self.answer
                     and child["iterations"] == 12 and saved.get("done") is True)
-            expected = 18 if formats else 9 if case == "OFFICE_REAL" else 4 if case in {"CORPORATE", "PARALLEL", "PARALLEL_ERROR"} else 3
+            expected = 15 if formats else 9 if case == "OFFICE_REAL" else 4 if case in {"CORPORATE", "PARALLEL", "PARALLEL_ERROR"} else 3
             self.check("declared native fixed provider count", len(calls) == expected)
             self.check("all actual provider requests remain protected", not contains_native_fixture_original(calls))
             if formats:
@@ -1415,10 +1443,8 @@ class Proof:
                     self.office_names <= set(names) if formats else set(names) == self.office_names if case == "OFFICE_REAL" else names == ["inspect_office_document"])
                 expected_source = "PRESERVE_TEMPLATE_INSTRUCTIONS_623" if corporate else "GENERIC_GUIDE_COMPLETE_623"
                 if formats:
-                    pages = [row for row in self.formats_tool_outputs(payload) if row.get("path") == "SKILL.md"]
-                    if pages:
-                        self.check("selected complete component Skill source survives its native paged read exactly once",
-                            len(pages) == 1 and pages[0]["content"] == self.generic_skill.content and pages[0].get("next_offset") is None)
+                    self.check("selected complete component Skill is preserved once in the actual native context",
+                        self.formats_guide_count(payload) == 1)
                 else:
                     self.check("complete native Skill source loaded once", text.count(expected_source) == 1)
             self.check("parent continuation includes native child results", len([item for item in calls[-1]["body"]["input"]
