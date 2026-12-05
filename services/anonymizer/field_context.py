@@ -674,7 +674,23 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
         # Derive semantic context only from results with their source-field
         # boundaries applied. A crossing PERSON must not suppress the next
         # company's declared value and then lose that value during clipping.
-        raw_results = bounded
+        # A slash-separated pair already witnessed as two separate native
+        # persons must not become one longer PERSON literal. Require exact
+        # endpoints and independent complete coverage; never split a lone
+        # candidate, partial names, known literals or ordinary prose by '/'.
+        separate_people = sorted((r for r in bounded if r.entity_type == "PERSON"
+            and id(r) not in known and (r.recognition_metadata or {}).get(
+                RecognizerResult.RECOGNIZER_NAME_KEY) == "SpacyRecognizer"), key=lambda r: (r.start, r.end))
+        raw_results = []
+        for result in bounded:
+            if result.entity_type == "PERSON" and id(result) not in known and (
+                    result.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY) == "SlovnetRecognizer":
+                parts = [r for r in separate_people if result.start <= r.start < r.end <= result.end]
+                if (len(parts) == 2 and parts[0].start == result.start and parts[1].end == result.end
+                        and parts[0].end < parts[1].start
+                        and re.fullmatch(r"[ \t]*/[ \t]*", text[parts[0].end:parts[1].start])):
+                    continue
+            raw_results.append(result)
         # A complete native quoted-company prefix followed by a separate person
         # is a boundary inside an overgrown declared company field. Reuse the
         # supplied NER coordinates; do not catalogue representative-role words

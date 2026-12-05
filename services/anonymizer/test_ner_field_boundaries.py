@@ -2,7 +2,9 @@
 
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from presidio_analyzer import RecognizerResult
 
@@ -139,6 +141,43 @@ class NerFieldBoundaryTest(unittest.TestCase):
                 covered = {i for r in results for i in range(r.start, r.end)}
                 start = text.rindex(name)
                 self.assertTrue(all(i in covered for i in range(start, start + len(name)) if text[i].isalnum()))
+
+
+class SupplementalEntityScopeTest(unittest.TestCase):
+    """Recognizer contract with fixed external NN output; not NER quality."""
+
+    def recognizer(self, supported_entities=None):
+        # Model loading is the external boundary. Execute the actual constructor
+        # and analyze/filter contract with fixed decoded source-coordinate spans.
+        with patch.object(SlovnetRecognizer, "load"):
+            recognizer = SlovnetRecognizer(Path("unused-models"), supported_entities=supported_entities)
+        recognizer.ner = lambda text: SimpleNamespace(spans=[
+            SimpleNamespace(type="PER", start=0, stop=5),
+            SimpleNamespace(type="ORG", start=6, stop=10),
+            SimpleNamespace(type="LOC", start=11, stop=15),
+        ])
+        recognizer.full_names = lambda text: []
+        recognizer.names = lambda text: []
+        return recognizer
+
+    def test_default_legacy_scope_retains_each_supported_type_and_source_bounds(self):
+        recognizer = self.recognizer()
+        output = recognizer.analyze("Антон Роща Омск", ["PERSON", "ORGANIZATION", "LOCATION"])
+        self.assertEqual([(r.entity_type, r.start, r.end, r.score) for r in output],
+                         [("PERSON", 0, 5, .85), ("ORGANIZATION", 6, 10, .85), ("LOCATION", 11, 15, .85)])
+
+    def test_supplemental_scope_excludes_only_unowned_type_without_relabeling(self):
+        recognizer = self.recognizer(["PERSON", "LOCATION"])
+        output = recognizer.analyze("Антон Роща Омск", ["PERSON", "ORGANIZATION", "LOCATION"])
+        self.assertEqual([(r.entity_type, r.start, r.end, r.score) for r in output],
+                         [("PERSON", 0, 5, .85), ("LOCATION", 11, 15, .85)])
+
+    def test_disjoint_request_does_not_invoke_a_model_outside_its_declared_scope(self):
+        recognizer = self.recognizer(["PERSON", "LOCATION"])
+        def outside_scope(text):
+            raise AssertionError("An excluded type must not invoke this model")
+        recognizer.ner = outside_scope
+        self.assertEqual(recognizer.analyze("Учебное название", ["ORGANIZATION"]), [])
 
 
 if __name__ == "__main__":

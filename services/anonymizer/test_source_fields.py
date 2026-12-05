@@ -1039,6 +1039,31 @@ class SourceSemanticBoundaryTest(unittest.TestCase):
         return RecognizerResult(entity, start, start + len(value), .73,
             recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: owner})
 
+    def test_slash_pair_keeps_two_complete_native_people_without_merging_them(self):
+        first, second = "Антонов И. Р.", "Зимина Л. П."
+        text = f"Подписали {first} / {second}."
+        broad = self.native(text, f"{first} / {second}", "PERSON", "SlovnetRecognizer")
+        separate = [self.native(text, name, "PERSON") for name in (first, second)]
+        output = SourceFieldContextEnhancer().enhance_using_context(text, [broad, *separate], None, [])
+        self.assertEqual(output, separate)
+        self.assertEqual([(text[r.start:r.end], r.entity_type, r.score) for r in output],
+                         [(first, "PERSON", .73), (second, "PERSON", .73)])
+
+    def test_slash_without_two_exact_independent_people_cannot_clip_a_name(self):
+        first, second = "Антонов И. Р.", "Зимина Л. П."
+        for gap, right, owner in ((" / ", second, "KnownSession0"),
+                                  (" / ", "Зимина", "SpacyRecognizer"),
+                                  (" и ", second, "SpacyRecognizer"),
+                                  (" / ", second, "SlovnetRecognizer")):
+            with self.subTest(gap=gap, right=right, owner=owner):
+                text = f"{first}{gap}{second}"
+                broad = self.native(text, text, "PERSON", "SlovnetRecognizer")
+                witnesses = [self.native(text, first, "PERSON"), self.native(text, right, "PERSON", owner)]
+                output = SourceFieldContextEnhancer().enhance_using_context(text, [broad, *witnesses], None, [])
+                self.assertIn(broad, output)
+                self.assertEqual((broad.start, broad.end, broad.entity_type, broad.score),
+                                 (0, len(text), "PERSON", .73))
+
     def test_address_role_qualifier_ends_at_colon_before_the_value(self):
         address = "654321, г. Киров, ул. Учебная, д. 42"
         for heading in ("по адресу заказчика:", "по адресу получателя :",

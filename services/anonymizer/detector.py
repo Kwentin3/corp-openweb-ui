@@ -21,11 +21,12 @@ class SlovnetRecognizer(EntityRecognizer):
 
     LABELS = {"PER": "PERSON", "ORG": "ORGANIZATION", "LOC": "LOCATION"}
 
-    def __init__(self, model_dir: Path, morph=None):
+    def __init__(self, model_dir: Path, morph=None, supported_entities=None):
         self.model_dir = model_dir
         self.morph = morph
         super().__init__(
-            supported_entities=list(self.LABELS.values()), supported_language="ru"
+            supported_entities=(list(self.LABELS.values()) if supported_entities is None
+                                else list(supported_entities)), supported_language="ru"
         )
 
     def load(self):
@@ -54,7 +55,8 @@ class SlovnetRecognizer(EntityRecognizer):
 
     def analyze(self, text, entities, nlp_artifacts=None):
         # No normalization: source Unicode offsets remain valid for the gateway.
-        if not text.strip():
+        entities = set(entities) & set(self.supported_entities)
+        if not entities or not text.strip():
             return []
         results = [
             RecognizerResult(
@@ -181,7 +183,12 @@ def create_spacy_analyzer(model_dir: Path | None = None, pinned_model: str = "ru
         morph = MorphAnalyzer()
     registry = create_registry(morph)
     if model_dir is not None:
-        registry.add_recognizer(SlovnetRecognizer(model_dir, morph))
+        # spaCy owns organization NER in this composition. Retain the existing
+        # supplemental person/full-name and location recognizer without a
+        # second competing organization output or score-based arbitration.
+        registry.add_recognizer(SlovnetRecognizer(
+            model_dir, morph, supported_entities=["PERSON", "LOCATION"]
+        ))
     registry.add_recognizer(
         SpacyRecognizer(
             supported_language="ru",
