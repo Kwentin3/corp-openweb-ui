@@ -146,7 +146,7 @@ class Session:
             return [{"supported_entity": kind, "supported_language": "ru", "deny_list": sorted(values)}
                     for kind, values in sorted(grouped.items())]
 
-    def mask_known(self, text):
+    def mask_known(self, text, *, json_type=None):
         """Close exact known values without treating output markers as source literals."""
         with self._lock:
             candidates = {}
@@ -164,11 +164,18 @@ class Session:
                     + (r"(?!\w)" if value[-1].isalnum() else "")
                     for value in sorted(candidates, key=len, reverse=True) if value
                 ))
-            def replace(match):
+            def canonical(match):
                 markers = candidates[match.group()]
                 if len(markers) != 1:
                     raise ContextUnavailable("Исходная форма соответствует нескольким меткам; точное состояние вызова должно быть восстановлено из источника.")
-                marker = next(iter(markers))
+                return next(iter(markers))
+            # The caller's actual numeric JSON slot owns this type. A known
+            # match protects the whole scalar before issuing partial markers.
+            if json_type is not None:
+                match = self._pattern.search(text)
+                return text if match is None else self.token(text, MARKER.fullmatch(canonical(match))["kind"], json_type=json_type)
+            def replace(match):
+                marker = canonical(match)
                 return marker if marker in self.values else self.token(match.group(), MARKER.fullmatch(marker)["kind"])
             # A short known value can occur inside a marker's kind/hash. Raw
             # protocol markers are atomic and must never be remasked internally.

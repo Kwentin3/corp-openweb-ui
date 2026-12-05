@@ -783,7 +783,7 @@ class CorporateAnonymizer(CustomGuardrail):
                 return state.session.mask_known(value)
             if type(value) in (int, float):
                 candidate = str(value)
-                masked = state.session.mask_known(candidate)
+                masked = state.session.mask_known(candidate, json_type="jint" if type(value) is int else "jfloat")
                 return masked if masked != candidate else value
             if isinstance(value, list):
                 return [known(item) for item in value]

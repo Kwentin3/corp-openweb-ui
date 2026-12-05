@@ -64,6 +64,20 @@ def test_numeric_only_issuance_does_not_authorize_base_until_actual_plaintext_ma
     assert session.restore(base) == "1234567890"
 
 
+def test_known_numeric_json_slot_issues_only_atomic_typed_occurrence_after_actual_match():
+    session = Session(SECRET, "actor", "root")
+    assert session.mask_known("1234", json_type="jint") == "1234"
+    assert session.values == {}
+    session.token("1234", "INN_RU")
+    before = dict(session.values)
+    floating = session.mask_known("1234.5", json_type="jfloat")
+    assert floating.endswith("|jfloat]]")
+    assert type(session.restore(floating, json_value=True)) is float
+    assert session.restore(floating, json_value=True) == 1234.5
+    assert set(session.values) - set(before) == {floating}
+    assert session.mask_known("9999", json_type="jint") == "9999"
+
+
 @pytest.mark.parametrize("first_tag,second_tag", [("jint", None), (None, "jint"), ("jint", "jint")])
 def test_numeric_variants_preserve_collision_rejection_across_the_same_base(monkeypatch, first_tag, second_tag):
     monkeypatch.setattr("anonymizer_context.hmac.digest", lambda *args, **kwargs: b"\0" * 32)

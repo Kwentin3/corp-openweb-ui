@@ -146,6 +146,10 @@ class NumericJsonBoundaryTest(unittest.IsolatedAsyncioTestCase):
         self.scope.update(category="api", root_chat_id=None, operations={"return_result": {"operation": "client_return"}})
         returned = json.loads(self.guard._arguments(text, self.owner._corp_anonymizer_request, name="return_result"))
         self.assertIs(type(returned["inn"]), int)
+        before = dict(self.session.values)
+        raw_numeric = self.guard._arguments('{"inn":1234567890}', self.owner._corp_anonymizer_request, name="return_result")
+        self.assertIs(type(json.loads(raw_numeric)["inn"]), int)
+        self.assertEqual(self.session.values, before)
 
     async def test_complete_responses_snapshots_restore_types_while_text_deltas_stay_text(self):
         self.sensitive(1234567890, ["inn"])
