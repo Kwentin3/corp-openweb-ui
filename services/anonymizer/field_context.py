@@ -258,8 +258,8 @@ def source_fields(text):
         if not body.strip() or line.start() in table_rows or "|" in body:
             continue
         headers = list(HEADER.finditer(body))
-        for extra in [*ADDRESS_SLOT.finditer(body), *SENSITIVE_NUMBER.finditer(body),
-                      *COMPANY_SLOT.finditer(body), *BANK_SLOT.finditer(body)]:
+        for extra in [*ADDRESS_SLOT.finditer(body), *BANK_SLOT.finditer(body),
+                      *SENSITIVE_NUMBER.finditer(body), *COMPANY_SLOT.finditer(body)]:
             if extra.re is BANK_SLOT and any(
                     company.start() < extra.start() < company.end()
                     for company in QUOTED_COMPANY.finditer(body)):
@@ -324,6 +324,10 @@ def source_fields(text):
                     value_start += 1
                 number = RAW_NUMBER.match(text, value_start, end)
                 if number is not None:
+                    # A bare account cue supplies context, not an OCR value
+                    # declaration: a word starting with О/о is not a number.
+                    if kind == "BANK_CONTEXT" and not any(c.isdecimal() for c in number.group()):
+                        continue
                     end = number.end()
                 elif kind == "BANK_CONTEXT":
                     continue
