@@ -13,6 +13,104 @@ from anonymizer_context import ContextCache, ContextUnavailable, MARKER, Session
 SECRET = b"synthetic-context-secret-at-least-32bytes"
 
 
+@pytest.mark.parametrize("value,tag,number", [("1234567890", "jint", 1234567890), ("1234567890.0", "jfloat", 1234567890.0), ("-0.0", "jfloat", -0.0)])
+def test_issued_numeric_occurrence_retains_base_and_only_whole_json_value_gets_type(value, tag, number):
+    session = Session(SECRET, "actor", "root")
+    base = session.token(value, "INN_RU")
+    typed = session.token(value, "INN_RU", json_type=tag)
+    assert typed == base[:-2] + "|" + tag + "]]"
+    assert session.restore(typed) == value
+    assert session.restore("prefix " + typed, json_value=True) == "prefix " + value
+    assert session.restore(typed, json_fragment=True) == value
+    restored = session.restore(typed, json_value=True)
+    assert type(restored) is type(number) and restored == number
+    assert session.mask_known(value) == base
+    assert session.mask_known(base + " " + typed) == base + " " + typed
+    assert session.known_recognizers([value]) == [{"supported_entity": "INN", "supported_language": "ru", "deny_list": [value]}]
+    assert session.prepare(typed) != typed
+    assert session.restore(session.prepare(typed), json_value=True) == typed
+
+
+def test_numeric_variants_require_exact_issuance_and_do_not_authorize_other_types():
+    session = Session(SECRET, "actor", "root")
+    base = session.token("1234567890", "INN_RU")
+    for tag in ("jint", "jfloat", "junknown", "jint|gent"):
+        with pytest.raises(ContextUnavailable):
+            session.restore(base[:-2] + "|" + tag + "]]", json_value=True)
+    session.token("1234567890", "INN_RU", json_type="jint")
+    with pytest.raises(ContextUnavailable):
+        session.restore(base[:-2] + "|jfloat]]", json_value=True)
+    for value, tag in (("123", "jfloat"), ("123.0", "jint"), ("true", "jint"), ("null", "jint"), ("NaN", "jfloat"), ("Infinity", "jfloat"), ("1e999", "jfloat")):
+        before = dict(session.values)
+        with pytest.raises(ContextUnavailable):
+            session.token(value, "INN_RU", json_type=tag)
+        assert session.values == before
+
+
+def test_numeric_only_issuance_does_not_authorize_base_until_actual_plaintext_matching():
+    session = Session(SECRET, "actor", "root")
+    typed = session.token("1234567890", "INN_RU", json_type="jint")
+    base = typed.replace("|jint", "")
+    assert session.inventory() == [typed]
+    with pytest.raises(ContextUnavailable):
+        session.restore(base)
+    assert session.known_recognizers(["1234567890"])
+    assert session.inventory() == [typed]
+    # This issues a base only after a real plaintext match. A token invalidates
+    # the cache during replacement; repeated matches around an existing marker
+    # still use the immutable local pattern and the same RLock-owned state.
+    assert session.mask_known("1234567890 " + typed + " 1234567890") == base + " " + typed + " " + base
+    assert sorted(session.inventory()) == sorted([base, typed])
+    assert session.restore(base) == "1234567890"
+
+
+@pytest.mark.parametrize("first_tag,second_tag", [("jint", None), (None, "jint"), ("jint", "jint")])
+def test_numeric_variants_preserve_collision_rejection_across_the_same_base(monkeypatch, first_tag, second_tag):
+    monkeypatch.setattr("anonymizer_context.hmac.digest", lambda *args, **kwargs: b"\0" * 32)
+    session = Session(SECRET, "actor", "root")
+    first = session.token("1234", "INN_RU", json_type=first_tag)
+    with pytest.raises(ContextUnavailable, match="коллизия"):
+        session.token("5678", "INN_RU", json_type=second_tag)
+    assert session.restore(first) == "1234"
+    assert len(session.values) == 1
+
+
+def test_numeric_checkpoint_resumes_types_and_old_v1_bases_without_extra_state():
+    producer = {"call_id": "numeric", "model": "test", "chat_id": "root", "message_id": "answer"}
+    source = Session(SECRET, "actor", "root")
+    base = source.token("1234567890", "INN_RU")
+    old_checkpoint = source.checkpoint(producer)
+    old_resumed = Session(SECRET, "actor", "root")
+    old_resumed.import_checkpoint(old_checkpoint, producer)
+    assert old_resumed.restore(base, json_value=True) == "1234567890"
+    integer = source.token("1234567890", "INN_RU", json_type="jint")
+    floating = source.token("1234567890.0", "INN_RU", json_type="jfloat")
+    checkpoint = source.checkpoint(producer)
+    resumed = Session(SECRET, "actor", "root")
+    resumed.import_checkpoint(checkpoint, producer)
+    assert type(resumed.restore(integer, json_value=True)) is int
+    assert type(resumed.restore(floating, json_value=True)) is float
+    assert resumed.mask_known("1234567890") == base
+    assert resumed.restore(integer) == "1234567890"
+    for actor, root in (("foreign", "root"), ("actor", "foreign")):
+        with pytest.raises(ContextUnavailable):
+            Session(SECRET, actor, root).import_checkpoint(checkpoint, producer)
+    # Even authenticated state must retain the exact base/value/type binding.
+    forged = json.loads(source._fernet().decrypt(checkpoint.encode()))
+    forged["values"][floating] = "1234567890"
+    mutated = source._fernet().encrypt(json.dumps(forged).encode()).decode()
+    with pytest.raises(ContextUnavailable):
+        Session(SECRET, "actor", "root").import_checkpoint(mutated, producer)
+    numeric_only = Session(SECRET, "actor", "root")
+    only_variant = numeric_only.token("1234", "INN_RU", json_type="jint")
+    resumed_only = Session(SECRET, "actor", "root")
+    resumed_only.import_checkpoint(numeric_only.checkpoint(producer), producer)
+    assert resumed_only.values == {only_variant: "1234"}
+    assert type(resumed_only.restore(only_variant, json_value=True)) is int
+    with pytest.raises(ContextUnavailable):
+        resumed_only.restore(only_variant.replace("|jint", ""))
+
+
 def test_receipt_inventory_contains_only_owned_markers_and_is_a_snapshot():
     session = Session(SECRET, "actor", "root")
     first = session.token("Иван Петров", "PERSON")

@@ -26,6 +26,8 @@ MODEL_HINT = (
     "Совпадение метки само по себе не объединяет людей или компании: различайте их по ролям и остальным реквизитам. "
     "Только для ФИО типа PER можно добавить перед закрывающими скобками |nomn, |gent, |datv, "
     "|accs, |ablt или |loct для нужного русского падежа. Для реквизитов падеж недопустим. "
+    "Суффиксы |jint и |jfloat сохраняйте точно: они обозначают тип конкретного JSON-значения; "
+    "метки с одинаковой частью до суффикса относятся к одному точному исходному значению. "
     "В ссылках выбирайте выданный адрес целиком, не добавляйте в URL другие скрытые значения."
 )
 
@@ -91,11 +93,11 @@ class _RequestState:
     def __repr__(self):
         return "<anonymizer request state>"
 
-    def token(self, value, entity_type="TEXT"):
-        return self.session.token(value, entity_type)
+    def token(self, value, entity_type="TEXT", *, json_type=None):
+        return self.session.token(value, entity_type, json_type=json_type)
 
-    def restore(self, text, *, json_fragment=False):
-        return self.session.restore(text, json_fragment=json_fragment)
+    def restore(self, text, *, json_fragment=False, json_value=False):
+        return self.session.restore(text, json_fragment=json_fragment, json_value=json_value)
 
 
 class _PendingToken:
@@ -509,7 +511,7 @@ class CorporateAnonymizer(CustomGuardrail):
         return await self.detector.analyze(texts, ad_hoc_recognizers=ad_hoc_recognizers, context=context,
                                            source_kind=source_kind)
 
-    def _mask_spans(self, text, spans, state):
+    def _mask_spans(self, text, spans, state, *, json_type=None):
         if not isinstance(spans, list):
             raise ValueError("Invalid detector response")
         accepted = []
@@ -523,6 +525,12 @@ class CorporateAnonymizer(CustomGuardrail):
             if type(score) not in (int, float) or not math.isfinite(score) or not 0 <= score <= 1:
                 raise ValueError("Invalid detector score")
             accepted.append((start, end, span["entity_type"], score))
+        if json_type is not None and accepted:
+            # A JSON number is one typed scalar. Any actual sensitive interval
+            # protects its whole canonical value, without issuing orphaned
+            # partial markers or leaving source digits around the carrier.
+            owner = min(accepted, key=lambda span: (-(span[1] - span[0]), -span[3], span[0], span[2]))
+            return state.token(text, owner[2], json_type=json_type)
         # A crossing overlap is split at observed boundaries, never fused into
         # one participant. Every detected codepoint stays covered. Longest span
         # owns a nested region; exact original fragments remain reversible.
@@ -541,7 +549,7 @@ class CorporateAnonymizer(CustomGuardrail):
             text = text[:start] + state.token(text[start:end], entity_type) + text[end:]
         return text
 
-    async def _mask_many(self, texts, state, *, protocol=(), contexts=None, source_kinds=None):
+    async def _mask_many(self, texts, state, *, protocol=(), contexts=None, source_kinds=None, numeric_types=None):
         protocol = set(protocol)
         contexts = list(contexts) if contexts is not None else [None] * len(texts)
         if len(contexts) != len(texts):
@@ -549,6 +557,9 @@ class CorporateAnonymizer(CustomGuardrail):
         source_kinds = list(source_kinds) if source_kinds is not None else ["text"] * len(texts)
         if len(source_kinds) != len(texts) or any(kind not in ("text", "json_key") for kind in source_kinds):
             raise ValueError("Invalid native source origin")
+        numeric_types = list(numeric_types) if numeric_types is not None else [None] * len(texts)
+        if len(numeric_types) != len(texts) or any(kind not in (None, "jint", "jfloat") for kind in numeric_types):
+            raise ValueError("Invalid native JSON number type")
         prepared = []
         for index, text in enumerate(texts):
             if index in protocol:
@@ -610,8 +621,11 @@ class CorporateAnonymizer(CustomGuardrail):
         for index, start, end, url in url_occurrences:
             if url in protected_urls:
                 result[index] = [*result[index], {"start": start, "end": end, "entity_type": "URL", "score": 1.0}]
-        masked = {item: self._mask_spans(item[0], spans, state) for item, spans in zip(unique, result)}
-        rewritten = [masked[item] for item in zip(prepared, contexts, source_kinds)]
+        spans_by_input = dict(zip(unique, result))
+        mask_keys = list(dict.fromkeys(zip(zip(prepared, contexts, source_kinds), numeric_types)))
+        masked = {(item, number): self._mask_spans(item[0], spans_by_input[item], state, json_type=number)
+                  for item, number in mask_keys}
+        rewritten = [masked[key] for key in zip(zip(prepared, contexts, source_kinds), numeric_types)]
         for original, changed in zip(texts, rewritten):
             # Whole original URL approval comes from the signed source owner.
             for found in re.finditer(r"https?://[^\s<>\"']+", original):
@@ -739,7 +753,7 @@ class CorporateAnonymizer(CustomGuardrail):
         parts, encoded = _json_text_parts(text)
         def restored(value):
             if isinstance(value, str):
-                return state.restore(value)
+                return state.restore(value, json_value=True)
             if isinstance(value, list):
                 return [restored(item) for item in value]
             if isinstance(value, dict):
@@ -836,7 +850,7 @@ class CorporateAnonymizer(CustomGuardrail):
                 raise ContextUnavailable("Возврат аргументов разрешён только тому же проверенному API-клиенту без серверного исполнителя.")
             def returned(value):
                 if isinstance(value, str):
-                    return state.restore(value)
+                    return state.restore(value, json_value=True)
                 if isinstance(value, list):
                     return [returned(item) for item in value]
                 if isinstance(value, dict):
@@ -988,9 +1002,13 @@ class CorporateAnonymizer(CustomGuardrail):
         if masking:
             self._extra_strings(request_data, slots)
             originals = [slot[2] for slot in slots]
+            numeric_types = []
+            for container, key, *_ in slots:
+                value = container[key] if isinstance(container, list) else _get(container, key)
+                numeric_types.append("jint" if type(value) is int else "jfloat" if type(value) is float else None)
             masked = await self._mask_many(originals, state, protocol=[
                 index for index, slot in enumerate(slots) if slot[3] in ("protocol", "trusted")],
-                contexts=[slot[4] for slot in slots], source_kinds=[slot[5] for slot in slots])
+                contexts=[slot[4] for slot in slots], source_kinds=[slot[5] for slot in slots], numeric_types=numeric_types)
             for (container, key, original, protected, context, kind), changed in zip(slots, masked):
                 if protected in (True, "protocol") and original != changed:
                     if protected == "protocol":
@@ -1129,7 +1147,8 @@ class CorporateAnonymizer(CustomGuardrail):
                     _set(event, "delta", delta(key, _get(event, "delta", ""), json_fragment=is_arguments))
                 elif kind in ("response.output_text.done", "response.reasoning_summary_text.done", "response.reasoning_text.done", "response.refusal.done"):
                     field = "refusal" if kind == "response.refusal.done" else "text"
-                    _set(event, field, state.restore(_get(event, field, "")))
+                    text = _get(event, field, "")
+                    _set(event, field, self._restore_text(text, state) if kind == "response.output_text.done" else state.restore(text))
                 elif kind == "response.function_call_arguments.done":
                     key = ("responses", _get(event, "output_index"))
                     name = _get(event, "name") or tool_names.get(key)
@@ -1151,7 +1170,7 @@ class CorporateAnonymizer(CustomGuardrail):
                 elif kind in ("response.content_part.added", "response.content_part.done"):
                     part = _get(event, "part")
                     if _get(part, "type") == "output_text":
-                        _set(part, "text", state.restore(_get(part, "text", "")))
+                        _set(part, "text", self._restore_text(_get(part, "text", ""), state))
                 elif kind in ("response.output_item.added", "response.output_item.done"):
                     item = _get(event, "item")
                     if _get(item, "type") == "function_call":
@@ -1187,7 +1206,7 @@ class CorporateAnonymizer(CustomGuardrail):
                 _set(item, "arguments", self._arguments(arguments, state, name=_get(item, "name")))
         for part in _get(item, "content", []) or []:
             if _get(part, "type") == "output_text":
-                _set(part, "text", state.restore(_get(part, "text", "")))
+                _set(part, "text", self._restore_text(_get(part, "text", ""), state))
             elif _get(part, "type") == "refusal":
                 _set(part, "refusal", state.restore(_get(part, "refusal", "")))
         for part in _get(item, "summary", []) or []:

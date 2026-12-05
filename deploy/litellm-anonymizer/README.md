@@ -124,6 +124,40 @@ merge names or infer identity. Unknown/ambiguous forms require the exact source
 marker. If two origins render the same text, inversion fails rather than
 selecting an origin. Requisites restore exactly.
 
+Numeric JSON occurrences use issued `|jint` or `|jfloat` suffixes on that same
+base marker, for example `[[INN:A:ABCDEFGHIJKLM|jint]]`. The base proof and exact
+canonical source spelling are unchanged; an integer occurrence and the same
+string spelling share their base. Session keeps the issued variants in its
+existing `values`/`kinds` maps. An unissued numeric suffix fails closed. Only an
+actually emitted variant is registered; its unsuffixed base is issued only if
+a string occurrence or legitimate plaintext known-value match needs it. Only an
+entire decoded JSON **value** containing one issued numeric marker restores its
+finite original `int`/`float` type. Plain text, interpolated strings and JSON
+fragments restore text. Keys retain the existing rejection of marker-bearing
+machine keys. Numeric recognition still receives `str(number)` and immediate
+key context, with no new detector DTO field or classification heuristic.
+Any actual sensitive span in a JSON number protects its entire canonical
+scalar using the detector's actual entity kind; no partial marker or exposed
+prefix/suffix digits are issued. Additional hidden ordinary digits count in
+the unchanged quality/negative measurements. With no spans, the original
+number and type remain unchanged. Plaintext known-value matching collapses
+only numeric variants to their base; PERSON morphology ambiguity stays strict.
+
+The complete JSON restoration applies to nonstream text, complete Responses
+output snapshots and verified `client_return` arguments. The existing native
+argument buffer assembles tool arguments before restoring and releasing them.
+Assistant text deltas remain textual: concatenating them is **not** a typed
+JSON roundtrip guarantee. There is no new stream parser or buffering owner.
+
+Existing v1 checkpoints containing base/PER markers remain readable. New
+numeric variants use the same scoped authenticated v1 checkpoint and require
+the updated Session/guardrail pair. Release that pair together in the existing
+single worker; mixed old/new workers cannot share its RAM. An older version
+rejects numeric-variant checkpoints rather than guessing a type. Before a
+rollback, finish or retain recovery with the updated worker for contexts that
+issued numeric variants; retaining a checkpoint alone does not make it readable
+by an older worker. This source change does not perform a deployment.
+
 Ordinary tools receive validated masked JSON. Original tool arguments require
 a verified operation and exact advertised schema digest:
 

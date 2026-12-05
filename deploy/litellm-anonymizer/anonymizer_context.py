@@ -10,13 +10,14 @@ from collections import OrderedDict
 import hashlib
 import hmac
 import json
+import math
 import re
 import threading
 import time
 
 
 KINDS = ("PER", "ORG", "ADR", "LOC", "TEL", "EML", "INN", "KPP", "BIC", "ACC", "PAS", "CRD", "OGR", "SNI", "DAT", "LIT")
-MARKER = re.compile(r"\[\[(?P<kind>" + "|".join(KINDS) + r"):(?P<size>[0-9A-Z]{1,4}):(?P<proof>[A-Z2-7]{13})(?:\|(?P<case>nomn|gent|datv|accs|ablt|loct))?\]\]")
+MARKER = re.compile(r"\[\[(?P<kind>" + "|".join(KINDS) + r"):(?P<size>[0-9A-Z]{1,4}):(?P<proof>[A-Z2-7]{13})(?:\|(?:(?P<case>nomn|gent|datv|accs|ablt|loct)|(?P<json_type>jint|jfloat)))?\]\]")
 MARKER_LIKE = re.compile(r"(?i)(?:\[\[?(?:" + "|".join(KINDS)
                          + r")\s*[:_\-]\s*[^\s\]]{3,}(?:\]\]?)?|\b(?:"
                          + "|".join(KINDS) + r")[:_\-][0-9A-Z]{1,4}[:_\-][A-Z2-7]{10,}(?:\|[a-z]+)?)")
@@ -77,13 +78,32 @@ class Session:
         marker = "[[" + kind + ":" + length + ":" + base64.b32encode(digest[:8]).decode().rstrip("=") + "]]"
         return marker
 
-    def token(self, value, entity="TEXT"):
+    @staticmethod
+    def _json_number(value, json_type):
+        try:
+            number = json.loads(value)
+            expected = {"jint": int, "jfloat": float}[json_type]
+            if type(number) is not expected or expected is float and not math.isfinite(number):
+                raise ValueError()
+            return number
+        except (ValueError, TypeError, KeyError):
+            raise ContextUnavailable("Числовая метка не соответствует точному конечному типу JSON.") from None
+
+    def token(self, value, entity="TEXT", *, json_type=None):
         kind = kind_for(entity)
-        marker = self._marker(value, kind)
+        base = self._marker(value, kind)
+        if json_type is None:
+            marker = base
+        else:
+            self._json_number(value, json_type)
+            # A numeric occurrence retains the same exact-value entity proof.
+            # Its issued variant, not a global value/type guess, owns JSON type.
+            marker = base[:-2] + "|" + json_type + "]]"
         with self._lock:
             if self.closed:
                 raise ContextUnavailable("Контекст обезличивания утрачен; требуется восстановление из исходного контекста портала.")
-            if marker in self.values and self.values[marker] != value:
+            family = (base, base[:-2] + "|jint]]", base[:-2] + "|jfloat]]")
+            if any(issued in self.values and self.values[issued] != value for issued in family):
                 raise ContextUnavailable("Обнаружена коллизия служебных меток; отправка остановлена.")
             if marker not in self.values:
                 amount = len(value.encode("utf-8")) * 4 + len(marker) * 2 + 512
@@ -132,6 +152,9 @@ class Session:
             candidates = {}
             for marker, value in self.values.items():
                 if self.kinds[marker] != "LIT":
+                    parsed = MARKER.fullmatch(marker)
+                    if parsed is not None and parsed["json_type"]:
+                        marker = "[[" + parsed["kind"] + ":" + parsed["size"] + ":" + parsed["proof"] + "]]"
                     candidates.setdefault(value, set()).add(marker)
             if not candidates:
                 return text
@@ -145,30 +168,38 @@ class Session:
                 markers = candidates[match.group()]
                 if len(markers) != 1:
                     raise ContextUnavailable("Исходная форма соответствует нескольким меткам; точное состояние вызова должно быть восстановлено из источника.")
-                return next(iter(markers))
+                marker = next(iter(markers))
+                return marker if marker in self.values else self.token(match.group(), MARKER.fullmatch(marker)["kind"])
             # A short known value can occur inside a marker's kind/hash. Raw
             # protocol markers are atomic and must never be remasked internally.
+            # Issuing a plaintext base can invalidate the owner's pattern cache;
+            # keep this immutable local pattern for the current replacement.
+            pattern = self._pattern
             result, start = [], 0
             for marker in MARKER.finditer(text):
-                result.extend((self._pattern.sub(replace, text[start:marker.start()]), marker.group()))
+                result.extend((pattern.sub(replace, text[start:marker.start()]), marker.group()))
                 start = marker.end()
-            result.append(self._pattern.sub(replace, text[start:]))
+            result.append(pattern.sub(replace, text[start:]))
             return "".join(result)
 
     def validate_markers(self, text):
         for match in MARKER_LIKE.finditer(text):
             parsed = MARKER.fullmatch(match.group())
             base = ("[[" + parsed["kind"] + ":" + parsed["size"] + ":" + parsed["proof"] + "]]") if parsed else None
-            if parsed is None or base not in self.values:
+            owned = match.group() if parsed is not None and parsed["json_type"] else base
+            if parsed is None or owned not in self.values:
                 raise ContextUnavailable("Метка изменена или её контекст утрачен; требуется восстановление исходного контекста портала.")
             if parsed["case"] and parsed["kind"] != "PER":
                 raise ContextUnavailable("Падеж допустим только для метки ФИО; реквизиты восстанавливаются точно.")
 
-    def restore(self, text, *, json_fragment=False):
+    def restore(self, text, *, json_fragment=False, json_value=False):
         self.validate_markers(text)
+        whole = MARKER.fullmatch(text) if json_value else None
+        if whole is not None and whole["json_type"]:
+            return self._json_number(self.values[text], whole["json_type"])
         def replace(match):
             base = "[[" + match["kind"] + ":" + match["size"] + ":" + match["proof"] + "]]"
-            value = self.values[base]
+            value = self.values[match.group() if match["json_type"] else base]
             target_case = match["case"]
             if target_case:
                 if match["kind"] != "PER":
@@ -309,14 +340,21 @@ class Session:
             opaque = value["opaque_protocol"]
             if not all(isinstance(item, dict) for item in (values, kinds, urls, calls, opaque)) or set(values) != set(kinds):
                 raise ValueError()
-            # Check every base against its exact owned HMAC. Case forms come
+            # Check every base against its exact owned HMAC. Issued forms come
             # from the authenticated prior state, not current morphology/NER.
             for marker, original in values.items():
                 parsed = MARKER.fullmatch(marker)
                 if parsed is None or not isinstance(original, str) or not original or kinds[marker] != parsed["kind"]:
                     raise ValueError()
                 base = "[[" + parsed["kind"] + ":" + parsed["size"] + ":" + parsed["proof"] + "]]"
-                if parsed["case"]:
+                if parsed["json_type"]:
+                    if self._marker(original, parsed["kind"]) != base:
+                        raise ValueError()
+                    self._json_number(original, parsed["json_type"])
+                    if any(issued in values and values[issued] != original for issued in
+                           (base, base[:-2] + "|jint]]", base[:-2] + "|jfloat]]")):
+                        raise ValueError()
+                elif parsed["case"]:
                     if parsed["kind"] != "PER" or base not in values:
                         raise ValueError()
                 else:
@@ -344,6 +382,13 @@ class Session:
         except (InvalidToken, UnicodeError, ValueError, TypeError, KeyError):
             raise ContextUnavailable("Checkpoint обезличивания повреждён или принадлежит другому пользователю/чату.") from None
         with self._lock:
+            for marker, original in values.items():
+                parsed = MARKER.fullmatch(marker)
+                if not parsed["case"]:
+                    base = "[[" + parsed["kind"] + ":" + parsed["size"] + ":" + parsed["proof"] + "]]"
+                    if any(issued in self.values and self.values[issued] != original for issued in
+                           (base, base[:-2] + "|jint]]", base[:-2] + "|jfloat]]")):
+                        raise ContextUnavailable("Checkpoint конфликтует с точным защищённым состоянием.")
             for old, incoming in ((self.values, values), (self.kinds, kinds), (self.urls, urls), (self.raw_calls, calls), (self.opaque_protocol, opaque)):
                 if any(key in old and old[key] != item for key, item in incoming.items()):
                     raise ContextUnavailable("Checkpoint конфликтует с точным защищённым состоянием.")
