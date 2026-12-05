@@ -1,6 +1,93 @@
 # GOAL #623: minimal native SM quality candidate
 
-## Current decision: first independent v6 failed
+## Current decision: first independent final-v7 failed
+
+The first final-v7 measurement fully hid all 110 sensitive values, but **failed
+the unchanged ordinary-text and subject-separation requirements**. Feature and
+permanent API selection remain unchanged. Input
+`47ee4e1de841f57f9d7f90d94283bd5a33c5a30f64ce222959bf1fbdb9a95a0a`
+contains nine independently authored documents, 61 identity values, 49 labelled
+requisites/contacts and 53 ordinary controls. Root read their semantics and four
+role questions before inference; no annotation was changed.
+
+| Requirement on this set | First actual final-v7 |
+| --- | ---: |
+| Complete sensitive values / identity / labelled RF-contact | 110/110; 61/61; 49/49 |
+| Extra ordinary alphanumeric characters | 78/4533 = 1.720715%: FAIL |
+| Changed ordinary controls | 1/53: FAIL |
+| Cross-subject markers | 1: FAIL |
+| Exact typed restoration | true |
+
+Run `9c3d7f15f3834b1086b58e05146f1b00` used a new capture (26 requests,
+51 texts), the unchanged native service after bank repair, and actual Session
+replay. The verifier's only addition since `ad04` is a private native encrypted
+checkpoint per document before release, bound to source/input/actor/context and
+producer. Its source hash is
+`5e82d8649dd14a5cbc252c652a7d5245035317bc59cf17239a8ed08f8dc0ed89`;
+scoring, detector requests and thresholds did not change. All nine checkpoints
+are available. Original `ad04` bytes and the first output are retained.
+
+Saved-output attribution identifies spaCy as owner of 64 extra characters,
+Slovnet of 12, and SignedField of two. The changed control is a printed record
+number in an undated first-line document heading. The cross-subject marker
+comes from SignedField accepting the next company's legal form as an OCR
+continuation of a completed bank account. These are observed source boundaries,
+not evidence that Session inferred or merged participant identities.
+
+Preparing four real-model role requests also exposed information loss without
+spending model calls: customer/executor role declarations and a payment-recipient
+role were masked as persons. Stock checkpoint import/restore exactly recovered
+all four originals, but does not restore information before the model reasons.
+Role calls are deferred while these confirmed source semantics are corrected.
+
+The native phase observed all 51 texts, 620 span records and 13 recognizers.
+Process peak RSS was 810936 KiB and startup 2.649s; these are not API p95 or
+minimum hardware requirements. Native/replay/capture units, containers and
+stages were removed; managed exit was 0 with cleanup confirmed. Product verdict
+remains FAIL. Private artifacts: `GOAL623_FINAL_V7_FIRST_FAILURE.private.md`,
+`quality-native-final-independent-v7-attribution.private.json` and the immutable
+first-run outputs. Any subsequent measurement of this set is seen, not fresh.
+
+## Changed-source seen-v7 result
+
+Source `d7fdd0e7` repairs these confirmed boundaries in the existing owner:
+signed numeric continuation stops at a separately declared quoted company;
+anchored party-role declarations and later uses of the same existing role
+grammar remain public business language; a dateless document heading requires
+the complete explicit document-type/party-role/number structure. Known private
+values and quoted names retain priority. No product-word suppressor, participant
+identity resolver, new model or global role-word list was added.
+
+All 133 native NoNN tests passed in 20.156s using the same bounded qualified
+environment. The local completion check initially misread a newline; its source
+unit had exited 0. Addressed cleanup then confirmed MainPID 0, empty cgroup,
+removed staging and no remaining owned unit without rerunning any tests.
+
+Run `641facf26790444da6c8f1011070a3fe` measured the changed detector and actual
+Session on **seen-v7**, retaining the same input, verifier and thresholds:
+110/110 complete, identity 61/61, labelled RF/contact 49/49, extra 16/4533 =
+0.352967%, changed controls 0, cross-subject markers 0 and typed restoration true.
+The unchanged capture was reusable because gateway/input/request bodies are
+identical and requests precede Session token creation in this one-turn route.
+The original independent FAIL remains immutable.
+
+Actual outgoing texts now retain all four previously hidden role words. The
+buyer and seller repeated names use the same full ORG marker as their first
+mentions; the bank account no longer consumes the following company's legal
+form. Nine native encrypted checkpoints remain bound to their actual input,
+document, actor/context, producer and gateway sources. These are context and
+roundtrip facts, not real-model answer acceptance. Remaining 16 extra characters
+belong to Slovnet (12), SignedField (2) and spaCy (2).
+
+Native and replay units/containers/stages were removed; managed exit 0 and exact
+cleanup were confirmed. Private evidence:
+`GOAL623_FINAL_V7_SEEN_REPAIR1_ACTUAL.private.md`, native result `a41b22c1...`,
+replay result `1e222200...`, window
+`13d4ac8efcbefb6165d77a5f1e402ca11fa843ecb741513a6854754313a4bac5`.
+The independently authored next final set and real model role answers remain
+required. No production, permanent API selection or acceptance threshold changed.
+
+## Previous independent v6 failure and source repair
 
 The first independent v6 measurement on source `3c490447` completed with the
 unchanged acceptance thresholds. **Quality is not accepted; feature stays OFF.**

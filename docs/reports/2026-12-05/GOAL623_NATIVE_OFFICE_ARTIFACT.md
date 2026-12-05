@@ -1,5 +1,97 @@
 # Native child to actual Office artifact
 
+## Accepted XLSX/PPTX engineering scope
+
+Run `a38ed3ac6d714d39bbfe615e603f2edf` completed on actual mounted source
+`3beebaed7f34151cdcb0f9057be9a85570f42dfb`: 19 fixed-provider requests,
+two sequential stock foreground children and ten real Office operations.
+Each child loaded installed format guidance, created its file, inspected and
+rendered the masked version, then finalized locally. Both final native Files
+were downloaded by the genuine human and stock child with HTTP 200 and exact
+SHA256. Human-only native inspection/render followed without another provider
+request. This qualifies the synthetic engineering case, not real-model utility,
+anonymizer quality, browser/desktop Office or production acceptance.
+
+The ordinary parent retained the actual `gpt-6.1-terra` profile, selected native
+Tools and complete versioned `artifact-workflow` Skill. The complete guide was
+present exactly once before effects; no redundant Skill reads were scripted.
+The real Socket.IO namespace used human JWT authentication. Each child created
+and completed its own native Tasks plan through the advertised builtins; saved
+Chats confirmed both completed plans independently of final answer text. The
+pre-existing parent component-fixture plan was completed through native Chats
+only after artifact checks. Its two completed tasks were read back separately;
+this is not model-planning acceptance.
+
+Twenty-six independent root SQL snapshots retained the signed receipt and
+checkpoint. Every actual Office effect joined the current actor/root/producer,
+call/name and raw/served argument digests before execution. All 19 actual
+provider bodies excluded all seven original synthetic facts. Each request held
+at most one masked image; the only provider image hashes matched the two actual
+masked previews. Neither final PNG entered the provider. The largest actual
+body was 236,805 bytes, below the selected 12 MiB admission bound.
+
+| Actual retained artifact | Bytes | SHA256 |
+| --- | ---: | --- |
+| Final native XLSX | 4,768 | `47a1db4ce3850a9a05ebfa8bb802e3bd797e4452718787d41e0297e9c7da749e` |
+| Final native PPTX | 10,100 | `bf5dbdfe56cdca671cc643cd6d03e17fac3a4224b6e8d6080cf76a82ec216975` |
+| Human-only final XLSX PNG | 34,877 | `2f8a1a8ce116502568721ac381e9b9e99ac4d35341534a6b44d7893d9143b59d` |
+| Human-only final PPTX PNG | 60,596 | `c74a4294a98ba6f415c560db72fa26f0f6dfa5b17a356f9f0513d136057a6f70` |
+
+Both PNGs are 1600×1200. The delegated root reviewer opened these exact retained
+images and accepted all seven participant/requisite values, literal digits,
+company quotes and the two-line address as legible, without opaque markers,
+overlap or clipping. XLSX labels and Outside-Control-42 remained visible. PPTX
+Inside-Control-17 and Outside-Control-42 remained inside the slide. Read-only
+OOXML checks also preserved unrelated cells, the complete style part, column
+widths, row heights and target cell styles; PPTX preserved all outside shapes
+and target identity/geometry. This is native renderer acceptance, not a desktop
+Excel/PowerPoint launch.
+
+For each format, the foreign owner read its positive-control File with HTTP 200.
+The stock child was denied that File by native ACL with 404; the unchanged
+Office adapter returned its established 502 download-error detail without file
+or CLI output. Own human/child reads returned 200. Invalid/revoked credential
+controls remain the separately accepted DOCX auth-only evidence below; they
+were not replayed to inflate this formats run.
+
+The 320 fixture assertions support these actual artifacts and boundaries.
+All 70 uploaded hashes matched the frozen input manifest
+`0fbaca8c4e3b4facfb40c76e9411b994b9ea48c529e9dc2ee1b550723a6ed887`;
+30 installed WebUI module pins and the same three immutable images matched.
+The isolated subagent/anonymizer features were enabled for this engineering
+case while production remains off. The Word-only worker profile was unchanged.
+
+The bounded QA allocation was gateway 960 MiB, WebUI 832 MiB and Office 512 MiB
+(2.25 GiB total), CPU 2, native TTL 430 seconds and managed local TTL 720 seconds.
+Seventeen native samples observed gateway cgroup peak up to 775,471,104 bytes;
+WebUI's full-run cgroup peak reached its 872,415,232-byte cap with 15 PIDs.
+Office's largest sampled Docker reading was 272.5 MiB (rounded), and host
+MemAvailable minimum was 1,848,766,464 bytes. No gateway OOM or 512 MiB host-floor
+abort occurred. These observations are not minimum RAM/RSS requirements.
+The new bounded resource samples/log used 24,736/18,248 bytes; original forensic
+payloads are retained separately. No resource cap was raised during execution.
+
+The managed Job exited 0. Exact gateway/WebUI/Office containers, private network
+and owned stage were removed, and both native remaining-resource and managed
+status audits were empty. Evidence and final artifacts remain private under
+`local/goal623-stage1/response-barrier-isolated/goal623-office-formats-20261205-161452/`.
+The temporary native File IDs were not production links and expired with the
+isolated WebUI. Raw payloads, credentials and artifact bytes are not committed.
+
+Earlier failures remain evidence: missing native Socket selection/readiness,
+missing child Tasks, the conservative `wrap` classification gap, and the old
+gateway OOM preceded this success. Run `c80ae059f3bb4480b128aeeedf88548c` produced
+a semantically checked final XLSX but stopped on a native PPTX preview truncated
+inside a marker. The API repair omits only the redundant preview proven equal
+to the native 50-UTF-16-unit prefix plus ellipsis, preserving full text, all node
+properties and user fields. The marker/Session checks were not weakened. The
+derived preview rule is defined by
+[OfficeCLI 1.0.152 ShapeToNode](https://github.com/iOfficeAI/OfficeCLI/blob/v1.0.152/src/officecli/Handlers/Pptx/PowerPointHandler.NodeBuilder.cs#L908).
+The successful run recreated and qualified both actual files; it does not
+overwrite any retained failure or turn their partial results into a PASS.
+
+## Previously accepted DOCX scope
+
 The isolated native child produced a real final OpenWebUI File from the approved
 corporate DOCX. Its downloaded bytes passed source-preservation checks and an
 actual four-page Microsoft Word render. This is scoped engineering evidence with
