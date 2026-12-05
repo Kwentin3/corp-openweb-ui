@@ -435,6 +435,8 @@ class Proof:
     def formats_tool_step(self, payload, count):
         """Fixed provider leaf: native tool outputs own every File ID/SHA/path."""
         outputs, inspections, plans, facts, extension = [], [], [], {}, None
+        call_names = {item.get("call_id"): item.get("name") for item in payload["input"]
+            if item.get("type") == "function_call" and item.get("call_id")}
         for item in payload["input"]:
             if item.get("role") == "user":
                 content = item.get("content", [])
@@ -450,9 +452,19 @@ class Proof:
             if isinstance(text, list): text = "".join(part.get("text", "") for part in text if isinstance(part, dict))
             try: value = json.loads(text)
             except (TypeError, ValueError): continue
-            if isinstance(value, dict) and "result_file_id" in value: outputs.append(value)
-            if isinstance(value, dict) and "officecli_result" in value: inspections.append(value)
-            if isinstance(value, dict) and isinstance(value.get("tasks"), list): plans.append(value["tasks"])
+            name = call_names.get(item.get("call_id"))
+            if isinstance(value, dict) and name in ("create_office_spreadsheet", "create_office_presentation",
+                    "apply_office_spreadsheet_batch", "apply_office_presentation_batch") and "result_file_id" in value:
+                self.check("native Office result binds its actual operation File ID and digest",
+                    bool(re.fullmatch(r"[0-9a-f-]{36}", str(value["result_file_id"])))
+                    and bool(re.fullmatch(r"[0-9a-f]{64}", str(value.get("result_sha256"))))
+                    and value.get("result_file", {}).get("id") == value["result_file_id"]
+                    and value.get("download_url") == "/api/v1/files/" + value["result_file_id"] + "/content")
+                outputs.append(value)
+            if isinstance(value, dict) and name in ("inspect_office_spreadsheet", "inspect_office_presentation") and "officecli_result" in value:
+                inspections.append(value)
+            if isinstance(value, dict) and name in ("create_tasks", "update_task") and isinstance(value.get("tasks"), list):
+                plans.append(value["tasks"])
         self.check("format leaf receives its selected format and all seven protected fields",
             extension in ("xlsx", "pptx") and set(facts) == {key for key, _, _ in FORMAT_FACTS})
         if count == 0:
@@ -1049,6 +1061,16 @@ class Proof:
         report["provider_image_sha256"] = sorted(provider_hashes)
         await self.Chats.update_chat_tasks_by_id(self.chat, [{**row, "status": "completed"} for row in self.format_tasks])
         report["task_fixture_scope"] = "Pre-existing parent Tasks seeded through native Chats for this component case; completed after actual Files/props/ACL/render checks, not model-planning acceptance"
+        report["saved_task_plans"] = {"parent": await self.Chats.get_chat_tasks_by_id(self.chat), "children": []}
+        self.check("parent native plan is completed after actual artifact acceptance", bool(report["saved_task_plans"]["parent"])
+            and all(task.get("status") == "completed" for task in report["saved_task_plans"]["parent"]))
+        for child in self.report["native_cases"][-1]["children"]:
+            chat_id = child["body"]["chat_id"]
+            own_chat = await self.Chats.get_chat_by_id_and_user_id(chat_id, self.user.id)
+            tasks = own_chat.tasks if own_chat else []
+            report["saved_task_plans"]["children"].append({"chat_id": chat_id, "tasks": tasks})
+            self.check("each real child owns its completed native Tool-created plan", len(tasks or []) == 1
+                and tasks[0].get("status") == "completed" and bool(tasks[0].get("id")))
 
     def check_formats_xml(self, masked, final, extension):
         """Read-only artifact semantics/props; OfficeCLI remains the writer."""
