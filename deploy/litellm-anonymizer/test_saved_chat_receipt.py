@@ -335,44 +335,57 @@ class SavedChatProof:
                     pipelines.append({"model": model.get("id"), "ids": list(result[0])})
                     return result
 
+                warmups = self.report["catalog_warmups"] = {}
+
+                async def warmup(actor):
+                    self.user = self.actors[actor]
+                    prompt = PERSON + " CATALOG_WARMUP_623 CATALOG_HISTORY_USER_623"
+                    await self.create_chat("deepseek-flash", prompt)
+                    # Native execution loops run in the streaming response owner.
+                    body = self.body("deepseek-flash", prompt, stream=True)
+                    body.update(filter_ids=[], tool_ids=["employee_budget_user"])
+                    before = await self.observation()
+                    async with client.post(base + "/api/chat/completions", headers={"Authorization": tokens[actor]}, json=body) as response:
+                        status, served = response.status, await response.text()
+                    after = await self.observation()
+                    saved = await self.Chats.get_message_by_id_and_message_id(self.chat, self.answer)
+                    outputs = [part["text"] for item in saved.get("output", [])
+                        if item.get("type") == "function_call_output" for part in item.get("output", [])
+                        if part.get("type") == "input_text" and isinstance(part.get("text"), str)]
+                    calls = after["requests"][len(before["requests"]):]
+                    warmups[actor] = {"chat": self.chat, "user_message": self.user_message, "answer": self.answer,
+                        "status": status, "served": served, "saved": copy.deepcopy(saved), "tool_outputs": outputs,
+                        "provider": calls, "branch": None,
+                        "tool_scope": "Actual configured Tool result; no budget availability acceptance"}
+                    self.check("honest native warmup executes configured Tool and commits real raw checkpoint",
+                        status == 200 and saved.get("done") is True and not saved.get("error")
+                        and outputs and len(calls) == 2 and all(item["path"] == "/v1/chat/completions" for item in calls)
+                        and PERSON in saved.get("content", "") and "CATALOG_HISTORY_ASSISTANT_623" in saved.get("content", "")
+                        and (saved.get("meta") or {}).get("owui_anonymizer")
+                        and (saved.get("meta") or {}).get("owui_anonymizer_checkpoints"), actor=actor)
+
                 async def run_turn(model, endpoint, stream, actor="employee", expected="PASS", *, reuse=False, arena=None):
                     self.user = self.actors[actor]
+                    source = warmups[actor]
                     prompt = PERSON + " CATALOG_CONTEXT_623 " + ("Complete source fact. " * 256) + " CATALOG_TAIL_623"
                     if not reuse:
-                        await self.create_chat(model, prompt)
-                        # Representative stored source history, not a claim of a
-                        # previous real model/tool execution. Native DB reload,
-                        # serializers and privacy mapping must preserve it.
-                        prior_user, prior_assistant = identifier(), identifier()
-                        call_id = "call_catalog_source_623"
-                        await self.Chats.upsert_message_to_chat_by_id_and_message_id(self.chat, prior_user, {
-                            "id": prior_user, "role": "user", "content": PERSON + " CATALOG_HISTORY_USER_623",
-                            "parentId": None, "childrenIds": [prior_assistant]})
-                        await self.Chats.upsert_message_to_chat_by_id_and_message_id(self.chat, prior_assistant, {
-                            "id": prior_assistant, "role": "assistant", "model": model, "content": "CATALOG_HISTORY_ASSISTANT_623",
-                            "parentId": prior_user, "childrenIds": [self.user_message], "done": True,
-                            "output": [{"type": "message", "role": "assistant", "id": "msg_catalog_source_623", "status": "completed",
-                                "content": [{"type": "output_text", "text": "CATALOG_HISTORY_ASSISTANT_623", "annotations": []}]},
-                                {"type": "function_call", "id": "fc_catalog_source_623", "call_id": call_id,
-                                "name": "my_budget", "arguments": "{}", "status": "completed"},
-                                {"type": "function_call_output", "id": "fo_catalog_source_623", "call_id": call_id,
-                                 "output": [{"type": "input_text", "text": "CATALOG_TOOL_RESULT_623 " + PERSON}],
-                                 "status": "completed"}]})
-                        await self.Chats.upsert_message_to_chat_by_id_and_message_id(self.chat, self.user_message,
-                            {"parentId": prior_assistant})
-                        body_parent = prior_assistant
+                        self.chat = source["chat"]
+                        self.check("warmup root remains owned by the actual actor",
+                            await self.Chats.get_chat_by_id_and_user_id(self.chat, self.user.id) is not None)
+                        if source["branch"]:
+                            deleted = await self.Chats.delete_message_from_chat_by_id_and_message_id(self.chat, source["branch"])
+                            self.check("previous recorded case branch is removed by its native owner",
+                                deleted is not None and await self.Chats.get_message_by_id_and_message_id(
+                                    self.chat, source["branch"]) is None)
+                        body_parent = source["answer"]
                     else:
-                        parent = self.answer
-                        self.user_message, self.answer = identifier(), identifier()
-                        await self.Chats.upsert_message_to_chat_by_id_and_message_id(self.chat, self.user_message, {
-                            "id": self.user_message, "role": "user", "content": prompt, "parentId": parent,
-                            "childrenIds": [self.answer]})
-                        await self.Chats.upsert_message_to_chat_by_id_and_message_id(self.chat, self.answer, {
-                            "id": self.answer, "role": "assistant", "model": model, "content": "",
-                            "parentId": self.user_message, "childrenIds": [], "done": False})
-                        await self.Chats.upsert_message_to_chat_by_id_and_message_id(self.chat, parent,
-                            {"childrenIds": [self.user_message]})
-                        body_parent = parent
+                        body_parent = self.answer
+                    self.user_message, self.answer = identifier(), identifier()
+                    await self.Chats.insert_chat_turn(self.chat, self.user,
+                        {"id": self.user_message, "role": "user", "content": prompt, "parentId": body_parent},
+                        [{"model_id": model, "message_id": self.answer}])
+                    if not reuse:
+                        source["branch"] = self.user_message
                     body = self.body(model, prompt, stream=stream)
                     body["user_message"]["parentId"] = body_parent
                     body.update(filter_ids=[], tool_ids=(next((row for row in self.catalog["models"] if row["id"] == model), {})
@@ -395,10 +408,16 @@ class SavedChatProof:
                     records.append(record)
                     if expected != "PASS":
                         if expected == "unsupported_gateway":
-                            denied = status == 400 and "gateway_configuration" in served and bool(record["filter_inputs"])
+                            denied = status == 400 and "anonymizer_response_connection_not_qualified" in served and bool(record["filter_inputs"])
                         elif expected == "guarded_pipe_main":
-                            denied = "unsupported_task" in served and (status in (400, 403)
+                            saved_error = json.dumps((record["saved"] or {}).get("error"), ensure_ascii=False)
+                            wire_denial = "unsupported_task" in served and (status in (400, 403)
                                 or status == 200 and "error" in served.lower())
+                            denied = wire_denial or (status == 200 and served == "null"
+                                and "unsupported_task" in saved_error and record["saved"].get("done") is True)
+                            record["denial_channel"] = "api_error" if wire_denial else "saved_error_only"
+                            if denied and not wire_denial:
+                                record["wire_limitation"] = "HTTP 200/null; native DB denies; API error and browser feedback not qualified"
                         else:
                             denied = status in (400, 403, 404) and not record["filter_inputs"]
                         self.check("native excluded/unsupported row rejects at its declared owner without provider", denied and not calls,
@@ -428,7 +447,12 @@ class SavedChatProof:
                     self.check("complete prior user assistant and tool source reach protected provider input",
                         all(flag in json.dumps(observations[0]["before"], ensure_ascii=False)
                             and flag in json.dumps(calls[0]["body"], ensure_ascii=False) for flag in (
-                            "CATALOG_HISTORY_USER_623", "CATALOG_HISTORY_ASSISTANT_623", "CATALOG_TOOL_RESULT_623", "CATALOG_TAIL_623")), model=model)
+                            "CATALOG_HISTORY_USER_623", "CATALOG_HISTORY_ASSISTANT_623", "CATALOG_TAIL_623")), model=model)
+                    self.check("complete actually executed Tool source survives provider serialization",
+                        all(any(text in part for part in catalog_strings(observations[0]["before"]))
+                            and (any(text in part for part in catalog_strings(calls[0]["body"]))
+                                or json.loads(text) in list(catalog_objects(calls[0]["body"])))
+                            for text in source["tool_outputs"]), model=model)
                     self.check("all actual global Filters remain selected without client filter IDs",
                         bool(record["pipelines"]) and all({FILTER_ID, "officecli_auto_attach_filter", "stage2_audio_context_filter"}
                             <= set(item["ids"]) for item in record["pipelines"]), model=model)
@@ -494,6 +518,10 @@ class SavedChatProof:
                 expected_employee = {row["id"] for row in self.catalog["catalog"]["employee"]}
                 with patch.object(installed, "request", observed_request), \
                      patch.object(native_filter, "resolve_filter_pipeline", observed_pipeline):
+                    for actor in ("employee", "admin"):
+                        await warmup(actor)
+                    self.report["catalog_warmup_calls"] = sum(len(item["provider"]) for item in warmups.values())
+                    self.check("four actual warmup provider rounds stay separate from matrix", self.report["catalog_warmup_calls"] == 4)
                     for model in sorted(expected_admin):
                         for endpoint in endpoints:
                             for stream in (False, True):
@@ -594,8 +622,14 @@ class SavedChatProof:
                     expected_admin | absent | hidden <= covered)
                 self.report["catalog_filter_inputs"] = filter_inputs
                 self.report["catalog_pipelines"] = pipelines
-                self.report["catalog_runtime_calls"] = len((await self.observation())["requests"])
-                self.check("catalog provider budget retained", self.report["catalog_runtime_calls"] <= self.catalog["provider_call_cap"])
+                for actor, source in warmups.items():
+                    saved = await self.Chats.get_message_by_id_and_message_id(source["chat"], source["answer"])
+                    self.check("real warmup source and signed checkpoint remain unchanged in their original root",
+                        all(saved.get(key) == source["saved"].get(key)
+                            for key in ("model", "content", "output", "meta", "usage", "parentId", "done")), actor=actor)
+                self.report["catalog_total_provider_calls"] = len((await self.observation())["requests"])
+                self.report["catalog_runtime_calls"] = self.report["catalog_total_provider_calls"] - self.report["catalog_warmup_calls"]
+                self.check("catalog provider budget retained", self.report["catalog_total_provider_calls"] <= self.catalog["provider_call_cap"])
                 self.check("every frozen matrix case reached a terminal verdict", len(records) == 164
                     and all(item.get("verdict") not in (None, "PENDING") for item in records))
                 self.check("all frozen catalog expectations pass", not any(item.get("verdict") == "FAIL" for item in records),

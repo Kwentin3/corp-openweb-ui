@@ -205,6 +205,17 @@ class Boundary(BaseHTTPRequestHandler):
             # Only the HTTP provider leaf is fixed. Native provider-specific
             # LiteLLM transforms, gateway auth, guardrail and codec still run.
             text = "CATALOG_RESULT " + marker.group() + " CATALOG_TAIL_623"
+            latest_user = next((message.get("content", "") for message in reversed(value.get("messages", []))
+                                if message.get("role") == "user"), "")
+            warmup = "CATALOG_WARMUP_623" in str(latest_user) and "CATALOG_CONTEXT_623" not in str(latest_user)
+            tool = None
+            if warmup:
+                text = "CATALOG_HISTORY_ASSISTANT_623 " + marker.group()
+                if not any(message.get("role") == "tool" for message in value.get("messages", [])):
+                    advertised = {item.get("function", item).get("name") for item in value.get("tools", [])}
+                    if "my_budget" not in advertised:
+                        return self.send_json({"error": "Actual configured warmup Tool schema absent"}, 400)
+                    tool = "my_budget"
             if contains_native_fixture_original(value):
                 return self.send_json({"error": "Catalog input contains an original fixture entity"}, 400)
             if catalog_wire == "anthropic":
@@ -212,8 +223,8 @@ class Boundary(BaseHTTPRequestHandler):
             if catalog_wire == "gemini":
                 return self.catalog_gemini(value, text)
             if self.path == "/v1/responses":
-                return self.send_responses(value, text, None)
-            return self.chat(value, text, None)
+                return self.send_responses(value, text, tool)
+            return self.chat(value, text, tool)
         if self.server.native_child is not None:
             if self.path != "/v1/responses" or contains_native_fixture_original(value):
                 return self.send_json({"error": "Native child fixed provider requires protected Responses input"}, 400)
