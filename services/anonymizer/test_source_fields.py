@@ -44,7 +44,7 @@ class SourceFieldTest(unittest.TestCase):
             type(self).native_names = SimpleNamespace(name="SlovnetRecognizer", full_names=grammar)
         return self.native_names
 
-    def native_sentence_artifacts(self, text, verb="Прошу"):
+    def native_sentence_artifacts(self, text, verb="Прошу", infinitive=None):
         import spacy
         from presidio_analyzer.nlp_engine import NlpArtifacts
 
@@ -53,6 +53,9 @@ class SourceFieldTest(unittest.TestCase):
             if token.text == verb:
                 token.pos_ = "VERB"
                 token.set_morph("VerbForm=Fin")
+            elif token.text == infinitive:
+                token.pos_ = "VERB"
+                token.set_morph("VerbForm=Inf")
         return NlpArtifacts([], doc, [token.idx for token in doc], [], None, "ru")
 
     def native_result(self, text, value, entity="ORGANIZATION", owner="SlovnetRecognizer", score=.73):
@@ -952,6 +955,48 @@ class SourceFieldTest(unittest.TestCase):
         before = (raw.start, raw.end, raw.entity_type, raw.score)
         SourceFieldContextEnhancer().enhance_using_context(text, [raw, *self.native_name_results(text)], self.native_sentence_artifacts(text), [grammar])
         self.assertEqual((raw.start, raw.end, raw.entity_type, raw.score), before)
+
+    def test_person_physical_clause_requires_first_adjacent_finite_infinitive_tokens(self):
+        from razdel import sentenize
+        from field_context import known_value_recognizer
+
+        person = "Виктор Леонидович Громов"
+        cases = (("Требую направить комплект.", "Требую", "направить", True, True),
+                 ("Желаю получить материалы.", "Желаю", "получить", True, True),
+                 ("Прошу материалы.", "Прошу", None, True, False),
+                 ("Направить требую комплект.", "требую", "Направить", True, False),
+                 ("Прошу Вас направить комплект.", "Прошу", "направить", True, False),
+                 ("Прошу, направить комплект.", "Прошу", "направить", True, False),
+                 ("Прошу\nнаправить комплект.", "Прошу", "направить", True, False),
+                 ("Прошу направить комплект.", None, None, True, False),
+                 ("Прошу направить комплект.", "Прошу", "направить", False, False))
+        for clause, finite, infinitive, witness, clipped in cases:
+            text = person + "\n" + clause
+            following = len(person) + 1
+            with self.subTest(clause=clause, witness=witness, tags=(finite, infinitive)):
+                self.assertFalse(any(s.start == following for s in sentenize(text)))
+                artifacts = self.native_sentence_artifacts(text, finite, infinitive)
+                first = next(t for t in artifacts.tokens if t.idx >= following and not t.is_space)
+                # Native overgrowth ends at the leading word. The infinitive
+                # is beyond that raw end, but already in the supplied artifacts.
+                raw = RecognizerResult("PERSON", 0, first.idx + len(first), .73,
+                    recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: "SpacyRecognizer"})
+                facts = self.native_name_results(text)
+                self.assertTrue(any((r.start, r.end) == (0, len(person)) for r in facts))
+                SourceFieldContextEnhancer().enhance_using_context(text, [raw, *(facts if witness else [])],
+                    artifacts, [self.native_name_grammar()])
+                self.assertEqual((raw.start, raw.end, raw.entity_type, raw.score),
+                                 (0, len(person) if clipped else first.idx + len(first), "PERSON", .73))
+        # An actual accepted Session literal keeps priority over this fallback.
+        text = person + "\nТребую направить комплект."
+        literal = person + "\nТребую"
+        session = self.actual_session()
+        session.token(literal, "PERSON")
+        known = [known_value_recognizer(p["supported_entity"], p["deny_list"], name=f"KnownSession{i}")
+                 for i, p in enumerate(session.known_recognizers([text]))]
+        results = self.analyzer.analyze(text, "ru", ad_hoc_recognizers=known,
+            nlp_artifacts=self.native_sentence_artifacts(text, "Требую", "направить"))
+        self.assertTrue(any(r.entity_type == "PER" and (r.start, r.end) == (0, len(literal)) for r in results))
 
     def test_bare_numeric_address_slot_keeps_wrapped_tail_and_next_sentence(self):
         address = "654321, г. Киров, ул. Учебная,\nд. 42, блок Г, техническое помещение 8"

@@ -515,7 +515,7 @@ def _complete_name_spans(text, recognizers, ranges):
 
 
 def _person_sentence_end(text, result, names, observed_people, sentences, nlp_artifacts):
-    """A complete current fact plus independent native sentence, or no change."""
+    """A complete current fact plus native sentence/clause, or no change."""
     if nlp_artifacts is None:
         return result.end
     ends = [end for start, end in names if start == result.start and end < result.end and (start, end) in observed_people]
@@ -531,13 +531,25 @@ def _person_sentence_end(text, result, names, observed_people, sentences, nlp_ar
         while following < len(text) and text[following] in " \t\r":
             following += 1
         sentence = next((s for s in sentences if s.start == following), None)
-        if sentence is None:
-            continue
-        tokens = [t for t in nlp_artifacts.tokens if following <= t.idx < sentence.stop and t.is_alpha]
-        # A grammar can misread a greeting as surname. A next-line real
-        # surname is not an independent verbal sentence, even if capitalized.
-        if len(tokens) >= 2 and tokens[0].idx == following and tokens[0].pos_ == "VERB" and tokens[0].morph.get("VerbForm") == ["Fin"]:
-            return end
+        if sentence is not None:
+            tokens = [t for t in nlp_artifacts.tokens if following <= t.idx < sentence.stop and t.is_alpha]
+            # A grammar can misread a greeting as surname. A next-line real
+            # surname is not an independent verbal sentence, even if capitalized.
+            if len(tokens) >= 2 and tokens[0].idx == following and tokens[0].pos_ == "VERB" and tokens[0].morph.get("VerbForm") == ["Fin"]:
+                return end
+        # Formal headings may share one coarse Razdel sentence with the body.
+        # A leading finite->infinitive clause can prove this physical boundary
+        # independently. Read the first actual tokens, not the first two verbs.
+        line_end = text.find("\n", following)
+        line_end = len(text) if line_end < 0 else line_end
+        tokens = [t for t in nlp_artifacts.tokens if following <= t.idx < line_end and not t.is_space]
+        if len(tokens) >= 2:
+            finite, infinitive = tokens[:2]
+            if (finite.idx == following and finite.pos_ == "VERB" and finite.morph.get("VerbForm") == ["Fin"]
+                    and infinitive.pos_ == "VERB" and infinitive.morph.get("VerbForm") == ["Inf"]
+                    and infinitive.idx + len(infinitive) <= line_end
+                    and re.fullmatch(r"[ \t]+", text[finite.idx + len(finite):infinitive.idx])):
+                return end
     return result.end
 
 
