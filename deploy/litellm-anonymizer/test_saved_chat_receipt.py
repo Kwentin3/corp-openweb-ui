@@ -212,7 +212,8 @@ class SavedChatProof:
 
     async def prepare_catalog(self, fixture_path):
         """Seed native owners; native startup/resolver owns both model caches."""
-        from open_webui import main
+        from importlib import import_module
+        main = import_module("open_webui.main")
         from open_webui.models.chats import Chats, ChatForm
         from open_webui.utils import middleware
         from starlette.requests import Request
