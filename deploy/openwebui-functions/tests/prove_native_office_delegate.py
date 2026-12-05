@@ -709,7 +709,7 @@ class Proof:
             contexts = {}
             for actor in (self.user, foreign):
                 aid = str(uuid4())
-                created = await self.Chats.insert_new_chat(actor.id, self.ChatForm(chat={"title": "Auth-only File context",
+                created = await self.Chats.insert_new_chat(str(uuid4()), actor.id, self.ChatForm(chat={"title": "Auth-only File context",
                     "history": {"messages": {aid: {"id": aid, "role": "assistant", "content": "", "done": True}}, "currentId": aid}}))
                 contexts[actor.id] = {"X-OpenWebUI-Chat-Id": created.id, "X-OpenWebUI-Message-Id": aid}
             async def native_file(subject, authorization, file_id, expected):
