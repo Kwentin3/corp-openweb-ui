@@ -335,7 +335,7 @@ class SavedChatProof:
                     pipelines.append({"model": model.get("id"), "ids": list(result[0])})
                     return result
 
-                async def turn(model, endpoint, stream, actor="employee", expected="PASS", *, reuse=False, arena=None):
+                async def run_turn(model, endpoint, stream, actor="employee", expected="PASS", *, reuse=False, arena=None):
                     self.user = self.actors[actor]
                     prompt = PERSON + " CATALOG_CONTEXT_623 " + ("Complete source fact. " * 256) + " CATALOG_TAIL_623"
                     if not reuse:
@@ -377,6 +377,7 @@ class SavedChatProof:
                     body["user_message"]["parentId"] = body_parent
                     body.update(filter_ids=[], tool_ids=(next((row for row in self.catalog["models"] if row["id"] == model), {})
                         .get("meta", {}).get("toolIds", [])))
+                    saved_before = await self.Chats.get_message_by_id_and_message_id(self.chat, self.answer)
                     before = await self.observation()
                     start = len(filter_inputs)
                     pipeline_start = len(pipelines)
@@ -388,7 +389,9 @@ class SavedChatProof:
                         "expected": expected, "status": status, "served": served, "provider": calls,
                         "filter_inputs": copy.deepcopy(filter_inputs[start:]), "chat": self.chat,
                         "answer": self.answer, "user_message": self.user_message,
-                        "pipelines": copy.deepcopy(pipelines[pipeline_start:])}
+                        "pipelines": copy.deepcopy(pipelines[pipeline_start:]),
+                        "saved_before": copy.deepcopy(saved_before),
+                        "saved": copy.deepcopy(await self.Chats.get_message_by_id_and_message_id(self.chat, self.answer))}
                     records.append(record)
                     if expected != "PASS":
                         if expected == "unsupported_gateway":
@@ -474,6 +477,18 @@ class SavedChatProof:
                         "corporate_anonymizer_receipt", "corporate_anonymizer_checkpoint")), model=model)
                     record["verdict"] = "PASS"
 
+                async def turn(model, endpoint, stream, actor="employee", expected="PASS", **options):
+                    first = len(records)
+                    try:
+                        await run_turn(model, endpoint, stream, actor, expected, **options)
+                    except Exception as exc:
+                        # Independent cases continue; every failed expectation
+                        # remains FAIL and the phase still fails in aggregate.
+                        if len(records) == first:
+                            records.append({"model": model, "endpoint": endpoint, "stream": stream,
+                                "actor": actor, "expected": expected})
+                        records[-1].update(verdict="FAIL", failure={"type": type(exc).__name__, "message": str(exc)})
+
                 endpoints = ("/api/chat/completions", "/api/v1/chat/completions")
                 expected_admin = {row["id"] for row in self.catalog["catalog"]["admin"]}
                 expected_employee = {row["id"] for row in self.catalog["catalog"]["employee"]}
@@ -540,7 +555,7 @@ class SavedChatProof:
                     # The actual guarded Pipe's supported entry, not an invented
                     # direct-chat bypass or a repeat of old malformed-policy cases.
                     self.user = self.actors["employee"]
-                    for source_model in ("gpt-5.4-mini", "deepseek-flash"):
+                    async def service_turn(source_model):
                         await self.create_chat(source_model, PERSON + " CATALOG_TASK_SOURCE_623 CATALOG_TAIL_623")
                         before = await self.observation()
                         async with client.post(base + "/api/v1/tasks/title/completions",
@@ -565,6 +580,15 @@ class SavedChatProof:
                         self.check("service financial user remains separately attributed",
                             any(item.get("payer") == SERVICE_PAYER for item in after["auth_reads"][len(before["auth_reads"]):]))
                         records[-1]["verdict"] = "PASS_SERVICE_TASK"
+                    for source_model in ("gpt-5.4-mini", "deepseek-flash"):
+                        first = len(records)
+                        try:
+                            await service_turn(source_model)
+                        except Exception as exc:
+                            if len(records) == first:
+                                records.append({"model": "employee_budget_service", "source_model": source_model,
+                                    "endpoint": "/api/v1/tasks/title/completions", "actor": "employee"})
+                            records[-1].update(verdict="FAIL", failure={"type": type(exc).__name__, "message": str(exc)})
                 covered = {item["model"] for item in records}
                 self.check("no current active served Workspace orphan or hidden alias is omitted",
                     expected_admin | absent | hidden <= covered)
@@ -573,7 +597,10 @@ class SavedChatProof:
                 self.report["catalog_runtime_calls"] = len((await self.observation())["requests"])
                 self.check("catalog provider budget retained", self.report["catalog_runtime_calls"] <= self.catalog["provider_call_cap"])
                 self.check("every frozen matrix case reached a terminal verdict", len(records) == 164
-                    and self.report["catalog_runtime_calls"] == 116)
+                    and all(item.get("verdict") not in (None, "PENDING") for item in records))
+                self.check("all frozen catalog expectations pass", not any(item.get("verdict") == "FAIL" for item in records),
+                    failed=sum(item.get("verdict") == "FAIL" for item in records))
+                self.check("all expected protected calls reached provider", self.report["catalog_runtime_calls"] == 116)
         finally:
             server.should_exit = True
             try:

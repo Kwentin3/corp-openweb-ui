@@ -689,6 +689,59 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(parent_request.base_model_id, "gpt-6.1-sol")
         self.assertNotIn("litellm_metadata", body)
 
+    def arena_context(self):
+        wrapper = {"id": "arena-model", "owned_by": "arena"}
+        self.messages[(CHAT, ANSWER)]["model"] = wrapper["id"]
+        self.metadata.update(model=wrapper, selected_model_id=MODEL)
+        self.request.app.state.MODELS = {wrapper["id"]: wrapper, MODEL: self.model}
+        self.request.state.metadata = self.metadata
+        self.request.state.model_id = wrapper["id"]
+        return wrapper
+
+    async def test_native_arena_signs_selected_provider_without_rewriting_saved_wrapper(self):
+        self.arena_context()
+        # The native saved-session branch shallow-copies per-answer metadata.
+        self.request.state.metadata = dict(self.metadata)
+        body = self.body()
+        before = copy.deepcopy(body)
+        prepared = await self.sign(body)
+        claims = protocol.decode_call(prepared["litellm_metadata"]["owui_budget_provenance"], SECRET,
+            user_id=USER, model=MODEL)
+        self.assertEqual(claims["answer_id"], ANSWER)
+        self.assertEqual(claims["root_chat_id"], CHAT)
+        self.assertEqual(self.messages[(CHAT, ANSWER)]["model"], "arena-model")
+        self.assertEqual({key: value for key, value in body.items() if key != "litellm_metadata"}, before)
+
+    async def test_arena_selection_requires_native_cached_objects_and_request_context(self):
+        for case in ("client_wrapper", "client_selection", "wrong_selection", "missing_selection",
+                     "wrong_request_model", "wrong_server_wrapper", "wrong_server_actor", "wrong_server_chat",
+                     "foreign_answer", "ordinary_wrapper", "nested_arena"):
+            with self.subTest(case=case):
+                wrapper = self.arena_context()
+                self.request.state.metadata = dict(self.metadata)
+                self.model["owned_by"] = "openai"
+                self.messages[(CHAT, ANSWER)].pop("user_id", None)
+                body = self.body()
+                if case == "client_wrapper": self.metadata["model"] = copy.deepcopy(wrapper)
+                elif case == "client_selection": self.request.app.state.MODELS[MODEL] = copy.deepcopy(self.model)
+                elif case == "wrong_selection": self.metadata["selected_model_id"] = "another-model"
+                elif case == "missing_selection": self.metadata.pop("selected_model_id")
+                elif case == "wrong_request_model": self.request.state.model_id = MODEL
+                elif case == "wrong_server_wrapper": self.request.state.metadata["model"] = copy.deepcopy(wrapper)
+                elif case == "wrong_server_actor": self.request.state.metadata["user_id"] = OTHER
+                elif case == "wrong_server_chat": self.request.state.metadata["chat_id"] = CHILD_CHAT
+                elif case == "foreign_answer": self.messages[(CHAT, ANSWER)]["user_id"] = OTHER
+                elif case == "ordinary_wrapper": wrapper["owned_by"] = "openai"
+                elif case == "nested_arena": self.model["owned_by"] = "arena"
+                # Non-provider models retain their existing early skip; exercise
+                # the new predicate directly for a nested Arena object.
+                if case == "nested_arena":
+                    self.assertFalse(extension.native_arena_answer(self.messages[(CHAT, ANSWER)], body,
+                        self.metadata, self.request, self.model))
+                else:
+                    with self.assertRaises(ValueError): await self.sign(body)
+                self.assertNotIn("litellm_metadata", body)
+
     async def test_ordinary_request_still_requires_its_saved_answer_model(self):
         body, _, _ = await self.community_worker(inherited_base="gpt-6.1-sol")
         self.metadata["task"] = ""

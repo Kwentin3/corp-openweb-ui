@@ -133,6 +133,26 @@ async def native_answer(chat_id, answer_id, user, *, permission="write"):
     return message
 
 
+def native_arena_answer(message, body, metadata, request, model):
+    """Recognize the native wrapper/selection pair without choosing a model."""
+    models = getattr(request.app.state, "MODELS", {})
+    original = metadata.get("model")
+    server_metadata = getattr(request.state, "metadata", None)
+    # main owns the wrapper object and metadata; middleware owns the selected
+    # cached object. Saved-session fan-out shallow-copies the native metadata.
+    return (isinstance(models, dict) and isinstance(original, dict)
+            and isinstance(server_metadata, dict)
+            and original.get("owned_by") == "arena"
+            and models.get(original.get("id")) is original
+            and server_metadata.get("model") is original
+            and getattr(request.state, "model_id", None) == original.get("id")
+            and all(server_metadata.get(key) == metadata.get(key) for key in ("user_id", "chat_id"))
+            and message.get("model") == original.get("id")
+            and isinstance(model, dict) and model.get("owned_by") != "arena"
+            and models.get(body.get("model")) is model
+            and metadata.get("selected_model_id") == body.get("model") == model.get("id"))
+
+
 async def completed_nonstream_call(body, metadata, scope, request):
     from open_webui.models.users import Users
 
@@ -285,7 +305,8 @@ class Filter:
         answer_id = canonical_uuid(metadata.get("message_id"), "answer_id")
         message = await native_answer(chat_id, answer_id, user)
         if metadata.get("task") != "sub_agent":
-            require(message.get("model") == body.get("model"), "answer_model")
+            require(message.get("model") == body.get("model")
+                    or native_arena_answer(message, body, metadata, __request__, __model__), "answer_model")
         secret, wire_model = binding
 
         context = metadata.get("chat_context")
