@@ -117,9 +117,20 @@ class Boundary(BaseHTTPRequestHandler):
 
     def do_POST(self):
         size = int(self.headers.get("Content-Length", 0))
-        if not 0 < size <= 512 * 1024:
+        office_response = getattr(self.server, "native_office", False) and self.path == "/v1/responses"
+        # One checked 8 MiB Office PNG takes <= 11,184,812 base64 bytes;
+        # the selected native context/schema envelope has 1,398,100 bytes left.
+        limit = 12 * 1024 * 1024 if office_response else 512 * 1024
+        if getattr(self.server, "native_office", False) and self.path.startswith("/v1/"):
+            if len(self.server.admissions) < 32:
+                self.server.admissions.append({"path": self.path, "content_length": size,
+                    "limit": limit, "admitted": 0 < size <= limit})
+                (self.server.evidence.parent / "request-admissions.safe.json").write_text(
+                    json.dumps(self.server.admissions, indent=2), encoding="utf-8")
+        if not 0 < size <= limit:
             return self.send_json({"error": "Bounded input required"}, 413)
-        value = json.loads(self.rfile.read(size))
+        raw_body = self.rfile.read(size)
+        value = json.loads(raw_body)
         if self.path == "/recovery-control" and self.server.recovery:
             if value.get("action") == "miss_company":
                 self.server.miss_company = True
@@ -165,6 +176,8 @@ class Boundary(BaseHTTPRequestHandler):
         if self.server.native_child is not None:
             if self.path != "/v1/responses" or contains_native_fixture_original(value):
                 return self.send_json({"error": "Native child fixed provider requires protected Responses input"}, 400)
+            if office_response:
+                (self.server.evidence.parent / f"provider-request-{len(self.server.requests):02}.json").write_bytes(raw_body)
             response = asyncio.run(self.server.native_child.request("POST", "http://fixed.invalid/v1/responses", json.dumps(value)))
             self.send_response(response.status)
             self.send_header("Content-Type", response.headers["Content-Type"])
@@ -360,7 +373,7 @@ class Boundary(BaseHTTPRequestHandler):
         return self.sse(events)
 
 
-async def serve_gateway(output, port, boundary_port, recovery=False, native_child=False):
+async def serve_gateway(output, port, boundary_port, recovery=False, native_child=False, native_office=False):
     """Use native initialization and HTTP app; retain real auth decision code."""
     import litellm
     from litellm.proxy import proxy_server
@@ -386,6 +399,7 @@ async def serve_gateway(output, port, boundary_port, recovery=False, native_chil
         boundary.requests = json.loads(boundary.evidence.read_text())
     boundary.recovery = recovery
     boundary.native_child = None
+    boundary.native_office, boundary.admissions = native_office, []
     if native_child:
         from prove_native_office_delegate import Proof
         boundary.native_child = Proof(SimpleNamespace(native_child=True))
@@ -601,6 +615,9 @@ if __name__ == "__main__":
     parser.add_argument("--boundary-port", type=int, default=4001)
     parser.add_argument("--recovery", action="store_true")
     parser.add_argument("--native-child", action="store_true")
+    parser.add_argument("--native-office", action="store_true")
     args = parser.parse_args()
+    if args.native_office and not args.native_child:
+        parser.error("--native-office requires --native-child")
     args.output.mkdir(parents=True, exist_ok=True)
-    asyncio.run(serve_gateway(args.output, args.port, args.boundary_port, args.recovery, args.native_child))
+    asyncio.run(serve_gateway(args.output, args.port, args.boundary_port, args.recovery, args.native_child, args.native_office))
