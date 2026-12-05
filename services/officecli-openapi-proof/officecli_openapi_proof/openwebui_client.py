@@ -124,8 +124,8 @@ class HttpOpenWebUiClient:
             raise OpenWebUiFailure(f"OpenWebUI public API {method} {path} failed") from error
 
     def verify_session(self, authorization: str) -> None:
-        """Delegate session authentication to the native OpenWebUI auth endpoint."""
-        self._request("GET", "/api/v1/auths/", authorization)
+        """Verify the caller through the native endpoint supporting sessions and subagents."""
+        self._request("GET", "/api/v1/users/permissions", authorization)
 
     def download(self, file_id: str, authorization: str, destination: Path) -> None:
         response = self._request("GET", native_file_content_path(file_id), authorization)

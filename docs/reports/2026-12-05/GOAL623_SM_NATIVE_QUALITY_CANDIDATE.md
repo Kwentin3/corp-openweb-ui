@@ -1,0 +1,326 @@
+# GOAL #623: minimal native SM quality candidate
+
+## Current source after the independent v5 failure
+
+The [first independent v5 FAIL](GOAL623_FRESH_V5_FAILURE.md) remains the quality
+decision: 66/71 identity values, 51/51 labelled requisites/contacts, 99/4002 extra
+ordinary alphanumeric characters, four changed negatives and one cross-subject
+marker. A previous seen-v4 PASS does not supersede it. Feature/API selection is
+unchanged. The historical measurements below are not results for the new source.
+
+Source `771e81cb954a84e90cb0be64508cf77c31c49f37` contains these corrections:
+
+- The existing address-field owner excludes a known party-role qualifier before
+  the colon from the value. A BUSINESS heading alone no longer exempts a city:
+  the bounded value must have an identifier shape. Numeric/mixed identifiers and
+  uppercase delimited codes remain supported; bare alphabetic IDs and uppercase
+  place/code ambiguity still need corpus assessment.
+- In the SM composition, primary NLP owns organization detection; supplemental
+  Slovnet retains persons/full-name grammar and locations. This is native
+  recognizer composition, not score adjustment or relabeling. NoOp artifacts
+  used for isolated JSON keys retain all Slovnet entity types; removing their
+  organization detection would regress the accepted structural-key contract.
+  The default legacy Slovnet backend keeps all its original entity types.
+- A broad Slovnet PERSON over a slash pair is discarded only when two separate
+  spaCy PERSON results have the exact outer endpoints and the sole intervening
+  source is whitespace/slash. The separate original results remain untouched.
+  Lone candidates, partial witnesses, prose and known Session literals retain
+  their original treatment; no participant identity is inferred.
+- Existing native Natasha/Yargy address facts admit structural premises with
+  numeric or letter values and agreed adjective/noun building descriptions.
+  Unnumbered facts cannot anchor a cluster. Existing address context, source
+  coordinates, structured anchors and paragraph/semicolon boundaries remain
+  responsible for acceptance; an arbitrary prose tail is never joined.
+
+One bounded Linux unit invocation ran **124 tests, all PASS**: complete
+`test_source_fields`, `test_detection_rules` and
+`test_ner_field_boundaries.SupplementalEntityScopeTest`. This exercises the real
+Natasha extractor, prior RF/address/source contracts, new field and slash
+boundaries, native NoOp behavior and the supplemental scope contract with fixed
+external decoded NN output. It does not load neural weights, measure recognition
+quality or qualify actual API latency. No third NER, dependency or service was
+added. The earlier incorrect flat staging layout failed Session imports; that
+failure was retained and the corrected run used the actual repository layout.
+
+Private evidence: `source-units-20261205-125632.private.json` and its full log,
+with exact nine-file SHA-256 bindings. Native unit
+`goal623-source-units-20261205-125632` exited 0; unittest time 20.238s, service
+runtime 29.679s. Limits were 1 GiB, one CPU, swap 0, 96 tasks and 90 seconds,
+with network restricted to AF_UNIX. MainPID=0 and staging removal were confirmed;
+the Windows managed owner also completed with cleanup confirmed. The limit is
+not a measured minimum RAM requirement. No production/API change occurred.
+
+## Actual measurement of the changed source on seen v5
+
+Run `70bb3ebd555444718f87a665a2946b4a` executed the changed native Flask
+candidate and the actual guardrail/Session replay with the unchanged scorer.
+The original v5 input and its first independent FAIL remain unchanged. This
+subsequent measurement is **seen-v5 PASS**, not independent generalization.
+
+| Requirement on this set | Actual result |
+| --- | ---: |
+| Complete sensitive values | 122/122 |
+| Complete identity values | 71/71 |
+| Labelled requisites/contacts | 51/51 |
+| Extra ordinary alphanumeric characters | 30/4002 = 0.749625% |
+| Changed ordinary controls | 0/87 |
+| Cross-subject markers | 0 |
+| Exact restoration | 9/9 documents |
+
+All 10 addresses, five locations, 33 persons and 23 organizations are fully
+covered. Four non-address marker-type differences remain: one city has a PERSON
+marker, one BIK and two emails have ORGANIZATION markers. Privacy coverage does
+not demonstrate correct role reasoning; actual model-role utility is still open.
+All 30 extra characters belong to Slovnet PERSON results. The saved trace does
+not identify their internal NN versus name-grammar origin.
+
+The earlier capture was reused because the four gateway source files, image,
+input and scorer are identical, and this one-turn route completes all detector
+requests before any Session token is created. Native DTOs cannot change those
+captured request bodies. The new native phase observed all 55 texts, 577
+before/after span records and 13 recognizer entries. The observer calls the
+original enhancer once and returns its original result. Replay still executes
+the current Session and DTO path; a request mismatch would stop the run.
+
+Native time was 16.022s, CPU 16.014s, startup 2.620s and process peak RSS
+811048 KiB (792.039 MiB). These are not API p95 or minimum RAM requirements.
+The systemd memory-peak value was inconsistent with process RSS and is not used
+as a real cgroup peak. Replay resource peaks were not established. Both native
+and replay stages were removed; the unit was inactive/dead with MainPID=0 and an
+empty cgroup, replay container absent, and managed exit 0 with cleanup confirmed.
+
+Bindings: native result `e655601a14981792d14b026e02e8eb98ab2378d63bb39e1789514c5a74d2c665`,
+actual Session/scorer result `ac78e57f68927ba72f604c08ea64e46fce0fe88887551dfd3d7b9c79f051fae6`,
+window receipt `3492329261f4cc88f33017951dd507752369e1c84243797776b4ad5e90a45541`.
+Native six-file closure is the same as the 124-unit source above; unrelated
+Office/catalog commits did not change it. No model installation, full asset
+rehash, third NER, API deployment or feature activation occurred.
+
+An independent v6 corpus and four role questions are prepared privately before
+inference. Its numeric JSON requisites must be measured as numbers; converting
+them to strings or omitting them would narrow the contract. Numeric projection
+and strict typed restoration are being addressed before that acceptance run.
+
+A separate actual guardrail/Session probe confirmed a typed JSON defect in the
+existing gateway source: three sensitive integer occurrences returned as strings,
+including after checkpoint/resume. A number and a string with the same digits
+shared one marker, so a global marker-to-type guess cannot repair both. Ordinary
+price/amount/bool/null values retained their types. Execution completed and owned
+resources were removed; the product verdict was FAIL. The first fixture attempt
+omitted its mock HTTP client's Bearer header and stopped before masking; it is
+retained separately and is not product evidence. A corrected private projection
+measures numeric source intervals and keeps the strict typed roundtrip failure.
+No v6 inference or production change occurred. The repair belongs to the existing
+gateway/Session owner; detector data types and acceptance thresholds stay fixed.
+
+The numeric repair is now integrated locally at
+`c7145377e72295f4f7f25ca81ad427e4cfbc1173` after a focused native acceptance.
+Existing Session values/kinds hold issued `|jint`/`|jfloat` occurrence forms with
+the same entity base/HMAC. An unissued form/base fails closed; ordinary strings
+and numeric values remain distinct. A sensitive interval in a real JSON number
+protects that atomic scalar; no partial orphan markers are issued. Detector
+transport remains `str(number)` plus its immediate field context. Plain text and
+keys remain strings, complete JSON values regain their original numeric type.
+The existing encrypted checkpoint and known-value owner are reused.
+
+All 27 local actual Session tests passed. Native run
+`8e85ebb47ace43109ca30eda0220340a` in the existing gateway image executed ten
+actual guardrail tests (12.207s, OK) and the strict echo/checkpoint/known-number
+probe. Root read the retained outputs: decoded roundtrip, checkpoint roundtrip,
+shared base, distinct issued numeric occurrence, known-number recovery and
+ordinary types were all true, with no mismatches. Result SHA-256:
+`1b4b8e3d22d5e16b9eac4d2413a31e0279a666c0d2de5f2c316ed4fd0ee432c8`.
+The container and owned stage were removed. This is focused acceptance, not a
+fresh corpus, provider-role, browser or API latency result. Concatenated freeform
+assistant text deltas retain text semantics; typed restoration is established for
+complete JSON values, completed Responses snapshots, collected function arguments
+and the verified client-return path. No custom stream parser was introduced.
+
+Native guard/context/detector bytes match canonical. The probe's morphology
+file differs only by CRLF versus canonical LF; normalized bytes and Git blob
+match exactly. The six detector-service files are unchanged by this numeric
+repair. Current-source independent v6 requires a new capture and the corrected
+strict numeric projection; the earlier v5 result remains bound to its old source.
+
+## Historical composition and measurements
+
+**Independent v4 acceptance failed.** This report records the candidate published
+at `43b9c7ffadaafda345c363e8f46fece1cc4cd41d`; its seen-v3 PASS is development
+evidence. The [fresh failure and subsequent bounded field corrections](GOAL623_FRESH_V4_FAILURE.md)
+take precedence for the current acceptance status. Feature activation stays OFF.
+
+The source candidate is based on canonical `8c217906a916e4f6f8acfed9e09149f43ae6c039`.
+It carries the changed SM path qualified at runtime source
+`3a308b868d1d6c5ed5b308eb56ff86e717eb414e`, preserving the canonical saved-history,
+Research, Office and response-carrier work. It is local source delivery, not a
+production change or complete quality acceptance. Feature activation stays OFF.
+
+## One existing owner for each operation
+
+`app.create_app` selects `create_spacy_analyzer(existing_model_dir,
+"ru_core_news_sm")`. One Presidio Registry retains the existing Slovnet/full-name,
+RF/contact, field and address recognizers alongside the native spaCy engine.
+The native NER labels, offsets and scores are unchanged. Source-field clipping
+precedes ordinary document-ID exclusion; table cells and decoded field context
+keep their own source boundaries.
+
+The existing guardrail structural projection supplies `source_kind="json_key"`
+only for dictionary keys. DetectorClient preserves that origin in batching and
+the authenticated `/analyze` contract. The SM endpoint uses the native loaded
+NoOpNlpEngine artifacts for isolated keys; its same recognizer Registry still
+runs Slovnet/FIO/RF/known literals. Text defaults retain full NLP. A user field
+named `source_kind` cannot confer that structural origin or an exemption.
+An older detector rejects the added field, so gateway and detector source must
+be released together through their existing deployment owners.
+
+SourceFieldContextEnhancer generates exact case/whole-word potential-name
+occurrences only after a complete actual ORGANIZATION with a legal form and
+paired source quotes in the same source text. Full cores and first/last words
+use the stock known_value_recognizer. Different complete anchors sharing a
+candidate cannot choose an identity. Fully covered raw spans remain unchanged.
+There is no POS gate, stemming, participant merge, role inference or catalogue
+of gold company names. Uppercase ordinary uses may become extra masks and count
+against the unchanged 1% budget. Unseen generated aliases are never persisted;
+actual protected literals retain the existing Session.token/known-child recovery.
+
+The historical optional GLiNER/ONNX code, classes, tests, dependencies and backend
+selector are excluded from this delivery. No new Transformers path is included.
+The new spaCy model selector accepts only `ru_core_news_sm`; the experimental
+unqualified LG selection is excluded without changing the active SM path.
+Existing unrelated backend code from the canonical base is preserved.
+
+## Runtime inputs and existing deployment contract
+
+| Owner/input | Qualified selection |
+| --- | --- |
+| Requirements | Existing `services/anonymizer/requirements-spacy-candidate.txt`, including the existing base requirements |
+| Packages | Presidio 2.2.366; presidio-ru-recognizers 0.1.0; spaCy 3.8.18; thinc 8.3.14; ru_core_news_sm 3.8.0; Slovnet 0.6.0; Navec 0.10.0; NumPy 1.26.4; Natasha 1.6.0; pymorphy3 2.0.6; Flask 3.1.2 |
+| Factory | `app.create_app` -> `create_spacy_analyzer(ANONYMIZER_MODEL_DIR, ANONYMIZER_SPACY_MODEL)` |
+| Candidate environment | `ANONYMIZER_NER_BACKEND=spacy`, `ANONYMIZER_SPACY_MODEL=ru_core_news_sm`; model directory, bearer, CA and gateway mapping secret remain with existing protected environment owners |
+| Default selection | Existing `slovnet` default remains; this source does not switch a deployed selector |
+| SM wheel | Existing pinned official wheel SHA256 `69978d47b43e2c4f329bebdb155e8e9d3861bba1a58ba25551419dae7d7e07fc` |
+| Installed SM tree | SHA256 `385631fbbff0796b3413929b7da70cdf797136756e4e5f3a752948338d9f3768` using the retained sorted relative-file manifest, excluding __pycache__ |
+| Slovnet asset | `slovnet_ner_news_v1.tar`, 2,385,920 bytes, SHA256 `16c3343a6572ddf0e2b2fc1923113de15a7f5ca5bde90e780dd590418665603e` |
+| Navec asset | `navec_news_v1_1B_250K_300d_100q.tar`, 26,634,240 bytes, SHA256 `f07270833d78523edc5781538d67038e95b43975e4a7ae757c693b687f9cbfca` |
+
+The actual inference caller reused the qualified read-only-mounted environment
+and model assets; its `model_manifest_verified_this_run` is false. A separate
+read-only post-run file-hash/package-metadata snapshot confirmed the tree and
+asset hashes above, without importing ML packages or loading models. This is
+post-run identity evidence, not a claim of an in-worker pre-load hash check.
+No installation, download, shared-environment write or additional inference ran.
+
+## Observed development result, 2026-12-05
+
+Managed run `08fc36dcf0de4f28b26c69427ad1b094` ended exit 0. Admission epoch
+1796453765, one deadline 1796453945 (+180 seconds), local TTL 240 seconds.
+The unchanged captured 29 native Flask requests/52 texts, two native key-origin
+pairs and one direct 5k diagnostic completed. Exact native DTOs then entered the
+existing HTTPX transport replay and actual guardrail/Session/scorer.
+
+| Measure | Prior POS-gated 765287c8 | Actual high-recall 3a308b86 |
+| --- | --- | --- |
+| Fully hidden values | 131/134 | 134/134 |
+| Identity values | 90/93 (96.774%) | 93/93 (100%) |
+| PERSON / ORGANIZATION / LOCATION | 50/50; 30/33; 10/10 | 50/50; 33/33; 10/10 |
+| Labelled RF/contacts | 41/41 | 41/41 |
+| Changed marked negatives | 0/67 | 0/67 |
+| Extra masked alphanumeric characters | 29/3948 (0.73455%) | 29/3948 (0.73455%) |
+| Wholly missed subjects / cross-subject marker conflicts | 0 / 0 | 0 / 0 |
+| Exact roundtrip | 9/9 | 9/9 |
+
+The gains are the three previously missed short ORG occurrences at doc02
+775:782, doc07 421:429 and doc09 773:779. No previously fully covered occurrence
+was lost. Of 33 covered ORG occurrences, finalized marker kinds are 21 ORG,
+10 PER and 2 LOC; the prior 12 wrong-kind diagnostics remain. Marker coverage,
+zero observed crossing and exact restoration do not prove external model role
+understanding. This result is on seen-v3 after development, not fresh holdout,
+actual HTTP/API latency, user utility or complete product acceptance.
+
+Native hard limits were 90 seconds, 2 GiB, 2 CPU, PIDs 128, swap 0 and AF_UNIX.
+The actual worker reported `/proc/self/cgroup` under its exact unit,
+memory.max 2147483648, cpu.max `200000 100000`, pids.max 128 and cgroup peak
+716685312 bytes. Factory startup was 2.56944 seconds; the single 5k control was
+0.551085 seconds with its trailing email fully covered. Process peak RSS was
+810848 KiB; native unit elapsed/CPU was 18.207/18.192 seconds. These are not
+p95/HTTP/25k/concurrency measurements. Session replay used at most 60 seconds,
+512 MiB, one CPU, PIDs 96, no network and no writable root filesystem.
+
+Cleanup confirmed native MainPID 0, empty ControlGroup, inactive/dead, removed
+owned source stage, replay remaining code 0 with empty output and removed replay
+stage. The managed heavy run was absent from subsequent status. An earlier local
+attempt `538978426a0a4b18b3976f6e895b7eba` failed on an input path before SSH,
+admission or inference and ended with confirmed cleanup. Its corrected input
+used the retained v3 artifact; no measurement was repeated.
+
+## Evidence bindings and delivery sequence
+
+Private artifacts remain under the main checkout's `local/goal623-stage1/`:
+
+- `quality-native-sm-org-potential-dry-*`: accepted 61-case NoNN/conditional replay; not repeated in this window.
+- `quality-native-sm-org-potential-native-quality-receipt.json`, SHA256 `5c2fcdf9f7127a1d98a31a6e772d55b3cd6f02700e1edc21e746fe09d8e22c7f`.
+- `quality-native-sm-org-potential-native-analysis-result.json`, SHA256 `5236c07ef1b676d50f8c1bf094431f241522c81333e229055694d20683d0dcbb`.
+- `quality-native-sm-org-potential-native-replay-role-receipt.json`, SHA256 `1d27ea8241a162b7581d0f15e0d79d318b20941849b1eb69e4d175a3449e824c`.
+- `quality-native-sm-org-potential-native-replay-role-result.json`, SHA256 `7d2debaf8e2987dc3bfd843c7804aceab9527f78fd66741b758fad23ddfa655b`.
+- `quality-native-sm-org-potential-assets.safe.json`: read-only post-run hashes/versions.
+
+Unchanged input SHA256:
+`4c5f02e6521505944046122df3525540526f4e65b4fa08f1d7eb402b75f56878`;
+captured request SHA256:
+`99c46cf3a17f527265bec8b3b6a608eaec8f90d45721a2e1c82cfaf06ea45531`;
+scorer SHA256:
+`ff8707ac8f1eed5c5cf904ab7bfab678523c903f9cfd25b3911828d137f98e22`.
+Native caller SHA256:
+`ab67345a6369237e7a48416ed490c00c50bb65ba2e91eaad45f69e41a2e4384a`;
+replay caller SHA256:
+`3f086e22249c656aba2ca42788bdb9858d98a51f08746d605ba6848295b40cb6`.
+
+The delivery is a compact projection, not a merge of the historical experiment
+branch. Dependency order is c759427e -> fda4a7d5 -> 75ca0250 -> 08f47513 for
+SM composition/field boundaries; only the SM app factory-call hunk from
+69064bb4; e8b314e2 -> 1961c238 for structural origin and NoOp initialization;
+40519c8a -> 765287c8 -> 3a308b86 for source-local potential masks. The source-kind
+guardrail patch is applied onto canonical 8c with a clean native three-way merge,
+preserving newer canonical receipt/recovery logic. No optional GLiNER hunks are
+included. The supplied delivery commit contains the assembled result; consumers
+should use that commit rather than cherry-picking the experimental lineage.
+
+Local assembly checks compiled every changed/new Python file without loading
+dependencies and confirmed the active SM app/detector AST against the qualified
+source after removing only GLiNER code and restricting the unused LG selection.
+Field/API/DetectorClient sources and the four affected guardrail methods
+`detect_many`, `_mask_many`, `_strings`, `_mask_spans` match the qualified path.
+Address code, base/SM requirements and test_detection_rules stay canonical.
+The assembly did not rerun the accepted inference or 61-case NoNN check. The
+minimal tree excludes two GLiNER-only cases. On the integrated canonical source
+`bbc54252ff68742ba98c3790717ac7debec8ed38`, all remaining 59 test-method ASTs
+and the field-context AST match the accepted source; that evidence is reused.
+The native app path and its two actual key-origin pairs retain the source
+equivalence described above. The model-loading `test_api` suite was not rerun.
+
+The newly integrated gateway boundary was checked directly with the existing
+`test_key_origin` suite: 3/3 PASS in 15.811 seconds, managed run
+`2bf2d1b098834a05bc5f7ad4ab70089a`. Exact source was mounted read-only into the
+existing gateway image `551f9c61b6d501a2a6e391e2a26eee0052857fdc633bbc30f2fce569ad6dbf9c`,
+with network none, 512 MiB, one CPU, PIDs 96 and a 30-second hard timeout.
+No model, capture or inference ran. The exact container was absent and its
+owned source stage removed; the managed run ended exit 0 with cleanup confirmed.
+Private result SHA256 is
+`ed9becf95b6366c0d8146d8acae4490e8e8fc73bcc6044647fffaca3accd4b78`;
+the 59-case source-reuse receipt SHA256 is
+`937a2e165826332bfdb5354236d6ffef5d60b89b99e3008a3e6579f9fa693ae7`.
+The required Active CI also includes the detector-rule and full gateway suites;
+its result must be bound to the published integrated revision.
+
+## Required next acceptance
+
+Freeze the assembled source/environment/assets and independently authored new
+holdout before one bounded native qualification. Keep 98% identity, 100%
+labelled RF/contact, unchanged negatives and <=1% extra; inspect omissions as
+well as hidden spans, role/participant utility and exact restore. Do not tune
+the frozen holdout after looking at model results. Next, qualify the selected
+runtime through actual authenticated HTTP and the intended gateway route, with
+bounded warm/cold 5k/25k p95 and agreed concurrency. The one diagnostic above
+does not meet that requirement. Required active-ci and the affected route checks
+belong to the integrated candidate. No fresh/model/p95 job is authorized by this
+report, and no production selector, shared environment or feature state changed.

@@ -1,0 +1,187 @@
+"""Numeric JSON types through actual guardrail/Session and fixed detector DTOs."""
+import json
+from types import SimpleNamespace
+import unittest
+
+import httpx
+
+from anonymizer_context import ContextUnavailable, MARKER, Session
+from guardrail import CorporateAnonymizer, _PendingToken, _RequestState
+
+
+class NumericJsonBoundaryTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.secret = "numeric-test-secret-at-least-32-bytes"
+        self.token = "numeric-test-detector-token-at-least-32-bytes"
+        self.guard = CorporateAnonymizer("http://127.0.0.1:1", server_secret=self.secret,
+            detector_token=self.token, allow_http_loopback=True)
+        await self.guard.detector.close()
+        self.guard.detector.client = httpx.AsyncClient(transport=httpx.MockTransport(self.respond),
+            trust_env=False, headers={"Authorization": "Bearer " + self.token})
+        self.sent, self.detected = [], {}
+        self.session, _ = self.guard.contexts.acquire("actor", "numeric-root")
+        self.owner = SimpleNamespace()
+        self.scope = {"schema": 1, "actor_id": "actor", "context_id": "numeric-root"}
+        self.owner._corp_anonymizer_request = _RequestState(self.session, self.scope, self.guard.contexts, self.owner)
+        self.request = {"litellm_logging_obj": self.owner}
+
+    async def asyncTearDown(self):
+        await self.guard.detector.close()
+        if hasattr(self.owner, "_corp_anonymizer_request"):
+            self.guard.contexts.release("actor", "numeric-root", self.session)
+
+    def sensitive(self, value, context=(), *, start=0, end=None):
+        text = str(value)
+        self.detected[(text, tuple(context))] = [{"start": start, "end": len(text) if end is None else end,
+            "entity_type": "INN_RU", "score": 1.0}]
+
+    def respond(self, request):
+        self.assertEqual(request.headers["authorization"], "Bearer " + self.token)
+        body = json.loads(request.content)
+        self.sent.append(body)
+        context = tuple(body.get("context", ()))
+        return httpx.Response(200, json=[self.detected.get((text, context), [])
+            if body.get("source_kind", "text") == "text" else [] for text in body["text"]], request=request)
+
+    async def mask(self, value, *, ascii=False):
+        original = json.dumps(value, ensure_ascii=ascii)
+        output = await self.guard.apply_guardrail({"texts": [original]}, self.request, "request")
+        return original, output["texts"][0]
+
+    async def restore(self, text):
+        output = await self.guard.apply_guardrail({"texts": [text]}, self.request, "response")
+        return json.loads(output["texts"][0])
+
+    async def test_same_values_int_float_and_strings_keep_base_and_occurrence_type(self):
+        original = {"inn": 1234567890, "inn_string": "1234567890", "floating": 1234567890.0,
+            "float_string": "1234567890.0", "price": 185.5, "amount": 44520, "bool": True, "null": None}
+        for key in ("inn", "inn_string", "floating", "float_string"):
+            self.sensitive(original[key], [key])
+        _, text = await self.mask(original)
+        hidden = json.loads(text)
+        self.assertEqual(hidden["inn"], hidden["inn_string"][:-2] + "|jint]]")
+        self.assertEqual(hidden["floating"], hidden["float_string"][:-2] + "|jfloat]]")
+        after = await self.restore(text)
+        self.assertEqual(after, original)
+        for key in original:
+            self.assertIs(type(after[key]), type(original[key]))
+        wire = next(body for body in self.sent if body.get("context") == ["inn"])
+        self.assertEqual(wire, {"text": ["1234567890"], "language": "ru", "context": ["inn"]})
+
+    async def test_partial_number_is_atomic_without_orphan_partial_markers(self):
+        self.sensitive(1234567890, ["inn"], start=2, end=8)
+        _, text = await self.mask({"inn": 1234567890})
+        marker = json.loads(text)["inn"]
+        self.assertEqual(MARKER.fullmatch(marker)["json_type"], "jint")
+        self.assertEqual(set(self.session.values.values()), {"1234567890"})
+        self.assertEqual(len(self.session.values), 1)
+        self.assertEqual(await self.restore(text), {"inn": 1234567890})
+
+    async def test_no_spans_preserve_ordinary_numbers_and_do_not_issue_markers(self):
+        value = {"order_id": 1234567890, "price": 185.5, "amount": 44520, "bool": True, "null": None}
+        original, text = await self.mask(value)
+        self.assertEqual(text, original)
+        self.assertEqual(self.session.values, {})
+        after = await self.restore(text)
+        self.assertEqual(after, value)
+        for key in value:
+            self.assertIs(type(after[key]), type(value[key]))
+
+    async def test_nested_array_unicode_key_and_escaped_source_roundtrip(self):
+        value = {"nested": [1234567890, {"инн": 1234567890, "text": "Иван 😀 \\\""}, [False, None, 42], "1234567890"]}
+        self.sensitive(1234567890)
+        self.sensitive(1234567890, ["инн"])
+        original, text = await self.mask(value, ascii=True)
+        self.assertIn("\\u0438", original)
+        after = await self.restore(text)
+        self.assertIs(type(after["nested"][0]), int)
+        self.assertIs(type(after["nested"][1]["инн"]), int)
+        self.assertIs(type(after["nested"][3]), str)
+        self.assertEqual(after, value)
+
+    async def test_known_numeric_repetition_keeps_plain_base_and_negative_field_context(self):
+        self.sensitive(1234567890, ["inn"])
+        await self.mask({"inn": 1234567890})
+        self.sent.clear()
+        _, text = await self.mask({"inn": 1234567890, "order_id": 1234567890})
+        hidden = json.loads(text)
+        self.assertTrue(hidden["inn"].endswith("|jint]]"))
+        self.assertIs(type(hidden["order_id"]), int)
+        self.assertTrue(any(body.get("ad_hoc_recognizers") for body in self.sent))
+        base = self.session.token("1234567890", "INN_RU")
+        self.assertEqual(self.session.mask_known("1234567890"), base)
+
+    async def test_checkpoint_resume_and_unissued_variants_fail_closed(self):
+        self.sensitive(1234567890, ["inn"])
+        _, text = await self.mask({"inn": 1234567890, "string": "1234567890"})
+        marker = json.loads(text)["inn"]
+        with self.assertRaises(ContextUnavailable):
+            await self.restore(text.replace("|jint", "|jfloat"))
+        producer = {"call_id": "typed", "model": "test", "chat_id": "numeric-root", "message_id": "answer"}
+        resumed = Session(self.secret.encode(), "actor", "numeric-root")
+        resumed.import_checkpoint(self.session.checkpoint(producer), producer)
+        after = json.loads(self.guard._restore_text(text, resumed))
+        self.assertIs(type(after["inn"]), int)
+        self.assertIs(type(after["string"]), str)
+        self.assertEqual(resumed.restore(marker), "1234567890")
+
+    async def test_source_lookalike_is_literal_and_keys_keep_existing_rejection(self):
+        self.sensitive(1234567890, ["inn"])
+        _, text = await self.mask({"inn": 1234567890})
+        marker = json.loads(text)["inn"]
+        _, literal = await self.mask({"literal": marker})
+        self.assertEqual(await self.restore(literal), {"literal": marker})
+        with self.assertRaises(ContextUnavailable):
+            await self.restore(json.dumps({marker: "ordinary"}))
+
+    async def test_text_interpolation_stream_fragments_and_verified_client_json_types(self):
+        self.sensitive(1234567890, ["inn"])
+        _, text = await self.mask({"inn": 1234567890})
+        marker = json.loads(text)["inn"]
+        after = await self.restore(json.dumps({"sentence": "INN " + marker}))
+        self.assertEqual(after, {"sentence": "INN 1234567890"})
+        for split in range(len(marker) + 1):
+            pending = _PendingToken(self.owner._corp_anonymizer_request)
+            self.assertEqual(pending.feed(marker[:split]) + pending.feed(marker[split:], final=True), "1234567890")
+        self.scope.update(category="api", root_chat_id=None, operations={"return_result": {"operation": "client_return"}})
+        returned = json.loads(self.guard._arguments(text, self.owner._corp_anonymizer_request, name="return_result"))
+        self.assertIs(type(returned["inn"]), int)
+        before = dict(self.session.values)
+        raw_numeric = self.guard._arguments('{"inn":1234567890}', self.owner._corp_anonymizer_request, name="return_result")
+        self.assertIs(type(json.loads(raw_numeric)["inn"]), int)
+        self.assertEqual(self.session.values, before)
+
+    async def test_complete_responses_snapshots_restore_types_while_text_deltas_stay_text(self):
+        self.sensitive(1234567890, ["inn"])
+        _, text = await self.mask({"inn": 1234567890})
+        async def events():
+            yield {"type": "response.output_text.delta", "output_index": 0, "content_index": 0, "delta": text}
+            yield {"type": "response.output_text.done", "output_index": 0, "content_index": 0, "text": text}
+            yield {"type": "response.content_part.done", "part": {"type": "output_text", "text": text}}
+            yield {"type": "response.completed", "response": {"output": [
+                {"type": "message", "content": [{"type": "output_text", "text": text}]}]}}
+        output = [event async for event in self.guard.async_post_call_streaming_iterator_hook(None, events(), self.request)]
+        self.assertIs(type(json.loads(output[0]["delta"])["inn"]), str)
+        for snapshot in (output[1]["text"], output[2]["part"]["text"], output[3]["response"]["output"][0]["content"][0]["text"]):
+            self.assertIs(type(json.loads(snapshot)["inn"]), int)
+
+    async def test_reassembled_function_arguments_restore_json_type_before_release(self):
+        self.sensitive(1234567890, ["inn"])
+        _, text = await self.mask({"inn": 1234567890})
+        self.scope.update(category="api", root_chat_id=None, operations={"return_result": {"operation": "client_return"}})
+        async def events():
+            yield {"type": "response.output_item.added", "output_index": 0, "item": {
+                "type": "function_call", "call_id": "numeric-call", "name": "return_result", "arguments": ""}}
+            yield {"type": "response.function_call_arguments.delta", "output_index": 0, "delta": text[:12]}
+            yield {"type": "response.function_call_arguments.delta", "output_index": 0, "delta": text[12:]}
+            yield {"type": "response.function_call_arguments.done", "output_index": 0, "name": "return_result", "arguments": text}
+        output = [event async for event in self.guard.async_post_call_streaming_iterator_hook(None, events(), self.request)]
+        self.assertEqual([event["delta"] for event in output if event["type"] == "response.function_call_arguments.delta"][:2], ["", ""])
+        flushed = next(event["delta"] for event in output if event["type"] == "response.function_call_arguments.delta" and event["delta"])
+        done = next(event["arguments"] for event in output if event["type"] == "response.function_call_arguments.done")
+        self.assertIs(type(json.loads(flushed)["inn"]), int)
+        self.assertIs(type(json.loads(done)["inn"]), int)
+
+
+if __name__ == "__main__":
+    unittest.main()

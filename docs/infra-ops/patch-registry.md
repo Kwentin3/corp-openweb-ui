@@ -59,6 +59,40 @@ blob SHA `f330d7fc6d4716e82b8de9c0e756683a735de77f` и
 выпущенного image. Отдельный SDK upstream fix и полный latest-release replay
 не проверялись. Внешних issues/comments/PR не создано.
 
+## Согласованный изолированный кандидат OpenWebUI #630 — 03.12.2026
+
+Владелец явно разрешил реализацию и проверку в изолированной среде:
+«Да, реализовать и проверить изолированно». Разрешение не включает установку
+патча или включение защиты на рабочем портале. 04.12 владелец отдельно разрешил
+изолированно реализовать и проверить +2 строки сохранения native carrier в router.
+Это часть того же пакета, не новый installer/слой. Production сохраняет четыре
+прежних OpenWebUI overlays; кандидат с двумя backend-файлами учитывается отдельно.
+
+| Пакет | Подтверждённый пробел и граница | Квалификация и удаление |
+|---|---|---|
+| [provider-response-v0.12.2](../../deploy/openwebui-patches/provider-response-v0.12.2/README.md), [manifest](../../deploy/openwebui-patches/provider-response-v0.12.2/manifest.json) | Один пакет, два backend-файла: прежний `middleware.py` (+220/−6) выбирает барьер на запрос/раунд и сохраняет checkpoint через Chats; `routers/openai.py` (+2/−0) сохраняет существующий carrier при nonstream Responses conversion. Политика остаётся в адаптере, история — у OpenWebUI. | Middleware9fc/image6dc: приняты 49 behavior и отдельно 9 nonstream/storage-failure, setup отдельно; SQL/next payload/terminal/HTTP cleanup подтверждены в своих границах. Router7b6278: source/installer PASS; совместный image manifest a621→config22da прошёл пять actual native personal вызовов, 38 behavior+6setup PASS, все9 actual module pins совпали. Native installer предварительно валидирует оба файла до записи. Production не переключён; browser/финансовый/полный GOAL не заявлены. Неатомарное окно tool effect→checkpoint остаётся, автоматический повтор запрещён. У каждой части своё условие удаления в manifest: штатный pre-output/checkpoint owner для middleware и сохранность native carrier для router с соответствующей приёмкой без этой части. Точная upstream-замена не подтверждена. |
+
+Охват и оговорки ведутся в [#630](https://github.com/Kwentin3/corp-openweb-ui/issues/630)
+и [GOAL #623](https://github.com/Kwentin3/corp-openweb-ui/issues/623).
+Связка реального gateway HTTP, auth signer, response Filter и Chats отдельно
+подтверждена для CC с потоком и без него и потокового Responses на фиксированных
+внешних ответах. Прежний converter непотокового Responses терял
+`provider_specific_fields` до барьера. [Дополнительное двухстрочное предложение](../../deploy/litellm-anonymizer/proposals/responses-receipt-carrier-v0.12.2.md)
+для `routers/openai.py` отдельно согласовано владельцем 04.12 и включено
+в существующий package/builder: baseline `0039f04d` → candidate `7b6278d4`, +2/−0.
+Эти две строки сопровождаются в существующем логическом пакете
+`provider-response-v0.12.2`, с pins и условием удаления каждой части, без отдельного
+слоя установки. [Follow-up отзывов](../reports/2026-12-04/GOAL623_RESPONSES_TERMINAL_FOLLOWUP.md)
+подтвердил и исправил в существующем guardrail отказ nonstream Responses
+incomplete/error/refusal до восстановления и квитанции; ядро для этой правки не
+менялось. На прежнем image completed-путь блокировался потерей carrier.
+Новый изолированный image прошёл пять actual native вызовов: text/tool-call
+protocol после SQL commit; storage failure/incomplete/refusal до выдачи.
+Контейнеры и сеть очищены; image сохранён для следующих этапов. Отдельные
+Service/API consumer проверки описаны в том же отчёте и не добавляют core diff.
+Качество детектора FAIL; изолированная пригодность механизма не означает полную
+приёмку всех API, Research/Office, восстановления и пользовательского маршрута.
+
 ## Существующие OpenWebUI 0.12.2 overlays
 
 12.11 пользователь разрешил **один новый frontend patch** для пользовательского

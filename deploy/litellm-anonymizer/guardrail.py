@@ -1,0 +1,1214 @@
+"""Native LiteLLM 1.105.1 hooks; no HTTP/SSE ownership or provider core patch.
+
+The native Logging request holds a lease on bounded actor/context RAM. Only
+server-authenticated operation descriptors permit original tool arguments.
+"""
+
+import copy
+import hashlib
+import json
+import math
+import os
+import re
+from urllib.parse import unquote
+
+from fastapi.encoders import jsonable_encoder
+from litellm.integrations.custom_guardrail import CustomGuardrail
+from litellm.llms.openai.chat.guardrail_translation.handler import OpenAIChatCompletionsHandler
+from litellm.llms.openai.responses.guardrail_translation.handler import OpenAIResponsesHandler
+from anonymizer_context import ContextCache, ContextUnavailable, KINDS, MARKER, MARKER_LIKE, Session
+from anonymizer_detector import DetectorClient
+
+
+MODEL_HINT = (
+    "Чувствительные значения представлены служебными метками в двойных квадратных скобках. "
+    "Сохраняйте тип, длину и идентификатор каждой метки точно; не угадывайте исходное значение. "
+    "Совпадение метки само по себе не объединяет людей или компании: различайте их по ролям и остальным реквизитам. "
+    "Только для ФИО типа PER можно добавить перед закрывающими скобками |nomn, |gent, |datv, "
+    "|accs, |ablt или |loct для нужного русского падежа. Для реквизитов падеж недопустим. "
+    "Суффиксы |jint и |jfloat сохраняйте точно: они обозначают тип конкретного JSON-значения; "
+    "метки с одинаковой частью до суффикса относятся к одному точному исходному значению. "
+    "В ссылках выбирайте выданный адрес целиком, не добавляйте в URL другие скрытые значения."
+)
+
+
+class ResponsesInputHandler(OpenAIResponsesHandler):
+    """Pinned native extraction gap: tool arguments/results use other fields.
+
+    Project only those fields to native content extraction/writeback. All
+    original envelope fields, opaque items and native mappings stay in place.
+    """
+
+    _content_fields = {"function_call": "arguments", "function_call_output": "output"}
+
+    def _extract_input_text_and_images(self, message, msg_idx, texts_to_check, images_to_check, task_mappings):
+        field = self._content_fields.get(message.get("type"))
+        projected = {**message, "content": message.get(field)} if field else message
+        return super()._extract_input_text_and_images(
+            projected, msg_idx, texts_to_check, images_to_check, task_mappings
+        )
+
+    async def _apply_guardrail_responses_to_input(self, messages, responses, task_mappings):
+        for rewritten, (index, content_index) in zip(responses, task_mappings):
+            field = self._content_fields.get(messages[index].get("type"))
+            if field:
+                projected = [{"content": messages[index].get(field)}]
+                await super()._apply_guardrail_responses_to_input(projected, [rewritten], [(0, content_index)])
+                messages[index][field] = projected[0]["content"]
+            else:
+                await super()._apply_guardrail_responses_to_input(messages, [rewritten], [(index, content_index)])
+
+
+class _RequestState:
+    def __init__(self, session, scope, cache, owner, *, auth_owner=None, auth=None):
+        self.session, self.scope, self.cache = session, scope, cache
+        self.owner_id = id(owner)
+        self.api = None
+        self.auth_owner, self.auth = auth_owner, auth
+        self.saved_receipt = (scope.get("category") == "personal" and all(
+            scope.get(key) for key in ("root_chat_id", "chat_id", "message_id", "call_id", "model"))
+            or scope.get("category") == "service" and bool(scope.get("service_task"))
+            and scope.get("continuity") in ("new", "existing")
+            and all(scope.get(key) for key in ("root_chat_id", "chat_id", "call_id", "model"))
+            or scope.get("category") == "api" and scope.get("continuity") in ("new", "existing")
+            and scope.get("operation_id") == scope.get("context_id")
+            and all(scope.get(key) for key in ("operation_id", "call_id", "model"))
+            and all(scope.get(key) is None for key in ("root_chat_id", "chat_id", "message_id", "root_message_id")))
+        self.protocol_calls = {}
+        self.receipt_snapshot = None
+        self.replay_sources = set()
+        self.input_sha256 = None
+
+    @property
+    def checkpoint_producer(self):
+        if self.saved_receipt and self.scope.get("category") == "personal" and self.scope.get("saved_checkpoint") is True:
+            return {"call_id": self.scope["call_id"], "model": self.scope["model"],
+                    "chat_id": self.scope["chat_id"], "message_id": self.scope["message_id"]}
+        return None
+
+    @property
+    def values(self):
+        return self.session.values
+
+    def __repr__(self):
+        return "<anonymizer request state>"
+
+    def token(self, value, entity_type="TEXT", *, json_type=None):
+        return self.session.token(value, entity_type, json_type=json_type)
+
+    def restore(self, text, *, json_fragment=False, json_value=False):
+        return self.session.restore(text, json_fragment=json_fragment, json_value=json_value)
+
+
+class _PendingToken:
+    """Only withhold the longest suffix that can begin a known marker."""
+
+    def __init__(self, state, *, json_fragment=False):
+        self.state = state
+        self.json_fragment = json_fragment
+        self.pending = ""
+
+    def feed(self, text, *, final=False):
+        text = self.pending + text
+        keep = 0
+        if not final:
+            starts = list(re.finditer(r"(?i)(?:\[\[?|\b)(?:" + "|".join(KINDS) + r")\s*[:_\-]", text))
+            if starts and "]]" not in text[starts[-1].start():]:
+                keep = len(text) - starts[-1].start()
+                if keep > 96:
+                    raise ContextUnavailable("Модель изменила служебную метку; ответ остановлен.")
+            if not keep:
+                prefixes = [opening + kind + separator for kind in KINDS for opening in ("[[", "[", "") for separator in (":", "_", "-")]
+                for length in range(1, min(16, len(text)) + 1):
+                    if any(prefix.lower().startswith(text[-length:].lower()) for prefix in prefixes):
+                        keep = length
+        self.pending = text[-keep:] if keep else ""
+        emitted = text[:-keep] if keep else text
+        return self.state.restore(emitted, json_fragment=self.json_fragment)
+
+    def incomplete_marker(self):
+        return bool(re.search(r"(?i)(?:" + "|".join(KINDS) + r")\s*[:_\-]", self.pending))
+
+
+def _get(value, key, default=None):
+    return value.get(key, default) if isinstance(value, dict) else getattr(value, key, default)
+
+
+def _set(value, key, content):
+    if isinstance(value, dict):
+        value[key] = content
+    else:
+        setattr(value, key, content)
+
+
+def _json_text_parts(text):
+    """Decode JSON containers embedded in native text with the stdlib decoder.
+
+    System prompts can contain serialized history/evidence; assistant content
+    can itself be JSON (also inside a Markdown fence). Keep surrounding text
+    literal and let json own escaping of the decoded value slots.
+    """
+    def unique_object(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise ContextUnavailable("Повторяющийся ключ JSON; исходные данные не отправлены.")
+            value[key] = item
+        return value
+    decoder = json.JSONDecoder(object_pairs_hook=unique_object)
+    parts, encoded, start = [], {}, 0
+    for match in re.finditer(r"[\[{]", text):
+        if match.start() < start:
+            continue
+        try:
+            value, end = decoder.raw_decode(text, match.start())
+        except ContextUnavailable:
+            raise
+        except ValueError:
+            continue
+        parts.append(text[start:match.start()])
+        encoded[len(parts)] = text[match.start():end]
+        parts.append(value)
+        start = end
+    parts.append(text[start:])
+    return parts, encoded
+
+
+def _state(request_data, logging_obj=None, *, create=False, secret=None):
+    owner = logging_obj or request_data.get("litellm_logging_obj")
+    if owner is None:
+        raise RuntimeError("Anonymizer needs the native request Logging owner")
+    state = getattr(owner, "_corp_anonymizer_request", None)
+    if not isinstance(state, _RequestState):
+        raise RuntimeError("Anonymizer request state unavailable")
+    if state.owner_id != id(owner):
+        raise RuntimeError("Native anonymizer Logging owner changed within the request")
+    return state
+
+
+def _release(request_data):
+    owner = request_data.get("litellm_logging_obj")
+    state = getattr(owner, "_corp_anonymizer_request", None)
+    if isinstance(state, _RequestState):
+        state.cache.release(state.scope["actor_id"], state.scope["context_id"], state.session)
+        delattr(owner, "_corp_anonymizer_request")
+
+
+class CorporateAnonymizer(CustomGuardrail):
+    use_native_lifecycle_hooks = True
+
+    def __init__(self, detector_url=None, server_secret=None, detector_token=None, detector_ca_file=None,
+                 allow_http_loopback=False, context_ttl=1800, context_max_bytes=33554432,
+                 context_max_items=128, **kwargs):
+        detector_url = detector_url or os.environ.get("ANONYMIZER_API_URL")
+        server_secret = server_secret or os.environ.get("ANONYMIZER_MAPPING_SECRET")
+        detector_token = detector_token or os.environ.get("ANONYMIZER_API_TOKEN")
+        detector_ca_file = detector_ca_file or os.environ.get("ANONYMIZER_CA_FILE")
+        if not isinstance(server_secret, str) or len(server_secret.encode("utf-8")) < 32:
+            raise ValueError("Anonymizer requires a server secret of at least 32 bytes")
+        self.server_secret = server_secret.encode("utf-8")
+        if not isinstance(detector_token, str) or len(detector_token) < 32:
+            raise ValueError("Anonymizer requires the detector transport bearer")
+        self.detector_token = detector_token
+        self.detector = DetectorClient(detector_url, detector_token, detector_ca_file,
+                                       allow_http_loopback=allow_http_loopback)
+        self.contexts = ContextCache(self.server_secret, ttl=context_ttl,
+                                     max_contexts=context_max_items, max_bytes=context_max_bytes)
+        kwargs.update(default_on=True, mask_request_content=True, mask_response_content=True)
+        kwargs.setdefault("event_hook", ["pre_call", "post_call"])
+        super().__init__(**kwargs)
+        self.detector_url = detector_url.rstrip("/")
+
+    async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
+        from litellm.proxy.utils import unified_guardrail
+
+        owner = data.get("litellm_logging_obj")
+        from litellm.proxy import proxy_server
+        configured_auth = getattr(proxy_server, "user_custom_auth", None)
+        accessor = getattr(configured_auth, "anonymizer_context", None)
+        scope = accessor(user_api_key_dict) if callable(accessor) else None
+        if (owner is None or not getattr(user_api_key_dict, "authenticated_by_custom_auth", False)
+                or not isinstance(scope, dict) or scope.get("schema") != 1
+                or not isinstance(scope.get("actor_id"), str) or not scope["actor_id"]
+                or not isinstance(scope.get("context_id"), str) or not scope["context_id"]):
+            raise ContextUnavailable("Нет проверенной личности и контекста чата для обезличивания.")
+        scope = copy.deepcopy(scope)
+        if data.get("previous_response_id"):
+            raise ContextUnavailable("Для текущего stateless-профиля передайте полную историю; непроверенное состояние previous_response_id не используется.")
+        schemas = {}
+        for tool in data.get("tools") or []:
+            if isinstance(tool, dict) and tool.get("type") == "function":
+                spec = tool.get("function", tool)
+                schemas[spec.get("name")] = tool
+        digest = getattr(configured_auth, "anonymizer_tool_digest", None)
+        for name, operation in scope.get("operations", {}).items():
+            if (name not in schemas or not callable(digest)
+                    or digest(schemas[name]) != operation.get("schema_digest")):
+                raise ContextUnavailable("Схема проверенного инструмента изменилась; раскрытие запрещено.")
+        session, _ = self.contexts.acquire(scope["actor_id"], scope["context_id"])
+        owner._corp_anonymizer_request = _RequestState(
+            session, scope, self.contexts, owner, auth_owner=configured_auth, auth=user_api_key_dict)
+        owner._corp_anonymizer_request.api = "responses" if call_type in ("responses", "aresponses") else "chat"
+        state = owner._corp_anonymizer_request
+        try:
+            for item in (scope.get("checkpoints") or []) if scope.get("saved_checkpoint") is True else []:
+                state.replay_sources.update(session.import_checkpoint(item["checkpoint"], item["receipt"]["producer"]))
+            if scope.get("saved_checkpoint") is True and set(scope.get("inventory") or []) - set(session.inventory()):
+                raise ContextUnavailable("Нет сохранённого checkpoint для прежних меток; исходные данные не отправлены.")
+            if scope.get("saved_checkpoint") is True:
+                session.admit_opaque(self._opaque_bindings(data, state), scope["model"], state.api, state.replay_sources)
+        except BaseException:
+            _release(data)
+            raise
+        if scope.get("service_operation") == "document_ocr":
+            return data
+        allowed_images = set(scope.get("images", {}).get("user_original_sha256", [])) | set(scope.get("images", {}).get("masked_office_sha256", []))
+        try:
+            for url in self._images(data):
+                if hashlib.sha256(url.encode("utf-8")).hexdigest() not in allowed_images:
+                    raise ContextUnavailable("Изображение не привязано к разрешённой передаче; исходные данные не отправлены.")
+        except BaseException:
+            _release(data)
+            raise
+        if call_type in ("responses", "aresponses") and not data.get("instructions"):
+            data["instructions"] = MODEL_HINT
+        elif not self.inject_advisory_message(data, MODEL_HINT):
+            _release(data)
+            raise ContextUnavailable("Невозможно передать модели правила сохранения служебных меток.")
+        try:
+            replay = self._saved_call_slots(data, state)
+        except BaseException:
+            _release(data)
+            raise
+        if call_type in ("responses", "aresponses"):
+            try:
+                result = await ResponsesInputHandler().process_input_messages(
+                    data=data, guardrail_to_apply=self, litellm_logging_obj=owner
+                )
+                self._finish_input(result, state, replay)
+                return result
+            except BaseException:
+                _release(data)
+                raise
+        data["guardrail_to_apply"] = self
+        try:
+            result = await unified_guardrail.async_pre_call_hook(
+                user_api_key_dict=user_api_key_dict, cache=cache, data=data, call_type=call_type
+            )
+            self._finish_input(result, state, replay)
+            return result
+        except BaseException:
+            _release(data)
+            raise
+
+    @staticmethod
+    def _saved_call_slots(data, state):
+        slots = []
+        for field in ("messages", "input"):
+            messages = data.get(field)
+            for index, message in enumerate(messages if isinstance(messages, list) else []):
+                if not isinstance(message, dict):
+                    continue
+                if message.get("type") == "function_call" and message.get("role") in (None, "assistant"):
+                    calls = [(None, message, message.get("call_id"))]
+                elif message.get("role") == "assistant":
+                    calls = [(offset, call.get("function") or {}, call.get("id"))
+                        for offset, call in enumerate(message.get("tool_calls") or []) if isinstance(call, dict)]
+                else:
+                    calls = []
+                for offset, function, call_id in calls:
+                    raw = state.session.replay_arguments(call_id, function.get("name"), function.get("arguments"),
+                                                         sources=state.replay_sources, projected_ids=state.api == "responses")
+                    if raw is not None:
+                        slots.append((field, index, offset, call_id, function.get("name"), raw))
+                    elif state.scope.get("saved_checkpoint") is True:
+                        raise ContextUnavailable("Нет проверенного raw источника прежнего вызова; история сохранена, запрос модели не отправлен.")
+        return slots
+
+    @staticmethod
+    def _opaque_bindings(value, state):
+        accessor = getattr(state.auth_owner, "anonymizer_opaque_bindings", None)
+        if not callable(accessor):
+            raise ContextUnavailable("Проверка источника скрытого состояния недоступна.")
+        return accessor(value.model_dump() if hasattr(value, "model_dump") else value)
+
+    def _finish_input(self, data, state, replay):
+        self._apply_saved_calls(data, replay)
+        if state.checkpoint_producer is not None:
+            prepared = {key: data[key] for key in ("model", "messages", "input", "instructions", "tools",
+                        "response_format", "text", "extra_body", "metadata") if key in data}
+            # Native proxy metadata can contain datetimes. Use FastAPI's JSON
+            # projection only for non-JSON values; do not rewrite the input or
+            # relax canonical ordering/strict finite-number checks.
+            state.input_sha256 = hashlib.sha256(json.dumps(prepared, ensure_ascii=False, sort_keys=True,
+                separators=(",", ":"), allow_nan=False, default=jsonable_encoder).encode()).hexdigest()
+
+    def _record_opaque(self, response, state):
+        if state.checkpoint_producer is not None:
+            state.session.record_opaque(self._opaque_bindings(response, state), state.checkpoint_producer,
+                                        state.scope["model"], state.api, state.input_sha256)
+
+    @staticmethod
+    def _apply_saved_calls(data, slots):
+        for field, index, offset, call_id, name, raw in slots:
+            try:
+                message = data[field][index]
+                if offset is None:
+                    valid = message.get("type") == "function_call" and message.get("role") in (None, "assistant") and message.get("call_id") == call_id
+                    function = message
+                else:
+                    call = message["tool_calls"][offset]
+                    valid = message.get("role") == "assistant" and call.get("id") == call_id
+                    function = call["function"]
+                if not valid or function.get("name") != name:
+                    raise ValueError()
+                function["arguments"] = raw
+            except (KeyError, TypeError, IndexError, AttributeError, ValueError):
+                raise ContextUnavailable("Штатное поле прежнего вызова изменилось; raw повтор остановлен.") from None
+
+    @staticmethod
+    def _images(data):
+        """Read only the two native API image shapes at their owning slots.
+
+        Inspect originals before translator normalization: Responses uses
+        input_image.image_url (string), CC image_url.url. No binary traversal.
+        """
+        messages = [message for field in ("messages", "input")
+                    for message in (data[field] if isinstance(data.get(field), list) else [])]
+        for message in messages if isinstance(messages, list) else []:
+            content = _get(message, "output") if _get(message, "type") == "function_call_output" else _get(message, "content")
+            parts = list(content) if isinstance(content, list) else []
+            images = _get(message, "images")
+            if isinstance(images, list):
+                parts.extend(images)
+            for part in parts:
+                kind = _get(part, "type")
+                if kind not in ("image_url", "input_image"):
+                    continue
+                image = _get(part, "image_url")
+                url = image if isinstance(image, str) else _get(image, "url") if kind == "image_url" else None
+                if not isinstance(url, str) or not url:
+                    raise ContextUnavailable("Неизвестная форма изображения; передача не разрешена.")
+                yield url
+
+    async def async_post_call_success_hook(self, data, user_api_key_dict, response):
+        from litellm.proxy.utils import unified_guardrail
+
+        # Preserve the raw masked provider object for native accounting/logging.
+        # Only the served native copy receives employee-facing originals.
+        data.setdefault("response", response)
+        if _state(data).scope.get("service_operation") == "document_ocr":
+            _release(data)
+            return response
+        response = copy.deepcopy(response)
+        data["guardrail_to_apply"] = self
+        try:
+            # Nonstream Responses terminals arrive here as native typed fields.
+            # Stop before restoration/signing: the downstream CC converter loses
+            # status/error/refusal and cannot own this admission decision.
+            if _state(data).api == "responses":
+                from fastapi import HTTPException
+
+                if _get(response, "status") != "completed":
+                    raise HTTPException(status_code=503, detail={"error": {
+                        "code": "provider_responses_not_completed",
+                        "message": "Модель не завершила ответ; частичный текст и вызовы инструментов не приняты."}})
+                if _get(response, "error") is not None:
+                    raise HTTPException(status_code=503, detail={"error": {
+                        "code": "provider_responses_error",
+                        "message": "Модель вернула ошибку; текст и вызовы инструментов не приняты."}})
+                if any(_get(part, "type") == "refusal" for item in _get(response, "output", []) or []
+                       for part in _get(item, "content", []) or []):
+                    raise HTTPException(status_code=503, detail={"error": {
+                        "code": "provider_responses_refusal",
+                        "message": "Модель отказалась отвечать; текст и вызовы инструментов не приняты."}})
+            self._record_opaque(response, _state(data))
+            result = await unified_guardrail.async_post_call_success_hook(
+                data=data, user_api_key_dict=user_api_key_dict, response=response
+            )
+            state = _state(data)
+            self._visible_response(result, state)
+            return self._attach_receipt(result, state)
+        finally:
+            _release(data)
+
+    async def async_post_call_failure_hook(self, request_data, original_exception, user_api_key_dict, traceback_str=None):
+        _release(request_data)
+
+    def _visible_response(self, response, state):
+        for choice in _get(response, "choices", []) or []:
+            message = _get(choice, "message")
+            for field in ("reasoning_content", "refusal"):
+                value = _get(message, field)
+                if isinstance(value, str):
+                    _set(message, field, state.restore(value))
+        for item in _get(response, "output", []) or []:
+            for part in _get(item, "summary", []) or []:
+                if _get(part, "type") == "summary_text":
+                    _set(part, "text", state.restore(_get(part, "text", "")))
+            for part in _get(item, "content", []) or []:
+                if _get(part, "type") == "refusal":
+                    _set(part, "refusal", state.restore(_get(part, "refusal", "")))
+
+    def _record_protocol(self, state, call_id, name, raw_arguments):
+        """Bind the finalized raw masked call at its existing transform owner."""
+        if not state.saved_receipt:
+            return
+        digest = getattr(state.auth_owner, "anonymizer_arguments_digest", None)
+        if not callable(digest) or not isinstance(call_id, str) or not call_id or not isinstance(name, str) or not name:
+            raise ContextUnavailable("Нет проверенной привязки завершённого вызова инструмента.")
+        try:
+            descriptor = {"name": name, "arguments_sha256": digest(json.loads(raw_arguments))}
+        except (TypeError, ValueError):
+            raise ContextUnavailable("Невозможно подтвердить завершённые аргументы инструмента.") from None
+        previous = state.protocol_calls.get(call_id)
+        if previous is not None and previous != descriptor:
+            raise ContextUnavailable("Завершённый вызов инструмента изменён; ответ остановлен.")
+        if call_id not in state.protocol_calls and len(state.protocol_calls) >= 64:
+            raise ContextUnavailable("Превышен лимит привязок инструментов.")
+        state.protocol_calls[call_id] = descriptor
+        if state.checkpoint_producer is not None:
+            served = self._arguments(raw_arguments, state, name=name)
+            state.session.record_call(state.checkpoint_producer, call_id, name, raw_arguments, served)
+
+    @staticmethod
+    def _attach_receipt(event, state):
+        if not state.saved_receipt or event is None:
+            return event
+        fields = _get(event, "provider_specific_fields")
+        if (fields is not None and not isinstance(fields, dict)) or (
+                isinstance(fields, dict) and {"corporate_anonymizer_receipt", "corporate_anonymizer_checkpoint"}.intersection(fields)):
+            raise ContextUnavailable("Недоверенный источник квитанции обезличивания.")
+        inventory = state.session.inventory()
+        snapshot = (tuple(inventory), tuple(sorted((key, item["name"], item["arguments_sha256"])
+                    for key, item in state.protocol_calls.items())), state.session.revision)
+        if snapshot == state.receipt_snapshot:
+            return event
+        signer = getattr(state.auth_owner, "anonymizer_receipt_signer", None)
+        if not callable(signer):
+            raise ContextUnavailable("Подпись квитанции обезличивания недоступна.")
+        checkpoint = state.session.checkpoint(state.checkpoint_producer) if state.checkpoint_producer is not None else None
+        options = {"checkpoint_sha256": hashlib.sha256(checkpoint.encode("ascii")).hexdigest()} if checkpoint is not None else {}
+        if checkpoint is not None:
+            if state.input_sha256 is None:
+                raise ContextUnavailable("Нет подтверждения обезличенного входа для checkpoint.")
+            options.update(request_sha256=state.input_sha256, native_api="aresponses" if state.api == "responses" else "acompletion",
+                opaque_protocol=sorted({proof["binding"] for proof in state.session.opaque_protocol.values()
+                    if proof["producer"] == state.checkpoint_producer
+                    and (proof["model"], proof["api"]) == (state.scope["model"], state.api)}))
+        receipt = signer(state.auth, inventory=inventory, protocol_calls=dict(state.protocol_calls), **options)
+        if not isinstance(receipt, dict):
+            raise ContextUnavailable("Квитанция сохранённого чата не подтверждена.")
+        # Internal delta snapshots and native raw SDK/Logging objects keep their
+        # masked representation. Only this served copy acquires the carrier.
+        served = copy.deepcopy(event)
+        _set(served, "provider_specific_fields", {**(fields or {}), "corporate_anonymizer_receipt": receipt,
+            **({"corporate_anonymizer_checkpoint": checkpoint} if checkpoint is not None else {})})
+        state.receipt_snapshot = snapshot
+        return served
+
+    async def detect_many(self, texts, *, ad_hoc_recognizers=(), context=(), source_kind="text"):
+        return await self.detector.analyze(texts, ad_hoc_recognizers=ad_hoc_recognizers, context=context,
+                                           source_kind=source_kind)
+
+    def _mask_spans(self, text, spans, state, *, json_type=None):
+        if not isinstance(spans, list):
+            raise ValueError("Invalid detector response")
+        accepted = []
+        for span in spans:
+            start, end = span.get("start"), span.get("end")
+            if type(start) is not int or type(end) is not int or not 0 <= start < end <= len(text):
+                raise ValueError("Invalid detector span")
+            if not isinstance(span.get("entity_type"), str):
+                raise ValueError("Invalid detector entity")
+            score = span.get("score")
+            if type(score) not in (int, float) or not math.isfinite(score) or not 0 <= score <= 1:
+                raise ValueError("Invalid detector score")
+            accepted.append((start, end, span["entity_type"], score))
+        if json_type is not None and accepted:
+            # A JSON number is one typed scalar. Any actual sensitive interval
+            # protects its whole canonical value, without issuing orphaned
+            # partial markers or leaving source digits around the carrier.
+            owner = min(accepted, key=lambda span: (-(span[1] - span[0]), -span[3], span[0], span[2]))
+            return state.token(text, owner[2], json_type=json_type)
+        # A crossing overlap is split at observed boundaries, never fused into
+        # one participant. Every detected codepoint stays covered. Longest span
+        # owns a nested region; exact original fragments remain reversible.
+        boundaries = sorted({offset for start, end, _, _ in accepted for offset in (start, end)})
+        selected = []
+        for start, end in zip(boundaries, boundaries[1:]):
+            owners = [span for span in accepted if span[0] <= start and span[1] >= end]
+            if not owners:
+                continue
+            owner = min(owners, key=lambda span: (-(span[1] - span[0]), -span[3], span[0], span[2]))
+            if selected and selected[-1][1] == start and selected[-1][3] == owner:
+                selected[-1] = (selected[-1][0], end, owner[2], owner)
+            else:
+                selected.append((start, end, owner[2], owner))
+        for start, end, entity_type, _ in reversed(selected):
+            text = text[:start] + state.token(text[start:end], entity_type) + text[end:]
+        return text
+
+    async def _mask_many(self, texts, state, *, protocol=(), contexts=None, source_kinds=None, numeric_types=None):
+        protocol = set(protocol)
+        contexts = list(contexts) if contexts is not None else [None] * len(texts)
+        if len(contexts) != len(texts):
+            raise ValueError("Invalid native field context count")
+        source_kinds = list(source_kinds) if source_kinds is not None else ["text"] * len(texts)
+        if len(source_kinds) != len(texts) or any(kind not in ("text", "json_key") for kind in source_kinds):
+            raise ValueError("Invalid native source origin")
+        numeric_types = list(numeric_types) if numeric_types is not None else [None] * len(texts)
+        if len(numeric_types) != len(texts) or any(kind not in (None, "jint", "jfloat") for kind in numeric_types):
+            raise ValueError("Invalid native JSON number type")
+        prepared = []
+        for index, text in enumerate(texts):
+            if index in protocol:
+                state.session.validate_markers(text)
+                prepared.append(text)
+            else:
+                prepared.append(state.session.prepare(text))
+        unique = list(dict.fromkeys(zip(prepared, contexts, source_kinds)))
+        # Existing markers are concealed from NER while keeping offsets exact.
+        # This exact module-owned constant has no user/source data. Concealing
+        # it from NER changes no offsets and grants no trust to mutable schemas.
+        scan = [MARKER.sub(lambda match: " " * len(match.group()), text.replace(MODEL_HINT, " " * len(MODEL_HINT))) for text, context, kind in unique]
+        actionable = [index for index, text in enumerate(scan) if text.strip()]
+        encoded_urls = {}
+        url_occurrences = []
+        for index, (text, context, kind) in enumerate(unique):
+            for found in re.finditer(r"https?://[^\s<>\"']+", text):
+                url = found.group().rstrip(".,;)")
+                try:
+                    decoded = unquote(url, errors="strict")
+                except UnicodeDecodeError:
+                    raise ContextUnavailable("URL содержит неподдерживаемую кодировку; исходный адрес не отправлен.") from None
+                if decoded != url:
+                    key = (url, context, kind)
+                    encoded_urls[key] = decoded
+                    url_occurrences.append((index, found.start(), found.start() + len(url), key))
+        decoded_urls = list(encoded_urls)
+        decoded_scan = {url: MARKER.sub(lambda match: " " * len(match.group()), encoded_urls[url]) for url in decoded_urls}
+        batches = {}
+        for index in actionable:
+            batches.setdefault(unique[index][1:], []).append((("text", index), scan[index]))
+        for url in decoded_urls:
+            batches.setdefault(url[1:], []).append((("url", url), decoded_scan[url]))
+        results = {}
+        try:
+            for (context, kind), tasks in batches.items():
+                batch = [text for key, text in tasks]
+                # PatternRecognizer deny lists guarantee exact known matches;
+                # the detector's existing field owner decides which are private.
+                known = state.session.known_recognizers(batch)
+                detected = await self.detect_many(batch, ad_hoc_recognizers=known,
+                                                  context=[context] if context is not None else [], source_kind=kind)
+                if not isinstance(detected, list) or len(detected) != len(tasks):
+                    raise ValueError("Detector returned an incomplete batch")
+                results.update((key, spans) for (key, text), spans in zip(tasks, detected))
+        except Exception:
+            raise ContextUnavailable("Сервис защиты данных недоступен; исходные значения внешней модели не отправлены.") from None
+        result = [[] for _ in unique]
+        for index in actionable:
+            result[index] = results[("text", index)]
+        protected_urls = set()
+        for url in decoded_urls:
+            spans = results[("url", url)]
+            # Validate the actual detector contract even though replacement owns
+            # the entire original URI, rather than a decoded substring/offset.
+            self._mask_spans(decoded_scan[url], spans, state)
+            if spans:
+                protected_urls.add(url)
+        for index, start, end, url in url_occurrences:
+            if url in protected_urls:
+                result[index] = [*result[index], {"start": start, "end": end, "entity_type": "URL", "score": 1.0}]
+        spans_by_input = dict(zip(unique, result))
+        mask_keys = list(dict.fromkeys(zip(zip(prepared, contexts, source_kinds), numeric_types)))
+        masked = {(item, number): self._mask_spans(item[0], spans_by_input[item], state, json_type=number)
+                  for item, number in mask_keys}
+        rewritten = [masked[key] for key in zip(zip(prepared, contexts, source_kinds), numeric_types)]
+        for original, changed in zip(texts, rewritten):
+            # Whole original URL approval comes from the signed source owner.
+            for found in re.finditer(r"https?://[^\s<>\"']+", original):
+                url = found.group().rstrip(".,;)")
+                if hashlib.sha256(url.encode("utf-8")).hexdigest() not in state.scope.get("url_hashes", []):
+                    continue
+                # This is an exact approved URI reference, not a source rewrite.
+                representation = state.session.mask_known(state.session.prepare(url))
+                if MARKER.search(representation):
+                    state.session.bind_url(representation, url)
+        return rewritten
+
+    @staticmethod
+    def _strings(container, key, slots, *, schema=False, trusted=False, protocol=False, json_context=False, context=None):
+        value = _get(container, key) if not isinstance(container, list) else container[key]
+        if isinstance(value, str) or type(value) in (int, float):
+            machine = schema and key in ("name", "type", "$ref", "format", "model", "role", "id", "call_id", "tool_call_id", "item_id", "previous_response_id")
+            slots.append((container, key, str(value), True if machine else "protocol" if protocol else "trusted" if trusted else False, context, "text"))
+        elif isinstance(value, list):
+            for index in range(len(value)):
+                CorporateAnonymizer._strings(value, index, slots, schema=schema, trusted=trusted, protocol=protocol,
+                                             json_context=json_context)
+        elif isinstance(value, dict):
+            for field in value:
+                # Origin comes only from this structural owner, never a user
+                # field named source_kind. Keys are checked, never rewritten.
+                slots.append(([field], 0, field, True, None, "json_key"))
+                opaque = (schema and value.get("type") in ("reasoning", "thinking", "redacted_thinking")
+                          and field in ("encrypted_content", "signature", "thought_signature"))
+                if not opaque:
+                    CorporateAnonymizer._strings(value, field, slots, schema=schema, trusted=trusted, protocol=protocol,
+                                                 json_context=json_context, context=field if json_context and field else None)
+
+    @staticmethod
+    def _trusted_text_indices(inputs, data, state):
+        """Use the pinned native extraction mappings, never a global text hash.
+
+        The same bytes in a foreign tool/user slot remain untrusted. Re-running
+        the native extractor is representation-only and performs no NER/network.
+        """
+        permissions = state.scope.get("trusted_inputs") or {}
+        if not permissions:
+            return set()
+        raw = data.get("input")
+        if state.api == "responses":
+            extracted = ResponsesInputHandler()._extract_guardrail_inputs(data, raw, ())
+            texts = extracted.inputs.get("texts", [])
+            mappings = extracted.task_mappings
+            offset = 1 if extracted.instructions is not None else 0
+            messages = raw if isinstance(raw, list) else []
+        else:
+            messages = data.get("messages") or []
+            texts, mappings = [], []
+            handler = OpenAIChatCompletionsHandler()
+            for index, message in enumerate(messages):
+                handler._extract_inputs(message, index, texts, [], [], mappings, [])
+            offset = 0
+        if texts != inputs.get("texts", []):
+            raise ContextUnavailable("Штатное соответствие входных полей изменилось; доверенные результаты не отправлены.")
+        trusted, used = set(), set()
+        for index, (message_index, content_index) in enumerate(mappings, offset):
+            message = messages[message_index]
+            identifier = _get(message, "call_id") if _get(message, "type") == "function_call_output" else _get(message, "tool_call_id")
+            permission = permissions.get(identifier)
+            if permission is None:
+                continue
+            field = "output" if _get(message, "type") == "function_call_output" else "content"
+            content = _get(message, field)
+            if ((_get(message, "role") != "tool" and _get(message, "type") != "function_call_output")
+                    or content_index is not None or not isinstance(content, str)
+                    or permission.get("kind") != "masked_office"
+                    or hashlib.sha256(content.encode("utf-8")).hexdigest() != permission.get("text_sha256")):
+                raise ContextUnavailable("Проверенный результат чтения файла изменён; передача остановлена.")
+            state.session.validate_markers(content)
+            trusted.add(index)
+            used.add(identifier)
+        if used != set(permissions):
+            raise ContextUnavailable("Не найдено точное поле проверенного результата файла.")
+        return trusted
+
+    def _extra_strings(self, request_data, slots):
+        # These are actual outbound provider-data surfaces, not LiteLLM's
+        # internal litellm_metadata/proxy snapshots or credential headers.
+        if "input" in request_data and isinstance(request_data.get("metadata"), dict):
+            self._strings(request_data, "metadata", slots)
+        for field in ("response_format", "text", "extra_body"):
+            if isinstance(request_data.get(field), dict):
+                self._strings(request_data, field, slots, schema=True)
+        for message in request_data.get("messages") or []:
+            for field in ("reasoning_content", "refusal"):
+                if isinstance(_get(message, field), str):
+                    self._strings(message, field, slots)
+            for item in _get(message, "reasoning_items", []) or []:
+                for part in _get(item, "summary", []) or []:
+                    if _get(part, "type") == "summary_text":
+                        self._strings(part, "text", slots)
+            for block in _get(message, "thinking_blocks", []) or []:
+                if _get(block, "type") != "thinking" or not isinstance(_get(block, "thinking"), str):
+                    continue
+                if _get(block, "signature"):
+                    # Signed provider protocol must replay byte-for-byte. Scan
+                    # it, but reject rather than rewrite if protection changes
+                    # its content. Its signature and redacted data stay opaque.
+                    slots.append((block, "thinking", _get(block, "thinking"), "protocol", None, "text"))
+                else:
+                    self._strings(block, "thinking", slots)
+            provider = _get(message, "provider_specific_fields")
+            invocations = _get(provider, "server_side_tool_invocations", [])
+            for invocation in invocations if isinstance(invocations, list) else []:
+                # Exact pinned Gemini reinjection fields. IDs, tool_type and
+                # signatures remain opaque; signed args/results are immutable.
+                for field, signature in (("args", "thought_signature"), ("response", "response_thought_signature")):
+                    if isinstance(invocation, dict) and field in invocation:
+                        self._strings(invocation, field, slots, protocol=bool(invocation.get(signature)), json_context=True)
+        for item in request_data.get("input") or [] if isinstance(request_data.get("input"), list) else []:
+            for part in _get(item, "summary", []) or []:
+                if _get(part, "type") == "summary_text":
+                    self._strings(part, "text", slots)
+            for part in _get(item, "content", []) or []:
+                if _get(part, "type") == "refusal":
+                    self._strings(part, "refusal", slots)
+
+    @staticmethod
+    def _restore_text(text, state):
+        parts, encoded = _json_text_parts(text)
+        def restored(value):
+            if isinstance(value, str):
+                return state.restore(value, json_value=True)
+            if isinstance(value, list):
+                return [restored(item) for item in value]
+            if isinstance(value, dict):
+                if any(MARKER_LIKE.search(key) for key in value):
+                    raise ContextUnavailable("Модель изменила машинный ключ JSON; ответ не возвращён.")
+                return {key: restored(item) for key, item in value.items()}
+            return value
+        output = []
+        for index, part in enumerate(parts):
+            if index not in encoded:
+                output.append(state.restore(part))
+                continue
+            changed = restored(part)
+            output.append(encoded[index] if changed == part else
+                          json.dumps(changed, ensure_ascii=False, separators=(",", ":")))
+        return "".join(output)
+
+    def _arguments(self, raw, state, *, name):
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError):
+            if MARKER_LIKE.search(raw) or state.session.mask_known(raw) != raw:
+                raise ContextUnavailable("Неполные JSON-аргументы содержат защищённые значения; выполнение остановлено.") from None
+            return raw
+        def known(value):
+            if isinstance(value, str):
+                return state.session.mask_known(value)
+            if type(value) in (int, float):
+                candidate = str(value)
+                masked = state.session.mask_known(candidate, json_type="jint" if type(value) is int else "jfloat")
+                return masked if masked != candidate else value
+            if isinstance(value, list):
+                return [known(item) for item in value]
+            if isinstance(value, dict):
+                return {key: known(item) for key, item in value.items()}
+            return value
+        parsed = known(parsed)
+        encoded = json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
+        if not MARKER_LIKE.search(encoded):
+            return raw
+        state.session.validate_markers(encoded)
+        capability = state.scope.get("operations", {}).get(name, {})
+        operation = capability.get("operation")
+        if not isinstance(parsed, dict):
+            raise ContextUnavailable("Неизвестный формат аргументов проверенной операции.")
+        if operation == "research_search":
+            field = "query"
+            if not isinstance(parsed.get(field), str):
+                raise ContextUnavailable("Проверенному поиску нужен текст query.")
+            parsed[field] = state.restore(parsed[field])
+        elif operation == "research_fetch":
+            field = "url"
+            masked = parsed.get(field)
+            original = state.session.urls.get(masked)
+            if original is None or hashlib.sha256(original.encode("utf-8")).hexdigest() not in state.scope.get("url_hashes", []):
+                raise ContextUnavailable("Нельзя раскрыть данные в изменённом или непроверенном URL.")
+            parsed[field] = original
+        elif operation == "delegate":
+            fields = ("tasks",) if "tasks" in parsed else ("prompt",) if "prompt" in parsed else ("task", "context")
+            if fields == ("tasks",):
+                if not isinstance(parsed["tasks"], list):
+                    raise ContextUnavailable("Проверенным дочерним заданиям нужен список tasks.")
+                restored = []
+                for task in parsed["tasks"]:
+                    try:
+                        item = json.loads(task) if isinstance(task, str) else task
+                    except (ValueError, TypeError):
+                        raise ContextUnavailable("Неизвестный формат дочернего задания.") from None
+                    if not isinstance(item, dict) or not isinstance(item.get("prompt"), str):
+                        raise ContextUnavailable("Проверенному дочернему заданию нужен prompt.")
+                    # The installed task schema's description is a local
+                    # human label (status/result); only prompt reaches child
+                    # inference. Neither text slot selects model/files/tools.
+                    if "description" in item and not isinstance(item["description"], str):
+                        raise ContextUnavailable("Неизвестный формат метки дочернего задания.")
+                    other = {key: value for key, value in item.items() if key not in {"prompt", "description"}}
+                    if MARKER_LIKE.search(json.dumps(other, ensure_ascii=False)):
+                        raise ContextUnavailable("Раскрытие метки вне текста дочернего задания не разрешено.")
+                    item = {**item, **{key: state.restore(item[key]) for key in ("prompt", "description") if key in item}}
+                    restored.append(json.dumps(item, ensure_ascii=False, separators=(",", ":"))
+                                    if isinstance(task, str) else item)
+                parsed["tasks"] = restored
+            else:
+                if not any(isinstance(parsed.get(key), str) for key in fields):
+                    raise ContextUnavailable("Проверенному дочернему заданию нужен task/context или prompt.")
+                for key in fields:
+                    if key in parsed:
+                        if not isinstance(parsed[key], str):
+                            raise ContextUnavailable("Неизвестный формат контекста дочернего задания.")
+                        parsed[key] = state.restore(parsed[key])
+            field = None
+        elif operation == "client_return":
+            if state.scope.get("category") != "api" or state.scope.get("root_chat_id") is not None:
+                raise ContextUnavailable("Возврат аргументов разрешён только тому же проверенному API-клиенту без серверного исполнителя.")
+            def returned(value):
+                if isinstance(value, str):
+                    return state.restore(value, json_value=True)
+                if isinstance(value, list):
+                    return [returned(item) for item in value]
+                if isinstance(value, dict):
+                    if any(MARKER_LIKE.search(key) for key in value):
+                        raise ContextUnavailable("Модель изменила машинный ключ JSON; аргументы не возвращены.")
+                    return {key: returned(item) for key, item in value.items()}
+                return value
+            parsed = returned(parsed)
+            field = None
+        elif operation in ("office_finalize_docx", "office_finalize_xlsx", "office_finalize_pptx"):
+            if parsed.get("anonymizer_finalize") is not True:
+                return encoded
+            self._office_arguments(parsed, capability, operation, state)
+            field = None
+        else:
+            # Masked local processing is allowed. Absence of a capability grants
+            # no restoration, including when the model guessed a known original.
+            return encoded
+        # A capability covers its actual operation field, not arbitrary extra
+        # arguments, commands, metadata or another tool with the same name.
+        excluded = set(fields) if operation == "delegate" else {field}
+        if operation == "client_return" or (operation and operation.startswith("office_finalize_")):
+            # The operation-specific validator consumed only approved value
+            # slots; its unconsumed marker check is performed there.
+            excluded = set(parsed)
+        other = {key: value for key, value in parsed.items() if key not in excluded}
+        if MARKER_LIKE.search(json.dumps(other, ensure_ascii=False)):
+            raise ContextUnavailable("Раскрытие метки в этом поле операции не разрешено.")
+        return json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
+
+    @staticmethod
+    def _office_arguments(parsed, capability, operation, state):
+        identifier, digest = parsed.get("file_id"), parsed.get("expected_source_sha256")
+        if (parsed.get("anonymizer_finalize") is not True or not isinstance(identifier, str)
+                or not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+                or identifier not in capability.get("files", {})
+                or capability["files"][identifier] != digest):
+            raise ContextUnavailable("Окончательная подстановка не привязана к проверенному файлу и его SHA.")
+        commands = parsed.get("commands")
+        if not isinstance(commands, list) or not commands:
+            raise ContextUnavailable("Нет команд окончательной подстановки.")
+        for command in commands:
+            keys = {"command", "path", "props"}
+            if operation != "office_finalize_docx":
+                keys.add("expected_masked_value")
+            if not isinstance(command, dict) or set(command) != keys or command.get("command") != "set":
+                raise ContextUnavailable("Окончательная подстановка допускает только штатные команды set.")
+            path, props = command.get("path"), command.get("props")
+            if not isinstance(path, str) or not isinstance(props, dict):
+                raise ContextUnavailable("Неизвестный формат команды окончательной подстановки.")
+            if operation == "office_finalize_docx":
+                marker = props.get("find")
+                if set(props) != {"find", "replace"} or path != "/body" or not isinstance(marker, str) or not MARKER.fullmatch(marker) or props.get("replace") != marker:
+                    raise ContextUnavailable("DOCX подстановка требует точную метку в find/replace на /body.")
+                props["replace"] = state.restore(marker)
+                checked = {**props, "find": "", "replace": ""}
+            elif operation == "office_finalize_xlsx":
+                if not set(props) <= {"value", "type"} or not re.fullmatch(r"/[^/]+/[A-Z]{1,3}[1-9][0-9]*", path) or not isinstance(props.get("value"), str):
+                    raise ContextUnavailable("XLSX подстановка требует точную текстовую ячейку.")
+                if props["value"] != command["expected_masked_value"]:
+                    raise ContextUnavailable("Подстановка должна сохранить исходное обезличенное значение ячейки.")
+                props["value"] = state.restore(props["value"])
+                props["type"] = "string"
+                checked = {**props, "value": ""}
+            else:
+                if set(props) != {"text"} or not re.fullmatch(r"/slide\[[1-9][0-9]*\]/shape\[(?:[1-9][0-9]*|@id=[0-9]+)\](?:/(?:p|paragraph)\[[1-9][0-9]*\]/(?:r|run)\[[1-9][0-9]*\])?", path) or not isinstance(props.get("text"), str):
+                    raise ContextUnavailable("PPTX подстановка требует точный shape или текстовый run.")
+                if props["text"] != command["expected_masked_value"]:
+                    raise ContextUnavailable("Подстановка должна сохранить исходное обезличенное значение target.")
+                restored = state.restore(props["text"])
+                # OfficeCLI 1.0.152 rebuilds the whole shape for LF/TAB even
+                # when a run was selected, dropping its other paragraphs.
+                if path.count("/") > 2 and any(char in restored for char in "\r\n\t"):
+                    raise ContextUnavailable("Многострочная PPTX подстановка требует полный shape.")
+                props["text"] = restored
+                checked = {**props, "text": ""}
+            checked_command = {**command, "props": checked}
+            if "expected_masked_value" in checked_command:
+                checked_command["expected_masked_value"] = ""
+            if MARKER_LIKE.search(json.dumps(checked_command, ensure_ascii=False)):
+                raise ContextUnavailable("Подстановка в другое поле Office-команды не разрешена.")
+        if MARKER_LIKE.search(json.dumps({key: value for key, value in parsed.items() if key != "commands"}, ensure_ascii=False)):
+            raise ContextUnavailable("Подстановка вне проверенных команд Office не разрешена.")
+
+    async def apply_guardrail(self, inputs, request_data, input_type, logging_obj=None):
+        masking = input_type == "request"
+        state = _state(request_data, logging_obj, create=masking, secret=self.server_secret)
+        # Native translators treat a different structured_messages object as an
+        # explicit replacement, which takes precedence over their texts rewrite.
+        # Keep every untouched view by identity; copy only the fields we modify.
+        result = dict(inputs)
+        if state.scope.get("service_operation") == "document_ocr":
+            return result
+        argument_texts = {
+            _get(_get(call, "function"), "arguments")
+            for message in inputs.get("structured_messages", [])
+            for call in _get(message, "tool_calls", []) or []
+            if isinstance(_get(_get(call, "function"), "arguments"), str)
+        }
+        # Native tool results can be JSON strings. Decode that representation
+        # before exact-known matching, so escaped quotes/unicode do not cause
+        # a previously detected company to depend on a second NER success.
+        for message in inputs.get("structured_messages", []):
+            content = _get(message, "content")
+            if _get(message, "role") == "tool" and isinstance(content, str):
+                try:
+                    decoded = json.loads(content)
+                except (ValueError, TypeError):
+                    continue
+                if isinstance(decoded, (dict, list, str)) or type(decoded) in (int, float):
+                    argument_texts.add(content)
+        result["texts"] = list(inputs.get("texts", []))
+        if not masking:
+            result["texts"] = [self._restore_text(text, state) for text in result["texts"]]
+        if "tool_calls" in inputs:
+            result["tool_calls"] = copy.deepcopy(inputs["tool_calls"])
+        slots, arguments, content_json = [], [], []
+        if masking:
+            trusted_texts = self._trusted_text_indices(inputs, request_data, state)
+            for index, text in enumerate(result["texts"]):
+                if text in argument_texts:
+                    holder = [json.loads(text)]
+                    arguments.append((result["texts"], index, holder))
+                    self._strings(holder, 0, slots, trusted=index in trusted_texts, json_context=True)
+                else:
+                    parts, encoded = _json_text_parts(text)
+                    if encoded:
+                        content_json.append((result["texts"], index, parts, encoded))
+                        for part in range(len(parts)):
+                            self._strings(parts, part, slots, trusted=index in trusted_texts,
+                                          json_context=part in encoded)
+                    else:
+                        self._strings(result["texts"], index, slots, trusted=index in trusted_texts)
+            if "tools" in result:
+                result["tools"] = copy.deepcopy(result["tools"])
+                self._strings(result, "tools", slots, schema=True)
+        for call in result.get("tool_calls", []):
+            function = _get(call, "function")
+            raw = _get(function, "arguments")
+            if not isinstance(raw, str):
+                raise ValueError("Unsupported tool arguments")
+            if masking:
+                holder = [json.loads(raw)]
+                arguments.append((function, "arguments", holder))
+                self._strings(holder, 0, slots, json_context=True)
+            else:
+                self._record_protocol(state, _get(call, "id"), _get(function, "name"), raw)
+                _set(function, "arguments", self._arguments(raw, state, name=_get(function, "name")))
+        if masking:
+            self._extra_strings(request_data, slots)
+            originals = [slot[2] for slot in slots]
+            numeric_types = []
+            for container, key, *_ in slots:
+                value = container[key] if isinstance(container, list) else _get(container, key)
+                numeric_types.append("jint" if type(value) is int else "jfloat" if type(value) is float else None)
+            masked = await self._mask_many(originals, state, protocol=[
+                index for index, slot in enumerate(slots) if slot[3] in ("protocol", "trusted")],
+                contexts=[slot[4] for slot in slots], source_kinds=[slot[5] for slot in slots], numeric_types=numeric_types)
+            for (container, key, original, protected, context, kind), changed in zip(slots, masked):
+                if protected in (True, "protocol") and original != changed:
+                    if protected == "protocol":
+                        raise ContextUnavailable("Подписанная история провайдера содержит исходные данные; требуется точное защищённое состояние, отправка остановлена.")
+                    raise ContextUnavailable("Чувствительные данные в машинном ключе/идентификаторе схемы; отправка остановлена.")
+                current = container[key] if isinstance(container, list) else _get(container, key)
+                if type(current) in (int, float) and changed == original:
+                    continue
+                if isinstance(container, list):
+                    container[key] = changed
+                else:
+                    _set(container, key, changed)
+            for container, key, holder in arguments:
+                changed = json.dumps(holder[0], ensure_ascii=False, separators=(",", ":"))
+                if isinstance(container, list):
+                    container[key] = changed
+                else:
+                    _set(container, key, changed)
+            for container, key, parts, encoded in content_json:
+                container[key] = "".join((encoded[index] if part == json.loads(encoded[index]) else
+                                          json.dumps(part, ensure_ascii=False, separators=(",", ":")))
+                                         if index in encoded else part
+                                         for index, part in enumerate(parts))
+        return result
+
+    async def async_post_call_streaming_iterator_hook(self, user_api_key_dict, response, request_data):
+        """Rewrite native delta objects; LiteLLM still owns stream serialization.
+
+        Each text/arguments channel holds at most one unfinished known marker.
+        Snapshot events are independently restored, avoiding duplicate deltas.
+        """
+        state = _state(request_data)
+        channels = {}
+        last_deltas = {}
+        tool_buffers, tool_names, tool_events, tool_ids = {}, {}, {}, {}
+        sequence_offset = 0
+
+        def delta(key, text, *, json_fragment=False, final=False):
+            if key not in channels and len(channels) >= 256:
+                raise ContextUnavailable("Превышен лимит каналов ответа; поток остановлен.")
+            pending = channels.setdefault(key, _PendingToken(state, json_fragment=json_fragment))
+            return pending.feed(text, final=final)
+
+        def buffer_arguments(key, text):
+            tool_buffers[key] = tool_buffers.get(key, "") + text
+            if len(tool_buffers) > 32 or sum(len(value.encode("utf-8")) for value in tool_buffers.values()) > 512 * 1024:
+                raise ContextUnavailable("Аргументы инструментов превышают безопасный общий лимит.")
+
+        try:
+            if state.scope.get("service_operation") == "document_ocr":
+                async for event in response:
+                    yield event
+                return
+            async for event in response:
+                self._record_opaque(event, state)
+                event = copy.deepcopy(event)
+                kind = _get(event, "type")
+                if kind is not None and _get(event, "sequence_number") is not None:
+                    _set(event, "sequence_number", _get(event, "sequence_number") + sequence_offset)
+                if kind in ("response.output_text.done", "response.reasoning_summary_text.done", "response.reasoning_text.done", "response.refusal.done", "response.completed", "response.incomplete", "response.failed"):
+                    finishing = list(channels) if kind in ("response.completed", "response.incomplete", "response.failed") else [
+                        ("responses", _get(event, "output_index"), _get(event, "content_index", _get(event, "summary_index")), kind.replace(".done", ".delta"))
+                    ]
+                    for key in finishing:
+                        pending = channels.get(key)
+                        if pending is None or not pending.pending:
+                            continue
+                        if pending.incomplete_marker():
+                            raise ValueError("Incomplete anonymizer marker at stream end")
+                        tail = pending.feed("", final=True)
+                        flushed = copy.deepcopy(last_deltas[key])
+                        _set(flushed, "delta", tail)
+                        if _get(event, "sequence_number") is not None:
+                            _set(flushed, "sequence_number", _get(event, "sequence_number"))
+                            _set(event, "sequence_number", _get(event, "sequence_number") + 1)
+                            sequence_offset += 1
+                        yield self._attach_receipt(flushed, state)
+                if kind is None and _get(event, "choices") is not None:
+                    for choice in event.choices:
+                        choice_delta = choice.delta
+                        text = choice_delta.content
+                        key = ("chat", choice.index, "text")
+                        if isinstance(text, str):
+                            choice_delta.content = delta(key, text)
+                        for field in ("reasoning_content", "refusal"):
+                            value = _get(choice_delta, field)
+                            if isinstance(value, str):
+                                _set(choice_delta, field, delta(("chat", choice.index, field), value))
+                        for call in choice_delta.tool_calls or []:
+                            function = call.function
+                            tool_key = ("chat", choice.index, call.index)
+                            if _get(call, "id"):
+                                if state.saved_receipt and tool_key in tool_ids and tool_ids[tool_key] != call.id:
+                                    raise ContextUnavailable("Идентификатор вызова инструмента изменён.")
+                                tool_ids[tool_key] = call.id
+                            if _get(function, "name"):
+                                tool_names[tool_key] = tool_names.get(tool_key, "") + function.name
+                            arguments = _get(function, "arguments")
+                            if isinstance(arguments, str):
+                                buffer_arguments(tool_key, arguments)
+                                tool_events[tool_key] = event
+                                function.arguments = ""
+                        if choice.finish_reason is not None:
+                            for tool_key in list(tool_buffers):
+                                if tool_key[:2] != ("chat", choice.index):
+                                    continue
+                                raw = tool_buffers.pop(tool_key)
+                                self._record_protocol(state, tool_ids.get(tool_key), tool_names.get(tool_key), raw)
+                                restored = self._arguments(raw, state, name=tool_names.get(tool_key))
+                                flushed = copy.deepcopy(tool_events.pop(tool_key))
+                                flushed.choices = [row for row in flushed.choices if row.index == choice.index]
+                                row = flushed.choices[0]
+                                row.finish_reason = None
+                                row.delta.content = None
+                                row.delta.tool_calls = [call for call in row.delta.tool_calls or [] if call.index == tool_key[-1]]
+                                row.delta.tool_calls[0].function.arguments = restored
+                                row.delta.tool_calls[0].function.name = None
+                                row.delta.tool_calls[0].id = None
+                                yield self._attach_receipt(flushed, state)
+                            for channel, pending in channels.items():
+                                if channel[:2] != ("chat", choice.index) or not pending.pending:
+                                    continue
+                                if pending.incomplete_marker():
+                                    raise ValueError("Incomplete anonymizer marker at stream end")
+                                field = "content" if channel[-1] == "text" else channel[-1]
+                                _set(choice_delta, field, (_get(choice_delta, field) or "") + pending.feed("", final=True))
+                elif kind == "response.function_call_arguments.delta":
+                    key = ("responses", _get(event, "output_index"))
+                    buffer_arguments(key, _get(event, "delta", ""))
+                    tool_events[key] = event
+                    _set(event, "delta", "")
+                elif kind in ("response.output_text.delta", "response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.refusal.delta"):
+                    is_arguments = kind == "response.function_call_arguments.delta"
+                    key = ("responses", _get(event, "output_index"), _get(event, "content_index", _get(event, "summary_index")), kind)
+                    last_deltas[key] = event
+                    _set(event, "delta", delta(key, _get(event, "delta", ""), json_fragment=is_arguments))
+                elif kind in ("response.output_text.done", "response.reasoning_summary_text.done", "response.reasoning_text.done", "response.refusal.done"):
+                    field = "refusal" if kind == "response.refusal.done" else "text"
+                    text = _get(event, field, "")
+                    _set(event, field, self._restore_text(text, state) if kind == "response.output_text.done" else state.restore(text))
+                elif kind == "response.function_call_arguments.done":
+                    key = ("responses", _get(event, "output_index"))
+                    name = _get(event, "name") or tool_names.get(key)
+                    raw = _get(event, "arguments")
+                    if key in tool_buffers:
+                        self._record_protocol(state, tool_ids.get(key), name, tool_buffers[key])
+                    self._record_protocol(state, tool_ids.get(key), name, raw)
+                    restored = self._arguments(raw, state, name=name)
+                    if key in tool_buffers:
+                        flushed = copy.deepcopy(tool_events.pop(key))
+                        _set(flushed, "delta", restored)
+                        if _get(event, "sequence_number") is not None:
+                            _set(flushed, "sequence_number", _get(event, "sequence_number"))
+                            _set(event, "sequence_number", _get(event, "sequence_number") + 1)
+                            sequence_offset += 1
+                        yield self._attach_receipt(flushed, state)
+                        tool_buffers.pop(key)
+                    _set(event, "arguments", restored)
+                elif kind in ("response.content_part.added", "response.content_part.done"):
+                    part = _get(event, "part")
+                    if _get(part, "type") == "output_text":
+                        _set(part, "text", self._restore_text(_get(part, "text", ""), state))
+                elif kind in ("response.output_item.added", "response.output_item.done"):
+                    item = _get(event, "item")
+                    if _get(item, "type") == "function_call":
+                        key = ("responses", _get(event, "output_index"))
+                        if (state.saved_receipt and key in tool_ids
+                                and tool_ids[key] != _get(item, "call_id")):
+                            raise ContextUnavailable("Идентификатор вызова инструмента изменён.")
+                        tool_names[key] = _get(item, "name")
+                        tool_ids[key] = _get(item, "call_id")
+                        if kind == "response.output_item.done":
+                            self._record_protocol(state, _get(item, "call_id"), _get(item, "name"), _get(item, "arguments"))
+                    await self._restore_item(item, state)
+                elif kind in ("response.created", "response.in_progress", "response.completed", "response.incomplete", "response.failed"):
+                    envelope = _get(event, "response")
+                    for item in _get(envelope, "output", []) or []:
+                        if kind in ("response.completed", "response.incomplete") and _get(item, "type") == "function_call":
+                            self._record_protocol(state, _get(item, "call_id"), _get(item, "name"), _get(item, "arguments"))
+                        await self._restore_item(item, state)
+                    if kind in ("response.completed", "response.incomplete", "response.failed") and any(p.pending for p in channels.values()):
+                        raise ValueError("Incomplete anonymizer marker at stream end")
+                yield self._attach_receipt(event, state)
+            if any(p.pending for p in channels.values()):
+                raise ValueError("Incomplete anonymizer marker at stream end")
+            if tool_buffers:
+                raise ContextUnavailable("Поток аргументов инструмента не завершён; выполнение остановлено.")
+        finally:
+            _release(request_data)
+
+    async def _restore_item(self, item, state):
+        if _get(item, "type") == "function_call":
+            arguments = _get(item, "arguments", "")
+            if arguments:
+                _set(item, "arguments", self._arguments(arguments, state, name=_get(item, "name")))
+        for part in _get(item, "content", []) or []:
+            if _get(part, "type") == "output_text":
+                _set(part, "text", self._restore_text(_get(part, "text", ""), state))
+            elif _get(part, "type") == "refusal":
+                _set(part, "refusal", state.restore(_get(part, "refusal", "")))
+        for part in _get(item, "summary", []) or []:
+            if _get(part, "type") == "summary_text":
+                _set(part, "text", state.restore(_get(part, "text", "")))

@@ -1466,7 +1466,7 @@ def test_inspect_returns_422_before_download_when_docx_source_is_ambiguous() -> 
     assert files.calls == [("resolve", ("native-chat-id", "native-message-id"))]
 
 
-def test_http_client_uses_native_openwebui_session_endpoint_and_rejects_fake_bearer(monkeypatch) -> None:
+def test_http_client_uses_native_verified_user_endpoint_and_rejects_fake_bearer(monkeypatch) -> None:
     requested: list[tuple[str, str, dict[str, object]]] = []
 
     def request(method, url, **kwargs):
@@ -1483,7 +1483,7 @@ def test_http_client_uses_native_openwebui_session_endpoint_and_rejects_fake_bea
     assert requested == [
         (
             "GET",
-            "http://openwebui:8080/api/v1/auths/",
+            "http://openwebui:8080/api/v1/users/permissions",
             {
                 "headers": {"Authorization": "Bearer fake-session"},
                 "timeout": 30,

@@ -682,7 +682,7 @@
           </div>
 
           <div class="subzone">
-            <div class="subzone-label">4 патча ядра (overlays — проверять при апгрейде OpenWebUI)</div>
+            <div class="subzone-label">4 патча в production + 1 изолированный кандидат (проверять при апгрейде)</div>
             <div class="subgrid-2">
               <div class="node cat-patch" id="node-patch-toolctx" data-id="patch-toolctx">
                 <div class="node-top"><div class="node-title">tool-context-v0.12.2</div><span class="badge">Патч · 3 backend</span></div>
@@ -699,6 +699,10 @@
               <div class="node cat-patch" id="node-patch-capture" data-id="patch-capture">
                 <div class="node-top"><div class="node-title">provider-context-v0.12.2</div><span class="badge">Патч · default-off</span></div>
                 <div class="node-desc">Операторская запись финального JSON-запроса к провайдеру</div>
+              </div>
+              <div class="node cat-patch" id="node-patch-response" data-id="patch-response">
+                <div class="node-top"><div class="node-title">provider-response-v0.12.2</div><span class="badge">Изолированный backend PASS</span></div>
+                <div class="node-desc">Выбор барьера по запросу, обработка ответа и сохранение tool progress перед следующим раундом</div>
               </div>
             </div>
           </div>
@@ -856,6 +860,10 @@
             <div class="node-top"><div class="node-title">hermes-corporate-v1</div><span class="badge">Задел</span></div>
             <div class="node-desc">Шаблоны Authelia / node-registry, не часть текущего стека OpenWebUI</div>
           </div>
+          <div class="node cat-frozen" id="node-anonymizer" data-id="anonymizer">
+            <div class="node-top"><div class="node-title">Обезличивание · GOAL #623</div><span class="badge">API работает · чаты не включены</span></div>
+            <div class="node-desc">Постоянный HTTPS API запущен под systemd. Кандидат CustomGuardrail ещё проходит приёмку качества и сценариев.</div>
+          </div>
         </div>
       </div>
     </div>
@@ -959,6 +967,16 @@ const NODES = {
     workflows: ["patches"],
     notes: "ЗОНА АПГРЕЙДА: включается только точечно для отладки и обязательно отключается после снятия дампа."
   },
+  "patch-response": {
+    title: "Кандидат: provider-response-v0.12.2",
+    cat: "Патч ядра, изолированный backend PASS",
+    summary: "Согласованный 03.12 кандидат #630: обработка ответа до выдачи и инструментов; сохранение принятого tool progress перед следующим раундом штатным Chats owner.",
+    coreLink: "Один middleware.py OpenWebUI 0.12.2. Барьер выбирается серверным адаптером для конкретного запроса; бюджетный фильтр сохраняет независимую работу. Новый сервис, БД и SSE-парсер не добавляются.",
+    paths: ["deploy/openwebui-patches/provider-response-v0.12.2/README.md", "deploy/openwebui-patches/provider-response-v0.12.2/manifest.json", "docs/infra-ops/patch-registry.md"],
+    externalRefs: [{ label: "Ревью и разрешённый объём #630", url: "https://github.com/Kwentin3/corp-openweb-ui/issues/630" }],
+    workflows: ["patches"],
+    notes: "На рабочем портале отсутствует; защита чатов OFF, качество распознавания FAIL. Изолированно подтверждены SQL checkpoint/следующий payload и HTTP cleanup; browser/полный gateway E2E этим не приняты. Удалять после штатной точки до выдачи/исполнения и сохранения tool progress при отказе следующего раунда без overlay."
+  },
   "ext-budgets": {
     title: "Бюджеты: Cost Filter, Service Pipe & Tools",
     cat: "Штатное расширение",
@@ -972,10 +990,10 @@ const NODES = {
     title: "Office Filters, Actions & Tools",
     cat: "Штатное расширение",
     summary: "Связка штатных расширений для офисной работы: автоприкрепление файлов для OfficeCLI, экспорт выделенного ответа в Word, передача файлов в Open Terminal и публикация корп-шаблонов.",
-    coreLink: "Работает полностью через штатные Filter, Action и Tool API OpenWebUI без правок ядра.",
+    coreLink: "Работает через штатные Filter, Action и Tool API. Кандидат native_corporate_delegation (default OFF) передаёт корпоративный handoff штатному foreground subagents.delegate с отдельными template guards. Вне Office scope оба exposed метода existing corporate_document_delegation (single/parallel) используют тот же stock delegate; exact cached bound Tool, прежний worker selector и selected Tools/exclusions/Skills/files, signed actor/root. Parallel — asyncio.gather, прежний порядок/per-task errors, без community RAM loop. Native Workspace profile владеет builtin settings; legacy ENABLE_* Tool valves native ветвью не управляют. Native Config владеет concurrency; isolated candidate: max_iterations=12/max_output=30000 символов, truncation marker сохраняется; foreground возвращает summary/error string, child IDs принадлежат Chats. Production config/activation не менялись. Native gateway child phase 1 приняла corporate, parallel, child503 и saved API/no-SID: 15 fixed provider calls, SQL receipt/checkpoint до output/effects, полный parent context. LLM/detector/financial/Office IO — fixed leaves; реальный OfficeCLI/File artifact ещё не принят. Дополнительных core-правок нет.",
     paths: ["deploy/openwebui-functions/officecli_auto_attach_filter.py", "deploy/openwebui-functions/officecli_word_export_action.py", "deploy/openwebui-tools/terminal_file_transfer.py", "deploy/openwebui-tools/corporate_templates.py", "deploy/openwebui-tools/office_workflow_release.py"],
     workflows: ["office"],
-    notes: "При добавлении новой LLM-модели её нужно добавить в allowlist OfficeCLI Filter (см. чек-лист в officecli-openapi-docx-release.md)."
+    notes: "При добавлении новой LLM-модели её нужно добавить в allowlist OfficeCLI Filter (см. чек-лист в officecli-openapi-docx-release.md). Изолированный native child Responses stream подтвердил собственные IDs, root-подпись, SQL-историю и foreground результат/ошибку; production не переключён. Gateway/child phase 1 принята с fixed Office IO; реальные Office-файлы и пользовательская приёмка остаются открыты."
   },
   "ext-ocr": {
     title: "luna_pdf_ocr (Event Function)",
@@ -1193,6 +1211,16 @@ const NODES = {
     workflows: ["onec"],
     notes: "Лицензирование сервиса и бюджеты LiteLLM — разные механизмы: общий токен лицензии относит расход к общему плательщику (владельцу токена), а не к персональным бюджетам сотрудников 1С. Сквозная бюджетная приёмка реального клиента 1С не проводилась."
   },
+  anonymizer: {
+    title: "Обезличивание · GOAL #623 (внедрение, ещё не включено)",
+    cat: "API запущен / чаты не переключены",
+    summary: "Постоянный Presidio API на отдельном VPS доступен из контейнера шлюза по HTTPS с bearer. Кандидат для всего чатового каталога использует существующий LiteLLM CustomGuardrail; чаты ещё не переключены.",
+    coreLink: "Штатные lifecycle hooks и translators LiteLLM 1.105.1. Session inventory/finalized protocol → auth signer → native carrier → response Filter/Chats подтверждены для CC stream/nonstream и Responses stream на фиксированных внешних ответах. 04.12 отдельно согласованы и реализованы +2 строки сохранения carrier для nonstream Responses внутри существующего provider-response пакета: unchanged middleware9fc + router7b6278, pins/retirement по файлам. Новый изолированный image прошёл пять actual native personal вызовов: текст и tool-call protocol после SQL commit, storage failure и два terminal-случая до выдачи; в production пакета нет. Nonstream incomplete/error/refusal останавливает existing guardrail до восстановления/receipt; ядро LiteLLM не меняется. Source-кандидаты Tasks/API используют тот же codec/signer/carrier: Service Pipe проверяет actor/chat/call/model/task; API-адаптер — actor/operation/call/model в request state без фиктивных Chats/message IDs и записи истории. Carrier удаляется перед выдачей; API не получает права серверного исполнителя, неизвестный входной encrypted reasoning отклоняется без переписывания. Изолированно приняты четыре Service Tasks и 13 API consumer-сценариев с фиксированными внешними ответами. Неизвестный opaque API-вход останавливается до конвертации. Четыре дополнительных native TCP HTTP API-key cases приняты без auth overrides: isolated admin и явная endpoint policy, fixed provider/detector/financial leaves. Production policy/ordinary user/конечный портал не приняты. Локальный recovery-кандидат: Session → standard Fernet checkpoint + receipt → тот же carrier → atomic Chats.meta; native history ACL/signature → internal metadata → custom auth проверяет/удаляет bulk до Logging/provider → Session import/exact raw replay. Процесс OpenWebUI не получает ключ карты; existing gateway-only mapping secret, budget4MiB, JWT/receipt64KiB, internal bulk6MiB, без новойБД/endpoint/service. Saved-chat режим не выбирается для unsaved API/Tasks/community loop. Primary/native internal child copies используют existing verified root, child IDs сохраняются. Native primary квалифицировал настоящий restart/TTL/eviction, truncated history/known-company detector miss/exact raw JSON-case replay/issued opaque preservation и SQL before output. Подмены args/checkpoint/actor/root/unknown opaque отказывают до provider; storage failure не выпускает ответ. Внешние provider/detector/financial leaves fixed. Отдельный focused OFF native case завершил saved chat при server selector false без нового checkpoint в wire/SQL; прежний observer-interfered результат сохранён. Native child/конечный портал/legacy unbound opaque ещё не приняты; feature OFF.",
+    paths: ["deploy/litellm-anonymizer/README.md", "services/anonymizer/README.md", "deploy/anonymizer/README.md", "compose/openwebui.anonymizer.compose.yml", "deploy/litellm-anonymizer/proposals/saved-history-checkpoint.md", "docs/reports/2026-12-04/GOAL623_RESPONSES_TERMINAL_FOLLOWUP.md", "docs/reports/2026-12-04/GOAL623_SAVED_HISTORY_RECOVERY.md", "docs/reports/2026-12-02/DATA_ANONYMIZATION_STAGE1.report.md"],
+    externalRefs: [{ label: "GOAL #623 — решения и обязательный остаток", url: "https://github.com/Kwentin3/corp-openweb-ui/issues/623" }],
+    workflows: [],
+    notes: "Продолжение до приёмки согласовано. OCR/Research разрешены по операции; доверенная привязка дорабатывается. Office: внешняя проверка обезличенного макета, локальная финализация и файл сотруднику. Обычные изображения допускаются оригиналом с явным предупреждением; PNG восстановленного Office-файла общего обхода не получает. API и health timer активны; HTTPS, авторизация и перезапуск проверены. SM-кандидат сохраняет одну Registry Slovnet/FIO/RF/field/address + spaCy; тот же /analyze принимает структурный source_kind=json_key для штатных NoOp-артефактов ключей. Буквальные локальные повторы компаний не объединяют участников. Development seen-v3:134/134, negatives0/67, extra0,73455%; новый fresh, роли и HTTP/p95 ещё не приняты. Production/OFF не изменены. Пользовательская приёмка и рабочее включение не выполнены."
+  },
   hermes: {
     title: "hermes-corporate-v1 (Задел)",
     cat: "Отдельный задел",
@@ -1246,7 +1274,7 @@ const WORKFLOWS = {
     ]
   },
   office: {
-    desc: "<strong>2. Офис и корп-шаблоны:</strong> Запрос → OpenWebUI + Skills/Knowledge (artifact-workflow / шаблоны) → LLM через LiteLLM и Privoxy решает вызвать инструмент → Office Filters/Tools → OfficeCLI (DOCX/XLSX/PPTX) или Open Terminal (сложная обработка) → готовый файл возвращается вложением OpenWebUI.",
+    desc: "<strong>2. Офис и корп-шаблоны:</strong> Запрос → OpenWebUI + Skills/Knowledge (artifact-workflow / шаблоны) → LLM через LiteLLM и Privoxy решает вызвать инструмент → Office Filters/Tools → OfficeCLI (DOCX/XLSX/PPTX) или Open Terminal (сложная обработка) → готовый файл возвращается вложением OpenWebUI. Кандидат default OFF: существующий корпоративный guard → native foreground child Chat/main → профиль Office worker → результат или ошибка родителю; отдельного цикла и владельца истории не добавляет.",
     nodes: ["user", "traefik", "owui-core", "ext-skills", "ext-office", "patch-toolctx", "litellm", "transport", "llm-apis", "officecli", "terminal"],
     edges: [
       { from: "user", to: "traefik", label: "1", color: "#2563eb" },
@@ -1316,8 +1344,8 @@ const WORKFLOWS = {
     ]
   },
   patches: {
-    desc: "<strong>⚠ Зона апгрейда (все патчи ядра):</strong> 4 узких оверлея поверх OpenWebUI 0.12.2 (tool-context, media-upload, status-position, provider-context) и 1 патч LiteLLM (positive-floor-v1.105.1). Все остальные функции — штатные расширения без правок ядра.",
-    nodes: ["patch-toolctx", "patch-media", "patch-status", "patch-capture", "litellm"],
+    desc: "<strong>⚠ Зона апгрейда (все патчи ядра):</strong> В production — 4 оверлея OpenWebUI 0.12.2 (tool-context, media-upload, status-position, provider-context) и 1 патч LiteLLM (positive-floor-v1.105.1). provider-response-v0.12.2 — отдельно согласованный изолированный кандидат #630, на портале не установлен.",
+    nodes: ["patch-toolctx", "patch-media", "patch-status", "patch-capture", "patch-response", "litellm"],
     edges: []
   }
 };

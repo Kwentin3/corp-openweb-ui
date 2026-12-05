@@ -1,0 +1,242 @@
+"""Stateless Russian detection using upstream recognizers and Slovnet NER."""
+
+from importlib.metadata import version
+from pathlib import Path
+import re
+
+from navec import Navec
+from presidio_analyzer import AnalyzerEngine, EntityRecognizer, Pattern, PatternRecognizer
+from presidio_analyzer import RecognizerRegistry, RecognizerResult
+from presidio_analyzer.nlp_engine import NoOpNlpEngine, SpacyNlpEngine
+from presidio_analyzer.predefined_recognizers import CreditCardRecognizer, EmailRecognizer, SpacyRecognizer
+from presidio_ru_recognizers import register_all_ru_recognizers
+from slovnet import NER
+
+from address_recognizer import NatashaAddressRecognizer
+from field_context import SignedFieldRecognizer, SourceFieldContextEnhancer
+
+
+class SlovnetRecognizer(EntityRecognizer):
+    """Adapt native spans and respect a confirmed following address field."""
+
+    LABELS = {"PER": "PERSON", "ORG": "ORGANIZATION", "LOC": "LOCATION"}
+
+    def __init__(self, model_dir: Path, morph=None, primary_entities=()):
+        self.model_dir = model_dir
+        self.morph = morph
+        self.primary_entities = frozenset(primary_entities)
+        super().__init__(
+            supported_entities=list(self.LABELS.values()), supported_language="ru"
+        )
+
+    def load(self):
+        from natasha import NamesExtractor
+        from natasha.extractors import Extractor
+        from natasha.grammars.name import FIRST_MIDDLE_LAST, LAST_FIRST_MIDDLE, Name
+        from pymorphy3 import MorphAnalyzer
+        from yargy import or_
+
+        # Ready rule grammar, not another neural model. Use the public supplied
+        # morphology seam; Yargy owns Python compatibility, no monkeypatch here.
+        self.morph = self.morph or MorphAnalyzer()
+        self.names = NamesExtractor(self.morph)
+        # Select the ready full-name branches before native greedy findall:
+        # a shorter two-part parse must not consume the beginning of a FIO.
+        self.full_names = Extractor(
+            or_(FIRST_MIDDLE_LAST, LAST_FIRST_MIDDLE).interpretation(Name), self.morph
+        )
+        # Public tokenizer configuration preserves untouched source coordinates
+        # while allowing a wrapped full name. Blank paragraphs remain separate.
+        self.full_names.parser.tokenizer.remove_types("EOL")
+        self.ner = NER.load(self.model_dir / "slovnet_ner_news_v1.tar", batch_size=1)
+        self.ner.navec(
+            Navec.load(self.model_dir / "navec_news_v1_1B_250K_300d_100q.tar")
+        )
+
+    def analyze(self, text, entities, nlp_artifacts=None):
+        # No normalization: source Unicode offsets remain valid for the gateway.
+        entities = set(entities) & set(self.supported_entities)
+        # Native NoOp artifacts for isolated JSON keys have no primary NLP
+        # tokens. Retain full legacy detection there; only actual primary NLP
+        # artifacts activate the configured supplemental entity ownership.
+        if nlp_artifacts is not None and nlp_artifacts.tokens:
+            entities.difference_update(self.primary_entities)
+        if not entities or not text.strip():
+            return []
+        results = [
+            RecognizerResult(
+                entity_type=self.LABELS[span.type],
+                start=span.start,
+                end=span.stop,
+                # The upstream decoded-span API exposes no span probability.
+                score=0.85,
+            )
+            for span in self.ner(text).spans
+            if self.LABELS.get(span.type) in entities
+        ]
+        if "PERSON" in entities:
+            people = [r for r in results if r.entity_type == "PERSON"]
+            # A complete three-part native fact is sufficient on its own.
+            # Two/one-part ambiguous grammar parses remain the NER's decision.
+            # Keep source offsets and the native grammar's field boundaries.
+            results.extend(
+                RecognizerResult("PERSON", match.start, match.stop, 0.85)
+                for match in self.full_names(text)
+                if match.fact.first and match.fact.last and match.fact.middle
+                and not re.search(r"\n[ \t\r]*\n", text[match.start:match.stop])
+            )
+            results.extend(self.complete_person_names(text, people))
+        return results
+
+    def complete_person_names(self, text, people):
+        """Ready grammar completion of supplied native PERSON spans only."""
+        completions = set()
+        for person in people:
+            # Bounded local context, not a second whole-document pass.
+            left = max(text.rfind("\n", 0, person.start) + 1, person.start - 100)
+            right = min(len(text), person.end + 100)
+            newline = text.find("\n", person.end, right)
+            if newline >= 0:
+                right = newline
+            while left < person.start and left and not text[left - 1].isspace():
+                left += 1
+            while right > person.end and right < len(text) and not text[right].isspace():
+                right -= 1
+            # Native findall selects non-overlapping parses. Try the PERSON
+            # start and at most two preceding token boundaries as well, so a
+            # preposition parsed as a name cannot consume the real surname.
+            starts = [m.start() + left for m in re.finditer(r"\S+", text[left:person.start])][-2:]
+            for window_start in set(starts + [person.start]):
+                for match in self.names(text[window_start:right]):
+                    start, end = window_start + match.start, window_start + match.stop
+                    # Only a complete three-part fact may extend a span. The
+                    # ready grammar can interpret a patronymic as a surname in
+                    # two-part ambiguous parses; those are left to the NER.
+                    if not (match.fact.first and match.fact.last and match.fact.middle):
+                        continue
+                    overlapping = [r for r in people if r.start < end and start < r.end]
+                    if overlapping and all(start <= r.start and r.end <= end for r in overlapping):
+                        completions.add((start, end))
+        return [RecognizerResult("PERSON", start, end, 0.85) for start, end in sorted(completions)]
+
+def create_registry(morph=None) -> RecognizerRegistry:
+    """One owner for the RF and global recognizer composition, shared by NER candidates."""
+    registry = RecognizerRegistry(supported_languages=["ru"])
+    register_all_ru_recognizers(registry)
+    # Ready numeric recognizers retain their validators. Source-local ordinary
+    # business fields are handled uniformly at the native context seam below.
+    # The ready passport regex accepts arbitrary ten-digit business IDs. A
+    # passport has no checksum: require an explicit source label for every NER
+    # candidate, instead of comparing different passport policies as NER quality.
+    registry.remove_recognizer("PassportRfRecognizer")
+    # Complete declared values and OCR grouping belong to the single source
+    # field recognizer, without per-entity digit counts or text normalization.
+    # Confirmed omissions on explicit business form fields. These rules only
+    # recognize source field values; they do not infer person identity or repair
+    # OCR text. Address scope is one bounded field line, never a whole document.
+    registry.add_recognizer(PatternRecognizer(
+        name="EntrepreneurPerson", supported_entity="PERSON", supported_language="ru",
+        patterns=[Pattern("IP name field", r"(?<=\bИП[ \t]{1,6})[А-ЯЁ][а-яё]+(?:-[А-ЯЁ]?[а-яё]+)?(?:[ \t]+[А-ЯЁ][а-яё]+(?:-[А-ЯЁ]?[а-яё]+)?){1,2}\b", 0.8)],
+        global_regex_flags=0,
+    ))
+    registry.add_recognizer(NatashaAddressRecognizer(morph))
+    # Native card rules omit the Russian Mir IIN range; keep their Luhn validator.
+    registry.add_recognizer(
+        CreditCardRecognizer(
+            supported_language="ru",
+            patterns=CreditCardRecognizer.PATTERNS
+            + [Pattern("Mir", r"\b220[0-4](?:[ -]?\d{4}){3}\b", 0.3)],
+        )
+    )
+    # Syntax is sensitive even on reserved/private domains. The native email
+    # patterns are sufficient; PSL/deliverability is not a privacy prerequisite.
+    registry.add_recognizer(PatternRecognizer(
+        name="EmailRecognizer", supported_entity="EMAIL_ADDRESS",
+        supported_language="ru", patterns=EmailRecognizer.PATTERNS,
+    ))
+    registry.add_recognizer(SignedFieldRecognizer())
+    return registry
+
+
+def create_analyzer(model_dir: Path) -> AnalyzerEngine:
+    from pymorphy3 import MorphAnalyzer
+
+    morph = MorphAnalyzer()
+    registry = create_registry(morph)
+    registry.add_recognizer(SlovnetRecognizer(model_dir, morph))
+    return AnalyzerEngine(
+        registry=registry,
+        nlp_engine=NoOpNlpEngine(models=[{"lang_code": "ru", "model_name": ""}]),
+        supported_languages=["ru"],
+        log_decision_process=False,
+        context_aware_enhancer=SourceFieldContextEnhancer(),
+    )
+
+
+def create_spacy_analyzer(model_dir: Path | None = None, pinned_model: str = "ru_core_news_sm") -> AnalyzerEngine:
+    """Native candidate; optionally retain the existing Slovnet recognizer/rules."""
+    # Fail before native engine creation if the pinned model is missing. Native
+    # SpacyNlpEngine otherwise attempts an automatic model download.
+    if pinned_model not in {"ru_core_news_sm"}:
+        raise ValueError("Unsupported spaCy candidate model")
+    if version(pinned_model) != "3.8.0":
+        raise ValueError(f"The spaCy candidate requires {pinned_model}==3.8.0")
+    morph = None
+    if model_dir is not None:
+        from pymorphy3 import MorphAnalyzer
+
+        morph = MorphAnalyzer()
+    registry = create_registry(morph)
+    if model_dir is not None:
+        # spaCy owns organization NER in this composition. Retain the existing
+        # supplemental person/full-name and location recognizer without a
+        # second competing organization output or score-based arbitration.
+        registry.add_recognizer(SlovnetRecognizer(
+            model_dir, morph, primary_entities=["ORGANIZATION"]
+        ))
+    registry.add_recognizer(
+        SpacyRecognizer(
+            supported_language="ru",
+            supported_entities=["PERSON", "ORGANIZATION", "LOCATION"],
+        )
+    )
+    return AnalyzerEngine(
+        registry=registry,
+        nlp_engine=SpacyNlpEngine(
+            models=[{"lang_code": "ru", "model_name": pinned_model}]
+        ),
+        supported_languages=["ru"],
+        log_decision_process=False,
+        context_aware_enhancer=SourceFieldContextEnhancer(),
+    )
+
+
+def create_pii_guard_analyzer(model_dir: Path) -> AnalyzerEngine:
+    """Use the upstream raw-text recognizer, without pii-guard normalization."""
+    from pii_guard.ner.recognizer import TransformerNERConfig, TransformerNERRecognizer
+    if version("ru_core_news_sm") != "3.8.0":
+        raise ValueError("The organization recognizer requires ru_core_news_sm==3.8.0")
+    model_path = model_dir / "rubert-base-pii-ner"
+    if not (model_path / "model.safetensors").is_file():
+        raise ValueError("Install the pinned local rubert-base-pii-ner checkpoint first")
+    registry = create_registry()
+    # ruBERT has no organization head. The existing native spaCy recognizer is
+    # used solely for ORGANIZATION; it does not compete for PERSON/LOCATION.
+    registry.add_recognizer(SpacyRecognizer(supported_language="ru", supported_entities=["ORGANIZATION"]))
+    mapping = {
+        "FIRST_NAME": "PERSON", "LAST_NAME": "PERSON", "MIDDLE_NAME": "PERSON",
+        "COUNTRY": "LOCATION", "REGION": "LOCATION", "DISTRICT": "LOCATION",
+        "CITY": "LOCATION", "STREET": "LOCATION", "HOUSE": "LOCATION",
+        "EMAIL": "EMAIL_ADDRESS", "PHONE": "PHONE_RF", "PASSPORT": "PASSPORT_RF",
+        "INN": "INN_RU", "SNILS": "SNILS", "CREDIT_CARD": "CREDIT_CARD",
+    }
+    registry.add_recognizer(TransformerNERRecognizer(
+        config=TransformerNERConfig(model_name=str(model_path), device="cpu"),
+        entity_mapping=mapping,
+    ))
+    return AnalyzerEngine(
+        registry=registry,
+        nlp_engine=SpacyNlpEngine(models=[{"lang_code": "ru", "model_name": "ru_core_news_sm"}]),
+        supported_languages=["ru"], log_decision_process=False,
+        context_aware_enhancer=SourceFieldContextEnhancer(),
+    )

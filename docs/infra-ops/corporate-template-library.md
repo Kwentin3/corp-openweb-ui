@@ -50,6 +50,73 @@
 У worker нет Word runtime. Другие шаблоны, несколько позиций спецификации
 и юридическая корректность этой проверкой не принимаются.
 
+## Кандидат #623: штатная история дочернего Office-чата
+
+В `officecli_auto_attach_filter.py` предусмотрена valve
+`native_corporate_delegation=false`. Она **выключена по умолчанию**; изменение
+исходника не переключает портал. Включённый кандидат сохраняет существующий
+корпоративный Tool `corporate_document_delegation`, его `run_sub_agent` schema,
+проверку Tasks и выбор одного прочитанного опубликованного шаблона, но передаёт
+исполнение штатному `open_webui.utils.subagents.delegate(background=False)`.
+Community loop в этой ветке не вызывается. Новый патч ядра, provider client,
+цикл инструментов или писатель истории для этого не требуются.
+
+Граница владельцев: существующая valve Tool `DEFAULT_MODEL` выбирает worker;
+native Workspace Model владеет его инструкциями, параметрами, Tools и default
+features; native Skills/ACL загружают полный проверенный snapshot выбранного
+шаблона; штатные `delegate` и `main` создают дочерние chat/user/assistant IDs,
+исполняют инструменты и сохраняют историю в Chats/SQLite. Существующий
+`employee_budget_cost` заново проверяет native child и подписанный root capsule;
+адаптер не выбирает плательщика и не переносит финансовый token родителя.
+
+Родительские собранные инструкции, params, Tools и клиентские tool servers не
+становятся настройками worker. Передаются task с согласованными фактами,
+выбранный Skill ID и его прочитанная версия, явные доступные вложения, variables
+и подписанный root capsule. Native main заново применяет инструкции/params
+worker и native проверки доступа. Полный текст Skill в `prompt` отклоняется:
+передавать его ID и факты; полный snapshot один раз загружает native Skills.
+При включённой существующей `anonymizer_workflow` тот же Office Filter передаёт
+свою инструкцию обезличенного макета и локальной финализации дочернему чату.
+Наличие этой инструкции само по себе не доказывает gateway/Office E2E.
+
+Read-only срез 03.12.2026 подтвердил активный `corporate-office-worker` на
+`gpt-6.1-terra`, его системную инструкцию OfficeCLI, `max_tokens=6000`,
+`toolIds=["server:officecli"]`, `filterIds=["employee_budget_cost"]` и native
+default feature `web_search`. `corporate-template-author` сохраняет отдельный
+авторский маршрут и публикационные права. В native Config этого среза
+`subagents.max_iterations=30`, `max_concurrent=20`, `max_output=30000`,
+background выключен; прежний community `MAX_ITERATIONS=12` не переносится в
+новый loop. При rollout лимиты согласуют обычной native Config отдельно,
+временных глобальных переключений на время запроса нет.
+
+Проверки адаптации находятся в
+`deploy/openwebui-functions/tests/test_officecli_auto_attach_filter.py`.
+`prove_native_office_delegate.py` предназначен только для изолированного
+закреплённого образа с отдельной SQLite: реальны Filter/Models/Skills/ACL/
+подпись/root/native child/main/history, provider и Office IO фиксированы.
+04.12.2026 этот изолированный proof прошёл 40 проверок на образе
+`sha256:6dc14aa93b9438195352ccd78b90391f45c540a319539f599abdf7fd16d602ab`.
+Native selector воспроизводит актуальный для `gpt-6.1-terra` Responses API,
+`stream=true`; проверен фактический provider payload после штатного conversion:
+инструкции worker в `input` с ролью `developer`, полный pinned Skill один раз,
+только разрешённый профильный Office Tool и `max_output_tokens=6000`.
+Обычный `role=user` прошёл native Model/connection ACL; foreground child получил
+отдельные IDs, сохранил принятый tool result в Chats и SQLite и вернул результат
+родителю. Отдельный фиксированный HTTP 503 сохранил terminal child error в SQLite,
+вернул штатную ошибку родителю и не выполнил Office effect. Проверены одинаковый
+actor/root, pin, вложения, отсутствие родительских overrides и закрытие streams.
+Runtime main SHA-256 совпал с read-only source-срезом:
+`72b5a4e804ea01930df40e56fa75b904c93601d952f197508ceb70b81feadbf3`.
+Контейнер и его staging удалены, адресная проверка остатков пуста.
+Это не проверка gateway receipts, платной модели, содержимого DOCX, скачивания
+файла или браузерная приёмка. До включения остаётся квалификация всего
+пользовательского Office-сценария и защиты на действительном gateway.
+
+Удалить адаптацию можно, когда штатный builtin `delegate_task` поддержит
+административно выбранный профиль worker и эквивалентную ограниченную передачу
+проверенного контекста. Откат candidate valve возвращает прежний community
+путь только для новых вызовов; созданные дочерние Chats остаются у native owner.
+
 ## Владельцы и поставляемые компоненты
 
 - Native Skill хранит назначение шаблона, описание для поиска, группы входных
@@ -361,6 +428,67 @@ Native Knowledge отвергает разные File ID с одинаковым
 native сущностей требует согласованного решения владельца.
 
 ## Приёмка, диагностика и обновление
+
+### Generic native child candidate
+
+Кандидат остаётся выключен: существующий Filter valve
+`native_corporate_delegation=false`. При включении strict corporate handoff
+сохраняет шаблонные проверки. Вне этого scope тот же Filter выбирает только
+фактические cached bound методы `run_sub_agent` и `run_parallel_sub_agents`
+existing Tool `corporate_document_delegation`. Оба используют foreground
+`open_webui.utils.subagents.delegate`; parallel добавляет только `asyncio.gather`.
+Новых loops, сервиса, реестра mappings, core-правок и владельца concurrency нет.
+
+Для будущего rollout оператор сначала задаёт через существующий native Config
+`subagents.max_iterations=12` и `subagents.max_output=30000`, проверяет readback,
+затем квалифицирует согласованный worker и включает existing Filter valve.
+Это Config всей native child subsystem, а не per-request/per-child override;
+существующие native callers также получат этот предел. Production/default Config
+сейчас не изменяется. Штатный default iterations равен 30; тихо переходить с
+community 12 на 30 нельзя. `MAX_PARALLEL_AGENTS` existing Tool сохраняет прежнюю
+валидацию размера batch, native Config владеет фактической concurrency.
+
+Native Workspace worker profile — единственный владелец builtin settings и
+своих инструкций/параметров; legacy `ENABLE_*` Tool valves native ветвью не
+управляют. На активации согласовать native profile с разрешёнными возможностями.
+В сохранённой конфигурации `DEFAULT_MODEL=corporate-office-worker`, у которого
+`capabilities.builtin_tools=false`, включая skills-write/subagents; расширения
+прав этой ветвью нет. Generic fallback selector сохраняет порядок
+`DEFAULT_MODEL` → `metadata.model.id` → injected `__model__.id`, native model ACL
+проверяется перед dispatch. Другие manual callers только exposed; их фактическое
+использование не установлено.
+
+Generic задания не требуют корпоративного шаблона. Как и прежний fresh-context
+Tool, child не наследует историю или параметры lead: необходимые факты передают
+в prompt. Сохраняются UserValves instructions, selected Tool IDs с
+AVAILABLE/EXCLUDED (self Tool исключён), Skill IDs/versions, Files, features,
+terminal и server-owned signed parent. Native main повторно разрешает доступ;
+child получает реальные собственные Chat/message IDs. Request-local API без
+saved parent этим адаптером в saved history не превращается. Saved API/1C вызов
+не обязан иметь websocket `session_id`: stock delegate сам выбирает native SID
+нового child. При candidate ON exact bound Tool на unsaved/direct/auxiliary
+маршруте получает явный отказ до старого RAM loop; actor/root/saved IDs всё ещё
+обязательны. OFF-контракт этим не меняется.
+
+Single сохраняет прежний note/result envelope, parallel — note/results,
+порядок description/result/error и исходный нормализатор tasks установленного
+Tool. В result остаётся штатная foreground summary/error string delegate.
+Foreground не возвращает child ID: реальные IDs и parent links принадлежат
+native Chats. JSON с child ID — другой, background режим, здесь он не используется.
+`tasks[].description` — локальная human label для status/ordered result;
+подписанная операция допускает её восстановление вместе с prompt. В child
+inference передаётся только prompt; model/files/tools не выбираются label.
+Stock delegate ограничивает summary 30000 символами и явно добавляет
+`[output truncated]`; этот marker сохраняется. Такой parent summary не является
+полным child output: полный результат остаётся в native child Chat.
+
+Phase 1 принята: corporate, parallel, parallel503 и genuine saved API/no-SID
+прошли native gateway→child consumer/root/checkpoint→Chats→parent на 15 fixed
+provider calls (174+55 наблюдений; 48+14 независимых SQL reads). LLM, detector,
+financial row IO и Office IO здесь — fixed leaves. Реальный OfficeCLI документ,
+native Files transport и human/subagent file auth остаются phase 2 до активации.
+Исходный run с SINGLE403 сохранён как FAIL; принят только отдельный focused
+SINGLE/HTTP200. Подробности: [scoped report](../reports/2026-12-04/GOAL623_NATIVE_GENERIC_CHILD.md).
 
 На новом выпуске проверить согласованный пилотный документ через обычный UI
 на актуальных квалифицируемых моделях и целевых ролях. Зафиксировать точные ID

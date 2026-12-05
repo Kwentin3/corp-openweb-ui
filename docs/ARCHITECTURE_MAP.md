@@ -25,11 +25,12 @@ flowchart LR
     Core["Ядро: Chat / Files / RAG / ACL\n(SQLite + ChromaDB)"]
     Audio["Ядро: Audio STT & Realtime WS"]
 
-    subgraph Patches["4 патча ядра (зона апгрейда)"]
+    subgraph Patches["4 патча в production + 1 изолированный кандидат"]
       P1["tool-context-v0.12.2\n(3 backend)"]
       P2["media-upload-v0.12.2\n(2 backend + 2 frontend)"]
       P3["status-position-v0.12.2\n(1 Svelte)"]
       P4["provider-context-v0.12.2\n(default-off debug)"]
+      P5["provider-response-v0.12.2\n(кандидат #630, не в production)"]
     end
 
     subgraph Ext["Штатные расширения (без правок ядра)"]
@@ -69,6 +70,7 @@ flowchart LR
   Traefik --> Audio
   Shim --> P2
   Core --> P1 --> LiteLLM
+  Core -.->|"изолированная проверка"| P5 -.-> EBud
   LiteLLM -->|"остаток / расходы"| EBud --> P3
   Core --> ESkl
   Core --> EOff --> OfficeCLI
@@ -100,6 +102,139 @@ flowchart LR
 - **Лицензии ≠ бюджеты LiteLLM:** один пользователь 1С = одно рабочее место (проверяется серверным кодом посредника), а на одну лицензию используется один API-токен портала (= общий плательщик в LiteLLM, не персональные бюджеты сотрудников 1С). Сквозная бюджетная приёмка реального клиента 1С не проводилась; маршрут 1С вынесен за рамки первого контура обезличивания.
 - **Статус конфигураций (на 27.11.2026):** УНФ — работающий пилот на внутреннем локальном тестовом стенде (не полная совместимость со всеми версиями); БП и УТ — отдельные удалённые испытания без текущей сквозной приёмки конкретных баз; ветка `OpenWebUI Tool → 1С` требует проверки актуального Tool; доступ к веб-публикации 1С через служебного пользователя без открытого сеанса — планируемый вариант.
 
+## Обезличивание — внедрение GOAL #623, ещё не включено
+
+На 03.12.2026 постоянный API детектора запущен под systemd на отдельном VPS.
+HTTPS, авторизация и восстановление после перезапуска проверены из рабочего
+контейнера шлюза. В рабочем LiteLLM guardrail не включён: свежая независимая
+проверка распознавания не прошла согласованные критерии; полная пользовательская
+приёмка остаётся обязательной. Кандидат использует существующий `CustomGuardrail` и
+тонкую адаптацию native-событий обоих API, а отдельный VPS — готовый Presidio
+Analyzer API с русскоязычным NER и правилами реквизитов. Продолжение до
+пользовательской приёмки согласовано. Постоянная поставка использует штатный
+systemd, HTTPS и существующий Compose-владелец шлюза.
+
+03.12 владелец отдельно согласовал изолированную реализацию
+[`provider-response-v0.12.2`](../deploy/openwebui-patches/provider-response-v0.12.2/README.md)
+по [#630](https://github.com/Kwentin3/corp-openweb-ui/issues/630).
+Кандидат добавляет точку обработки ответа до выдачи/исполнения инструментов и
+сохраняет принятый результат инструмента существующим владельцем истории перед
+следующим раундом. Серверный адаптер выбирает барьер для конкретного запроса;
+бюджеты работают независимо от OFF анонимизации. Изолированный backend-прогон
+подтвердил сохранность SQL-результата и контекст следующего вызова после отказа
+второго раунда, а также HTTP-очистку. Это не browser/полная gateway-приёмка.
+Следующий срез связал Session inventory и завершённые protocol bindings со
+штатным auth signer: квитанция идёт в native `provider_specific_fields`, затем
+проверяется существующим Filter и сохраняется в Chats. Настоящий gateway HTTP
+и native handler/SQL подтвердили CC с потоком и без него и потоковый Responses
+на фиксированных внешних ответах. Для непотокового Responses 04.12 владелец
+отдельно согласовал сохранение carrier в конвертере: две строки реализованы в том
+же пакете provider-response, с pins и условием удаления для каждого файла.
+Middleware остаётся прежним `9fc3dcd8`, router — кандидат `7b6278d4`;
+квалификация нового изолированного образа прошла на пяти actual native вызовах:
+текст и tool-call protocol приняты после SQL commit, storage failure и два
+terminal-случая остановлены до выдачи. Существующий guardrail
+уже останавливает nonstream incomplete/error/refusal до восстановления и receipt.
+Финансовая и пользовательская сквозная приёмка этим не подтверждены.
+Кандидаты служебных Tasks и API без сохранённого чата используют тот же codec,
+auth signer и carrier. Service Pipe проверяет actor/chat/call/model/task до
+возврата служебного результата. Для API сервер создаёт operation UUID;
+существующий адаптер проверяет actor/operation/call/model и принимает квитанцию
+только в состоянии текущего запроса, без фиктивных Chats/message IDs и записи
+истории. В обоих случаях carrier удаляется перед выдачей результата. API не
+получает права серверного исполнителя; неизвестный входной encrypted reasoning
+отклоняется до конвертации без переписывания. В изолированной native среде
+приняты четыре Service Tasks и 13 API-сценариев с фиксированными внешними
+ответами. Дополнительные четыре TCP HTTP-сценария прошли через штатную
+авторизацию API-ключа без подмены auth: изолированный admin и явно включённая
+endpoint policy, с фиксированными provider/detector/financial leaves.
+Production policy, обычный пользователь и конечная приёмка на портале ещё не
+подтверждены. Включение остаётся OFF.
+
+Локальный кандидат восстановления сохраняет зашифрованный пакет соответствий
+и точных исходных аргументов через тот же carrier и атомарную запись квитанции
+в `Chats.meta`. `Session` остаётся единственным владельцем отображения и
+воспроизведения; стандартный Fernet использует существующий секрет только
+шлюза. OpenWebUI хранит непрозрачный пакет. При следующем запросе существующий
+native history owner читает его с ACL и подписью, внутренний metadata carrier
+проверяется и удаляется custom auth до Logging/provider, а guardrail
+восстанавливает Session. Бюджет карты и raw replay остаётся 4 MiB, JWT/receipt —
+64 KiB; отдельный внутренний bulk ограничен 6 MiB. Для API без чата, Tasks и
+community inner loop этот saved-chat режим не включается.
+Копии метаданных primary и штатного internal child привязываются к существующему
+проверенному root-контексту; дочерний чат сохраняет собственные IDs.
+Native primary приёмка подтвердила настоящий перезапуск, TTL и eviction:
+усечённая история, пропуск известной компании детектором, точные raw JSON и
+падежи, сохранность выданного opaque state и запись пакета до выдачи. Подмена
+аргументов/пакета/actor/root и неизвестный opaque state остановлены до провайдера;
+ошибка хранения не выпускает защищённый ответ. Provider/detector/financial
+leaves фиксированы. Отдельный focused OFF-сценарий подтвердил завершённый чат
+без нового checkpoint в wire/SQL; прежний observer-interfered результат сохранён.
+Native child и конечная приёмка портала ещё не пройдены.
+Неизвестное legacy opaque состояние не считается безопасным; отказ не удаляет
+историю/reasoning.
+Источники, условия и границы приведены в
+[отчёте восстановления](reports/2026-12-04/GOAL623_SAVED_HISTORY_RECOVERY.md).
+Новый сервис, база соответствий и парсер потока не
+добавляются. Кандидат не установлен на рабочем портале; изолированная проверка
+не заменяет приёмку качества, всего каталога и конечных пользовательских сценариев.
+
+```mermaid
+flowchart LR
+  G["CustomGuardrail LiteLLM\nкандидат, чаты ещё не переключены"] -->|"проверенный HTTPS /analyze + bearer"| A["Отдельный VPS · systemd активен\nPresidio + готовый NER"]
+  G -.->|"inventory + Fernet checkpoint → signer/carrier"| R
+  R["provider-response-v0.12.2\nизолированный кандидат"] -.->|"квитанция + opaque packet · атомарно"| H["OpenWebUI Chats\nштатная история и инструменты"]
+  H -.->|"ACL + signed digest → internal metadata"| G
+  R -.->|"кандидат Tasks / unsaved API"| Q["Service Pipe / request state\nприём без фиктивной истории"]
+```
+
+Исходники: [`deploy/litellm-anonymizer/`](../deploy/litellm-anonymizer/),
+[`services/anonymizer/`](../services/anonymizer/),
+[`deploy/anonymizer/`](../deploy/anonymizer/),
+[`compose/openwebui.anonymizer.compose.yml`](../compose/openwebui.anonymizer.compose.yml).
+Измерения и непринятые границы: [отчёт этапа 1](reports/2026-12-02/DATA_ANONYMIZATION_STAGE1.report.md).
+Кандидат SM использует тот же `/analyze`: native guardrail/DetectorClient передают
+структурный `source_kind=json_key`, а detector применяет штатные NoOp-артефакты
+только к изолированным ключам. Одна Registry сохраняет Slovnet/FIO/RF/field/address
+и spaCy SM; локальные повторы компании дают буквальные privacy-маски без объединения
+участников. Development seen-v3: 134/134, отрицательные 0/67, extra 0,73455%; fresh,
+роли и HTTP/p95 ещё не приняты. Production/OFF не изменены. Источник и pins — в
+[отчёте кандидата](reports/2026-12-05/GOAL623_SM_NATIVE_QUALITY_CANDIDATE.md).
+Целевой охват — весь чатовый каталог; OCR и Research имеют согласованные
+исключения по операции. Их доверенная привязка дорабатывается. Владелец принял
+внешний просмотр обезличенного Office-макета с локальной финализацией и передачей
+готового файла сотруднику; обычные изображения допускаются оригиналом с явным
+предупреждением. PNG восстановленного Office-документа общего обхода не получает.
+Действующие маршруты на основной схеме выше сохраняются до рабочего включения.
+
+Кандидат Office с `native_corporate_delegation=false` по умолчанию использует
+существующий guard корпоративного Tool: при включении он передаёт задание
+штатному foreground `subagents.delegate`, а историю ведёт настоящий child Chat.
+Рабочая модель выбирается прежним Tool DEFAULT_MODEL; native main загружает её
+инструкции, Tools и закреплённый Skill. Родительские prompt/params не заменяют
+профиль специалиста. Изолированный Responses stream подтвердил собственные child
+IDs, root-подпись, SQL-историю и возврат результата/ошибки родителю. Phase 1 через
+настоящий gateway/consumer/Chats приняла corporate, parallel, child503 и saved
+API/no-SID (15 fixed provider calls; Office IO — fixture). На портале кандидат
+не включён; реальный OfficeCLI/File artifact ещё не принят. Evidence — в
+[корпоративной библиотеке](infra-ops/corporate-template-library.md).
+
+Тот же default-OFF кандидат вне шаблонного Office scope переводит оба exposed
+метода existing `corporate_document_delegation` (`run_sub_agent` и
+`run_parallel_sub_agents`) на stock delegate. Выбор — только exact cached bound
+Tool, а не имя функции. Generic prompt не требует шаблона; сохраняются прежний
+выбор worker, selected Tools/exclusions, Skill pins, файлы и native actor/root.
+Parallel использует штатный delegate и `asyncio.gather` с прежним порядком и
+per-task error contract. Подписанная операция delegate допускает prompt и
+локальную текстовую метку description каждого задания; control fields права
+раскрытия не получают. Inner community RAM loop в выбранной ветви не запускается.
+Native Config владеет concurrency и лимитами: isolated candidate использует
+12 итераций и 30000 символов summary; global production config не изменён.
+Native Workspace profile владеет builtin settings; legacy ENABLE_* Tool valves
+этой native ветвью не управляют. Native gateway/child phase 1 принята с fixed
+LLM/detector/financial/Office IO leaves; реальный Office-артефакт остаётся phase 2. См.
+[активацию и границы кандидата](infra-ops/corporate-template-library.md#generic-native-child-candidate).
+
 ## Зона апгрейда (все патчи ядра)
 
 Полные условия снятия и хэши ведутся в [`docs/infra-ops/patch-registry.md`](infra-ops/patch-registry.md).
@@ -109,6 +244,7 @@ flowchart LR
 3. **OpenWebUI `status-position-v0.12.2`** (1 Svelte-файл) — позиция статуса `after_content` под ответом.
 4. **OpenWebUI `provider-context-v0.12.2`** (1 router seam, выключен по умолчанию) — операторская запись финального JSON-запроса к провайдеру.
 5. **LiteLLM `positive-floor-v1.105.1`** (`floor.patch`) — защита месячного сброса счётчика от старого cached DB floor.
+6. **Изолированный кандидат OpenWebUI `provider-response-v0.12.2`** (2 backend-файла) — прежний response/checkpoint middleware и согласованная проекция carrier в nonstream Responses router; на рабочем портале не установлен.
 
 ## Что на хосте и что заморожено
 
