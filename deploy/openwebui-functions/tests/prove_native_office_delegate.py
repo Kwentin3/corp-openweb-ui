@@ -8,6 +8,10 @@ and four affected corporate/generic/parallel/saved-HTTP cases; Office IO stays
 an explicit fixed leaf. --office-url replaces that leaf with the retained real
 Office service, genuine HTTP human session, stock child token and native Files.
 Only the approved template version is admitted; final restored images stay local.
+--office-formats instead uses the actual ordinary-visible base profile and two
+stock foreground Tasks to create synthetic XLSX/PPTX through the real Office API.
+Its explicit component Skill/feature flags do not qualify production enablement,
+real model utility, catalog Skill ACL or desktop Excel/PowerPoint rendering.
 """
 from __future__ import annotations
 
@@ -29,6 +33,15 @@ PARENT = "synthetic-office-lead"
 GENERIC_PARENT = "synthetic-generic-lead"
 SKILL = "synthetic-published-template"
 GENERIC_SKILL = "synthetic-generic-source-guide"
+FORMAT_FACTS = (
+    ("seller", "PERSON", "Иван Сергеевич Петров"),
+    ("buyer", "PERSON", "Анна Олеговна Сидорова"),
+    ("company", "ORGANIZATION", 'ООО "Маяк"'),
+    ("inn", "RU_INN", "7700000010"),
+    ("bik", "RU_BIK", "040000001"),
+    ("account", "RU_BANK_ACCOUNT", "40702810000000000001"),
+    ("address", "ADDRESS", 'г. Примерск, ул. Тестовая, д. 7\nофис "2-Б"'),
+)
 TOOL = "corporate_document_delegation"
 FIXED_RESULT = "Fixed accepted native Office tool result 623."
 TEMPLATE_SHA256 = "48b20456e8a8a4d25798d0c40372fd6ce33fff36da69f93d8aa9bbd50771814e"
@@ -64,6 +77,8 @@ class Proof:
         print("PASS: " + name, flush=True)
 
     async def prepare(self):
+        if getattr(self.args, "office_formats", False):
+            return await self.prepare_formats()
         global SECRET
         import open_webui.main as main
         from open_webui.models.auths import Auths
@@ -209,6 +224,86 @@ class Proof:
         self.main.app.state.redis = None
         self.effects = []
 
+    async def prepare_formats(self):
+        """Native catalog rows/resolver; only fixed external destinations differ."""
+        global SECRET
+        import aiohttp
+        import open_webui.main as main
+        from open_webui.models.models import Models, ModelForm
+        from open_webui.models.skills import Skills, SkillForm
+        from open_webui.models.chats import Chats, ChatForm
+        from open_webui.models.config import Config
+        from open_webui.utils import tools, session_pool
+        from open_webui.routers import openai
+        from starlette.requests import Request
+        from saved_chat_receipt_fixture import SECRET as GATEWAY_SECRET, USER, CATALOG_ADMIN
+        from test_saved_chat_receipt import create_catalog_actor, seed_native_catalog
+        SECRET = GATEWAY_SECRET
+        self.main, self.Chats, self.ChatForm, self.Request = main, Chats, ChatForm, Request
+        self.tools, self.openai, self.session_pool = tools, openai, session_pool
+        catalog = json.loads(self.args.catalog_fixture.read_text(encoding="utf-8"))
+        self.catalog = catalog
+        self.profile = next(row for row in catalog["models"] if row["id"] == "gpt-6.1-terra")
+        self.check("selected real base model is ordinary-visible without changing its ACL",
+            any(row["id"] == self.profile["id"] for row in catalog["catalog"]["employee"])
+            and self.profile["base_model_id"] is None
+            and {"principal_type": "user", "principal_id": "*", "permission": "read"} in self.profile["access_grants"])
+        self.actors = {label: await create_catalog_actor(actor_id=actor_id, email=label + "@formats.invalid",
+            password="Synthetic-Office-only-623!", name="Synthetic Office " + label, role=role)
+            for label, actor_id, role in (("employee", USER, "user"), ("admin", CATALOG_ADMIN, "admin"))}
+        self.user = self.actors["employee"]
+        self.check("formats actor remains an ordinary native employee", self.user.id == USER and self.user.role == "user")
+        guide = self.args.artifact_skill.read_text(encoding="utf-8")
+        async with aiohttp.ClientSession(trust_env=False, timeout=aiohttp.ClientTimeout(total=30)) as session:
+            async with session.get(self.args.office_url + "/openapi.json") as response:
+                self.check("formats use the actual mounted Office schema", response.status == 200)
+                office_spec = await response.json()
+        self.office_names = {operation["operationId"] for methods in office_spec["paths"].values()
+            for operation in methods.values() if isinstance(operation, dict) and "operationId" in operation}
+        self.check("actual Office exposes both format workflows", {"load_officecli_skill", "create_office_spreadsheet",
+            "inspect_office_spreadsheet", "apply_office_spreadsheet_batch", "create_office_presentation",
+            "inspect_office_presentation", "apply_office_presentation_batch", "render_office_file"} <= self.office_names)
+        connection = next(copy.deepcopy(row) for row in catalog["config"]["tool_server.connections"] if row.get("info", {}).get("id") == "officecli")
+        connection.update(url=self.args.office_url, auth_type="session", spec_type="json", spec=json.dumps(office_spec))
+        config = await seed_native_catalog(fixture=catalog, actors=self.actors, budget_source=self.args.source,
+            gateway=self.args.gateway, tool_server_connections=[connection], function_sources={
+                "officecli_auto_attach_filter": self.args.source / "officecli_auto_attach_filter.py"},
+            function_valves={"employee_budget_cost": {"anonymizer_response_barrier": True, "anonymizer_operations": True,
+                "anonymizer_office_workflow": True}, "officecli_auto_attach_filter": {
+                "anonymizer_workflow": True, "artifact_workflow_skill_id": "artifact-workflow"}})
+        self.generic_skill = await Skills.get_skill_by_id("artifact-workflow")
+        self.check("complete actual selected Skill content/ACL is seeded by its native owner",
+            self.generic_skill is not None and self.generic_skill.content == guide
+            and hashlib.sha256(guide.encode()).hexdigest() == catalog["office_source_skill"]["content_sha256"]
+            and self.generic_skill.meta.model_dump() == catalog["office_source_skill"]["meta"]
+            and next(row["access_grants"] for row in catalog["skills"] if row["id"] == "artifact-workflow")
+                == [{"principal_type": "user", "principal_id": "*", "permission": "read"}])
+        row = self.profile
+        seeded = await Models.get_model_by_id(row["id"])
+        expected = ModelForm(**{key: row[key] for key in ("id", "base_model_id", "name", "params", "meta", "is_active", "access_grants")})
+        self.check("complete base profile params/meta retained through native catalog seed",
+            seeded.params.model_dump() == expected.params.model_dump() and seeded.meta.model_dump() == expected.meta.model_dump())
+        config.update({
+            "models.base_models_cache": False, "chat.tool_search.enable": False,
+            "subagents.enable": True, "subagents.background_enabled": False,
+            "subagents.max_iterations": 12, "subagents.max_output": 30000, "subagents.max_concurrent": 1,
+            "rag.embedding_engine": "", "rag.embedding_model": "", "rag.enable_hybrid_search": False, "rag.reranking_engine": "", "rag.reranking_model": ""})
+        await Config.upsert(config)
+        self.check("source ordinary API-key policy remains disabled", config["user.permissions"]["features"]["api_keys"] is False)
+        from open_webui.routers.retrieval import get_ef, get_embedding_function, get_reranking_function
+        main.app.state.redis = None
+        main.app.state.ef, main.app.state.rf = get_ef("", ""), None
+        main.app.state.EMBEDDING_FUNCTION = get_embedding_function("", "", None, url="", key="", embedding_batch_size=1)
+        main.app.state.RERANKING_FUNCTION = get_reranking_function("", "", None)
+        self.effects = []
+        self.report["formats"] = {"scope": "ordinary native base/Task/Office component with actual selected Skill content and source ACL; not production enablement/catalog/browser acceptance",
+            "catalog_sha256": hashlib.sha256(self.args.catalog_fixture.read_bytes()).hexdigest(),
+            "profile": copy.deepcopy(self.profile), "skill_sha256": hashlib.sha256(guide.encode()).hexdigest(),
+            "skill_version": self.generic_skill.version_id, "artifacts": {},
+            "source_skill": copy.deepcopy(catalog["office_source_skill"]),
+            "engineering_scope": "isolated anonymizer and native foreground-subagents feature flags ON; production enablement remains unqualified",
+            "source_subagents_enable": catalog["config"].get("subagents.enable", "UNKNOWN_NOT_CAPTURED")}
+
     @staticmethod
     def office_protocol_committed(receipts, bindings, actor, root, name, served_sha256, current):
         return any(
@@ -234,9 +329,13 @@ class Proof:
             attempt["signed_receipts"] = copy.deepcopy(receipts)
             receipts = [verify_anonymizer_receipt(SECRET, item, actor_id=self.user.id, root_chat_id=self.chat)
                 for item in receipts]
-            self.check("Office effect belongs to one observed native child", len(self.report["child_inputs"]) == 1)
-            child = self.report["child_inputs"][0]["body"]
             current = self.report["office_served_calls"][-1]
+            children = self.report["child_inputs"]
+            matched = [row["body"] for row in children if row["body"]["chat_id"] == current["producer"]["chat_id"]
+                and row["body"]["id"] == current["producer"]["message_id"]]
+            self.check("Office effect belongs to exactly its observed native child", len(matched) == 1
+                and (1 <= len(children) <= 2 if getattr(self.args, "office_formats", False) else len(children) == 1))
+            child = matched[0]
             attempt["current_served_call"] = copy.deepcopy(current)
             self.check("current served command belongs to the actual native child",
                 current["producer"]["chat_id"] == child["chat_id"] and current["producer"]["message_id"] == child["id"])
@@ -263,14 +362,17 @@ class Proof:
         # Retain actual bytes before temporary native Files disappear on failure.
         artifacts = self.args.output / "artifacts"
         artifacts.mkdir(exist_ok=True)
+        formats = getattr(self.args, "office_formats", False)
         if kwargs["name"] == "render_office_file":
             import base64
             raw = base64.b64decode(result[0].split(",", 1)[1], validate=True)
-            name, file_id = "masked-preview.png", kwargs["params"]["file_id"]
-        elif kwargs["name"] == "apply_office_batch":
+            name, file_id = ("masked-preview." + kwargs["params"]["format"] + ".png" if formats else "masked-preview.png"), kwargs["params"]["file_id"]
+        elif kwargs["name"] in {"apply_office_batch", "create_office_spreadsheet", "apply_office_spreadsheet_batch",
+                                "create_office_presentation", "apply_office_presentation_batch"}:
             import aiohttp
             file_id = result[0]["result_file_id"]
-            name = "final-native.docx" if kwargs["params"].get("anonymizer_finalize") else "masked-native.docx"
+            extension = "xlsx" if "spreadsheet" in kwargs["name"] else "pptx" if "presentation" in kwargs["name"] else "docx"
+            name = ("final-native." if kwargs["params"].get("anonymizer_finalize") else "masked-native.") + extension
             async with aiohttp.ClientSession(trust_env=False, timeout=aiohttp.ClientTimeout(total=30)) as session:
                 async with session.get(self.webui_base_url + "/api/v1/files/" + file_id + "/content",
                     headers={"Authorization": self.human_authorization}) as response:
@@ -281,7 +383,7 @@ class Proof:
         else:
             return result
         (artifacts / name).write_bytes(raw)
-        self.report["real_office"]["artifacts"][name] = {"sha256": hashlib.sha256(raw).hexdigest(),
+        self.report["formats" if formats else "real_office"]["artifacts"][name] = {"sha256": hashlib.sha256(raw).hexdigest(),
             "bytes": len(raw), "file_id": file_id, "source": "actual native Office effect before cleanup"}
         return result
 
@@ -300,6 +402,115 @@ class Proof:
     async def session(self):
         return self
 
+    @staticmethod
+    def formats_original_in(value):
+        """Check structured provider strings, including nested tool JSON."""
+        if isinstance(value, str):
+            if any(original in value for _, _, original in FORMAT_FACTS):
+                return True
+            try:
+                decoded = json.loads(value)
+            except (ValueError, TypeError):
+                return False
+            return decoded != value and Proof.formats_original_in(decoded)
+        if isinstance(value, dict):
+            return any(Proof.formats_original_in(key) or Proof.formats_original_in(item) for key, item in value.items())
+        if isinstance(value, list):
+            return any(Proof.formats_original_in(item) for item in value)
+        return False
+
+    @staticmethod
+    def formats_tool_outputs(payload):
+        for item in payload["input"]:
+            if item.get("type") != "function_call_output":
+                continue
+            text = item.get("output")
+            if isinstance(text, list):
+                text = "".join(part.get("text", "") for part in text if isinstance(part, dict))
+            try:
+                value = json.loads(text)
+            except (ValueError, TypeError):
+                continue
+            if isinstance(value, dict):
+                yield value
+
+    def formats_tool_step(self, payload, count):
+        """Fixed provider leaf: native tool outputs own every File ID/SHA/path."""
+        outputs, inspections, facts, extension = [], [], {}, None
+        for item in payload["input"]:
+            if item.get("role") == "user":
+                content = item.get("content", [])
+                text = content if isinstance(content, str) else "\n".join(
+                    part.get("text", "") for part in content if isinstance(part, dict))
+                match = re.search(r"NATIVE_FORMAT=(xlsx|pptx)", text)
+                if match: extension = match.group(1)
+                for key, _, _ in FORMAT_FACTS:
+                    match = re.search(r"^FIELD_" + key + r"=(\[\[[^\[\]\n]+\]\])$", text, re.M)
+                    if match: facts[key] = match.group(1)
+            if item.get("type") != "function_call_output": continue
+            text = item.get("output")
+            if isinstance(text, list): text = "".join(part.get("text", "") for part in text if isinstance(part, dict))
+            try: value = json.loads(text)
+            except (TypeError, ValueError): continue
+            if isinstance(value, dict) and "result_file_id" in value: outputs.append(value)
+            if isinstance(value, dict) and "officecli_result" in value: inspections.append(value)
+        self.check("format leaf receives its selected format and all seven protected fields",
+            extension in ("xlsx", "pptx") and set(facts) == {key for key, _, _ in FORMAT_FACTS})
+        if count == 0:
+            return "read_skill_file", {"id": "artifact-workflow", "path": "SKILL.md", "offset": 0, "max_chars": 20000}
+        self.check("format child reads one complete native Skill page before Office work", len([
+            row for row in self.formats_tool_outputs(payload) if row.get("path") == "SKILL.md"
+            and row.get("content") and row.get("next_offset") is None]) == 1)
+        count -= 1
+        if count == 0: return "load_officecli_skill", {"skill": "excel" if extension == "xlsx" else "pptx"}
+        shape_text = "\n".join(key + ": " + facts[key] for key, _, _ in FORMAT_FACTS) + "\nInside-Control-17"
+        if count == 1:
+            if extension == "xlsx":
+                commands = [{"command": "set", "path": "/Sheet1/A1", "props": {"value": "FIELD", "type": "string"}},
+                    *[{"command": "set", "path": "/Sheet1/col[" + column + "]", "props": {"width": width}}
+                        for column, width in (("A", "18"), ("B", "72"), ("C", "30"))],
+                    *[{"command": "set", "path": f"/Sheet1/row[{index}]", "props": {"height": "40"}}
+                        for index in range(2, 9)],
+                    *[command for index, (key, _, _) in enumerate(FORMAT_FACTS, 2) for command in (
+                        {"command": "set", "path": f"/Sheet1/A{index}", "props": {"value": key, "type": "string"}},
+                        {"command": "set", "path": f"/Sheet1/B{index}", "props": {"value": facts[key], "type": "string", "wrap": "true", "valign": "top"}})],
+                    {"command": "set", "path": "/Sheet1/C10", "props": {"value": "Outside-Control-42", "type": "string"}}]
+            else:
+                commands = [{"command": "add", "parent": "/", "type": "slide"},
+                    {"command": "add", "parent": "/slide[1]", "type": "shape", "props": {"text": shape_text,
+                        "x": "1cm", "y": "1cm", "width": "23cm", "height": "14cm", "size": "18"}},
+                    {"command": "add", "parent": "/slide[1]", "type": "shape", "props": {"text": "Outside-Control-42",
+                        "x": "1cm", "y": "16cm", "width": "23cm", "height": "2cm", "size": "18"}}]
+            return ("create_office_spreadsheet" if extension == "xlsx" else "create_office_presentation"), {
+                "output_name": "goal623-masked." + extension, "commands": commands}
+        if count == 5:
+            self.check("bounded format child stops after five Office operations", len(outputs) == 2)
+            return None, "Worker native result NATIVE_CHILD_OFFICE_FORMATS NATIVE_CHILD_" + ("FIRST" if extension == "xlsx" else "SECOND") + " " + outputs[1]["download_url"]
+        self.check("format continuation carries its native masked File result", len(outputs) == 1)
+        masked = outputs[0]
+        if count == 2:
+            return ("inspect_office_spreadsheet" if extension == "xlsx" else "inspect_office_presentation"), {
+                "file_id": masked["result_file_id"], "command_payload":
+                {"command": "view", "mode": "text", "range": "Sheet1!A1:C10"} if extension == "xlsx" else
+                {"command": "query", "selector": "shape", "limit": 50}}
+        if count == 3:
+            return "render_office_file", {"file_id": masked["result_file_id"], "format": extension, **({"grid": 1} if extension == "pptx" else {})}
+        if count != 4: raise AssertionError("Fixed format provider step exceeded five operations")
+        inspected = [row for row in inspections if row["source_sha256"] == masked["result_sha256"]]
+        self.check("format finalization follows its actual native masked inspection", len(inspected) == 1)
+        if extension == "xlsx":
+            self.check("complete native XLSX inspection retains every masked field", all(
+                value in json.dumps(inspected[0]["officecli_result"], ensure_ascii=False) for value in facts.values()))
+            commands = [{"command": "set", "path": f"/Sheet1/B{index}", "expected_masked_value": facts[key],
+                "props": {"value": facts[key], "type": "string"}} for index, (key, _, _) in enumerate(FORMAT_FACTS, 2)]
+        else:
+            targets = [row for row in inspected[0]["officecli_result"]["data"]["results"] if row.get("text") == shape_text]
+            self.check("PPTX wholeShape comes from one exact native masked query result", len(targets) == 1)
+            commands = [{"command": "set", "path": targets[0]["path"], "expected_masked_value": shape_text, "props": {"text": shape_text}}]
+        return ("apply_office_spreadsheet_batch" if extension == "xlsx" else "apply_office_presentation_batch"), {
+            "file_id": masked["result_file_id"], "expected_source_sha256": masked["result_sha256"],
+            "output_name": "goal623-final." + extension, "anonymizer_finalize": True, "commands": commands}
+
     async def request(self, method, url, data, **kwargs):
         payload = json.loads(data)
         self.check("fixed provider receives native Responses stream request", url.endswith("/responses")
@@ -308,9 +519,11 @@ class Proof:
         model = payload["model"]
         native_child = getattr(self.args, "native_child", False)
         raw = json.dumps(payload, ensure_ascii=False)
-        case = next((label for label in ("OFFICE_REAL", "CORPORATE", "SINGLE", "PARALLEL_ERROR", "PARALLEL")
+        case = next((label for label in ("OFFICE_FORMATS", "OFFICE_REAL", "CORPORATE", "SINGLE", "PARALLEL_ERROR", "PARALLEL")
                      if "NATIVE_CHILD_" + label in raw), "") if native_child else ""
         is_parent = model in ("gpt-4.1-mini", "gpt-4o-mini") if native_child else model == PARENT
+        if case == "OFFICE_FORMATS":
+            is_parent = "FORMATS_PARENT_ONLY_623" in raw
         child_label = "second" if "NATIVE_CHILD_SECOND" in raw else "first"
         key = (case, model, "parent" if is_parent else child_label) if native_child else model
         count = self.rounds.get(key, 0)
@@ -326,7 +539,37 @@ class Proof:
             markers = list(dict.fromkeys(re.findall(r"\[\[[^\[\]\n]+\]\]", raw)))
             facts = " ".join(markers)
             function = None
-            if case == "OFFICE_REAL":
+            if case == "OFFICE_FORMATS":
+                self.check("all actual format provider string values exclude all original synthetic facts",
+                    not self.formats_original_in(payload))
+                if is_parent and count == 0:
+                    function = {"name": "read_skill_file", "arguments": json.dumps({"id": "artifact-workflow",
+                        "path": "SKILL.md", "offset": 0, "max_chars": 20000})}
+                    native_text = ""
+                elif is_parent and count in (1, 2):
+                    self.check("parent reads the complete selected native Skill before delegating", len([
+                        row for row in self.formats_tool_outputs(payload) if row.get("path") == "SKILL.md"
+                        and row.get("content") and row.get("next_offset") is None]) == 1)
+                    fields = "\n".join("FIELD_" + key + "=" + re.search(
+                        r"FIELD_" + key + r"=(\[\[[^\[\]\n]+\]\])", raw.replace("\\n", "\n")).group(1)
+                        for key, _, _ in FORMAT_FACTS)
+                    extension, label = ("xlsx", "FIRST") if count == 1 else ("pptx", "SECOND")
+                    function = {"name": "delegate_task", "arguments": json.dumps({"task":
+                        "NATIVE_CHILD_OFFICE_FORMATS NATIVE_CHILD_" + label + " NATIVE_FORMAT=" + extension + "\nCreate only this requested independent format file. "
+                        "Use the complete selected artifact-workflow and installed format guides. Preserve every field, "
+                        "inside/outside control, quotes and line breaks. Inspect/render only the masked versions, then finalize "
+                        "locally and return its exact native File link. Do not render/read final images for the model.\n" + fields,
+                        "context": "", "file_ids": [], "background": False}, ensure_ascii=False)}
+                    native_text = ""
+                elif not is_parent:
+                    name, arguments = self.formats_tool_step(payload, count)
+                    function = {"name": name, "arguments": json.dumps(arguments, ensure_ascii=False)} if name else None
+                    native_text = "" if function else arguments
+                else:
+                    self.check("formats parent stops after reading its Skill and two sequential native delegations", count == 3)
+                    native_text = "Parent native result NATIVE_CHILD_OFFICE_FORMATS " + " ".join(
+                        re.findall(r"/api/v1/files/[0-9a-f-]+/content", raw))
+            elif case == "OFFICE_REAL":
                 source_id = re.search(r"NATIVE_SOURCE_FILE_ID=([0-9a-f-]{36})", raw).group(1)
                 outputs = []
                 inspections = []
@@ -387,7 +630,7 @@ class Proof:
                     "Worker native result NATIVE_CHILD_OFFICE_REAL NATIVE_CHILD_FIRST " + outputs[-1]["download_url"])
             else:
                 native_text = None
-            if case != "OFFICE_REAL" and is_parent and count == 0:
+            if case not in ("OFFICE_REAL", "OFFICE_FORMATS") and is_parent and count == 0:
                 task = "NATIVE_CHILD_" + case + " NATIVE_CHILD_FIRST " + facts
                 if case == "CORPORATE":
                     task = SKILL + " Fill confirmed synthetic-original. " + task
@@ -658,6 +901,173 @@ class Proof:
         self.check("local final reads/renders and auth negatives make no model call", len(before["requests"]) == len(after["requests"]))
         self.report["office_effects"] = copy.deepcopy(self.effects)
 
+    async def prepare_formats_http(self, base_url):
+        import aiohttp
+        from open_webui.utils.models import get_all_models
+        from open_webui.utils.access_control import has_connection_access
+        from open_webui.models.config import Config
+        from test_saved_chat_receipt import create_catalog_actor
+        self.foreign_actor = await create_catalog_actor(actor_id=str(uuid4()), email="foreign@formats.invalid",
+            password="Synthetic-Office-only-623!", name="Foreign File owner", role="user")
+        async with aiohttp.ClientSession(trust_env=False, timeout=aiohttp.ClientTimeout(total=30)) as session:
+            for actor, attribute in ((self.user, "human_authorization"), (self.foreign_actor, "foreign_authorization")):
+                async with session.post(base_url + "/api/v1/auths/signin", json={"email": actor.email,
+                        "password": "Synthetic-Office-only-623!"}) as response:
+                    signed = await response.json()
+                    self.check("formats use genuine native ordinary human signin", response.status == 200 and bool(signed.get("token")))
+                    setattr(self, attribute, "Bearer " + signed["token"])
+        # The lifespan has completed. This supported resolver, rather than a
+        # manual cache projection, owns the effective model and provider map.
+        await get_all_models(self.native_parent_request, refresh=True, user=self.user)
+        self.check("ordinary base model resolves through the real catalog owner",
+            self.profile["id"] in self.main.app.state.MODELS)
+        connection = (await Config.get("tool_server.connections"))[0]
+        self.check("unchanged native Office connection ACL admits the ordinary actor",
+            self.user.role == "user" and await has_connection_access(self.user, connection))
+        self.report["formats"]["resolved_parent"] = copy.deepcopy(self.main.app.state.MODELS[self.profile["id"]])
+
+    async def finish_formats(self, base_url):
+        """Read actual Files/OOXML and render locally after the model loop."""
+        import aiohttp
+        import base64
+        from zipfile import ZipFile
+        from xml.etree import ElementTree as ET
+        expected_order = ["load_officecli_skill", "create_office_spreadsheet", "inspect_office_spreadsheet",
+            "render_office_file", "apply_office_spreadsheet_batch", "load_officecli_skill", "create_office_presentation",
+            "inspect_office_presentation", "render_office_file", "apply_office_presentation_batch"]
+        self.check("two sequential real children perform exactly the ten declared format operations", [row["name"] for row in self.effects] == expected_order)
+        report, artifacts = self.report["formats"], self.args.output / "artifacts"
+        report["results"], report["auth"] = {}, []
+        before = await self.native_observation()
+        async with aiohttp.ClientSession(trust_env=False, timeout=aiohttp.ClientTimeout(total=90)) as session:
+            for extension, created_at, applied_at in (("xlsx", 1, 4), ("pptx", 6, 9)):
+                masked, final = self.effects[created_at]["data"], self.effects[applied_at]["data"]
+                report["results"][extension] = final
+                self.check("native final format File is a distinct preserved-source copy", final["source_bytes_preserved"]
+                    and final["bounded_processes_completed"] and masked["result_file_id"] != final["result_file_id"])
+                for label, credential, expected_status in (("human", self.human_authorization, 200),
+                        ("stock_child", self.child_authorization, 200), ("foreign", self.foreign_authorization, 404)):
+                    async with session.get(base_url + "/api/v1/files/" + final["result_file_id"] + "/content",
+                            headers={"Authorization": credential}) as response:
+                        raw = await response.read()
+                        self.check("actual format File has the declared native owner ACL", response.status == expected_status)
+                        report["auth"].append({"format": extension, "subject": label, "native_status": response.status})
+                        if expected_status == 200:
+                            self.check("human and child read the exact model-issued final File bytes",
+                                hashlib.sha256(raw).hexdigest() == final["result_sha256"])
+                path = artifacts / ("final-native." + extension)
+                self.check("retained final artifact is the native File version", hashlib.sha256(path.read_bytes()).hexdigest() == final["result_sha256"])
+                # Positive foreign owner read prevents a nonexistent File from
+                # making the negative ACL assertion pass accidentally.
+                form = aiohttp.FormData()
+                form.add_field("file", path.read_bytes(), filename="foreign." + extension,
+                    content_type="application/vnd.openxmlformats-officedocument." + ("spreadsheetml.sheet" if extension == "xlsx" else "presentationml.presentation"))
+                async with session.post(base_url + "/api/v1/files/?process=false", headers={"Authorization": self.foreign_authorization}, data=form) as response:
+                    foreign = await response.json()
+                    self.check("foreign format fixture is a genuine separate native File", response.status == 200 and foreign.get("id"))
+                async with session.get(base_url + "/api/v1/files/" + foreign["id"] + "/content", headers={"Authorization": self.foreign_authorization}) as response:
+                    self.check("foreign owner can read its existing format File", response.status == 200
+                        and hashlib.sha256(await response.read()).hexdigest() == final["result_sha256"])
+                async with session.get(base_url + "/api/v1/files/" + foreign["id"] + "/content", headers={"Authorization": self.child_authorization}) as response:
+                    self.check("stock child cannot read the existing foreign-owned format File", response.status == 404)
+                    await response.read()
+                endpoint = "/v1/officecli/" + ("spreadsheets" if extension == "xlsx" else "presentations") + "/inspect"
+                command = {"command": "view", "mode": "text", "range": "Sheet1!A1:C10"} if extension == "xlsx" else {"command": "query", "selector": "shape", "limit": 50}
+                headers = {"Authorization": self.human_authorization, "X-OpenWebUI-Chat-Id": self.chat, "X-OpenWebUI-Message-Id": self.answer}
+                async with session.post(self.args.office_url + endpoint, headers={**headers, "Authorization": self.child_authorization},
+                        json={"file_id": foreign["id"], "command_payload": command}) as response:
+                    denied = await response.json()
+                    self.check("legacy Office 502 contains only the native foreign File ACL failure", response.status == 502
+                        and denied == {"detail": "OpenWebUI public API GET /api/v1/files/" + foreign["id"] + "/content failed"})
+                async with session.post(self.args.office_url + endpoint, headers=headers,
+                        json={"file_id": final["result_file_id"], "command_payload": command}) as response:
+                    native_read = await response.json()
+                    self.check("human native format inspection opens the exact final version", response.status == 200
+                        and native_read["source_sha256"] == final["result_sha256"])
+                    (artifacts / ("final-local-read." + extension + ".json")).write_text(json.dumps(native_read, ensure_ascii=False), encoding="utf-8")
+                async with session.post(self.args.office_url + "/v1/officecli/render", headers=headers,
+                        json={"file_id": final["result_file_id"], "format": extension, **({"grid": 1} if extension == "pptx" else {})}) as response:
+                    png = await response.read()
+                    self.check("local final format render is bound to the native model-issued File", response.status == 200
+                        and response.headers.get("X-OfficeCLI-Source-SHA256") == final["result_sha256"] and png.startswith(b"\x89PNG\r\n\x1a\n"))
+                    name = "final-local-only." + extension + ".png"
+                    (artifacts / name).write_bytes(png)
+                    report["artifacts"][name] = {"sha256": hashlib.sha256(png).hexdigest(), "bytes": len(png), "model_input": False}
+                self.check_formats_xml(artifacts / ("masked-native." + extension), path, extension)
+        after = await self.native_observation()
+        self.check("post-loop human native Files inspection/render/ACL make no provider call", len(before["requests"]) == len(after["requests"]))
+        masked_hashes = {hashlib.sha256(base64.b64decode(row["data"].split(",", 1)[1])).hexdigest()
+            for row in self.effects if row["name"] == "render_office_file"}
+        provider_hashes = set()
+        def images(value, found):
+            if isinstance(value, dict):
+                for child in value.values(): images(child, found)
+            elif isinstance(value, list):
+                for child in value: images(child, found)
+            elif isinstance(value, str) and value.startswith("data:image/png;base64,"):
+                found.add(hashlib.sha256(base64.b64decode(value.split(",", 1)[1])).hexdigest())
+        for row in before["requests"]:
+            found = set()
+            images(row["body"], found)
+            self.check("each actual format provider request stays within one masked image policy", len(found) <= 1
+                and not (found and "FORMATS_PARENT_ONLY_623" in json.dumps(row["body"])))
+            provider_hashes.update(found)
+        self.check("provider saw exactly both actual masked previews and no final PNG", provider_hashes == masked_hashes
+            and all(row["sha256"] not in provider_hashes for name, row in report["artifacts"].items() if name.startswith("final-local-only.")))
+        report["provider_image_sha256"] = sorted(provider_hashes)
+        await self.Chats.update_chat_tasks_by_id(self.chat, [{**row, "status": "completed"} for row in self.format_tasks])
+        report["task_fixture_scope"] = "Pre-existing parent Tasks seeded through native Chats for this component case; completed after actual Files/props/ACL/render checks, not model-planning acceptance"
+
+    def check_formats_xml(self, masked, final, extension):
+        """Read-only artifact semantics/props; OfficeCLI remains the writer."""
+        from zipfile import ZipFile
+        from xml.etree import ElementTree as ET
+        def canonical(node): return ET.canonicalize(ET.tostring(node, encoding="unicode"))
+        with ZipFile(masked) as source, ZipFile(final) as result:
+            if extension == "xlsx":
+                ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+                def cells(archive):
+                    root = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+                    strings = []
+                    if "xl/sharedStrings.xml" in archive.namelist():
+                        strings = ["".join(row.itertext()) for row in ET.fromstring(archive.read("xl/sharedStrings.xml"))]
+                    found = {}
+                    for cell in root.iter(ns + "c"):
+                        value = cell.find(ns + "v")
+                        text = strings[int(value.text)] if cell.get("t") == "s" else "".join(cell.itertext())
+                        found[cell.get("r")] = (text, cell)
+                    return found
+                old, new = cells(source), cells(result)
+                targets = {f"B{index}" for index, _ in enumerate(FORMAT_FACTS, 2)}
+                self.check("XLSX retains every cell and all literal participant/requisite values", set(old) == set(new)
+                    and all(new[f"B{index}"][0] == original and new[f"B{index}"][1].get("t") in {"s", "inlineStr", "str"}
+                        for index, (_, _, original) in enumerate(FORMAT_FACTS, 2)))
+                self.check("XLSX preserves every unrelated cell and complete style part",
+                    all(canonical(old[key][1]) == canonical(new[key][1]) for key in old if key not in targets)
+                    and source.read("xl/styles.xml") == result.read("xl/styles.xml"))
+                source_sheet = ET.fromstring(source.read("xl/worksheets/sheet1.xml"))
+                final_sheet = ET.fromstring(result.read("xl/worksheets/sheet1.xml"))
+                self.check("XLSX preserves column widths row heights and target cell styles",
+                    canonical(source_sheet.find(ns + "cols")) == canonical(final_sheet.find(ns + "cols"))
+                    and [row.attrib for row in source_sheet.iter(ns + "row")] == [row.attrib for row in final_sheet.iter(ns + "row")]
+                    and all(old[key][1].get("s") == new[key][1].get("s") for key in targets))
+            else:
+                p, a = "{http://schemas.openxmlformats.org/presentationml/2006/main}", "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+                def shapes(archive):
+                    return {row.find(p + "nvSpPr/" + p + "cNvPr").get("id"): row
+                        for row in ET.fromstring(archive.read("ppt/slides/slide1.xml")).iter(p + "sp")}
+                old, new = shapes(source), shapes(result)
+                target = next(key for key, row in old.items() if "Inside-Control-17" in "".join(row.itertext()))
+                text = "\n".join("".join(row.itertext()) for row in new[target].iter(a + "p"))
+                expected = "\n".join(key + ": " + original for key, _, original in FORMAT_FACTS) + "\nInside-Control-17"
+                self.check("PPTX preserves full native paragraph text including quotes and LF", text == expected)
+                self.check("PPTX preserves all outside shapes plus target identity and geometry", set(old) == set(new)
+                    and all(canonical(old[key]) == canonical(new[key]) for key in old if key != target)
+                    and all(canonical(old[target].find(p + tag)) == canonical(new[target].find(p + tag)) for tag in ("spPr", "nvSpPr")))
+                source_styles = {canonical(row) for row in old[target].iter(a + "rPr")}
+                final_styles = {canonical(row) for row in new[target].iter(a + "rPr")}
+                self.check("PPTX retains the declared uniform text-run styling scope", len(source_styles) == 1 and final_styles == source_styles)
+
     async def auth_only(self, base_url):
         """Reupload the retained real result; no model turn or previous File identity is claimed."""
         import aiohttp
@@ -791,6 +1201,7 @@ class Proof:
         port = listener.getsockname()[1]
         server = uvicorn.Server(uvicorn.Config(self.main.app, host="0.0.0.0" if real_office else "127.0.0.1", port=port,
             lifespan="on", access_log=False, log_level="warning", timeout_graceful_shutdown=10))
+        formats = getattr(self.args, "office_formats", False)
         models, aliases = self.main.app.state.MODELS, self.main.app.state.OPENAI_MODELS
         handler = None if self.args.auth_only else self.main.app.state.CHAT_COMPLETION_HANDLER
         task = asyncio.create_task(server.serve(sockets=[listener]))
@@ -803,7 +1214,8 @@ class Proof:
                 if asyncio.get_running_loop().time() >= deadline:
                     raise TimeoutError("Native API startup exceeded the fixture budget")
                 await asyncio.sleep(.05)
-            self.main.app.state.MODELS, self.main.app.state.OPENAI_MODELS = models, aliases
+            if not formats:
+                self.main.app.state.MODELS, self.main.app.state.OPENAI_MODELS = models, aliases
             if not self.args.auth_only:
                 self.main.app.state.CHAT_COMPLETION_HANDLER = handler
             base_url = f"http://127.0.0.1:{port}"
@@ -811,10 +1223,13 @@ class Proof:
                 return await self.auth_only(base_url)
             if real_office:
                 self.webui_base_url = base_url
-                await self.prepare_real_office(base_url, body)
+                if formats:
+                    await self.prepare_formats_http(base_url)
+                else:
+                    await self.prepare_real_office(base_url, body)
             self.check("saved request enters genuine native HTTP auth", (real_office or "session_id" not in body)
                        and not self.main.app.dependency_overrides)
-            async with aiohttp.ClientSession(trust_env=False, timeout=aiohttp.ClientTimeout(total=90)) as session:
+            async with aiohttp.ClientSession(trust_env=False, timeout=aiohttp.ClientTimeout(total=300 if formats else 90)) as session:
                 async with session.post(f"http://127.0.0.1:{port}/api/chat/completions",
                     headers={"Authorization": self.human_authorization if real_office else "Bearer " + key}, json=body) as response:
                     result = {"status": response.status, "body": await response.text()}
@@ -828,7 +1243,10 @@ class Proof:
                     if asyncio.get_running_loop().time() >= deadline:
                         raise TimeoutError("Native Office parent task did not finish before the bounded deadline")
                     await asyncio.sleep(.05)
-                await self.finish_real_office(base_url)
+                if formats:
+                    await self.finish_formats(base_url)
+                else:
+                    await self.finish_real_office(base_url)
             return result
         finally:
             server.should_exit = True
@@ -853,20 +1271,33 @@ class Proof:
     async def run_native_child(self, case):
         from open_webui.utils import filter as native_filter
         from saved_chat_receipt_fixture import PERSON, COMPANY, contains_native_fixture_original
+        formats = case == "OFFICE_FORMATS"
         corporate = case in ("CORPORATE", "OFFICE_REAL")
-        parent_model = PARENT if corporate else GENERIC_PARENT
+        parent_model = self.profile["id"] if formats else PARENT if corporate else GENERIC_PARENT
         self.chat, self.user_message, self.answer = (str(uuid4()) for _ in range(3))
         prompt = "NATIVE_CHILD_" + case + " " + PERSON + " " + COMPANY
+        if formats:
+            prompt = ("FORMATS_PARENT_ONLY_623 NATIVE_CHILD_OFFICE_FORMATS\nCreate two NEW independent XLSX and PPTX files "
+                "with every participant/requisite field below; preserve quotes, line breaks, inside/outside controls and literal digits. "
+                "Delegate each format package once through two sequential stock native Tasks. Render only masked previews for "
+                "the model, then finalize and return both actual File links; final images are checked locally by the employee.\n"
+                + "\n".join("FIELD_" + key + "=" + original for key, _, original in FORMAT_FACTS))
         messages = {self.user_message: {"id": self.user_message, "role": "user", "content": prompt,
             "parentId": None, "childrenIds": [self.answer]}, self.answer: {"id": self.answer,
             "role": "assistant", "content": "", "model": parent_model, "parentId": self.user_message,
             "childrenIds": [], "done": False}}
         await self.Chats.insert_new_chat(self.chat, self.user.id, self.ChatForm(chat={"title": "Native child gateway proof",
             "history": {"messages": messages, "currentId": self.answer}}))
-        await self.Chats.update_chat_tasks_by_id(self.chat, [{"id": "task", "content": "Delegate and inspect fixed result", "status": "in_progress"}])
+        self.format_tasks = [{"id": extension, "content": "Native " + extension.upper()
+            + ": preserve all seven participant/requisite fields, literal digits, quotes/LF and controls; inspect/render masked copy, finalize, deliver native File and check locally",
+            "status": "in_progress"} for extension in ("xlsx", "pptx")] if formats else None
+        await self.Chats.update_chat_tasks_by_id(self.chat, self.format_tasks or [
+            {"id": "task", "content": "Delegate and inspect fixed result", "status": "in_progress"}])
         request = self.Request({"type": "http", "method": "POST", "path": "/api/chat/completions", "headers": [],
             "query_string": b"", "server": ("127.0.0.1", 0), "client": ("127.0.0.1", 1), "scheme": "http", "app": self.main.app})
         request.state.user = self.user
+        if formats:
+            self.native_parent_request = request
         request.state.chat_context = {"skill_versions": {SKILL: self.skill.version_id}} if corporate else {
             "skill_versions": {GENERIC_SKILL: self.generic_skill.version_id}}
         body = {"model": parent_model, "stream": True, "chat_id": self.chat, "id": self.answer,
@@ -876,7 +1307,11 @@ class Proof:
             "tool_ids": [TOOL, "server:officecli"], "files": [{"id": "fixed-attachment", "type": "file", "name": "facts.docx"}],
             **({"skill_ids": [SKILL]} if case == "OFFICE_REAL" else {"skill_ids": [GENERIC_SKILL]} if not corporate else {}),
             "background_tasks": {}}
-        if case not in ("SINGLE", "OFFICE_REAL"):
+        if formats:
+            request.state.chat_context = {"skill_versions": {"artifact-workflow": self.generic_skill.version_id}}
+            body.update(messages=[{"role": "user", "content": prompt}], params={"function_calling": "native", "max_tokens": 12000},
+                tool_ids=["server:officecli"], files=[], skill_ids=["artifact-workflow"])
+        if case not in ("SINGLE", "OFFICE_REAL", "OFFICE_FORMATS"):
             body["session_id"] = "fixed-native-office"
         before = await self.native_observation()
         children = []
@@ -885,7 +1320,7 @@ class Proof:
         native_main = self.main.chat_completion
         async def child_main(child_request, child_body, user):
             observation = {"body": copy.deepcopy(child_body), "iterations": child_request.state.max_tool_call_iterations}
-            if case == "OFFICE_REAL":
+            if case in ("OFFICE_REAL", "OFFICE_FORMATS"):
                 observation["native_token_sha256"] = hashlib.sha256(child_request.state.token.credentials.encode()).hexdigest()
             children.append(observation)
             self.report["child_inputs"].append(observation)
@@ -897,9 +1332,17 @@ class Proof:
         installed = await native_filter.get_function_module(request, "employee_budget_cost")
         original = installed.provider_response
         async def consumer(body: dict, __body__: dict = None, __metadata__: dict = None, __request__=None) -> dict:
+            if formats:
+                from test_saved_chat_receipt import catalog_wire_schemas
+                schemas = [{"type": "function", "function": value["spec"]}
+                    for value in (__metadata__.get("tools") or {}).values() if isinstance(value, dict) and value.get("spec")]
+                self.report["formats"].setdefault("resolved_contexts", {})[__metadata__["chat_id"]] = {
+                    "tools": catalog_wire_schemas({"tools": schemas}, "openai_responses"),
+                    "selected_tools": copy.deepcopy(__metadata__.get("tool_ids")),
+                    "skill_versions": copy.deepcopy((__metadata__.get("chat_context") or {}).get("skill_versions"))}
             result = await original(body, __body__, __metadata__, __request__)
             item = result.get("item") if isinstance(result, dict) else None
-            if (case == "OFFICE_REAL" and isinstance(item, dict)
+            if (case in ("OFFICE_REAL", "OFFICE_FORMATS") and isinstance(item, dict)
                     and result.get("type") == "response.output_item.done" and item.get("type") == "function_call"):
                 from employee_budget_provenance import execution_arguments_digest
                 context = __request__.state._corp_anonymizer_native_producers[id(__metadata__)]
@@ -908,14 +1351,14 @@ class Proof:
                     "call_id": item.get("call_id") or item.get("id"), "name": item["name"],
                     "arguments_sha256": execution_arguments_digest(json.loads(item["arguments"])),
                     "arguments": item["arguments"]})
-            if contains_native_fixture_original(result):
+            if contains_native_fixture_original(result) or formats and self.formats_original_in(result):
                 self.root_sql("actual provider consumer before restored output", __metadata__["chat_id"])
             return result
         installed.provider_response = consumer
         try:
             self.native_office_executor = self.tools.execute_tool_server
-            with patch.object(self.tools, "execute_tool_server", self.real_office_effect if case == "OFFICE_REAL" else self.office_leaf):
-                returned = await self.saved_api_http(body) if case in ("SINGLE", "OFFICE_REAL") else await native_main(request, body, self.user)
+            with patch.object(self.tools, "execute_tool_server", self.real_office_effect if case in ("OFFICE_REAL", "OFFICE_FORMATS") else self.office_leaf):
+                returned = await self.saved_api_http(body) if case in ("SINGLE", "OFFICE_REAL", "OFFICE_FORMATS") else await native_main(request, body, self.user)
                 deadline = asyncio.get_running_loop().time() + 90
                 while True:
                     parent = await self.Chats.get_message_by_id_and_message_id(self.chat, self.answer)
@@ -930,7 +1373,7 @@ class Proof:
             record.update(provider_requests=calls, protection=after["contexts"][len(before["contexts"]):],
                           gateway_resource_peaks=after["resource_peaks"])
             self.check("native parent task completes", not parent.get("error"))
-            self.check("native own child count", len(children) == (2 if case.startswith("PARALLEL") else 1))
+            self.check("native own child count", len(children) == (2 if formats or case.startswith("PARALLEL") else 1))
             self.check("each parallel child owns a distinct native Chat", len({item["body"]["chat_id"] for item in children}) == len(children))
             for child in children:
                 own_chat, own_answer = child["body"]["chat_id"], child["body"]["id"]
@@ -941,23 +1384,42 @@ class Proof:
                     and own_answer != self.answer and saved_chat.user_id == self.user.id
                     and saved_chat.meta["parent_chat_id"] == self.chat and saved_chat.meta["parent_message_id"] == self.answer
                     and child["iterations"] == 12 and saved.get("done") is True)
-            expected = 9 if case == "OFFICE_REAL" else 4 if case in {"CORPORATE", "PARALLEL", "PARALLEL_ERROR"} else 3
+            expected = 18 if formats else 9 if case == "OFFICE_REAL" else 4 if case in {"CORPORATE", "PARALLEL", "PARALLEL_ERROR"} else 3
             self.check("declared native fixed provider count", len(calls) == expected)
             self.check("all actual provider requests remain protected", not contains_native_fixture_original(calls))
+            if formats:
+                self.check("all format provider requests exclude every declared original", not self.formats_original_in(calls))
+                self.check("ordinary parent and child keep the same genuinely selected base", all(
+                    row["body"]["model"] == "gpt-4.1" for row in calls))
             worker_calls = [item["body"] for item in calls if item["body"]["model"] == "gpt-4.1"]
             for payload in worker_calls:
                 text = json.dumps(payload, ensure_ascii=False)
+                if formats:
+                    from test_saved_chat_receipt import catalog_wire_schemas
+                    chat_id = self.chat if "FORMATS_PARENT_ONLY_623" in text else next(
+                        child["body"]["chat_id"] for child in children
+                        if ("NATIVE_FORMAT=pptx" if "NATIVE_FORMAT=pptx" in text else "NATIVE_FORMAT=xlsx")
+                        in json.dumps(child["body"]["messages"]))
+                    expected_tools = self.report["formats"]["resolved_contexts"][chat_id]["tools"]
+                    self.check("complete resolved native tool schemas survive the actual provider boundary",
+                        catalog_wire_schemas(payload, "openai_responses") == expected_tools)
                 instructions = "\n".join([payload.get("instructions") or "", *(
                     part.get("text", "") for item in payload.get("input", [])
                     if item.get("role") in {"system", "developer"} for part in item.get("content", [])
                     if isinstance(part, dict) and part.get("type") == "input_text")])
                 self.check("worker native profile source and own params survive", instructions.count(self.profile["params"]["system"].strip()) == 1
-                    and "LEAD_ONLY_INSTRUCTION" not in text and payload.get("max_output_tokens") == 6000)
+                    and "LEAD_ONLY_INSTRUCTION" not in text and (formats or payload.get("max_output_tokens") == 6000))
                 names = [item.get("function", item).get("name") for item in payload.get("tools", [])]
-                self.check("worker actual schema retains only selected native Office access",
-                    set(names) == self.office_names if case == "OFFICE_REAL" else names == ["inspect_office_document"])
+                self.check("worker actual schema retains its selected native Office access",
+                    self.office_names <= set(names) if formats else set(names) == self.office_names if case == "OFFICE_REAL" else names == ["inspect_office_document"])
                 expected_source = "PRESERVE_TEMPLATE_INSTRUCTIONS_623" if corporate else "GENERIC_GUIDE_COMPLETE_623"
-                self.check("complete native Skill source loaded once", text.count(expected_source) == 1)
+                if formats:
+                    pages = [row for row in self.formats_tool_outputs(payload) if row.get("path") == "SKILL.md"]
+                    if pages:
+                        self.check("selected complete component Skill source survives its native paged read exactly once",
+                            len(pages) == 1 and pages[0]["content"] == self.generic_skill.content and pages[0].get("next_offset") is None)
+                else:
+                    self.check("complete native Skill source loaded once", text.count(expected_source) == 1)
             self.check("parent continuation includes native child results", len([item for item in calls[-1]["body"]["input"]
                        if item.get("type") == "function_call_output"]) >= 1)
             continuation = json.dumps(calls[-1]["body"], ensure_ascii=False)
@@ -970,9 +1432,9 @@ class Proof:
             self.check("native payer actor and root are bound across every copy", bool(record["protection"]) and all(
                 item["actor"] == self.user.id and item["payer"] == self.user.id and item["context"] == self.chat
                 and item["scope"]["root_message_id"] == self.answer for item in record["protection"]))
-            self.check("parent retains complete result and roles", (case == "OFFICE_REAL" or PERSON in json.dumps(parent, ensure_ascii=False))
+            self.check("parent retains complete result and roles", (case in ("OFFICE_REAL", "OFFICE_FORMATS") or PERSON in json.dumps(parent, ensure_ascii=False))
                        and any(item.get("type") == "function_call_output" for item in parent.get("output", [])))
-            if case not in ("CORPORATE", "OFFICE_REAL"):
+            if case not in ("CORPORATE", "OFFICE_REAL", "OFFICE_FORMATS"):
                 returned_tool = json.loads(next(part["text"] for item in parent["output"]
                     if item.get("type") == "function_call_output" for part in item["output"]))
                 if case.startswith("PARALLEL"):
@@ -994,6 +1456,17 @@ class Proof:
                 self.check("parent returns the actual final native File link", self.report["real_office"]["result"]["download_url"] in parent["content"])
                 self.check("real child retains actual File and pinned Skill provenance", children[0]["body"]["files"] == body["files"]
                     and children[0]["metadata"]["chat_context"]["skill_versions"][SKILL] == self.skill.version_id)
+            if formats:
+                self.check("parent returns both exact final native File links", all(
+                    value["download_url"] in parent["content"] for value in self.report["formats"]["results"].values()))
+                self.check("stock native Tasks inherit model tools selected Skill and source version", all(
+                    child["body"]["model"] == parent_model
+                    and child["body"]["tool_ids"] == self.report["formats"]["resolved_contexts"][self.chat]["selected_tools"]
+                    and "artifact-workflow" in child["body"]["skill_ids"]
+                    and child["metadata"]["chat_context"]["skill_versions"]["artifact-workflow"] == self.generic_skill.version_id
+                    for child in children))
+                self.check("parent continuation retains both complete native foreground summaries",
+                    "NATIVE_CHILD_FIRST" in continuation and "NATIVE_CHILD_SECOND" in continuation)
         finally:
             installed.provider_response = original
 
@@ -1138,7 +1611,9 @@ async def execute(args):
     proof = Proof(args)
     try:
         await proof.prepare()
-        if args.auth_only:
+        if args.office_formats:
+            await proof.run_native_child("OFFICE_FORMATS")
+        elif args.auth_only:
             await proof.saved_api_http({})
         elif args.office_url:
             await proof.run_native_child("OFFICE_REAL")
@@ -1168,23 +1643,30 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--source", type=Path, required=True)
-    parser.add_argument("--profile", type=Path, required=True)
+    parser.add_argument("--profile", type=Path)
     parser.add_argument("--gateway")
     parser.add_argument("--community-source", type=Path)
     parser.add_argument("--case", choices=("CORPORATE", "PARALLEL", "PARALLEL_ERROR", "SINGLE"))
     parser.add_argument("--office-url")
     parser.add_argument("--template", type=Path)
     parser.add_argument("--auth-only", action="store_true")
+    parser.add_argument("--office-formats", action="store_true")
+    parser.add_argument("--catalog-fixture", type=Path)
+    parser.add_argument("--artifact-skill", type=Path)
     parser.add_argument("--final-artifact", type=Path)
     args = parser.parse_args()
-    if args.gateway and not args.community_source:
+    if not args.office_formats and not args.profile:
+        parser.error("the existing Office modes require --profile")
+    if args.gateway and not args.community_source and not args.office_formats:
         parser.error("--gateway requires the exact installed --community-source")
-    if args.office_url and (not args.gateway or not args.template
-            or hashlib.sha256(args.template.read_bytes()).hexdigest() != TEMPLATE_SHA256):
+    if args.office_url and (not args.gateway or not args.office_formats and (not args.template
+            or hashlib.sha256(args.template.read_bytes()).hexdigest() != TEMPLATE_SHA256)):
         parser.error("--office-url requires gateway and the exact explicitly approved --template")
     if args.auth_only and (not args.office_url or not args.final_artifact
             or hashlib.sha256(args.final_artifact.read_bytes()).hexdigest() != FINAL_ARTIFACT_SHA256):
         parser.error("--auth-only requires real Office and the exact retained actual --final-artifact")
+    if args.office_formats and (not args.office_url or not args.catalog_fixture or not args.artifact_skill or args.auth_only):
+        parser.error("--office-formats requires real Office, the pinned native catalog and complete selected Skill; cannot combine with auth-only")
     args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="native-office-proof-") as data:
         os.environ.update(DATA_DIR=data, STATIC_DIR=data + "/static", DATABASE_URL="sqlite:///" + data + "/webui.db",
