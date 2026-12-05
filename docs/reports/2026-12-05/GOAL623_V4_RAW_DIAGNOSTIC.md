@@ -1,6 +1,39 @@
 # Seen-v4 diagnostics and subsequent source corrections
 
-## Latest aggregate: quality still FAIL
+**Current independent acceptance remains FAIL:** the [first v5 measurement](GOAL623_FRESH_V5_FAILURE.md)
+takes precedence over the seen-v4 development PASS below.
+
+## Later seen-v4 gate PASS, not independent acceptance
+
+Source `529170ae4fff755c2fb208f6527171219fe3ccb1` adds a sufficient native
+finite-verb to infinitive clause boundary after a physical newline, retaining the
+complete current FIO fact, exact shorter raw-PERSON witness, known-value and
+longer-name protections. Four affected NoNN methods passed in run
+`fdf810338274403eb5e75334ba776e15`; old suites were not repeated.
+
+Actual changed-source run `5a6d26e813a94b0db8b58afc869fdbba` then measured
+136/137 sensitive values, 94/95 identities (98.947%), 42/42 labelled values,
+29/3124 extra letters/digits (0.92830%), zero changed hard negatives, zero wholly
+missed subjects/cross-subject intervals and 9/9 exact restorations. The same
+actual spaCy PERSON object changed only its end, 162:192 -> 162:186, with its type
+PERSON and score0.85 unchanged. Five ordinary letters stopped being part of the
+name; no model label/score or frozen annotation was changed.
+
+The remaining29 extras comprise25 from Slovnet/FIO (greeting9, city-to-role16)
+and4 from spaCy (ordinary material noun). One untyped-caption city remains
+uncovered. Three covered values retain wrong marker kinds (city->ORG,
+city->PER, company->LOC), all matching Slovnet output. These remain explicit
+for model-role utility. Further precision changes stopped after this numerical
+gate PASS; it is development evidence, not a guarantee for other documents.
+
+The input/scorer/capture, pinned existing assets and bounded observer were
+unchanged; no new capture, old tests, model pair or 5k timing ran. Private native
+result SHA256 is `c8273dced9acc46cd93cf714fbb8bac012b782fa2716d17bab6b5fdf92457e6e`;
+actual Session result is `74018e35f811267225bbd7faf272247c382f7b9260d162eed9b26086dd18cde8`.
+Native and replay units/containers/stages were cleaned exactly. Native process
+RSS811428KiB/startup2.625s is not HTTP/API p95 or minimum hardware evidence.
+
+## Prior selected aggregate: quality FAIL
 
 Run `0314f2e5be424db68318e7220deaf4d6` measured canonical
 `a5c03161ad093bfeaceeb846a08eaf3d3fd5ab82` through the actual selected native

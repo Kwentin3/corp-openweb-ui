@@ -2,9 +2,9 @@
 
 The later [seen-input diagnostic and RF/field corrections](GOAL623_V4_RAW_DIAGNOSTIC.md)
 retain this original independent failure; they do not replace it with a fresh PASS.
-The latest aggregate on corrected source covers 136/137 values and 94/95
-identities, with 42/42 labelled values, but still fails at 34/3124 ordinary extra
-characters (1.08835%). Activation remains off.
+Corrected source later met the numerical gate on the same seen-v4 inputs. The
+[new independent-v5 gate](GOAL623_FRESH_V5_FAILURE.md) failed; activation remains
+off. Neither result replaces this original independent-v4 failure.
 
 The canonical SM+Slovnet candidate **failed the independently authored frozen
 v4 quality gate**. The earlier seen-v3 development PASS does not qualify it for
