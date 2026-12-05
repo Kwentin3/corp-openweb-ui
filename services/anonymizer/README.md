@@ -17,8 +17,11 @@ stock literal recognition; they do not resolve participant identity. Only actual
 masked literals enter the existing gateway Session. The default remains Slovnet.
 The latest independently tested prior source failed v5: 66/71 identities,
 51/51 labelled contacts/requisites and 2.47376% extra masking. The subsequent
-source changes passed 124 native rule/context/unit checks, not corpus acceptance.
-Quality, role utility and actual API/p95 acceptance remain open; see the
+source changes passed 124 native rule/context/unit checks and a subsequent
+seen-v5 measurement (122/122, 0.749625% extra, no changed controls/cross-subject
+markers, exact restoration). The original independent failure is preserved.
+Independent quality, typed JSON restoration, role utility and actual API/p95
+acceptance remain open; see the
 [source, assets, bounds and evidence report](../../docs/reports/2026-12-05/GOAL623_SM_NATIVE_QUALITY_CANDIDATE.md).
 
 `POST /analyze` additionally accepts `source_kind` (`text` by default or

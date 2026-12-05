@@ -50,6 +50,69 @@ with network restricted to AF_UNIX. MainPID=0 and staging removal were confirmed
 the Windows managed owner also completed with cleanup confirmed. The limit is
 not a measured minimum RAM requirement. No production/API change occurred.
 
+## Actual measurement of the changed source on seen v5
+
+Run `70bb3ebd555444718f87a665a2946b4a` executed the changed native Flask
+candidate and the actual guardrail/Session replay with the unchanged scorer.
+The original v5 input and its first independent FAIL remain unchanged. This
+subsequent measurement is **seen-v5 PASS**, not independent generalization.
+
+| Requirement on this set | Actual result |
+| --- | ---: |
+| Complete sensitive values | 122/122 |
+| Complete identity values | 71/71 |
+| Labelled requisites/contacts | 51/51 |
+| Extra ordinary alphanumeric characters | 30/4002 = 0.749625% |
+| Changed ordinary controls | 0/87 |
+| Cross-subject markers | 0 |
+| Exact restoration | 9/9 documents |
+
+All 10 addresses, five locations, 33 persons and 23 organizations are fully
+covered. Four non-address marker-type differences remain: one city has a PERSON
+marker, one BIK and two emails have ORGANIZATION markers. Privacy coverage does
+not demonstrate correct role reasoning; actual model-role utility is still open.
+All 30 extra characters belong to Slovnet PERSON results. The saved trace does
+not identify their internal NN versus name-grammar origin.
+
+The earlier capture was reused because the four gateway source files, image,
+input and scorer are identical, and this one-turn route completes all detector
+requests before any Session token is created. Native DTOs cannot change those
+captured request bodies. The new native phase observed all 55 texts, 577
+before/after span records and 13 recognizer entries. The observer calls the
+original enhancer once and returns its original result. Replay still executes
+the current Session and DTO path; a request mismatch would stop the run.
+
+Native time was 16.022s, CPU 16.014s, startup 2.620s and process peak RSS
+811048 KiB (792.039 MiB). These are not API p95 or minimum RAM requirements.
+The systemd memory-peak value was inconsistent with process RSS and is not used
+as a real cgroup peak. Replay resource peaks were not established. Both native
+and replay stages were removed; the unit was inactive/dead with MainPID=0 and an
+empty cgroup, replay container absent, and managed exit 0 with cleanup confirmed.
+
+Bindings: native result `e655601a14981792d14b026e02e8eb98ab2378d63bb39e1789514c5a74d2c665`,
+actual Session/scorer result `ac78e57f68927ba72f604c08ea64e46fce0fe88887551dfd3d7b9c79f051fae6`,
+window receipt `3492329261f4cc88f33017951dd507752369e1c84243797776b4ad5e90a45541`.
+Native six-file closure is the same as the 124-unit source above; unrelated
+Office/catalog commits did not change it. No model installation, full asset
+rehash, third NER, API deployment or feature activation occurred.
+
+An independent v6 corpus and four role questions are prepared privately before
+inference. Its numeric JSON requisites must be measured as numbers; converting
+them to strings or omitting them would narrow the contract. Numeric projection
+and strict typed restoration are being addressed before that acceptance run.
+
+A separate actual guardrail/Session probe confirmed a typed JSON defect in the
+existing gateway source: three sensitive integer occurrences returned as strings,
+including after checkpoint/resume. A number and a string with the same digits
+shared one marker, so a global marker-to-type guess cannot repair both. Ordinary
+price/amount/bool/null values retained their types. Execution completed and owned
+resources were removed; the product verdict was FAIL. The first fixture attempt
+omitted its mock HTTP client's Bearer header and stopped before masking; it is
+retained separately and is not product evidence. A corrected private projection
+measures numeric source intervals and keeps the strict typed roundtrip failure.
+No v6 inference or production change occurred. The repair belongs to the existing
+gateway/Session owner; detector data types and acceptance thresholds stay fixed.
+
 ## Historical composition and measurements
 
 **Independent v4 acceptance failed.** This report records the candidate published
