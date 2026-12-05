@@ -347,7 +347,13 @@ def test_native_proxy_known_number_next_turn_uses_detector_field_owner(native_pr
         actual = next(message for message in server.provider_requests[-1]["messages"] if message["role"] == "tool")
         actual = json.loads(actual["content"])
         assert actual["Код заказа"] == value and type(actual["Код заказа"]) is type(value)
-        assert actual["ИНН"] == first_marker
+        issued, base = MARKER.fullmatch(actual["ИНН"]), MARKER.fullmatch(first_marker)
+        assert issued and base
+        assert base["json_type"] is None and base["case"] is None
+        assert tuple(issued[key] for key in ("kind", "size", "proof")) == tuple(base[key] for key in ("kind", "size", "proof"))
+        assert issued["json_type"] == ("jint" if numeric else None) and issued["case"] is None
+        if not numeric:
+            assert actual["ИНН"] == first_marker
         assert MARKER.fullmatch(actual["company"])
         assert "Ромашка" not in json.dumps(server.provider_requests[-1], ensure_ascii=False)
     if os.environ.get("GOAL623_REAL_DETECTOR") != "1":

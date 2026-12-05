@@ -282,11 +282,20 @@ def test_known_inn_next_turn_respects_actual_json_key_and_preserves_exact_map(ap
                         if api == "chat" else next(item["output"] for item in data["input"] if item.get("type") == "function_call_output"))
         outbound = json.loads(raw_outbound)
         assert outbound["Код заказа"] == value and type(outbound["Код заказа"]) is type(value)
-        assert outbound["ИНН"] == marker  # Exact literal reuse retains its base marker.
+        issued, base = MARKER.fullmatch(outbound["ИНН"]), MARKER.fullmatch(marker)
+        assert issued and base
+        assert base["json_type"] is None and base["case"] is None
+        assert tuple(issued[key] for key in ("kind", "size", "proof")) == tuple(base[key] for key in ("kind", "size", "proof"))
+        assert issued["json_type"] == ("jint" if numeric else None) and issued["case"] is None
+        if not numeric:
+            assert outbound["ИНН"] == marker  # String occurrences reuse the exact issued base.
         assert MARKER.fullmatch(outbound["company"])
         assert MARKER.fullmatch(outbound["nested"]["Код заказа"])  # Numeric label is not a PERSON exemption.
         state = data["litellm_logging_obj"]._corp_anonymizer_request
         assert state.restore(outbound["ИНН"]) == KNOWN_INN
+        restored = json.loads(guardrail._restore_text(raw_outbound, state))
+        assert restored["ИНН"] == value and type(restored["ИНН"]) is type(value)
+        assert restored["Код заказа"] == value and type(restored["Код заказа"]) is type(value)
         _release(data)
     asyncio.run(run())
 
