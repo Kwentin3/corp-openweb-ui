@@ -51,7 +51,8 @@ CITY = r"(?:город|city)"
 COMPANY_SLOT = re.compile(rf'^[ \t]*(?P<label>(?i:{ORG}))[ \t]+(?=[А-ЯЁA-Z]{{2,}}[ \t]*[«"])')
 # A legal form plus paired source quotes is a declaration, unlike a bare NER
 # proper name. This lists legal forms, never company names or participant roles.
-QUOTED_COMPANY = re.compile(r'(?<!\w)(?:ООО|АО|ПАО|ОАО|ЗАО)[ \t]+(?:«(?P<guillemet>[^«»\n]+)»|"(?P<quoted>[^"\n]+)")')
+LEGAL_FORM = r"(?:ООО|АО|ПАО|ОАО|ЗАО)"
+QUOTED_COMPANY = re.compile(rf'(?<!\w){LEGAL_FORM}[ \t]+(?:«(?P<guillemet>[^«»\n]+)»|"(?P<quoted>[^"\n]+)")')
 SENSITIVE_NUMBER = re.compile(rf"(?i)(?<!\w)(?P<label>{SENSITIVE}|{BANK_CONTEXT})[ \t]+(?=[+0-9ОоOoІіIlLЗз])")
 RAW_NUMBER = re.compile(r"[+0-9ОоOoІіIlLЗз]+(?:[ \t\r\n()/.-]+[0-9ОоOoІіIlLЗз]+)*")
 NEXT_VALUE_HEADER = re.compile(r"[^\W\d_]+(?:[ \t]+[^\W\d_]+){0,4}[ \t]*:")
@@ -59,6 +60,18 @@ SEPARATOR = r"[:№—–]"
 HEADER = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS}|{CITY}|{ORG}|{PERSON}|{BUSINESS}|{SENSITIVE}|{BANK_CONTEXT})(?!\w)[ \t]*(?P<sep>{SEPARATOR})[ \t]*")
 BUSINESS_HEADER = re.compile(rf"(?i)(?<!\w)(?P<label>{BUSINESS})(?!\w)[ \t]+(?:{SEPARATOR}[ \t]*)?")
 STANDALONE = re.compile(rf"(?i)^[ \t]*(?P<label>{ADDRESS}|{CITY}|{ORG}|{PERSON}|{SENSITIVE}|{BANK_CONTEXT})[ \t]*{SEPARATOR}?[ \t]*$")
+
+# These are grammatical forms of existing field concepts, not names/IDs from a
+# document. A public declaration always needs its following local structure.
+ORDER = r"заказ(?:а|у|ом|е)?(?:[-–]наряд(?:а|у|ом|е)?)?"
+ORDER_SLOT = re.compile(rf"(?i)(?<!\w){ORDER}(?!\w)[ \t]+(?:№[ \t]*)?")
+PARTY_ROLE = r"(?:(?:поставщик|заказчик|подрядчик|клиент|плательщик|перевозчик)(?:а|у|ом|е)?|(?:покупател|исполнител|отправител|получател)(?:ь|я|ю|ем|е)|продав(?:ец|ца|цу|цом|це))"
+PARTY_ALIAS = re.compile(rf"(?i){QUOTED_COMPANY.pattern}[ \t]*\([ \t]*далее[ \t]*[—–-][ \t]*(?P<role>{PARTY_ROLE})[ \t]*\)")
+REQUISITES = re.compile(rf"(?i)(?<!\w)реквизиты[ \t]+{PARTY_ROLE}[ \t]*:")
+IDENTIFIER = r"[^\W_]+(?:[-/.][^\W_]+)*"
+DOCUMENT_LINE = re.compile(rf"^[ \t]*(?!{LEGAL_FORM}(?!\w))[А-ЯЁA-Z][А-ЯЁA-Z \t-]{{1,79}}[ \t]+№[ \t]*(?P<id>{IDENTIFIER})(?!\w)")
+DOCUMENT_DATE = r"[0-9]{2}\.[0-9]{2}\.[0-9]{4}(?!\w)"
+METADATA_KINDS = {"METADATA", "DOCUMENT_HEADER", "BUSINESS_ID"}
 
 
 @dataclass(frozen=True)
@@ -190,6 +203,42 @@ def _starts_field(text, header, sentences, *, line_start=True):
         return True
     sentence = next((s for s in sentences if s.start <= header < s.stop), None)
     return sentence is not None and not text[sentence.start:header].strip(" \t-*#")
+
+
+def _metadata_fields(text, lines, fields, table_rows):
+    """Exact local public syntax; never a whole-line/value allow-list."""
+    output = []
+    first = next((line.start() for line in lines if line.group().strip()), None)
+    for index, line in enumerate(lines):
+        body = line.group().rstrip("\r\n")
+        if line.start() in table_rows or "|" in body:
+            continue
+        if line.start() == first:
+            document = DOCUMENT_LINE.match(body)
+            dated = document is not None and (
+                re.match(rf"[ \t]+от[ \t]+{DOCUMENT_DATE}", body[document.end():])
+                or (not body[document.end():].strip() and index + 1 < len(lines)
+                    and re.match(rf"[ \t]*{DOCUMENT_DATE}(?=[ \t]*(?:,|$))", lines[index + 1].group().rstrip("\r\n"))))
+            if dated and any(c.isdecimal() for c in document.group("id")):
+                output.append(Field("DOCUMENT_HEADER", line.start(), line.start() + document.end("id"), line.start()))
+        for alias in PARTY_ALIAS.finditer(body):
+            start, end = line.start() + alias.start("role"), line.start() + alias.end("role")
+            output.append(Field("METADATA", start, end, start))
+        for header in REQUISITES.finditer(body):
+            end = line.start() + header.end()
+            # Requisite wording alone is insufficient: the next signed RF
+            # field proves the heading, and remains outside its public bounds.
+            if any(f.kind == "SENSITIVE" and end <= f.header and not text[end:f.header].strip()
+                   for f in fields):
+                output.append(Field("METADATA", line.start() + header.start(), end, line.start() + header.start()))
+        for order in ORDER_SLOT.finditer(body):
+            token = re.match(r"[^\s;:,!?]+", body[order.end():])
+            value = token.group().rstrip(".") if token else ""
+            if value and re.fullmatch(IDENTIFIER, value) and any(c.isdecimal() for c in value):
+                start = line.start() + order.end()
+                output.append(Field("BUSINESS_ID", start, start + len(value), start))
+    typed = [f for f in fields if f.kind in {"PERSON", "ORGANIZATION", "LOCATION", "SENSITIVE"}]
+    return [f for f in output if not any(owner.start < f.end and f.start < owner.end for owner in typed)]
 
 
 def source_fields(text):
@@ -330,6 +379,7 @@ def source_fields(text):
 
     # A label-looking fragment inside an explicitly typed value cannot make
     # that value public. Keep one field owner, including multiline declarations.
+    fields.extend(_metadata_fields(text, lines, fields, table_rows))
     typed = [f for f in fields if f.kind in {"PERSON", "ORGANIZATION", "LOCATION", "SENSITIVE"}]
     return [f for f in fields if f.kind != "BUSINESS" or not any(
         owner.header < f.header and owner.start <= f.header and f.end <= owner.end
@@ -346,7 +396,7 @@ def known_value_recognizer(entity, values, name="KnownSourceValues"):
     )
 
 
-def _document_org_repeats(text, native_orgs, raw_results, nlp_artifacts):
+def _document_org_repeats(text, native_orgs, raw_results, nlp_artifacts, *, include_covered=False):
     """Mask source-local literal mentions, without resolving their identity."""
     candidates = {}
     for match in QUOTED_COMPANY.finditer(text):
@@ -367,7 +417,7 @@ def _document_org_repeats(text, native_orgs, raw_results, nlp_artifacts):
     output = []
     for result in repeated:
         sources = [source for source in candidates[text[result.start:result.end]] if source[0] <= result.start]
-        if not sources or any(r.start <= result.start and result.end <= r.end for r in raw_results):
+        if not sources or (not include_covered and any(r.start <= result.start and result.end <= r.end for r in raw_results)):
             continue
         if all(short for _, _, short in sources):
             # Potential-name masking, not a POS/role/identity decision. A native
@@ -386,6 +436,66 @@ def _declared_location(text, field):
     if field.header == field.start:  # an explicitly typed plain table cell
         return True
     return _starts_field(text, field.header, sentenize(text))
+
+
+def _known_result(result):
+    name = (result.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY) or ""
+    # app.py rebuilds Session.known_recognizers with these server-owned names;
+    # its native entities are the short PER/ORG/ACC/... marker kinds.
+    return result.entity_type in {"LITERAL", "LIT"} or name == "KnownSourceValues" or re.fullmatch(r"KnownSession[0-9]+", name) is not None
+
+
+def _complete_name_spans(text, recognizers, ranges):
+    # Reuse the loaded production grammar. Raw PERSON tuples do not identify
+    # its branch; a shorter model interval is not proof of a complete name.
+    grammar = next((r.full_names for r in recognizers
+                    if r.name == "SlovnetRecognizer" and hasattr(r, "full_names")), None)
+    if grammar is None:
+        return []
+    windows = []
+    for start, end in sorted(ranges):
+        # Complete physical lines around only affected candidates. Local facts
+        # can conservatively protect metadata; clipping additionally requires
+        # the same exact PERSON interval already present in the raw results.
+        left = text.rfind("\n", 0, start) + 1
+        left = text.rfind("\n", 0, max(0, left - 1)) + 1
+        right = text.find("\n", end)
+        right = len(text) if right < 0 else text.find("\n", right + 1)
+        right = len(text) if right < 0 else right
+        if windows and left <= windows[-1][1]:
+            windows[-1] = (windows[-1][0], max(right, windows[-1][1]))
+        else:
+            windows.append((left, right))
+    return [(start + m.start, start + m.stop) for start, end in windows for m in grammar(text[start:end])
+            if m.fact.first and m.fact.last and m.fact.middle
+            and not re.search(r"\n[ \t\r]*\n", text[start + m.start:start + m.stop])]
+
+
+def _person_sentence_end(text, result, names, observed_people, sentences, nlp_artifacts):
+    """A complete current fact plus independent native sentence, or no change."""
+    if nlp_artifacts is None:
+        return result.end
+    ends = [end for start, end in names if start == result.start and end < result.end and (start, end) in observed_people]
+    for end in sorted(ends, reverse=True):
+        if "\n" in text[result.start:end]:
+            continue
+        newline = text.find("\n", end, result.end)
+        if newline < 0 or not re.fullmatch(r"[ \t\r]*[.!?]?[ \t\r]*", text[end:newline]):
+            continue
+        if any(start == result.start and end < stop for start, stop in names):
+            continue
+        following = newline + 1
+        while following < len(text) and text[following] in " \t\r":
+            following += 1
+        sentence = next((s for s in sentences if s.start == following), None)
+        if sentence is None:
+            continue
+        tokens = [t for t in nlp_artifacts.tokens if following <= t.idx < sentence.stop and t.is_alpha]
+        # A grammar can misread a greeting as surname. A next-line real
+        # surname is not an independent verbal sentence, even if capitalized.
+        if len(tokens) >= 2 and tokens[0].idx == following and tokens[0].pos_ == "VERB" and tokens[0].morph.get("VerbForm") == ["Fin"]:
+            return end
+    return result.end
 
 
 class SignedFieldRecognizer(EntityRecognizer):
@@ -455,9 +565,27 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
 
     def enhance_using_context(self, text, raw_results, nlp_artifacts, recognizers, context=None):
         fields = source_fields(text)
+        metadata = [f for f in fields if f.kind in METADATA_KINDS]
+        known = {id(r) for r in raw_results if _known_result(r)}
+        affected = [(r.start, r.end) for r in raw_results if id(r) not in known
+                    and (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY) in {"SpacyRecognizer", "SlovnetRecognizer"}
+                    and ((r.entity_type == "PERSON" and "\n" in text[r.start:r.end])
+                         or any(f.start <= r.start and r.end <= f.end for f in metadata))]
+        names = _complete_name_spans(text, recognizers, affected) if affected else []
+        observed_people = {(r.start, r.end) for r in raw_results if r.entity_type == "PERSON" and id(r) not in known
+                           and (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY) in {"SpacyRecognizer", "SlovnetRecognizer"}}
+        protected = [(f.start, f.end) for f in fields if f.kind in {"PERSON", "ORGANIZATION", "LOCATION", "SENSITIVE"}]
+        protected.extend((m.start(), m.end()) for m in QUOTED_COMPANY.finditer(text))
+        protected.extend(names)
+        protected.extend((r.start, r.end) for r in raw_results if id(r) in known
+                         or (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY) not in {"SpacyRecognizer", "SlovnetRecognizer"})
+        sentences = list(sentenize(text))
         bounded = []
         for result in raw_results:
+            owner = (result.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY)
             for field in fields:
+                if field.kind in METADATA_KINDS or id(result) in known:
+                    continue
                 # A typed plain-table cell owns its value, not the following
                 # delimiter or column. Use these existing source coordinates.
                 if field.kind != "HEADER" and field.header == field.start and field.start <= result.start < field.end:
@@ -473,6 +601,10 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                     result.end = len(text[:field.header].rstrip())
                     break
             if result.end > result.start:
+                if (result.entity_type == "PERSON" and id(result) not in known
+                        and owner in {"SpacyRecognizer", "SlovnetRecognizer"}
+                        and "\n" in text[result.start:result.end]):
+                    result.end = _person_sentence_end(text, result, names, observed_people, sentences, nlp_artifacts)
                 bounded.append(result)
         # Derive semantic context only from results with their source-field
         # boundaries applied. A crossing PERSON must not suppress the next
@@ -496,11 +628,16 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
             if ends:
                 company_ends[declared.start] = max(ends)
         for result in raw_results:
-            if result.entity_type == "ORGANIZATION" and result.start in company_ends:
+            if not _known_result(result) and result.entity_type == "ORGANIZATION" and result.start in company_ends:
                 result.end = min(result.end, company_ends[result.start])
         # Generation is source-local. Session receives finalized actual values,
         # preserving normal known-literal recovery, never unseen candidates.
-        raw_results.extend(_document_org_repeats(text, native_orgs, raw_results, nlp_artifacts))
+        repeated = _document_org_repeats(text, native_orgs, raw_results, nlp_artifacts, include_covered=bool(metadata))
+        protected.extend((r.start, r.end) for r in repeated)
+        uncovered = [r for r in repeated if not any(old.start <= r.start and r.end <= old.end for old in raw_results)]
+        raw_results.extend(uncovered)
+        protected.extend((r.start, r.end) for r in raw_results
+                         if (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY) == "KnownSourceValues")
         results = []
         people = {i for r in raw_results if r.entity_type == "PERSON" for i in range(r.start, r.end)}
         emails = {i for r in raw_results if r.entity_type == "EMAIL_ADDRESS" for i in range(r.start, r.end)}
@@ -523,9 +660,20 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
             last = max(parts, key=lambda r: r.end)
             last.end = field.end
         for result in raw_results:
-            if any(f.kind == "HEADER" and f.start <= result.start and result.end <= f.end for f in fields):
+            # Known values are exact accepted source literals. All field bounds,
+            # header/business policy and decoded numeric context are inapplicable
+            # to them, including short ACC/PER/ORG results from the actual API.
+            if _known_result(result):
+                results.append(result)
                 continue
             owner = (result.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY)
+            if any(f.kind == "HEADER" and f.start <= result.start and result.end <= f.end for f in fields):
+                continue
+            if result.entity_type in {"PERSON", "ORGANIZATION", "LOCATION"} and owner in {"SpacyRecognizer", "SlovnetRecognizer"} and any(
+                    f.start <= result.start and result.end <= f.end
+                    and not (f.kind == "DOCUMENT_HEADER" and result.entity_type == "PERSON")
+                    for f in metadata) and not any(start < result.end and result.start < end for start, end in protected):
+                continue
             if result.entity_type == "LOCATION" and owner == "SignedFieldRecognizer":
                 meaningful = {i for i in range(result.start, result.end) if text[i].isalnum()}
                 if meaningful and meaningful <= emails:

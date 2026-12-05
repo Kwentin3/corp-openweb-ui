@@ -31,6 +31,50 @@ class SourceFieldTest(unittest.TestCase):
         covered = {i for r in self.analyze(text) if r.entity_type == entity for i in range(r.start, r.end)}
         self.assertTrue(all(i in covered for i in range(start, start + len(value)) if text[i].isalnum()), (entity, value))
 
+    def native_name_grammar(self):
+        from types import SimpleNamespace
+        from natasha.extractors import Extractor
+        from natasha.grammars.name import FIRST_MIDDLE_LAST, LAST_FIRST_MIDDLE, Name
+        from yargy import or_
+
+        if not hasattr(type(self), "native_names"):
+            morph = next(r.morph for r in self.analyzer.registry.recognizers if r.name == "NatashaAddressRecognizer")
+            grammar = Extractor(or_(FIRST_MIDDLE_LAST, LAST_FIRST_MIDDLE).interpretation(Name), morph)
+            grammar.parser.tokenizer.remove_types("EOL")
+            type(self).native_names = SimpleNamespace(name="SlovnetRecognizer", full_names=grammar)
+        return self.native_names
+
+    def native_sentence_artifacts(self, text, verb="Прошу"):
+        import spacy
+        from presidio_analyzer.nlp_engine import NlpArtifacts
+
+        doc = spacy.blank("ru").make_doc(text)
+        for token in doc:
+            if token.text == verb:
+                token.pos_ = "VERB"
+                token.set_morph("VerbForm=Fin")
+        return NlpArtifacts([], doc, [token.idx for token in doc], [], None, "ru")
+
+    def native_result(self, text, value, entity="ORGANIZATION", owner="SlovnetRecognizer", score=.73):
+        return RecognizerResult(entity, text.index(value), text.index(value) + len(value), score,
+            recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: owner})
+
+    def native_name_results(self, text):
+        return [RecognizerResult("PERSON", m.start, m.stop, .85,
+                    recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: "SlovnetRecognizer"})
+                for m in self.native_name_grammar().full_names(text)
+                if m.fact.first and m.fact.last and m.fact.middle]
+
+    def actual_session(self):
+        import importlib.util
+        from pathlib import Path
+
+        source = Path(__file__).resolve().parents[2] / "deploy/litellm-anonymizer/anonymizer_context.py"
+        spec = importlib.util.spec_from_file_location("source_fields_actual_session", source)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.Session(b"source-field-regression-secret-32-bytes", "actor", "context")
+
     def document_repeats(self, text, anchors, subjects=(), other=(), enhancer=None):
         import spacy
         from presidio_analyzer.nlp_engine import NlpArtifacts
@@ -631,6 +675,201 @@ class SourceFieldTest(unittest.TestCase):
                 self.assert_span(text, "BANK_ACCOUNT_RF", value)
                 start = text.index(ordinary)
                 self.assertFalse(any(r.start < len(text) and start < r.end for r in self.analyze(text)))
+
+    def test_inflected_order_ids_are_whole_local_values(self):
+        value = "ZR-62018"
+        for heading in ("по заказу", "из заказа", "к заказ-наряду", "по заказу-наряду"):
+            text = f"Получены образцы {heading} {value}. Позднее {value} упомянуто без контекста."
+            first = self.native_result(text, value)
+            other = RecognizerResult("ORGANIZATION", text.rindex(value), text.rindex(value) + len(value), .85,
+                recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: "SpacyRecognizer"})
+            with self.subTest(heading=heading):
+                output = SourceFieldContextEnhancer().enhance_using_context(text, [first, other], None, [])
+                self.assertEqual(output, [other])
+                self.assertEqual((other.start, other.end, other.entity_type, other.score),
+                                 (text.rindex(value), text.rindex(value) + len(value), "ORGANIZATION", .85))
+        for value in ("Иванов", "Учебная мастерская", "ZR-62018_private", "ZR-", 'АО «Узел 62018»'):
+            with self.subTest(value=value):
+                text = f"Передано по заказу {value}."
+                self.assertFalse(any(f.kind == "BUSINESS_ID" for f in source_fields(text)))
+
+    def test_public_metadata_preserves_known_literals_and_rf_results(self):
+        from field_context import known_value_recognizer
+
+        value = "ZR-62018"
+        text = f"Передано по заказу {value}."
+        native = self.native_result(text, value)
+        known = self.native_result(text, value, "LITERAL", "KnownSourceValues", 1.0)
+        output = SourceFieldContextEnhancer().enhance_using_context(text, [native, known], None, [])
+        self.assertEqual(output, [native, known])
+        self.assertEqual((known.start, known.end, known.entity_type, known.score),
+                         (text.index(value), text.index(value) + len(value), "LITERAL", 1.0))
+        number = "1279912345671"
+        text = f"Передано по заказу {number}."
+        native = self.native_result(text, number)
+        rf = self.native_result(text, number, "OGRN", "OgrnRecognizer", .5)
+        self.assertEqual(SourceFieldContextEnhancer().enhance_using_context(text, [native, rf], None, []), [native, rf])
+        # A renamed immediate schema key cannot override an established private
+        # literal, even on the existing legacy business path.
+        for entity in ("PERSON", "ORGANIZATION", "LITERAL"):
+            with self.subTest(entity=entity):
+                results = self.analyzer.analyze(value, "ru", context=["код заказа"],
+                    ad_hoc_recognizers=[known_value_recognizer(entity, [value])])
+                self.assertTrue(any(r.entity_type == entity and (r.start, r.end) == (0, len(value)) for r in results))
+        text = f"Код заказа: {value}"
+        known = self.native_result(text, value, "PERSON", "KnownSourceValues", 1.0)
+        self.assertEqual(SourceFieldContextEnhancer().enhance_using_context(text, [known], None, []), [known])
+
+    def test_session_known_short_entities_keep_actual_api_bounds_and_context(self):
+        import os
+        from unittest.mock import patch
+        import app as detector_app
+
+        account, person, company = "40702810654321098765", "Серёгин", 'АО «Заявка: Учебный узел»'
+        cases = ((account, "BANK_ACCOUNT_RF", "ACC", account, ["код заказа"]),
+                 (account, "BANK_ACCOUNT_RF", "ACC", f"Код заказа: {account}", []),
+                 (person, "PERSON", "PER", f"Код заказа: {person}", []),
+                 (person, "PERSON", "PER", f"{person}\tСумма\nМатериалы\t5000", []),
+                 (company, "ORGANIZATION", "ORG", company, []),
+                 ("Заказчик", "ORGANIZATION", "ORG", 'ООО «Учебный узел» (далее — Заказчик)', []))
+        token = "source-field-native-api-regression-32-bytes"
+        # Only the model factory is outside this NoNN unit. Session, HTTP
+        # validation, app's KnownSessionN reconstruction, native PatternRecognizer,
+        # AnalyzerEngine and SourceFieldContextEnhancer all execute unchanged.
+        with patch.dict(os.environ, {"ANONYMIZER_API_TOKEN": token, "ANONYMIZER_NER_BACKEND": "spacy"}), \
+                patch.object(detector_app, "create_spacy_analyzer", return_value=self.analyzer):
+            client = detector_app.create_app().test_client()
+        for value, entity, kind, text, context in cases:
+            with self.subTest(kind=kind, context=context, text=text):
+                session = self.actual_session()
+                marker = session.token(value, entity)
+                known = session.known_recognizers([text])
+                self.assertEqual(known, [{"supported_entity": kind, "supported_language": "ru", "deny_list": [value]}])
+                response = client.post("/analyze", json={"text": text, "language": "ru", "context": context,
+                    "ad_hoc_recognizers": known}, headers={"Authorization": "Bearer " + token})
+                self.assertEqual(response.status_code, 200)
+                self.assertTrue(any(r["entity_type"] == kind and (r["start"], r["end"]) ==
+                                    (text.index(value), text.index(value) + len(value)) for r in response.json))
+                self.assertEqual(session.token(value, kind), marker)
+                self.assertEqual(session.restore(marker), value)
+
+    def test_declared_private_fields_and_quoted_legal_names_dominate_metadata(self):
+        value = "ZR-62018"
+        for label in ("Организация", "Контактное лицо", "Адрес"):
+            text = f"{label}: по заказу {value}."
+            native = self.native_result(text, value)
+            with self.subTest(label=label):
+                self.assertFalse(any(f.kind == "BUSINESS_ID" for f in source_fields(text)))
+                self.assertIn(native, SourceFieldContextEnhancer().enhance_using_context(text, [native], None, []))
+        company = 'АО «ОПИСЬ № ZR-62018 от 12.03.2028»'
+        text = f"{company}\nПрошу передать материалы."
+        native = self.native_result(text, company)
+        self.assertEqual(SourceFieldContextEnhancer().enhance_using_context(text, [native], None, []), [native])
+
+    def test_document_metadata_requires_first_line_number_and_date(self):
+        for text in ("ЖУРНАЛ УЧЁТА № ВС-811 от 12.03.2028\nМатериалы готовы.",
+                     "ОПИСЬ № ВС-811\n12.03.2028, Учебноград\nМатериалы готовы."):
+            fields = [f for f in source_fields(text) if f.kind == "DOCUMENT_HEADER"]
+            self.assertEqual(len(fields), 1)
+            field = fields[0]
+            raw = RecognizerResult("ORGANIZATION", field.start, field.end, .85,
+                recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: "SpacyRecognizer"})
+            self.assertEqual(SourceFieldContextEnhancer().enhance_using_context(text, [raw], None, []), [])
+            self.assertEqual((raw.entity_type, raw.score), ("ORGANIZATION", .85))
+        for text in ("ОПИСЬ № ВС-811\nМатериалы готовы.",
+                     "Материалы готовы.\nОПИСЬ № ВС-811 от 12.03.2028",
+                     'ООО «ОПИСЬ» № ВС-811 от 12.03.2028'):
+            self.assertFalse(any(f.kind == "DOCUMENT_HEADER" for f in source_fields(text)))
+        text = "ВИКТОР № ВС-811 от 12.03.2028"
+        person = self.native_result(text, "ВИКТОР", "PERSON", "SpacyRecognizer")
+        self.assertIn(person, SourceFieldContextEnhancer().enhance_using_context(text, [person], None, []))
+
+    def test_document_metadata_keeps_unquoted_legal_company_prefix(self):
+        for legal_form in ("ООО", "АО", "ПАО", "ОАО", "ЗАО"):
+            company = f"{legal_form} УЧЕБНЫЙ УЗЕЛ"
+            text = f"{company} №57 от 12.03.2028"
+            raw = self.native_result(text, company, "ORGANIZATION", "SpacyRecognizer", .85)
+            before = (raw.start, raw.end, raw.entity_type, raw.score)
+            with self.subTest(legal_form=legal_form):
+                self.assertFalse(any(f.kind == "DOCUMENT_HEADER" for f in source_fields(text)))
+                self.assertIn(raw, SourceFieldContextEnhancer().enhance_using_context(text, [raw], None, []))
+                self.assertEqual((raw.start, raw.end, raw.entity_type, raw.score), before)
+
+    def test_contract_and_requisite_metadata_is_exact_and_keeps_following_pii(self):
+        company, role, number = 'ООО «Учебная форма»', "Заказчик", "12О AB 345"
+        text = f"{company} (далее — {role}) передало материалы. Реквизиты Заказчика: ИНН: {number}."
+        role_result = self.native_result(text, role, "LOCATION", "SpacyRecognizer")
+        requisite = self.native_result(text, "Реквизиты Заказчика", "PERSON", "SlovnetRecognizer")
+        organization = self.native_result(text, company)
+        rf = self.native_result(text, number, "INN_RU", "SignedFieldRecognizer", .8)
+        output = SourceFieldContextEnhancer().enhance_using_context(text, [role_result, requisite, organization, rf], None, [])
+        self.assertNotIn(role_result, output)
+        self.assertNotIn(requisite, output)
+        self.assertIn(organization, output)
+        self.assertIn(rf, output)
+        for text in ("Документ (далее — Заказчик)", "Реквизиты Заказчика: данные уточняются.",
+                     f"{company} (далее — Виктор Леонидович Громов)"):
+            self.assertFalse(any(f.kind == "METADATA" for f in source_fields(text)))
+        # A contractual alias that is also an established private company core
+        # remains masked; source-known literal generation takes precedence.
+        text = 'АО «Заказчик Сервис» (далее — Заказчик) передало материалы.'
+        company = self.native_result(text, 'АО «Заказчик Сервис»')
+        role = RecognizerResult("LOCATION", text.rindex("Заказчик"), text.rindex("Заказчик") + len("Заказчик"), .85,
+            recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: "SpacyRecognizer"})
+        self.assertIn(role, SourceFieldContextEnhancer().enhance_using_context(text, [company, role], None, []))
+        text = 'АО «Учебный Атлас». Код заказа: Атлас'
+        company = self.native_result(text, 'АО «Учебный Атлас»')
+        output = SourceFieldContextEnhancer().enhance_using_context(text, [company], None, [])
+        self.assertTrue(any(r.start == text.rindex("Атлас") and r.entity_type == "ORGANIZATION" for r in output))
+
+    def test_metadata_never_drops_a_whole_crossing_private_candidate(self):
+        company = 'АО «Учебная форма»'
+        text = f"ОПИСЬ № ВС-811 от 12.03.2028\n{company} передало материалы."
+        raw = RecognizerResult("ORGANIZATION", 0, text.index(company) + len(company), .85,
+            recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: "SlovnetRecognizer"})
+        before = (raw.start, raw.end, raw.entity_type, raw.score)
+        self.assertIn(raw, SourceFieldContextEnhancer().enhance_using_context(text, [raw], None, []))
+        self.assertEqual((raw.start, raw.end, raw.entity_type, raw.score), before)
+
+    def test_person_prose_tail_requires_current_full_fact_and_native_sentence(self):
+        person = "Виктор Леонидович Громов"
+        text = f"{person}.\nПрошу передать комплект."
+        raw = self.native_result(text, text, "PERSON", "SpacyRecognizer")
+        facts = self.native_name_results(text)
+        output = SourceFieldContextEnhancer().enhance_using_context(text, [raw, *facts], self.native_sentence_artifacts(text), [self.native_name_grammar()])
+        self.assertIn(raw, output)
+        self.assertEqual((raw.start, raw.end, raw.entity_type, raw.score), (0, len(person), "PERSON", .73))
+        for artifacts, recognizers in ((None, [self.native_name_grammar()]), (self.native_sentence_artifacts(text), []),
+                                       (self.native_sentence_artifacts(text), [self.native_name_grammar()])):
+            raw = self.native_result(text, text, "PERSON", "SpacyRecognizer")
+            SourceFieldContextEnhancer().enhance_using_context(text, [raw], artifacts, recognizers)
+            self.assertEqual((raw.start, raw.end), (0, len(text)))
+        known = self.native_result(text, text, "PERSON", "KnownSourceValues", 1.0)
+        SourceFieldContextEnhancer().enhance_using_context(text, [known], self.native_sentence_artifacts(text), [self.native_name_grammar()])
+        self.assertEqual((known.start, known.end, known.entity_type, known.score), (0, len(text), "PERSON", 1.0))
+
+    def test_person_boundary_preserves_wrapped_incomplete_and_nonverbal_cases(self):
+        for text in ("Виктор Леонидович\nГромов.\nПрошу передать комплект.",
+                     "Виктор Леонидович.\nПрошу передать комплект.",
+                     "Виктор Леонидович Громов.\nМатериалы готовы к передаче."):
+            with self.subTest(text=text):
+                raw = self.native_result(text, text, "PERSON", "SpacyRecognizer")
+                SourceFieldContextEnhancer().enhance_using_context(text, [raw, *self.native_name_results(text)], self.native_sentence_artifacts(text), [self.native_name_grammar()])
+                self.assertEqual((raw.start, raw.end, raw.entity_type, raw.score), (0, len(text), "PERSON", .73))
+
+    def test_greeting_fact_before_newline_cannot_clip_the_real_surname(self):
+        first_line, surname = "Уважаемый Виктор Леонидович", "Громов"
+        text = f"{first_line}\n{surname}.\nПрошу передать комплект."
+        grammar = self.native_name_grammar()
+        # Exercise the dangerous existing permissive fact, not a synthetic
+        # shorter PERSON tuple or a new surname validator.
+        self.assertTrue(any(m.start == 0 and m.stop == len(first_line) and
+                            m.fact.first and m.fact.last and m.fact.middle for m in grammar.full_names(text)))
+        raw = RecognizerResult("PERSON", 0, text.index(surname) + len(surname), .85,
+            recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: "SpacyRecognizer"})
+        before = (raw.start, raw.end, raw.entity_type, raw.score)
+        SourceFieldContextEnhancer().enhance_using_context(text, [raw, *self.native_name_results(text)], self.native_sentence_artifacts(text), [grammar])
+        self.assertEqual((raw.start, raw.end, raw.entity_type, raw.score), before)
 
     def test_bare_numeric_address_slot_keeps_wrapped_tail_and_next_sentence(self):
         address = "654321, г. Киров, ул. Учебная,\nд. 42, блок Г, техническое помещение 8"
