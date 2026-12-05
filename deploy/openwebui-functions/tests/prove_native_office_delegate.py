@@ -925,7 +925,7 @@ class Proof:
         self.socket_http = aiohttp.ClientSession(trust_env=False, timeout=aiohttp.ClientTimeout(total=None, sock_connect=10))
         self.native_socket = socketio.AsyncClient(http_session=self.socket_http, reconnection=False,
             logger=False, engineio_logger=False, request_timeout=10, handle_sigint=False)
-        await self.native_socket.connect(base_url, socketio_path="ws/socket.io",
+        await self.native_socket.connect(base_url, socketio_path="ws/socket.io", transports=["websocket"],
             auth={"token": self.human_authorization.removeprefix("Bearer ")}, wait_timeout=15)
         sid = self.native_socket.get_sid("/")
         socket_owner = importlib.import_module("open_webui.socket.main")
