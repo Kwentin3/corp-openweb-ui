@@ -137,6 +137,24 @@ intervals on the seen documents; typed-field counts are unchanged. These counts
 are not a quality measurement. No NN or app/Session quality replay followed;
 the last measured FAIL still applies.
 
+Canonical `289590bb` adds only a source-backed place/date repeat: a complete
+native CITY fact from an already accepted address cluster can supply the exact
+city literal in a standalone `city, DD.MM.YYYY` line elsewhere in the same text.
+The address part pass is reused. Literal helper metadata is not returned; the
+registered address recognizer retains ownership. Typed sensitive values,
+unknown captions and ordinary prose do not acquire a location exemption.
+
+Run `2c6c938eae1d42489739b5297fe45277` passed all 11 new NoOpRegistry cases,
+including actual registered ownership, source offsets, forward/backward anchors,
+multiword cities, spelling differences, ordinary homographs and typed-person
+boundaries. It used field source d6809d82 (before the precision changes), not a
+new integrated app/Session inference. Old 12 room cases were not rerun. Exact
+native unit/stage and managed cleanup were confirmed. Receipt SHA256:
+`022835c9003f704c177aa203611de069a34cd648a5902821293c8b0be51ff598`.
+One city under an untyped caption remains without new source authority; this
+rule does not attempt blanket propagation into unknown fields. The independent
+quality threshold and the last measured FAIL remain unchanged.
+
 ### Execution and bindings
 
 Admission1796457492, deadline1796457672 (+180 s), local TTL240 s. Native limits
