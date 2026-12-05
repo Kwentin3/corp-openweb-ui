@@ -8,7 +8,10 @@ from razdel import sentenize
 from field_context import known_value_recognizer, source_fields
 
 
-_ADDITIONAL_ROOM_TYPES = ("помещение", "склад", "секция")
+_ADDITIONAL_ROOM_TYPES = (
+    "помещение", "склад", "секция", "ворота", "ангар", "аудитория",
+    "кабинет", "зал", "павильон", "блок",
+)
 
 
 class NatashaAddressRecognizer(EntityRecognizer):
@@ -20,21 +23,36 @@ class NatashaAddressRecognizer(EntityRecognizer):
 
     def load(self):
         from natasha.extractors import Extractor
-        from natasha.grammars.addr import ADDR_PART, ADDR_VALUE, AddrPart, Room
+        from natasha.grammars.addr import ADDR_PART, ADDR_VALUE, LETTER, AddrPart, Building, Room
         from pymorphy3 import MorphAnalyzer
-        from yargy import or_, rule
-        from yargy.predicates import normalized
+        from yargy import and_, not_, or_, rule
+        from yargy.predicates import gram, normalized
+        from yargy.relations import gnc_relation
 
         self.morph = self.morph or MorphAnalyzer()
         # Native Room/AddrPart facts and number grammar preserve the same
         # extractor result shape and untouched source coordinates.
+        unit_value = or_(ADDR_VALUE, LETTER)
         unit = rule(
             or_(*(rule(normalized(kind)).interpretation(Room.type.const(kind))
                   for kind in _ADDITIONAL_ROOM_TYPES)),
-            ADDR_VALUE.interpretation(Room.number),
+            unit_value.interpretation(Room.number),
         ).interpretation(Room).interpretation(AddrPart.value)
+        # A qualified building is a native adjective/noun fact with agreement,
+        # not an arbitrary address tail. No missing building number is invented.
+        # Keep a following native number inside the same fact when present.
+        agreement = gnc_relation()
+        adjective = rule(and_(
+            gram("ADJF"), not_(or_(gram("Name"), gram("Surn"), gram("Patr")))
+        )).match(agreement)
+        building = rule(
+            adjective,
+            rule(and_(normalized("корпус"), gram("NOUN"))).match(agreement)
+                .interpretation(Building.type.const("корпус")),
+            unit_value.interpretation(Building.number).optional(),
+        ).interpretation(Building).interpretation(AddrPart.value)
         self.extractor = Extractor(
-            or_(ADDR_PART, unit).interpretation(AddrPart), self.morph
+            or_(ADDR_PART, unit, building).interpretation(AddrPart), self.morph
         )
 
     def analyze(self, text, entities, nlp_artifacts=None):
@@ -84,7 +102,9 @@ class NatashaAddressRecognizer(EntityRecognizer):
                 # an index immediately preceding another native address part.
                 # Added unit meanings extend an established native address;
                 # they cannot make an amount/index or two units an address.
-                anchors = [p for p in group if p.fact.type not in _ADDITIONAL_ROOM_TYPES]
+                # An unnumbered building cannot supply an anchor either.
+                anchors = [p for p in group if p.fact.type not in _ADDITIONAL_ROOM_TYPES
+                           and p.fact.value is not None]
                 non_index = [p for p in anchors if p.fact.type != "индекс"]
                 if len(non_index) < 2 and not (len(anchors) >= 2 and anchors[0].fact.type == "индекс" and non_index):
                     continue

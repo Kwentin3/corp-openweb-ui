@@ -141,6 +141,69 @@ class NativeAddressRoomPartsTest(unittest.TestCase):
         self.assertIn("д. 7", found)
         self.assertNotIn("склад 4", found)
 
+    def test_structural_unit_facts_keep_native_numbers_letters_and_exact_bounds(self):
+        for value, kind in (("ворота 6", "ворота"), ("ангар Г", "ангар"),
+                            ("аудитория 19", "аудитория"), ("кабинет 24", "кабинет"),
+                            ("зал Б", "зал"), ("павильон 4/2", "павильон"),
+                            ("блок 9А", "блок")):
+            with self.subTest(value=value):
+                text = f"🙂 Место встречи: г. Казань, ул. Лесная, д. 7, {value}."
+                parts = [p for p in self.recognizer.extractor(text) if p.fact.type == kind]
+                self.assertEqual([(p.start, p.stop) for p in parts],
+                                 [(text.index(value), text.index(value) + len(value))])
+                self.assertIsNotNone(parts[0].fact.value)
+                self.assertIn(value, self.located(text))
+
+    def test_qualified_unnumbered_building_has_native_fact_without_invented_number(self):
+        for value in ("лабораторный корпус", "технический корпус", "лабораторного корпуса"):
+            with self.subTest(value=value):
+                text = f"Место встречи: г. Казань, ул. Лесная, д. 7, {value}."
+                parts = [p for p in self.recognizer.extractor(text) if p.fact.type == "корпус"]
+                self.assertEqual([(p.start, p.stop, p.fact.value) for p in parts],
+                                 [(text.index(value), text.index(value) + len(value), None)])
+                self.assertIn(value, self.located(text))
+
+    def test_qualified_building_does_not_lose_its_following_native_number(self):
+        for value in ("технический корпус 12", "лабораторный корпус Б"):
+            with self.subTest(value=value):
+                text = f"Место встречи: г. Казань, ул. Лесная, д. 7, {value}."
+                parts = [p for p in self.recognizer.extractor(text) if p.fact.type == "корпус"]
+                self.assertEqual([(p.start, p.stop) for p in parts],
+                                 [(text.index(value), text.index(value) + len(value))])
+                self.assertIsNotNone(parts[0].fact.value)
+                self.assertIn(value, self.located(text))
+
+    def test_qualified_building_requires_agreement_and_does_not_consume_person(self):
+        for value in ("лабораторная корпус", "технические корпус", "Иванов корпус"):
+            with self.subTest(value=value):
+                text = f"Место встречи: г. Казань, ул. Лесная, д. 7, {value}."
+                self.assertFalse(any(p.fact.type == "корпус" for p in self.recognizer.extractor(text)))
+                self.assertNotIn(value, self.located(text))
+
+    def test_new_units_and_unnumbered_buildings_cannot_establish_address(self):
+        for value in ("ангар Б, аудитория 19", "250000, ворота 6",
+                      "лабораторный корпус, зал Б", "250000, технический корпус"):
+            with self.subTest(value=value):
+                self.assertEqual(self.parts(f"Адрес обращения: {value}."), set())
+        for value in ("ангар Б, кабинет 24", "лабораторный корпус", "технический корпус, зал Б"):
+            with self.subTest(value=value):
+                self.assertEqual(self.located(f"Место встречи: г. Казань, {value}."), set())
+
+    def test_new_units_do_not_join_across_prose_semicolon_or_blank_paragraph(self):
+        for separator in (", после разгрузки ", "; ", ",\n\n"):
+            with self.subTest(separator=separator):
+                text = f"Место встречи: г. Казань, ул. Лесная, д. 7{separator}ангар Б."
+                found = self.located(text)
+                self.assertIn("д. 7", found)
+                self.assertNotIn("ангар Б", found)
+
+    def test_new_address_parts_stop_before_next_sentence_and_unrelated_person(self):
+        text = ("Место встречи: г. Казань, ул. Лесная, д. 7, кабинет 24. "
+                "Получит Громов Виктор Павлович, аудитория 19.")
+        found = self.located(text)
+        self.assertIn("кабинет 24", found)
+        self.assertFalse(any("Громов" in value or "аудитория" in value for value in found))
+
 
 
 class NativeCityDatelineRepeatTest(unittest.TestCase):
