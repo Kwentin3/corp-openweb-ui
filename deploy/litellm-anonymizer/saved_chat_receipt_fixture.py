@@ -524,9 +524,6 @@ async def serve_gateway(output, port, boundary_port, recovery=False, native_chil
                 "age": self.clock() - session.touched, "ttl": self.ttl, "users": session.users})
             return original_remove(self, key)
         ContextCache._remove = observed_remove
-        guardrail_class.async_pre_call_hook = observed_recovery_pre
-    elif native_child:
-        guardrail_class.async_pre_call_hook = observed_pre
 
     async def observed_success(self, data, user_api_key_dict, response):
         before = snapshot(response)
@@ -552,11 +549,11 @@ async def serve_gateway(output, port, boundary_port, recovery=False, native_chil
 
     async def route_pre(self, user_api_key_dict, cache, data, call_type):
         # Fixture routing only: retain the qualified Research observer body and
-        # the existing recovery observer, without changing the actual pre-hook.
+        # recovery/child observer, without changing the actual pre-hook.
         fields = ("messages", "input", "instructions", "tools")
         research = "RESEARCH_NATIVE_" in json.dumps({key: data[key] for key in fields if key in data},
                                                    ensure_ascii=False, default=str)
-        selected = observed_pre if research else observed_recovery_pre if recovery else original_pre
+        selected = observed_pre if research else observed_recovery_pre if recovery or native_child else original_pre
         return await selected(self, user_api_key_dict, cache, data, call_type)
 
     guardrail_class.async_pre_call_hook = route_pre
