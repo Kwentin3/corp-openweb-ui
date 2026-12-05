@@ -2,6 +2,9 @@
 
 The later [seen-input diagnostic and RF/field corrections](GOAL623_V4_RAW_DIAGNOSTIC.md)
 retain this original independent failure; they do not replace it with a fresh PASS.
+The latest aggregate on corrected source covers 136/137 values and 94/95
+identities, with 42/42 labelled values, but still fails at 34/3124 ordinary extra
+characters (1.08835%). Activation remains off.
 
 The canonical SM+Slovnet candidate **failed the independently authored frozen
 v4 quality gate**. The earlier seen-v3 development PASS does not qualify it for
@@ -16,8 +19,9 @@ The nine documents contain 137 sensitive occurrences: 95 identity occurrences,
 42 RF/contact occurrences, and 62 hard negatives. Before any inference, the owner
 corrected two ordinary-word negative annotations without changing source texts
 or sensitive gold; these words remain in the ordinary-extra denominator. The
-earlier annotation candidate is retained privately. No annotations, thresholds,
-scorer arithmetic or policy changed after seeing v4 output.
+earlier annotation candidate is retained privately. No annotations, acceptance
+thresholds or scorer arithmetic changed after seeing v4 output. Subsequent
+source corrections are reported separately from this original frozen result.
 
 One managed run `73e2b7ac8e94424e81193695e91b18b3` executed native guardrail request
 capture -> actual Flask app/SM+Slovnet inference -> exact HTTPX transport replay

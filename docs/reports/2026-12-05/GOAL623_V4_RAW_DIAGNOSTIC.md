@@ -1,4 +1,45 @@
-# Seen-v4 diagnostic after the two field-boundary fixes
+# Seen-v4 diagnostics and subsequent source corrections
+
+## Latest aggregate: quality still FAIL
+
+Run `0314f2e5be424db68318e7220deaf4d6` measured canonical
+`a5c03161ad093bfeaceeb846a08eaf3d3fd5ab82` through the actual selected native
+SM+Slovnet app, exact DTOs and actual guardrail/Session replay. It reused the
+unchanged v4 input, gold, scorer and original 27 requests/51 texts; all four
+gateway source byte pins matched the capture. No new capture, tests, key-origin
+pairs, 5k timing or model selection ran.
+
+| Measure | Actual selected result |
+| --- | ---: |
+| Fully hidden sensitive values | 136/137 |
+| Fully hidden identity values | 94/95 (98.947%) |
+| Labelled requisites/contacts | 42/42 |
+| Extra ordinary letters/digits masked | 34/3124 (1.08835%) |
+| Changed marked negatives / wholly missed subjects / cross-subject markers | 0 / 0 / 0 |
+| Exact roundtrip | true |
+
+The 1% extra-mask threshold fails. No activation, permanent API selection or
+fresh acceptance follows from this result. This is now a seen development set,
+not an independent holdout. Provider role understanding, actual HTTP/API p95,
+ordinary-user and whole-GOAL acceptance remain unproven.
+
+The unchanged opt-in raw observer retained 51 before/after observations,
+785 span records and 13 actual Registry entries. Decision-process logging
+remained off; private evidence contains the snapshots. Native execution was
+bounded to 90 seconds/2 GiB/CPU2/PIDs128/swap0/AF_UNIX; sequential Session replay
+used 60 seconds/512 MiB/CPU1/PIDs96/no network, under one shared 180-second
+deadline. The native unit had PID0, an empty ControlGroup and inactive/dead state;
+both owned stages and replay resources were removed. Managed cleanup was
+confirmed. Measurement completion is not quality PASS.
+
+| Selected private evidence under `local/goal623-stage1/` | SHA256 |
+| --- | --- |
+| `quality-native-v4-selected-native-quality-receipt.json` | `efc0fcd27a36e03806f2bbc9fc6a66e46ba3c12cf72a9ddc3a9b2370994e4947` |
+| `quality-native-v4-selected-native-analysis-result.json` | `008427a40856af6fa2802d87de4c864fb18ebbf9caaa2e61990726d6567a319d` |
+| `quality-native-v4-selected-replay-role-receipt.json` | `62750693e238a8783d0df22e4e1334c98caaf008cc88a298660ab70f90447720` |
+| `quality-native-v4-selected-replay-role-result.json` | `b1825c9bd2468496e8cd433551f4e1123fee1123891e204fa00651277c151494` |
+
+## Earlier boundary-fix diagnostic
 
 Source `73e34a774c3665699b05b9b3d43765ca0b160b21` contains the accepted two
 general field-boundary fixes. The original independent v4 FAIL remains retained;
@@ -154,6 +195,25 @@ native unit/stage and managed cleanup were confirmed. Receipt SHA256:
 One city under an untyped caption remains without new source authority; this
 rule does not attempt blanket propagation into unknown fields. The independent
 quality threshold and the last measured FAIL remain unchanged.
+
+Canonical `a5c03161` then adds explicitly declared company abbreviations through
+the same document-local native literal helper. Both the first complete qualified
+legal-company declaration and a later bare known full core can declare a literal;
+the declaration and later exact uses are protected in the first outgoing request.
+There is no inferred-initials catalogue, identity merge or cross-document alias
+state. Run `13b74e0e17704c50ba0816ca7ec4da36` passed the 12 helper-owned cases;
+accepted precision71 and old address cases were not repeated. Exact cleanup was
+confirmed. Receipt SHA256:
+`e385b92c0236f8f24c427a8e2c522504220cb5d82a645bec1bebcd55cf0099c2`.
+
+The compound-ID exclusion applies to new source candidates only. Once a literal
+is known to Session, native word-boundary matching can still protect its prefix
+in a later compound ID. The regression records those ordinary characters as
+EXTRA; it does not claim end-to-end ID preservation for that collision.
+A pure Razdel probe of the retained name/newline case found one sentence at
+0:256 and no new sentence at 187. Thus the strict current PERSON guard cannot
+remove those five prose characters; no spaCy POS or new quality inference was
+claimed by that probe. The aggregate above is the actual combined measurement.
 
 ### Execution and bindings
 
