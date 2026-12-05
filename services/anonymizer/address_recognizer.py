@@ -5,7 +5,7 @@ import re
 from presidio_analyzer import EntityRecognizer, RecognizerResult
 from razdel import sentenize
 
-from field_context import source_fields
+from field_context import known_value_recognizer, source_fields
 
 
 _ADDITIONAL_ROOM_TYPES = ("помещение", "склад", "секция")
@@ -44,8 +44,9 @@ class NatashaAddressRecognizer(EntityRecognizer):
         # address. The ready grammar owns all returned source spans. Unlabelled
         # locations continue to rely on the existing NER.
         ranges = {(s.start, s.stop) for s in sentenize(text) if re.search(r"\bадрес\w*\b", s.text, re.I)}
-        ranges.update((f.start, f.end) for f in source_fields(text) if f.kind == "LOCATION")
-        return self._analyze_ranges(text, ranges)
+        fields = source_fields(text)
+        ranges.update((f.start, f.end) for f in fields if f.kind == "LOCATION")
+        return self._analyze_ranges(text, ranges, fields)
 
     def enhance_using_context(self, text, raw_recognizer_results, other_raw_recognizer_results, nlp_artifacts, context=None):
         # Native NER locations also supply address context. Parse only their
@@ -63,8 +64,12 @@ class NatashaAddressRecognizer(EntityRecognizer):
             }
         return [*raw_recognizer_results, *additions]
 
-    def _analyze_ranges(self, text, ranges):
+    def _analyze_ranges(self, text, ranges, fields=None):
+        fields = source_fields(text) if fields is None else fields
+        protected = [(f.start, f.end) for f in fields
+                     if f.kind in {"PERSON", "ORGANIZATION", "SENSITIVE"}]
         accepted = set()
+        cities = set()
         for start, end in sorted(ranges):
             parts = list(self.extractor(text[start:end]))
             groups = []
@@ -84,4 +89,32 @@ class NatashaAddressRecognizer(EntityRecognizer):
                 if len(non_index) < 2 and not (len(anchors) >= 2 and anchors[0].fact.type == "индекс" and non_index):
                     continue
                 accepted.update((start + p.start, start + p.stop) for p in group)
+                for part in group:
+                    # Only an accepted native CITY fact supplies a city literal.
+                    # Normalized or absent values cannot become source candidates.
+                    begin, stop = start + part.start, start + part.stop
+                    value = part.fact.value
+                    if (part.fact.type == "город" and isinstance(value, str) and value
+                            and 0 <= begin < stop <= len(text) and value in text[begin:stop]
+                            and not any(a < stop and begin < b for a, b in protected)):
+                        cities.add(value)
+        if cities:
+            repeated = known_value_recognizer(
+                "LOCATION", sorted(cities, key=len, reverse=True)
+            ).analyze(text, ["LOCATION"])
+            for result in repeated:
+                if ((result.start, result.end) in accepted
+                        or any(a < result.end and result.start < b for a, b in protected)):
+                    continue
+                line_start = text.rfind("\n", 0, result.start) + 1
+                line_end = text.find("\n", result.end)
+                if line_end < 0:
+                    line_end = len(text)
+                # The native city may be declared after the dateline. Require
+                # its full exact literal and the place/date line structure;
+                # an unknown caption or ordinary prose supplies no authority.
+                if not text[line_start:result.start].strip() and re.fullmatch(
+                        r"[ \t]*,[ \t]*[0-9]{2}\.[0-9]{2}\.[0-9]{4}[ \t\r.]*",
+                        text[result.end:line_end]):
+                    accepted.add((result.start, result.end))
         return [RecognizerResult("LOCATION", start, end, 0.8) for start, end in sorted(accepted)]

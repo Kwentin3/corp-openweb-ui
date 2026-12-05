@@ -141,5 +141,75 @@ class NativeAddressRoomPartsTest(unittest.TestCase):
         self.assertIn("д. 7", found)
         self.assertNotIn("склад 4", found)
 
+
+
+class NativeCityDatelineRepeatTest(unittest.TestCase):
+    """Exact source CITY facts may recover place/date lines, not captions."""
+
+    @classmethod
+    def setUpClass(cls):
+        from address_recognizer import NatashaAddressRecognizer
+        from presidio_analyzer import RecognizerRegistry
+
+        cls.recognizer = NatashaAddressRecognizer()
+        registry = RecognizerRegistry(supported_languages=["ru"])
+        registry.add_recognizer(cls.recognizer)
+        cls.analyzer = AnalyzerEngine(
+            registry=registry,
+            nlp_engine=NoOpNlpEngine(models=[{"lang_code": "ru", "model_name": ""}]),
+            supported_languages=["ru"],
+            context_aware_enhancer=SourceFieldContextEnhancer(),
+        )
+
+    def starts_at(self, text, start):
+        return [r for r in self.analyzer.analyze(text, "ru") if r.start == start]
+
+    def test_dateline_before_native_city_keeps_registered_owner(self):
+        text = "Казань, 21.02.2027\nАдрес: г. Казань, ул. Лесная, д. 7."
+        found = self.starts_at(text, 0)
+        self.assertEqual([(r.start, r.end, r.entity_type) for r in found], [(0, 6, "LOCATION")])
+        self.assertEqual(found[0].recognition_metadata["recognizer_identifier"], self.recognizer.id)
+
+    def test_dateline_after_native_city_is_recovered(self):
+        text = "Адрес: г. Казань, ул. Лесная, д. 7.\nКазань, 21.02.2027"
+        start = text.rindex("Казань")
+        self.assertEqual([(r.start, r.end) for r in self.starts_at(text, start)], [(start, start + 6)])
+
+    def test_unicode_source_offsets_are_preserved(self):
+        text = "🙂\nКазань, 21.02.2027\nАдрес: г. Казань, ул. Лесная, д. 7."
+        self.assertEqual([(r.start, r.end) for r in self.starts_at(text, 2)], [(2, 8)])
+
+    def test_complete_multiword_native_city_is_reused(self):
+        text = "Нижний Новгород, 21.02.2027\nАдрес: г. Нижний Новгород, ул. Лесная, д. 7."
+        self.assertEqual([(r.start, r.end) for r in self.starts_at(text, 0)], [(0, 15)])
+
+    def test_unknown_caption_does_not_authorize_city_repeat(self):
+        text = "Пункт оформления: Казань\nАдрес: г. Казань, ул. Лесная, д. 7."
+        self.assertEqual(self.starts_at(text, text.index("Казань")), [])
+
+    def test_ordinary_product_field_keeps_city_homograph(self):
+        text = "Товар: Орёл.\nАдрес: г. Орёл, ул. Лесная, д. 7."
+        self.assertEqual(self.starts_at(text, text.index("Орёл")), [])
+
+    def test_ordinary_prose_keeps_city_homograph(self):
+        text = "Орёл сидел на ветке.\nАдрес: г. Орёл, ул. Лесная, д. 7."
+        self.assertEqual(self.starts_at(text, 0), [])
+
+    def test_dateline_without_qualified_city_anchor_is_not_inferred(self):
+        text = "Казань, 21.02.2027\nАдрес обращения: склад 2."
+        self.assertEqual(self.starts_at(text, 0), [])
+
+    def test_partial_native_city_is_not_a_literal_alias(self):
+        text = "Новгород, 21.02.2027\nАдрес: г. Нижний Новгород, ул. Лесная, д. 7."
+        self.assertEqual(self.starts_at(text, 0), [])
+
+    def test_city_spelling_is_not_normalized_into_source(self):
+        text = "Орел, 21.02.2027\nАдрес: г. Орёл, ул. Лесная, д. 7."
+        self.assertEqual(self.starts_at(text, 0), [])
+
+    def test_typed_person_value_is_not_relabelled_as_city(self):
+        text = "Представитель:\nКазань, 21.02.2027\nАдрес: г. Казань, ул. Лесная, д. 7."
+        self.assertEqual(self.starts_at(text, text.index("Казань")), [])
+
 if __name__ == "__main__":
     unittest.main()
