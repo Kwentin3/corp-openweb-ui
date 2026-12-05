@@ -1,5 +1,8 @@
 # GOAL #623: independent v4 quality FAIL
 
+The later [seen-input diagnostic and RF/field corrections](GOAL623_V4_RAW_DIAGNOSTIC.md)
+retain this original independent failure; they do not replace it with a fresh PASS.
+
 The canonical SM+Slovnet candidate **failed the independently authored frozen
 v4 quality gate**. The earlier seen-v3 development PASS does not qualify it for
 production. Nothing was deployed or enabled as part of this qualification.

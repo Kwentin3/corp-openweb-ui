@@ -1,0 +1,126 @@
+# Seen-v4 diagnostic after the two field-boundary fixes
+
+Source `73e34a774c3665699b05b9b3d43765ca0b160b21` contains the accepted two
+general field-boundary fixes. The original independent v4 FAIL remains retained;
+this changed-source rerun is **seen-v4 diagnosis, not fresh acceptance**. Corpus,
+gold, hard negatives and scorer arithmetic are unchanged.
+
+One run `b97b86c777fd4616b015faa0f3e6a26d` reused the source/image-bound 27
+requests/51 texts, ran the actual native app once, and replayed its exact DTOs
+through the actual guardrail/Session. Result: **123/137 full values, 87/95
+identities, 36/42 RF/contacts, 132/3124 extra (4.22535%), four changed hard
+negatives, zero cross-subject intervals and 9/9 exact roundtrips. Quality still
+FAIL; the candidate is not viable.** Three contacts/requisites recovered; the
+original cross-party field interval disappeared. No API/p95 or external model
+role-understanding claim follows from this run.
+
+The opt-in observer in the existing private caller copied metadata/offsets before
+and after SourceFieldContextEnhancer, called the original method once and returned
+its same output object. Its boundary is **after native per-recognizer context**;
+it does not separate neural and FIO-grammar steps inside SlovnetRecognizer. The
+actual Registry IDs resolve names/classes. Native decision-process logging stayed
+off; span snapshots contain offsets/types/scores/metadata, and no originals were
+printed to ordinary logs. There were 51 observed
+texts, 757 before/after span records and 13 registry entries, below the agreed
+51/4096 limits. Same-object types and scores did not change across this enhancer.
+
+### Actual attribution of all 132 extra characters
+
+| Exact selected final API span owner | Extra letters/digits |
+| --- | ---: |
+| SpacyRecognizer | 43 |
+| SlovnetRecognizer, including its native FIO adapter path | 88 |
+| SignedFieldRecognizer: numeric continuation into the next prose line | 1 |
+
+These are metadata-derived owners, not guesses from score0.85. Across all
+post-context candidate spans, 43 extra characters have only spaCy coverage,
+78 only Slovnet coverage, 10 both, and one only SignedField coverage. Thus the
+selected-owner table is not an ablation estimate. The 13 new source-literal
+KnownSourceValues spans contribute **zero** ordinary extra characters here.
+The four changed hard negatives are one document ID selected from spaCy and
+three order IDs selected from Slovnet; they were already raw candidates, not
+created by the literal helper.
+
+### Attribution of the 14 remaining incomplete occurrences
+
+- Eight have no positive candidate before this global enhancer: two city
+  occurrences, two explicitly declared initialisms, and four RF values
+  (KPP/OGRN/BIK/passport) under unsupported spaced/OCR headings. The installed
+  pure OGRN validator also rejects that retained value; native context boosting
+  cannot resurrect a validation-rejected candidate or create a missing match.
+- Three full addresses are already partial before the enhancer and retain the
+  same covered characters afterward: native parts do not include their tails.
+- Two accounts have complete BankAccountRfRecognizer candidates before the
+  enhancer and are removed by its required local bank-field policy. Their
+  spaced/OCR or inline-dash declarations did not produce qualifying fields.
+- One city is present only inside overgrown PERSON spans from **both** models
+  across a table-cell boundary. The field owner correctly clips those spans to
+  the FIO cell; the city cell remains an untyped boundary with no separate city
+  result. Undoing cell isolation would hide the city under the wrong person.
+
+Across all observations the field owner removed four spaCy, two Slovnet and two
+bank-rule objects; it changed coordinates of two Slovnet and one spaCy object,
+and added 13 source-literal objects. Detailed source offsets, object links and
+all overlaps remain private. The evidence points to incomplete local declaration
+semantics and precision problems in the existing recognizer composition, not
+proof that another NER layer will solve them. No further policy was changed.
+
+### Subsequent RF and explicit-location corrections
+
+Canonical `431c77b4dac5d1bd7ee82044df8ca603fcd517b2` adds equivalent printed
+RF headings, strong sensitive inline-dash declarations, explicit city/город
+fields, a colon in the existing address introducer, and whole-token numeric
+continuation. Original values and offsets, validators, models and scores remain
+unchanged. This is the existing field owner, without a name/value catalogue.
+
+Changed-owner run `9d1d68223ac74961bab8b33eaa07d65d` executed 67 cases:
+66 PASS and one test-import error. The package-level checksum name was shadowed
+by its submodule. Only the test import was corrected to its native owner;
+focused run `499bddffda6f482bbd174a530c2aa54d` passed that one case. Evidence is
+66 accepted cases plus one corrected PASS, not a green rerun of all 67.
+Both exact units and stages were cleaned. No NN inference followed this change.
+Focused result SHA256:
+`51dfc6feb0a5041b95f826af1dabc6d977c696c04a5a99bac2871d18e12296f8`.
+
+On the unchanged seen input, source declarations changed from 0 to 6/6 targeted
+RF fields, 0 to 1/1 typed table city and 0 to 1/3 partial-address fields. These
+are declaration checks, not final app/Session coverage. The two other address
+tails remain open: native AddrFact returns city/street/house, without their
+room/unit meanings. The latest actual quality result remains the FAIL above.
+
+A separate grammar-only experiment used the public native Natasha branches on
+51 observed texts and 12 independent controls, with no NN model or inference.
+The strict-LAST alternative retained the salutation error, lost true-name
+coverage and added extras. Its inputs contain helper-generated PERSON seeds,
+so this is not an engine ablation. The current name adapter is retained;
+adding surname validators or changing scores is not justified by this result.
+Run `509d7fc2243a4a2c8958a1b57014cdf0` ended exit 0; its native unit and stage
+were cleaned. Result SHA256:
+`2d61a4e744d6cf0a07a4f8a79cec5ef59ec54f8d8b4143e8a4e9528b1b6ae49e`.
+
+### Execution and bindings
+
+Admission1796457492, deadline1796457672 (+180 s), local TTL240 s. Native limits
+90 s/2 GiB/CPU2/PIDs128/swap0/AF_UNIX; observed16.556 s, peak process RSS811100 KiB.
+Replay used the existing qualified760609 image, 60 s/512 MiB/CPU1/PIDs96/no network.
+Native MainPID0/empty ControlGroup/inactive-dead, replay remainingempty and both
+owned stages removed were confirmed; no heavy process remained. No capture,
+accepted tests, key pairs, 5k diagnostics or model trials were repeated.
+
+Input SHA256 remains
+`acaaffb8b04e1c19ee5d67fe82f84baf128acae769d4414314cd8ace104c8fc8`;
+scorer `ff8707ac8f1eed5c5cf904ab7bfab678523c903f9cfd25b3911828d137f98e22`.
+Native caller `0461422aa9232e6da6229b2a93bc1c224a673fd8d65d3af3aa3248d04a6ef26d`;
+observer block `74636f08f51f549910795d88ccdf60993b17c578776df482552e1ef49ced8127`.
+Removing only the opt-in option/validation/observer branch reconstructs the exact
+previous caller bytes ab67345. Gateway replay caller remains be9b9b1.
+
+Private artifacts under `local/goal623-stage1/`, SHA256:
+
+| Artifact | SHA256 |
+| --- | --- |
+| Native receipt | `17472617b8022865396228121bb7d611705c1d822eac76ea44978c97868e6071` |
+| Native DTOs and before/after metadata | `8987cbdb1f4e6c8d631fbbb6367592c345a6d01c1975ad7329e840e6b02dbe43` |
+| Actual Session replay receipt | `8c5c2bcbb210b0b3df9f63fdb0716cecf2944dbd4c7b087dcda67534e6426e42` |
+| Actual Session quality result | `5b7c0e59dcb83fc6b8244385293ccbcb585f2cc37ffc81400ff37fc7b4c1a751` |
+| Per-owner attribution and all remaining failures | `052be4b70ccdd8d818d9aae4b62ece90e8f4096a4cdcdf1a9b269797a9fafc40` |
