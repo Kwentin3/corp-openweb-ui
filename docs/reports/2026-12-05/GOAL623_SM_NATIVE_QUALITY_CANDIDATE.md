@@ -1,5 +1,10 @@
 # GOAL #623: minimal native SM quality candidate
 
+**Independent v4 acceptance failed.** This report records the candidate published
+at `43b9c7ffadaafda345c363e8f46fece1cc4cd41d`; its seen-v3 PASS is development
+evidence. The [fresh failure and subsequent bounded field corrections](GOAL623_FRESH_V4_FAILURE.md)
+take precedence for the current acceptance status. Feature activation stays OFF.
+
 The source candidate is based on canonical `8c217906a916e4f6f8acfed9e09149f43ae6c039`.
 It carries the changed SM path qualified at runtime source
 `3a308b868d1d6c5ed5b308eb56ff86e717eb414e`, preserving the canonical saved-history,
