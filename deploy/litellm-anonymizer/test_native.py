@@ -34,7 +34,7 @@ class FixedDetector(CorporateAnonymizer):
         kwargs["allow_http_loopback"] = True
         super().__init__(*args, **kwargs)
 
-    async def detect_many(self, texts, *, ad_hoc_recognizers=(), context=()):
+    async def detect_many(self, texts, *, ad_hoc_recognizers=(), context=(), source_kind="text"):
         return [fixture_detector_spans(text, ad_hoc_recognizers=ad_hoc_recognizers, context=context) for text in texts]
 
 

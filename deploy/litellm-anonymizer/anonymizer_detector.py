@@ -33,13 +33,15 @@ class DetectorClient:
             headers={"Authorization": "Bearer " + token},
         )
 
-    async def analyze(self, texts, *, ad_hoc_recognizers=(), context=()):
-        """Native Presidio batch union, preserving every index or raising."""
+    async def analyze(self, texts, *, ad_hoc_recognizers=(), context=(), source_kind="text"):
+        """Native batch; origin belongs to the caller's structural projection."""
         output = []
         batch = []
         known_batch = set()
         known = {(entry["supported_entity"], value) for entry in ad_hoc_recognizers for value in entry["deny_list"]}
         context = list(context)
+        if source_kind not in ("text", "json_key"):
+            raise ValueError("Invalid native source origin")
 
         def payload(items, candidates):
             data = {"text": items, "language": "ru"}
@@ -49,6 +51,8 @@ class DetectorClient:
                     "deny_list": sorted(value for entity, value in candidates if entity == kind)} for kind in entities]
             if context:
                 data["context"] = context
+            if source_kind != "text":
+                data["source_kind"] = source_kind
             return data
 
         def exceeds(items, candidates):

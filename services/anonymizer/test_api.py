@@ -104,6 +104,52 @@ class AnalyzerApiTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertFalse(any(r["entity_type"] == "INN_RU" for r in response.get_json()[0]))
 
+    def test_native_dict_key_origin_preserves_batch_auth_and_text_defaults(self):
+        texts = ["schema_entries", "", "record_kind"]
+        body = {"text": texts, "language": "ru", "source_kind": "json_key"}
+        self.assertEqual(self.client.post("/analyze", json=body).status_code, 401)
+        response = self.client.post("/analyze", headers=self.headers, json=body)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), [[], [], []])
+        for value in (None, 42, [], "user_flag"):
+            self.assertEqual(self.client.post("/analyze", headers=self.headers,
+                json={**body, "source_kind": value}).status_code, 400)
+        self.assertEqual(self.client.post("/analyze", headers=self.headers,
+            json={**body, "text": [""] * 257}).status_code, 413)
+        for text in ("schema_entries", "ООО «Лазурный Вектор»"):
+            default = self.client.post("/analyze", headers=self.headers, json={"text": text, "language": "ru"})
+            explicit = self.client.post("/analyze", headers=self.headers,
+                json={"text": text, "language": "ru", "source_kind": "text"})
+            self.assertEqual(default.status_code, 200)
+            self.assertEqual(default.get_json(), explicit.get_json())
+
+    def test_native_private_dict_keys_retain_real_recognizers_and_known_literals(self):
+        values = ["Соколов Андрей Павлович", "ООО «Лазурный Вектор»",
+                  "safety.contact@example.invalid", "+7 999 111 22 33", "ИНН: 7707083892"]
+        response = self.client.post("/analyze", headers=self.headers,
+            json={"text": values, "language": "ru", "source_kind": "json_key"})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(all(response.get_json()), "Private keys must still trigger fail-closed protection")
+        literal = "opaque-private-entity-42"
+        response = self.client.post("/analyze", headers=self.headers, json={
+            "text": [literal], "language": "ru", "source_kind": "json_key",
+            "ad_hoc_recognizers": [{"supported_entity": "ORGANIZATION", "deny_list": [literal]}]})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(any(r["start"] == 0 and r["end"] == len(literal) and r["score"] == 1
+                            for r in response.get_json()[0]))
+        # A supported English company must not lose the protection supplied by
+        # the ordinary path. Unsupported input is reported explicitly by QA.
+        english = "Cedar Components Ltd"
+        default = self.client.post("/analyze", headers=self.headers,
+            json={"text": english, "language": "ru"})
+        key = self.client.post("/analyze", headers=self.headers,
+            json={"text": english, "language": "ru", "source_kind": "json_key"})
+        self.assertEqual(default.status_code, 200)
+        self.assertEqual(key.status_code, 200)
+        self.english_key_support = {"text_detected": bool(default.get_json()), "key_detected": bool(key.get_json())}
+        if default.get_json():
+            self.assertTrue(key.get_json(), "English private key lost ordinary-path coverage")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -38,6 +38,15 @@ Known exact values use native `ad_hoc_recognizers` with `supported_entity`,
 by their immediate key and sent with standard `context: [key]`. This requires
 the detector's context addition; an older endpoint rejects rather than silently
 dropping that field. No metadata flag grants a classification exemption.
+The structural projection also supplies `source_kind: "json_key"` for isolated
+dictionary keys, preserving it in grouping and DetectorClient batches. Ordinary
+text retains the default `text` origin. The matching SM detector uses native
+NoOpNlpEngine artifacts for keys while keeping its same real recognizer Registry;
+keys remain checked and cannot be rewritten. A user JSON field called
+`source_kind` cannot set this origin. Gateway and detector source must be released
+together because an older endpoint rejects the new field. The qualified scope
+and remaining fresh/API/role acceptance are recorded in the
+[native SM candidate report](../../docs/reports/2026-12-05/GOAL623_SM_NATIVE_QUALITY_CANDIDATE.md).
 Batches are bounded to 256 texts/known strings, 100,000 combined text, known-value
 and context codepoints, and 512 KiB JSON. Partial
 batches, truncation, malformed offsets and detector failure are rejected.

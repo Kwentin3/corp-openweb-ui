@@ -193,6 +193,13 @@ flowchart LR
 [`deploy/anonymizer/`](../deploy/anonymizer/),
 [`compose/openwebui.anonymizer.compose.yml`](../compose/openwebui.anonymizer.compose.yml).
 Измерения и непринятые границы: [отчёт этапа 1](reports/2026-12-02/DATA_ANONYMIZATION_STAGE1.report.md).
+Кандидат SM использует тот же `/analyze`: native guardrail/DetectorClient передают
+структурный `source_kind=json_key`, а detector применяет штатные NoOp-артефакты
+только к изолированным ключам. Одна Registry сохраняет Slovnet/FIO/RF/field/address
+и spaCy SM; локальные повторы компании дают буквальные privacy-маски без объединения
+участников. Development seen-v3: 134/134, отрицательные 0/67, extra 0,73455%; fresh,
+роли и HTTP/p95 ещё не приняты. Production/OFF не изменены. Источник и pins — в
+[отчёте кандидата](reports/2026-12-05/GOAL623_SM_NATIVE_QUALITY_CANDIDATE.md).
 Целевой охват — весь чатовый каталог; OCR и Research имеют согласованные
 исключения по операции. Их доверенная привязка дорабатывается. Владелец принял
 внешний просмотр обезличенного Office-макета с локальной финализацией и передачей

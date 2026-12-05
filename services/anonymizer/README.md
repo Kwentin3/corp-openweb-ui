@@ -5,6 +5,27 @@ spans in the submitted text. It does not mask text, issue replacement IDs,
 resolve identities, store mappings, cache requests or call an external model.
 The gateway owns replacements, overlap resolution and failure policy.
 
+The current opt-in SM candidate uses the existing
+`requirements-spacy-candidate.txt`, `ANONYMIZER_NER_BACKEND=spacy`,
+`ANONYMIZER_SPACY_MODEL=ru_core_news_sm` and the existing model directory.
+`app.create_app` retains Slovnet/full-name/RF/field/address recognizers in one
+native Registry and adds the pinned spaCy engine. Source-local potential-name
+masks use complete actual legal/quoted ORG anchors, exact case/whole words and
+stock literal recognition; they do not resolve participant identity. Only actual
+masked literals enter the existing gateway Session. The default remains Slovnet.
+The known development corpus passed 134/134 values, 93/93 identities and 41/41
+labelled contacts/requisites with 0/67 changed negatives and 0.73455% extra.
+Fresh holdout, role utility and actual API/p95 acceptance remain open; see the
+[source, assets, bounds and evidence report](../../docs/reports/2026-12-05/GOAL623_SM_NATIVE_QUALITY_CANDIDATE.md).
+
+`POST /analyze` additionally accepts `source_kind` (`text` by default or
+`json_key`). Only the gateway's structural projection supplies `json_key`.
+For that origin with the SM backend, native NoOpNlpEngine artifacts suppress
+spaCy-only isolated-key predictions while the same Registry retains real
+Slovnet/FIO/RF/known-literal recognition. Authentication, schema, batch bounds,
+complete output and normal-text behavior remain required. Deploy the matching
+gateway transport and detector contract together; old endpoints reject the field.
+
 ## Existing components and the small adapter
 
 | Meaning | Owner | Contract | Consumer |

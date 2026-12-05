@@ -166,13 +166,22 @@ def create_analyzer(model_dir: Path) -> AnalyzerEngine:
     )
 
 
-def create_spacy_analyzer() -> AnalyzerEngine:
-    """Separate native small-model candidate; does not alter the Slovnet baseline."""
+def create_spacy_analyzer(model_dir: Path | None = None, pinned_model: str = "ru_core_news_sm") -> AnalyzerEngine:
+    """Native candidate; optionally retain the existing Slovnet recognizer/rules."""
     # Fail before native engine creation if the pinned model is missing. Native
     # SpacyNlpEngine otherwise attempts an automatic model download.
-    if version("ru_core_news_sm") != "3.8.0":
-        raise ValueError("The spaCy candidate requires ru_core_news_sm==3.8.0")
-    registry = create_registry()
+    if pinned_model not in {"ru_core_news_sm"}:
+        raise ValueError("Unsupported spaCy candidate model")
+    if version(pinned_model) != "3.8.0":
+        raise ValueError(f"The spaCy candidate requires {pinned_model}==3.8.0")
+    morph = None
+    if model_dir is not None:
+        from pymorphy3 import MorphAnalyzer
+
+        morph = MorphAnalyzer()
+    registry = create_registry(morph)
+    if model_dir is not None:
+        registry.add_recognizer(SlovnetRecognizer(model_dir, morph))
     registry.add_recognizer(
         SpacyRecognizer(
             supported_language="ru",
@@ -182,7 +191,7 @@ def create_spacy_analyzer() -> AnalyzerEngine:
     return AnalyzerEngine(
         registry=registry,
         nlp_engine=SpacyNlpEngine(
-            models=[{"lang_code": "ru", "model_name": "ru_core_news_sm"}]
+            models=[{"lang_code": "ru", "model_name": pinned_model}]
         ),
         supported_languages=["ru"],
         log_decision_process=False,

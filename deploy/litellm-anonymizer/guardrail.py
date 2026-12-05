@@ -505,8 +505,9 @@ class CorporateAnonymizer(CustomGuardrail):
         state.receipt_snapshot = snapshot
         return served
 
-    async def detect_many(self, texts, *, ad_hoc_recognizers=(), context=()):
-        return await self.detector.analyze(texts, ad_hoc_recognizers=ad_hoc_recognizers, context=context)
+    async def detect_many(self, texts, *, ad_hoc_recognizers=(), context=(), source_kind="text"):
+        return await self.detector.analyze(texts, ad_hoc_recognizers=ad_hoc_recognizers, context=context,
+                                           source_kind=source_kind)
 
     def _mask_spans(self, text, spans, state):
         if not isinstance(spans, list):
@@ -540,11 +541,14 @@ class CorporateAnonymizer(CustomGuardrail):
             text = text[:start] + state.token(text[start:end], entity_type) + text[end:]
         return text
 
-    async def _mask_many(self, texts, state, *, protocol=(), contexts=None):
+    async def _mask_many(self, texts, state, *, protocol=(), contexts=None, source_kinds=None):
         protocol = set(protocol)
         contexts = list(contexts) if contexts is not None else [None] * len(texts)
         if len(contexts) != len(texts):
             raise ValueError("Invalid native field context count")
+        source_kinds = list(source_kinds) if source_kinds is not None else ["text"] * len(texts)
+        if len(source_kinds) != len(texts) or any(kind not in ("text", "json_key") for kind in source_kinds):
+            raise ValueError("Invalid native source origin")
         prepared = []
         for index, text in enumerate(texts):
             if index in protocol:
@@ -552,15 +556,15 @@ class CorporateAnonymizer(CustomGuardrail):
                 prepared.append(text)
             else:
                 prepared.append(state.session.prepare(text))
-        unique = list(dict.fromkeys(zip(prepared, contexts)))
+        unique = list(dict.fromkeys(zip(prepared, contexts, source_kinds)))
         # Existing markers are concealed from NER while keeping offsets exact.
         # This exact module-owned constant has no user/source data. Concealing
         # it from NER changes no offsets and grants no trust to mutable schemas.
-        scan = [MARKER.sub(lambda match: " " * len(match.group()), text.replace(MODEL_HINT, " " * len(MODEL_HINT))) for text, context in unique]
+        scan = [MARKER.sub(lambda match: " " * len(match.group()), text.replace(MODEL_HINT, " " * len(MODEL_HINT))) for text, context, kind in unique]
         actionable = [index for index, text in enumerate(scan) if text.strip()]
         encoded_urls = {}
         url_occurrences = []
-        for index, (text, context) in enumerate(unique):
+        for index, (text, context, kind) in enumerate(unique):
             for found in re.finditer(r"https?://[^\s<>\"']+", text):
                 url = found.group().rstrip(".,;)")
                 try:
@@ -568,25 +572,25 @@ class CorporateAnonymizer(CustomGuardrail):
                 except UnicodeDecodeError:
                     raise ContextUnavailable("URL содержит неподдерживаемую кодировку; исходный адрес не отправлен.") from None
                 if decoded != url:
-                    key = (url, context)
+                    key = (url, context, kind)
                     encoded_urls[key] = decoded
                     url_occurrences.append((index, found.start(), found.start() + len(url), key))
         decoded_urls = list(encoded_urls)
         decoded_scan = {url: MARKER.sub(lambda match: " " * len(match.group()), encoded_urls[url]) for url in decoded_urls}
         batches = {}
         for index in actionable:
-            batches.setdefault(unique[index][1], []).append((("text", index), scan[index]))
+            batches.setdefault(unique[index][1:], []).append((("text", index), scan[index]))
         for url in decoded_urls:
-            batches.setdefault(url[1], []).append((("url", url), decoded_scan[url]))
+            batches.setdefault(url[1:], []).append((("url", url), decoded_scan[url]))
         results = {}
         try:
-            for context, tasks in batches.items():
+            for (context, kind), tasks in batches.items():
                 batch = [text for key, text in tasks]
                 # PatternRecognizer deny lists guarantee exact known matches;
                 # the detector's existing field owner decides which are private.
                 known = state.session.known_recognizers(batch)
                 detected = await self.detect_many(batch, ad_hoc_recognizers=known,
-                                                  context=[context] if context is not None else [])
+                                                  context=[context] if context is not None else [], source_kind=kind)
                 if not isinstance(detected, list) or len(detected) != len(tasks):
                     raise ValueError("Detector returned an incomplete batch")
                 results.update((key, spans) for (key, text), spans in zip(tasks, detected))
@@ -607,7 +611,7 @@ class CorporateAnonymizer(CustomGuardrail):
             if url in protected_urls:
                 result[index] = [*result[index], {"start": start, "end": end, "entity_type": "URL", "score": 1.0}]
         masked = {item: self._mask_spans(item[0], spans, state) for item, spans in zip(unique, result)}
-        rewritten = [masked[item] for item in zip(prepared, contexts)]
+        rewritten = [masked[item] for item in zip(prepared, contexts, source_kinds)]
         for original, changed in zip(texts, rewritten):
             # Whole original URL approval comes from the signed source owner.
             for found in re.finditer(r"https?://[^\s<>\"']+", original):
@@ -625,15 +629,16 @@ class CorporateAnonymizer(CustomGuardrail):
         value = _get(container, key) if not isinstance(container, list) else container[key]
         if isinstance(value, str) or type(value) in (int, float):
             machine = schema and key in ("name", "type", "$ref", "format", "model", "role", "id", "call_id", "tool_call_id", "item_id", "previous_response_id")
-            slots.append((container, key, str(value), True if machine else "protocol" if protocol else "trusted" if trusted else False, context))
+            slots.append((container, key, str(value), True if machine else "protocol" if protocol else "trusted" if trusted else False, context, "text"))
         elif isinstance(value, list):
             for index in range(len(value)):
                 CorporateAnonymizer._strings(value, index, slots, schema=schema, trusted=trusted, protocol=protocol,
                                              json_context=json_context)
         elif isinstance(value, dict):
             for field in value:
-                # Machine keys can be checked but never rewritten.
-                slots.append(([field], 0, field, True, None))
+                # Origin comes only from this structural owner, never a user
+                # field named source_kind. Keys are checked, never rewritten.
+                slots.append(([field], 0, field, True, None, "json_key"))
                 opaque = (schema and value.get("type") in ("reasoning", "thinking", "redacted_thinking")
                           and field in ("encrypted_content", "signature", "thought_signature"))
                 if not opaque:
@@ -710,7 +715,7 @@ class CorporateAnonymizer(CustomGuardrail):
                     # Signed provider protocol must replay byte-for-byte. Scan
                     # it, but reject rather than rewrite if protection changes
                     # its content. Its signature and redacted data stay opaque.
-                    slots.append((block, "thinking", _get(block, "thinking"), "protocol", None))
+                    slots.append((block, "thinking", _get(block, "thinking"), "protocol", None, "text"))
                 else:
                     self._strings(block, "thinking", slots)
             provider = _get(message, "provider_specific_fields")
@@ -980,8 +985,8 @@ class CorporateAnonymizer(CustomGuardrail):
             originals = [slot[2] for slot in slots]
             masked = await self._mask_many(originals, state, protocol=[
                 index for index, slot in enumerate(slots) if slot[3] in ("protocol", "trusted")],
-                contexts=[slot[4] for slot in slots])
-            for (container, key, original, protected, context), changed in zip(slots, masked):
+                contexts=[slot[4] for slot in slots], source_kinds=[slot[5] for slot in slots])
+            for (container, key, original, protected, context, kind), changed in zip(slots, masked):
                 if protected in (True, "protocol") and original != changed:
                     if protected == "protocol":
                         raise ContextUnavailable("Подписанная история провайдера содержит исходные данные; требуется точное защищённое состояние, отправка остановлена.")

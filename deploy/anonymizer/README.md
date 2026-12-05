@@ -40,6 +40,18 @@ random detector token (at least 32 printable ASCII characters), the selected
 the service README. systemd reads it before changing to the unprivileged UID.
 No real value belongs in this repository.
 
+The opt-in SM source candidate uses the existing
+`services/anonymizer/requirements-spacy-candidate.txt` and additionally selects
+`ANONYMIZER_SPACY_MODEL=ru_core_news_sm` with `ANONYMIZER_NER_BACKEND=spacy`.
+The model directory still supplies the retained Slovnet/Navec assets; no startup
+download or installer is added. Its matching gateway sends structural key origin
+through the existing `/analyze` contract, so both source selections must change
+together. Exact package/asset pins, source factory, bounded development result
+and remaining acceptance are in the
+[candidate report](../../docs/reports/2026-12-05/GOAL623_SM_NATIVE_QUALITY_CANDIDATE.md).
+This documentation does not change deployed environment/source selectors or
+qualify the production service limits for this candidate.
+
 Install the three checked-in unit files into `/etc/systemd/system/`, run
 `systemd-analyze verify` on those exact files, then `systemctl daemon-reload`
 and `systemctl enable --now anonymizer.service anonymizer-health.timer`.

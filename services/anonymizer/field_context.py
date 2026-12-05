@@ -1,8 +1,8 @@
-"""Explicit form fields and simple pipe/TSV columns, in source coordinates.
+"""Explicit fields and source-anchored organization repeats, source coordinates.
 
 This is deliberately not a document parser: no quoting, merged cells, HTML,
-layout recovery, or inference from unlabelled prose. A bare JSON leaf has no
-field context. The same value in another field is evaluated independently.
+layout recovery or participant identity inference. A decoded JSON leaf has only
+its own field context; document-derived candidates never cross source items.
 """
 
 from dataclasses import dataclass
@@ -18,7 +18,8 @@ from presidio_analyzer.context_aware_enhancers import ContextAwareEnhancer
 ORG = r"(?:организация|компания|поставщик|покупатель|заказчик|банк|клиент|подрядчик|исполнитель|продавец|плательщик|отправитель|получатель|перевозчик)(?:[ \t]+(?:покупателя|поставщика|получателя|отправителя))?"
 PERSON = r"(?:представитель|заявитель|менеджер|секретарь|контакт(?:ное лицо)?)(?:[ \t]+(?:покупателя|продавца|поставщика|получателя))?"
 ADDRESS = r"(?:(?:(?:почтовый|юридический|фактический|новый|старый)\s+)?адрес(?:[ \t]+[а-яё]+){0,6}|место[ \t]+разгрузки)"
-BUSINESS = r"(?:(?:номер|код)\s+(?:заказа|партии|детали|комплекта|каталога|проекта|ошибки|операции)|маршрутная\s+карта|заказ|партия|протокол|задача|заявка|маршрут|спецификация|артикул|сч[её]т[ \t]+на[ \t]+оплату)"
+DOCUMENT = r"(?:запрос|авансовый[ \t]+отч[её]т)"
+BUSINESS = rf"(?:(?:номер|код)\s+(?:заказа|партии|детали|комплекта|каталога|проекта|ошибки|операции)|маршрутная\s+карта|заказ|партия|протокол|задача|заявка|маршрут|спецификация|артикул|сч[её]т[ \t]+на[ \t]+оплату|{DOCUMENT})"
 # An ambiguous account/invoice heading supplies context only: it must never
 # declare an arbitrary short or OCR value to be a bank account by itself.
 BANK_CONTEXT = r"сч[её]т"
@@ -26,14 +27,20 @@ SENSITIVE_TYPES = (
     ("INN_RU", r"ИНН"), ("KPP_RU", r"КПП"), ("BIK_RU", r"БИК"),
     ("OGRNIP", r"ОГРНИП"), ("OGRN", r"ОГРН"), ("SNILS", r"СНИЛС"),
     ("PASSPORT_RF", r"(?:паспорт(?:а|у|ом|е)?|серия[ \t]+паспорта)"),
-    ("BANK_ACCOUNT_RF", r"(?:[рк]/с|(?:лицевой|расч[её]тный|корреспондентский|банковский)[ \t]+сч[её]т)"),
+    ("BANK_ACCOUNT_RF", r"(?:[рк]/с|(?:лицевой|расч[её]тный|корреспондентский|банковский)[ \t]+сч[её]т|сч[её]т[ \t]+для[ \t]+перечисления)"),
     ("CREDIT_CARD", r"(?:карта|номер[ \t]+карты)"),
     ("PHONE_RF", r"(?:телефон|тел\.)"),
     ("EMAIL_ADDRESS", r"(?:(?:эл\.?[ \t]*)?почта|e-mail)"),
 )
 SENSITIVE = r"(?:" + "|".join(head for _, head in SENSITIVE_TYPES) + r")(?:[ \t]+[а-яёa-z]+){0,4}"
-ADDRESS_INTRODUCER = r"по[ \t]+адресу"
+ADDRESS_INTRODUCER = r"(?:по[ \t]+адресу|адрес(?=[ \t]+[0-9]))"
 ADDRESS_SLOT = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS_INTRODUCER})[ \t]+")
+# A typed line can omit the colon before an abbreviated, quoted company.
+# The source heading supplies its meaning; no legal-form/name catalogue is used.
+COMPANY_SLOT = re.compile(rf'^[ \t]*(?P<label>(?i:{ORG}))[ \t]+(?=[А-ЯЁA-Z]{{2,}}[ \t]*[«"])')
+# A legal form plus paired source quotes is a declaration, unlike a bare NER
+# proper name. This lists legal forms, never company names or participant roles.
+QUOTED_COMPANY = re.compile(r'(?<!\w)(?:ООО|АО|ПАО|ОАО|ЗАО)[ \t]+(?:«(?P<guillemet>[^«»\n]+)»|"(?P<quoted>[^"\n]+)")')
 SENSITIVE_NUMBER = re.compile(rf"(?i)(?<!\w)(?P<label>{SENSITIVE}|{BANK_CONTEXT})[ \t]+(?=[+0-9ОоOoІіIlLЗз])")
 RAW_NUMBER = re.compile(r"[+0-9ОоOoІіIlLЗз]+(?:[ \t\r\n()/.-]+[0-9ОоOoІіIlLЗз]+)*")
 NEXT_VALUE_HEADER = re.compile(r"[^\W\d_]+(?:[ \t]+[^\W\d_]+){0,4}[ \t]*:")
@@ -53,7 +60,22 @@ class Field:
     declared: bool = False
 
 
+# Immediate decoded keys use the same field owner as signed source values.
+# These are explicit field semantics, not raw JSON matching or value inference.
+_CONTEXT_FIELDS = {
+    **{entity.removesuffix("_RU").casefold(): ("SENSITIVE", entity)
+       for entity, _ in SENSITIVE_TYPES if entity in {"INN_RU", "KPP_RU", "BIK_RU", "OGRN", "OGRNIP", "SNILS"}},
+    "account": ("SENSITIVE", "BANK_ACCOUNT_RF"),
+    "correspondent_account": ("SENSITIVE", "BANK_ACCOUNT_RF"),
+    "legal_name": ("ORGANIZATION", None),
+    "short_name": ("ORGANIZATION", None),
+    "registered_address": ("LOCATION", None),
+}
+
+
 def _kind(label):
+    if label.casefold() in _CONTEXT_FIELDS:
+        return _CONTEXT_FIELDS[label.casefold()][0]
     for expression, kind in ((rf"(?:{ADDRESS}|{ADDRESS_INTRODUCER})", "LOCATION"), (ORG, "ORGANIZATION"), (PERSON, "PERSON"), (BUSINESS, "BUSINESS"), (SENSITIVE, "SENSITIVE"), (BANK_CONTEXT, "BANK_CONTEXT")):
         if re.fullmatch(expression, label, re.I):
             return kind
@@ -61,6 +83,8 @@ def _kind(label):
 
 
 def _field_entity(label):
+    if label.casefold() in _CONTEXT_FIELDS:
+        return _CONTEXT_FIELDS[label.casefold()][1]
     entity = next((entity for entity, head in SENSITIVE_TYPES if re.match(rf"(?:{head})(?!\w)", label, re.I)), None)
     # These ambiguous headings supply context for the ready 20-digit rule;
     # only kind SENSITIVE declares a complete arbitrary numeric value.
@@ -106,7 +130,7 @@ def _plain_cells(body, separator):
 def _table_fields(lines):
     fields, rows = [], set()
     columns = separator = None
-    for line in lines:
+    for index, line in enumerate(lines):
         body = line.group().rstrip("\r\n")
         header = None
         for delimiter in ("|", "\t", ";"):
@@ -117,7 +141,12 @@ def _table_fields(lines):
                 continue
             labels = [value for value, _, _ in cells if value]
             exact = [kind for label in labels if (kind := _kind(label) or ("BUSINESS" if label.casefold() in _ORDINARY_COLUMNS else None))]
-            if len(exact) >= 2 and labels and all(not any(c.isdigit() or c in ":№@" for c in label) for label in labels):
+            # Unknown pipe/TSV headings still establish physical cell bounds
+            # when the next row has the same native unquoted structure. They
+            # declare no entity type. Semicolon prose keeps the typed rule.
+            following = _plain_cells(lines[index + 1].group().rstrip("\r\n"), delimiter) if index + 1 < len(lines) else None
+            structural = columns is None and delimiter in {"|", "\t"} and len(labels) >= 2 and following is not None and len(following) == len(cells)
+            if (len(exact) >= 2 or structural) and labels and all(not any(c.isdigit() or c in ":№@" for c in label) for label in labels):
                 header = (delimiter, [(_column_kind(value), _field_entity(value)) for value, _, _ in cells])
                 break
         if header:
@@ -131,14 +160,16 @@ def _table_fields(lines):
             continue
         rows.add(line.start())
         for (value, start, end), (kind, entity) in zip(cells, columns):
-            if kind and value and not re.fullmatch(r"[\s:\-]+", value):
-                fields.append(Field(kind, line.start() + start, line.start() + end, line.start() + start, entity))
+            if value and not re.fullmatch(r"[\s:\-]+", value):
+                # Keep existing coordinates even for an unclassified column.
+                # This is only a boundary; it declares no person/entity type.
+                fields.append(Field(kind or "BOUNDARY", line.start() + start, line.start() + end, line.start() + start, entity))
     return fields, rows
 
 
-def _starts_field(text, header, sentences):
+def _starts_field(text, header, sentences, *, line_start=True):
     start = text.rfind("\n", 0, header) + 1
-    if not text[start:header].strip(" \t-*#"):
+    if line_start and not text[start:header].strip(" \t-*#"):
         return True
     sentence = next((s for s in sentences if s.start <= header < s.stop), None)
     return sentence is not None and not text[sentence.start:header].strip(" \t-*#")
@@ -154,7 +185,7 @@ def source_fields(text):
         if not body.strip() or line.start() in table_rows or "|" in body:
             continue
         headers = list(HEADER.finditer(body))
-        for extra in [*ADDRESS_SLOT.finditer(body), *SENSITIVE_NUMBER.finditer(body)]:
+        for extra in [*ADDRESS_SLOT.finditer(body), *SENSITIVE_NUMBER.finditer(body), *COMPANY_SLOT.finditer(body)]:
             if not any(h.start() <= extra.start() < h.end() for h in headers):
                 headers.append(extra)
         for business in BUSINESS_HEADER.finditer(body):
@@ -164,6 +195,11 @@ def source_fields(text):
         # the existing explicit-address boundary: line/sentence start only.
         headers = [h for h in headers if not re.search(r"[—–]", h.group())
                    or _starts_field(text, line.start() + h.start(), sentences)]
+        # A document ID introducer must start a native sentence. A wrapped
+        # company name is not a new document merely because its next line
+        # starts with the same word.
+        headers = [h for h in headers if not re.fullmatch(DOCUMENT, h.group("label"), re.I)
+                   or _starts_field(text, line.start() + h.start(), sentences, line_start=False)]
         headers.sort(key=lambda h: h.start())
         standalone = STANDALONE.fullmatch(body)
         if standalone and not headers:
@@ -257,10 +293,18 @@ def source_fields(text):
             if kind == "BUSINESS":
                 token = re.match(r"[^\s;:,]+", text[start:end])
                 end = start + len(token.group()) if token else start
+                if re.fullmatch(DOCUMENT, label, re.I) and not any(c.isdecimal() for c in text[start:end]):
+                    continue
             if start < end:
-                fields.append(Field(kind, start, end, line.start() + header.start(), entity, bool(re.fullmatch(ADDRESS_INTRODUCER, label, re.I))))
+                fields.append(Field(kind, start, end, line.start() + header.start(), entity, header.re is ADDRESS_SLOT))
 
-    return fields
+    # A label-looking fragment inside an explicitly typed value cannot make
+    # that value public. Keep one field owner, including multiline declarations.
+    typed = [f for f in fields if f.kind in {"PERSON", "ORGANIZATION", "LOCATION", "SENSITIVE"}]
+    return [f for f in fields if f.kind != "BUSINESS" or not any(
+        owner.header < f.header and owner.start <= f.header and f.end <= owner.end
+        for owner in typed
+    )]
 
 
 def known_value_recognizer(entity, values, name="KnownSourceValues"):
@@ -270,6 +314,40 @@ def known_value_recognizer(entity, values, name="KnownSourceValues"):
         deny_list=list(dict.fromkeys(values)), deny_list_score=1.0,
         global_regex_flags=0,
     )
+
+
+def _document_org_repeats(text, native_orgs, raw_results, nlp_artifacts):
+    """Mask source-local literal mentions, without resolving their identity."""
+    candidates = {}
+    for match in QUOTED_COMPANY.finditer(text):
+        core = (match.group("guillemet") or match.group("quoted")).strip()
+        if not core or not any(r.start == match.start() and
+                all(not text[i].isalnum() or i < r.end for i in range(match.start(), match.end()))
+                for r in native_orgs):
+            continue
+        words = list(re.finditer(r"(?<!\w)[^\W\d_]+(?:-[^\W\d_]+)*(?!\w)", core))
+        values = {core, *(word.group() for word in words[:1] + words[-1:])}
+        for value in values:
+            if value and value[0].isupper():
+                candidates.setdefault(value, []).append((match.end(), match.group(), value != core or len(words) == 1))
+    if not candidates:
+        return []
+    repeated = known_value_recognizer("ORGANIZATION", sorted(candidates, key=len, reverse=True)).analyze(
+        text, ["ORGANIZATION"], nlp_artifacts)
+    output = []
+    for result in repeated:
+        sources = [source for source in candidates[text[result.start:result.end]] if source[0] <= result.start]
+        if not sources or any(r.start <= result.start and result.end <= r.end for r in raw_results):
+            continue
+        if all(short for _, _, short in sources):
+            # Potential-name masking, not a POS/role/identity decision. A native
+            # NOUN can be a company mention; exact uppercase ordinary uses may
+            # also be masked and must count toward the ordinary-text budget.
+            if len({anchor for _, anchor, _ in sources}) != 1:
+                continue
+        result.recognition_metadata = {RecognizerResult.RECOGNIZER_NAME_KEY: "KnownSourceValues"}
+        output.append(result)
+    return output
 
 
 def _declared_location(text, field):
@@ -323,8 +401,11 @@ class SignedFieldRecognizer(EntityRecognizer):
         # A decoded immediate JSON key declares the same bounded value as a
         # plaintext/table heading. Native per-recognizer context runs even when
         # analyze() found nothing: new OCR/invalid values need no prior mapping.
-        if context and len(context) == 1 and _kind(context[0].strip()) == "SENSITIVE" and text.strip():
-            entity = _field_entity(context[0].strip())
+        if context and len(context) == 1 and text.strip():
+            kind = _kind(context[0].strip())
+            entity = _field_entity(context[0].strip()) if kind == "SENSITIVE" else kind
+            if kind != "SENSITIVE" and context[0].strip().casefold() not in _CONTEXT_FIELDS:
+                return raw_recognizer_results
             if entity:
                 return [*raw_recognizer_results, RecognizerResult(
                     entity, 0, len(text), 0.8,
@@ -337,17 +418,78 @@ class SignedFieldRecognizer(EntityRecognizer):
 
 
 class SourceFieldContextEnhancer(ContextAwareEnhancer):
-    """One source-local policy for ordinary signed IDs and crossed field headers."""
+    """One source-local owner for fields, NER boundaries and anchored repeats."""
 
     def __init__(self):
         super().__init__(0, 0, 0, 0)
 
     def enhance_using_context(self, text, raw_results, nlp_artifacts, recognizers, context=None):
         fields = source_fields(text)
+        bounded = []
+        for result in raw_results:
+            for field in fields:
+                # A typed plain-table cell owns its value, not the following
+                # delimiter or column. Use these existing source coordinates.
+                if field.kind != "HEADER" and field.header == field.start and field.start <= result.start < field.end:
+                    result.end = min(result.end, field.end)
+                if field.header <= result.start < field.start:
+                    if result.end <= field.start:
+                        result.end = result.start
+                    else:
+                        result.start = field.start
+                if result.start < field.header < result.end:
+                    result.end = len(text[:field.header].rstrip())
+                    break
+            if result.end > result.start:
+                bounded.append(result)
+        # Derive semantic context only from results with their source-field
+        # boundaries applied. A crossing PERSON must not suppress the next
+        # company's declared value and then lose that value during clipping.
+        raw_results = bounded
+        # A complete native quoted-company prefix followed by a separate person
+        # is a boundary inside an overgrown declared company field. Reuse the
+        # supplied NER coordinates; do not catalogue representative-role words
+        # or merge the representative into the company's literal value.
+        native_orgs = [r for r in raw_results if r.entity_type == "ORGANIZATION"
+                       and (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY)
+                       in {"SlovnetRecognizer", "SpacyRecognizer"}]
+        native_people = [r for r in raw_results if r.entity_type == "PERSON"]
+        company_ends = {}
+        for declared in raw_results:
+            if declared.entity_type != "ORGANIZATION" or (declared.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY) != "SignedFieldRecognizer":
+                continue
+            ends = [r.end for r in native_orgs if r.start == declared.start and r.end < declared.end
+                    and text[r.end - 1:r.end] in {"»", '"'}
+                    and any(r.end <= person.start and person.end <= declared.end for person in native_people)]
+            if ends:
+                company_ends[declared.start] = max(ends)
+        for result in raw_results:
+            if result.entity_type == "ORGANIZATION" and result.start in company_ends:
+                result.end = min(result.end, company_ends[result.start])
+        # Generation is source-local. Session receives finalized actual values,
+        # preserving normal known-literal recovery, never unseen candidates.
+        raw_results.extend(_document_org_repeats(text, native_orgs, raw_results, nlp_artifacts))
         results = []
         people = {i for r in raw_results if r.entity_type == "PERSON" for i in range(r.start, r.end)}
         emails = {i for r in raw_results if r.entity_type == "EMAIL_ADDRESS" for i in range(r.start, r.end)}
         address_parts = [r for r in raw_results if (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY) == "NatashaAddressRecognizer"]
+        # A structured native address prefix can complete its own untyped
+        # physical table cell. A separate person/company in the remaining
+        # value prevents completion; adjacent columns are never included.
+        for field in fields:
+            if field.kind != "BOUNDARY" or field.header != field.start:
+                continue
+            parts = [r for r in address_parts if field.start <= r.start < r.end <= field.end]
+            if len(parts) < 2 or min(r.start for r in parts) != field.start:
+                continue
+            end = max(r.end for r in parts)
+            if not any(text[r.start:r.end].strip().isdigit() for r in parts):
+                continue
+            if any(r.entity_type in {"PERSON", "ORGANIZATION"} and r.start < field.end and end < r.end
+                   and field.start <= r.start for r in raw_results):
+                continue
+            last = max(parts, key=lambda r: r.end)
+            last.end = field.end
         for result in raw_results:
             if any(f.kind == "HEADER" and f.start <= result.start and result.end <= f.end for f in fields):
                 continue
@@ -374,8 +516,6 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                 meaningful = {i for i in range(result.start, result.end) if text[i].isalnum()}
                 if meaningful and meaningful <= people:
                     continue
-            if any(f.kind == "BUSINESS" and f.start <= result.start and result.end <= f.end for f in fields):
-                continue
             # The ready RF bank rule is any 20 digits at score 0.3, without a
             # validator. A source-local account field is required; unrelated
             # numbers elsewhere in the document cannot inherit its context.
@@ -396,15 +536,10 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
             # scalar, never permission to suppress people/companies/addresses.
             if context and len(context) == 1 and _kind(context[0].strip()) == "BUSINESS" and result.entity_type not in {"PERSON", "ORGANIZATION", "LOCATION", "ADDRESS", "PER", "ORG", "LOC", "ADR", "LITERAL", "LIT"} and text.strip() and all(c.isdecimal() or c in " \t\r\n-./" for c in text) and any(c.isdecimal() for c in text):
                 continue
-            for field in fields:
-                if field.header <= result.start < field.start:
-                    if result.end <= field.start:
-                        result.end = result.start  # a header alone is not PII
-                    else:
-                        result.start = field.start
-                if result.start < field.header < result.end:
-                    result.end = len(text[:field.header].rstrip())
-                    break
+            # Apply the existing whole-value exclusion to the final bounded
+            # result. Never subtract arbitrary business fragments from a name.
+            if any(f.kind == "BUSINESS" and f.start <= result.start and result.end <= f.end for f in fields):
+                continue
             if result.end > result.start:
                 results.append(result)
         return results

@@ -7,6 +7,7 @@ import re
 
 from flask import Flask, jsonify, request
 from presidio_analyzer import BatchAnalyzerEngine
+from presidio_analyzer.nlp_engine import NoOpNlpEngine
 from werkzeug.exceptions import HTTPException
 
 from detector import create_analyzer, create_spacy_analyzer, create_pii_guard_analyzer
@@ -24,13 +25,19 @@ def create_app():
     if backend == "slovnet":
         analyzer = create_analyzer(Path(os.getenv("ANONYMIZER_MODEL_DIR", "/opt/anonymizer/models")))
     elif backend == "spacy":
-        analyzer = create_spacy_analyzer()
+        analyzer = create_spacy_analyzer(
+            Path(os.getenv("ANONYMIZER_MODEL_DIR", "/opt/anonymizer/models")),
+            os.getenv("ANONYMIZER_SPACY_MODEL", "ru_core_news_sm"),
+        )
     elif backend == "pii-guard":
         analyzer = create_pii_guard_analyzer(Path(os.getenv("ANONYMIZER_MODEL_DIR", "/opt/anonymizer/models")))
     else:
         raise ValueError("ANONYMIZER_NER_BACKEND must be slovnet, spacy or pii-guard")
     app = Flask(__name__)
     batch_analyzer = BatchAnalyzerEngine(analyzer)
+    # A stateless native artifact provider, not a second loaded NLP model.
+    key_artifacts = NoOpNlpEngine(models=[{"lang_code": "ru", "model_name": ""}])
+    key_artifacts.load()
     app.config["MAX_CONTENT_LENGTH"] = 512 * 1024
 
     @app.before_request
@@ -49,9 +56,12 @@ def create_app():
     @app.post("/analyze")
     def analyze():
         body = request.get_json()
-        if not isinstance(body, dict) or not {"text", "language"} <= set(body) or set(body) - {"text", "language", "ad_hoc_recognizers", "context"}:
+        if not isinstance(body, dict) or not {"text", "language"} <= set(body) or set(body) - {"text", "language", "ad_hoc_recognizers", "context", "source_kind"}:
             return jsonify(error="expected text and language"), 400
         text = body["text"]
+        source_kind = body.get("source_kind", "text")
+        if source_kind not in ("text", "json_key"):
+            return jsonify(error="expected text or json_key source_kind"), 400
         batch = isinstance(text, list)
         texts = text if batch else [text]
         if body["language"] != "ru" or not all(isinstance(item, str) for item in texts):
@@ -82,7 +92,14 @@ def create_app():
             known.append(known_value_recognizer(entity, values, name=f"KnownSession{index}"))
         # Native batch iteration, fully materialized before HTTP 200. Never
         # stream partial detections; order and count stay bound to input items.
-        results = list(batch_analyzer.analyze_iterator(texts=texts, language="ru", batch_size=1, n_process=1, ad_hoc_recognizers=known, context=context)) if texts else []
+        if source_kind == "json_key" and backend == "spacy":
+            # Only the supplemental spaCy entities are inapplicable to isolated
+            # structure. The same registry still runs Slovnet/FIO/RF/literals.
+            results = [analyzer.analyze(text=item, language="ru", ad_hoc_recognizers=known,
+                       context=context, nlp_artifacts=key_artifacts.process_text(item, "ru"))
+                       for item in texts]
+        else:
+            results = list(batch_analyzer.analyze_iterator(texts=texts, language="ru", batch_size=1, n_process=1, ad_hoc_recognizers=known, context=context)) if texts else []
         if len(results) != len(texts):
             raise RuntimeError("incomplete batch analysis")
         output = [[
