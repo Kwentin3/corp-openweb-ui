@@ -175,6 +175,7 @@ class Boundary(BaseHTTPRequestHandler):
                     candidates.add(("PERSON", PERSON_DATV))
                     if not self.server.miss_company:
                         candidates.add(("ORGANIZATION", COMPANY))
+                if self.server.recovery or getattr(self.server, "native_office", False):
                     candidates.update((entry["supported_entity"], original)
                         for entry in value.get("ad_hoc_recognizers") or [] for original in entry["deny_list"])
                 return [{"start": match.start(), "end": match.end(), "entity_type": kind, "score": 1.0}
