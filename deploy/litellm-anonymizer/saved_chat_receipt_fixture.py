@@ -458,7 +458,7 @@ async def serve_gateway(output, port, boundary_port, recovery=False, native_chil
     config_path.write_text(json.dumps(config), encoding="utf-8")
     await proxy_server.initialize(config=str(config_path))
     guardrail_class = get_instance_fn("guardrail.CorporateAnonymizer", config_file_path=str(config_path))
-    boundary.office_protocol_bindings = lambda: office_protocol_bindings(guardrail_class.contexts.entries.values())
+    boundary.office_protocol_bindings = lambda: []
     original_success = guardrail_class.async_post_call_success_hook
     original_pre = guardrail_class.async_pre_call_hook
     original_stream = guardrail_class.async_post_call_streaming_iterator_hook
@@ -466,6 +466,8 @@ async def serve_gateway(output, port, boundary_port, recovery=False, native_chil
         return copy.deepcopy(value.model_dump() if hasattr(value, "model_dump") else value)
 
     async def observed_recovery_pre(self, user_api_key_dict, cache, data, call_type):
+        if native_office:
+            boundary.office_protocol_bindings = lambda: office_protocol_bindings(self.contexts.entries.values())
         scope = proxy_server.user_custom_auth.anonymizer_context(user_api_key_dict)
         key = (scope["actor_id"], scope["context_id"])
         event = {"pid": os.getpid(), "actor": key[0], "context": key[1], "present_before": key in self.contexts.entries}
