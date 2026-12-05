@@ -468,9 +468,15 @@ class SavedChatProof:
                     # owner to restore every protected field to the original.
                     # Compare the protected Tool text to the provider wire: an
                     # original sensitive value must not be required on that wire.
-                    self.check("complete protected Tool output reaches its provider wire",
-                        bool(protected_outputs) and all(catalog_contains_tool_text(calls[0]["body"], text)
-                            for output in protected_outputs for text in catalog_strings(output)), model=model)
+                    self.check("protected Tool output remains present", bool(protected_outputs), model=model)
+                    for output in protected_outputs:
+                        texts = ([output] if isinstance(output, str) and output else
+                            [part["text"] for part in output if isinstance(part, dict)
+                                and isinstance(part.get("text"), str) and part["text"]]
+                            if isinstance(output, list) else [])
+                        self.check("complete protected Tool payload reaches its provider wire",
+                            bool(texts) and all(catalog_contains_tool_text(calls[0]["body"], text)
+                                for text in texts), model=model)
                     self.check("all actual global Filters remain selected without client filter IDs",
                         bool(record["pipelines"]) and all({FILTER_ID, "officecli_auto_attach_filter", "stage2_audio_context_filter"}
                             <= set(item["ids"]) for item in record["pipelines"]), model=model)
