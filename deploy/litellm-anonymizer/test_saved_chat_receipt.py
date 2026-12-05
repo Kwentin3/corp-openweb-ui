@@ -305,8 +305,18 @@ class SavedChatProof:
                     async with client.get(base + "/api/models", headers={"Authorization": tokens[label]}) as response:
                         value = await response.json()
                         rows = value.get("data", value) if isinstance(value, dict) else value
+                        expected_ids = {row["id"] for row in expected}
+                        actual_ids = {row["id"] for row in rows} if isinstance(rows, list) else set()
+                        readback = {"status": response.status, "actual_rows": copy.deepcopy(value),
+                            "expected_rows": copy.deepcopy(expected), "actual_ids": sorted(actual_ids),
+                            "expected_ids": sorted(expected_ids), "missing_expected": sorted(expected_ids - actual_ids),
+                            "unexpected_actual": sorted(actual_ids - expected_ids),
+                            "resolver_cache_ids": sorted(self.main.app.state.MODELS),
+                            "effective_config": await Config.get_many("evaluation.arena.enable", "ollama.enable", "models.default_metadata")}
+                        self.report.setdefault("catalog_readbacks", {})[label] = readback
                         self.check("native served catalog exactly equals pinned snapshot", response.status == 200
-                            and {row["id"] for row in rows} == {row["id"] for row in expected}, actor=label)
+                            and actual_ids == expected_ids, actor=label,
+                            missing_expected=readback["missing_expected"], unexpected_actual=readback["unexpected_actual"])
                 installed = await native_filter.get_function_module(self.request(), FILTER_ID)
                 original_request = installed.request
                 async def observed_request(body: dict, __user__: dict = None, __metadata__: dict = None,
