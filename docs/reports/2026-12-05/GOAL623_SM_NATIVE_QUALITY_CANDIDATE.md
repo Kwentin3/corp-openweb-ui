@@ -142,10 +142,26 @@ source after removing only GLiNER code and restricting the unused LG selection.
 Field/API/DetectorClient sources and the four affected guardrail methods
 `detect_many`, `_mask_many`, `_strings`, `_mask_spans` match the qualified path.
 Address code, base/SM requirements and test_detection_rules stay canonical.
-The assembly did not rerun the accepted inference or 61-case NoNN check. This
-minimal tree excludes its two GLiNER-only cases; the remaining 59 field/rule
-cases, focused app/key-origin checks and required CI still need execution on
-the integrated delivery through the existing qualified environment.
+The assembly did not rerun the accepted inference or 61-case NoNN check. The
+minimal tree excludes two GLiNER-only cases. On the integrated canonical source
+`bbc54252ff68742ba98c3790717ac7debec8ed38`, all remaining 59 test-method ASTs
+and the field-context AST match the accepted source; that evidence is reused.
+The native app path and its two actual key-origin pairs retain the source
+equivalence described above. The model-loading `test_api` suite was not rerun.
+
+The newly integrated gateway boundary was checked directly with the existing
+`test_key_origin` suite: 3/3 PASS in 15.811 seconds, managed run
+`2bf2d1b098834a05bc5f7ad4ab70089a`. Exact source was mounted read-only into the
+existing gateway image `551f9c61b6d501a2a6e391e2a26eee0052857fdc633bbc30f2fce569ad6dbf9c`,
+with network none, 512 MiB, one CPU, PIDs 96 and a 30-second hard timeout.
+No model, capture or inference ran. The exact container was absent and its
+owned source stage removed; the managed run ended exit 0 with cleanup confirmed.
+Private result SHA256 is
+`ed9becf95b6366c0d8146d8acae4490e8e8fc73bcc6044647fffaca3accd4b78`;
+the 59-case source-reuse receipt SHA256 is
+`937a2e165826332bfdb5354236d6ffef5d60b89b99e3008a3e6579f9fa693ae7`.
+The required Active CI also includes the detector-rule and full gateway suites;
+its result must be bound to the published integrated revision.
 
 ## Required next acceptance
 

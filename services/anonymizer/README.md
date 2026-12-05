@@ -204,9 +204,10 @@ as passports. One full person name after `ИП` was missed. This motivates a
 small second candidate; it does not establish a general corpus score.
 
 The default remains `ANONYMIZER_NER_BACKEND=slovnet`. Setting it explicitly to
-`spacy` selects the separate `create_spacy_analyzer()` factory. It uses the same
-RF/global recognizer composition, native `SpacyNlpEngine` and native
-`SpacyRecognizer`, without the Slovnet adapter. No models run in parallel.
+`spacy` selects `create_spacy_analyzer(existing_model_dir, "ru_core_news_sm")`.
+The current API candidate retains Slovnet alongside the native `SpacyNlpEngine`
+and `SpacyRecognizer` in one Presidio Registry, with the same RF/contact and
+source-field owners. Earlier spaCy-only measurements below remain historical.
 
 The candidate uses the official MIT CPU model
 [`ru_core_news_sm` 3.8.0](https://github.com/explosion/spacy-models/releases/tag/ru_core_news_sm-3.8.0),
@@ -230,8 +231,9 @@ export ANONYMIZER_NER_BACKEND=spacy
 
 The factory refuses a missing/different installed checkpoint before creating
 the native engine, preventing its implicit download path. The API, source
-offsets, fixtures and evaluator stay unchanged. Keep the existing 1 GiB limit
-and record actual memory and latency rather than assuming the model fits.
+offsets and evaluator ownership stay unchanged. The combined candidate was
+measured with a 2 GiB worker cap; deployment capacity and API latency still
+require qualification. Preserve the native service limits until that decision.
 
 The first-stage spaCy prototype used an entity-specific passport threshold of
 0.7 plus native lemma context enhancement, while Slovnet used bare passport
