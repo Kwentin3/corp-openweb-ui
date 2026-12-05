@@ -167,6 +167,9 @@ class Boundary(BaseHTTPRequestHandler):
             self.server.detector_batches.append(copy.deepcopy(value))
             def analyze(text):
                 candidates = {("PERSON", PERSON)}
+                if getattr(self.server, "native_office", False) and "NATIVE_CHILD_OFFICE_FORMATS" in text:
+                    from prove_native_office_delegate import FORMAT_FACTS
+                    candidates.update((kind, original) for _, kind, original in FORMAT_FACTS)
                 if self.server.native_child is None:
                     candidates.update((("PERSON", RESEARCH_RECIPIENT), ("ORGANIZATION", RESEARCH_COMPANY)))
                 else:

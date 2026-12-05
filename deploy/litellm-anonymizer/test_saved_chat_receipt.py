@@ -100,6 +100,104 @@ def catalog_wire_schemas(body, wire):
             for item in tools}
 
 
+async def create_catalog_actor(*, actor_id, email, password, name, role):
+    """Native Auths actor; only the fixture UUID allocation is deterministic."""
+    from types import SimpleNamespace
+    from uuid import UUID
+    from open_webui.models import auths
+    from open_webui.models.auths import Auths
+    from open_webui.utils.auth import get_password_hash
+    password_hash = await get_password_hash(password)
+    original_uuid = auths.uuid
+    first = iter([UUID(actor_id)])
+    with patch.object(auths, "uuid", SimpleNamespace(uuid4=lambda: next(first, None) or original_uuid.uuid4())):
+        actor = await Auths.insert_new_auth(email, password_hash, name, role=role)
+    if actor is None or actor.id != actor_id or actor.role != role:
+        raise AssertionError("Native Auths did not commit the declared fixture actor")
+    return actor
+
+
+async def seed_native_catalog(*, fixture, actors, budget_source, gateway,
+        function_sources=None, function_valves=None, tool_valves=None, tool_server_connections=None):
+    """Seed the existing native DB owners, preserving full rows and native ACL.
+
+    actors contains genuine employee/admin UserModels created by native Auths.
+    function_sources maps existing Function IDs to reviewed source Paths;
+    function_valves supplies explicit isolated engineering overrides.
+    Tool valves retain configured native defaults; the unselected publication
+    HTTP leaf is fixed locally, and tool_valves can supply explicit IO overrides.
+    An explicit tool_server_connections list preserves its URL/auth/schema;
+    otherwise catalog uses its fixed HTTP leaf. Returns Config input only.
+    This function never assigns MODELS/OPENAI_MODELS or resolves a model.
+    """
+    from open_webui.models.config import Config
+    from open_webui.models.functions import Functions, FunctionForm, FunctionMeta
+    from open_webui.models.models import Models, ModelForm
+    from open_webui.models.skills import Skills, SkillForm
+    from open_webui.models.tools import Tools, ToolForm, ToolMeta
+    gateway = gateway.rstrip("/")
+    actor_ids = {actor.id for actor in actors.values()}
+    if not {USER, CATALOG_ADMIN} <= actor_ids:
+        raise ValueError("Native catalog requires its employee and setup-owner actors")
+    sources = {FILTER_ID: budget_source / "cost_filter.py", **(function_sources or {})}
+    overrides = function_valves or {}
+    tool_overrides = tool_valves or {}
+    function_ids = {row["id"] for row in fixture["functions"]}
+    if not set(sources) <= function_ids or not set(overrides) <= function_ids:
+        raise ValueError("Function override has no native source row")
+    if not set(tool_overrides) <= {row["id"] for row in fixture["tools"]}:
+        raise ValueError("Tool override has no native source row")
+    for row in fixture["models"]:
+        form = {key: row[key] for key in ("id", "base_model_id", "name", "params", "meta", "is_active", "access_grants")}
+        result = await Models.insert_new_model(ModelForm(**form), row["user_id"])
+        if result is None:
+            raise AssertionError("Native Model seed failed: " + row["id"])
+    for row in fixture["skills"]:
+        result = await Skills.insert_new_skill(row["user_id"], SkillForm(**{key: row[key]
+            for key in ("id", "name", "content", "access_grants")}))
+        if result is None:
+            raise AssertionError("Native Skill seed failed: " + row["id"])
+    for row in fixture["tools"]:
+        result = await Tools.insert_new_tool(row["user_id"], ToolForm(id=row["id"], name=row["name"], content=row["content"],
+            meta=ToolMeta(**(row.get("meta") or {})), access_grants=row["access_grants"]), specs=row["specs"])
+        if result is None:
+            raise AssertionError("Native Tool seed failed: " + row["id"])
+        valves = copy.deepcopy(row["valves"])
+        if "openwebui_base_url" in valves:
+            valves["openwebui_base_url"] = gateway.replace(":4000", ":4001")
+        valves.update(copy.deepcopy(tool_overrides.get(row["id"], {})))
+        if await Tools.update_tool_valves_by_id(row["id"], valves) is None:
+            raise AssertionError("Native configured Tool valves seed failed: " + row["id"])
+    for row in fixture["functions"]:
+        content = Path(sources[row["id"]]).read_text(encoding="utf-8") if row["id"] in sources else row["content"]
+        result = await Functions.insert_new_function(row["user_id"], row["type"], FunctionForm(id=row["id"], name=row["name"],
+            content=content, meta=FunctionMeta(**(row.get("meta") or {}))))
+        if result is None:
+            raise AssertionError("Native Function seed failed: " + row["id"])
+        valves = copy.deepcopy(row["valves"])
+        if row["id"] == FILTER_ID:
+            valves.update(ledger_base_url=gateway, read_wait_seconds=0,
+                anonymizer_response_barrier=True, service_payer_id=SERVICE_PAYER)
+        valves.update(copy.deepcopy(overrides.get(row["id"], {})))
+        await Functions.update_function_by_id(row["id"], {"is_active": bool(row["is_active"]),
+            "is_global": bool(row["is_global"]), "valves": valves})
+    config = copy.deepcopy(fixture["config"])
+    connections = config["openai.api_configs"]
+    for entry in connections.values():
+        entry.setdefault("headers", {}).update({"X-OpenWebUI-User-Id": "{{USER_ID}}", "X-OpenWebUI-Task": "{{TASK}}"})
+    config.update({"openai.api_base_urls": [gateway + "/v1"] * len(connections),
+        "openai.api_keys": [SECRET] * len(connections), "models.base_models_cache": False,
+        "chat.tool_search.enable": False, "rag.embedding_engine": "", "rag.embedding_model": "",
+        "rag.enable_hybrid_search": False, "rag.reranking_engine": "", "rag.reranking_model": ""})
+    if tool_server_connections is not None:
+        config["tool_server.connections"] = copy.deepcopy(tool_server_connections)
+    else:
+        for entry in config.get("tool_server.connections", []):
+            entry.update(url=gateway.replace(":4000", ":4001") + "/office", auth_type="none")
+    await Config.upsert(config)
+    return config
+
+
 class SavedChatProof:
     def __init__(self, output, gateway, source):
         self.output, self.gateway, self.source = output, gateway.rstrip("/"), source
@@ -114,18 +212,9 @@ class SavedChatProof:
 
     async def prepare_catalog(self, fixture_path):
         """Seed native owners; native startup/resolver owns both model caches."""
-        from types import SimpleNamespace
-        from uuid import UUID
         from open_webui import main
-        from open_webui.models import auths
-        from open_webui.models.auths import Auths
         from open_webui.models.chats import Chats, ChatForm
-        from open_webui.models.config import Config
-        from open_webui.models.functions import Functions, FunctionForm, FunctionMeta
-        from open_webui.models.models import Models, ModelForm
-        from open_webui.models.skills import Skills, SkillForm
-        from open_webui.models.tools import Tools, ToolForm, ToolMeta
-        from open_webui.utils import auth, middleware
+        from open_webui.utils import middleware
         from starlette.requests import Request
         self.catalog = load_catalog_fixture(fixture_path)
         self.main, self.mw, self.Chats, self.ChatForm, self.Request = main, middleware, Chats, ChatForm, Request
@@ -134,44 +223,12 @@ class SavedChatProof:
         self.report["catalog_fixture_sha256"] = hashlib.sha256(fixture_path.read_bytes()).hexdigest()
         self.actors = {}
         for label, actor_id in (("employee", USER), ("admin", CATALOG_ADMIN)):
-            original_uuid = auths.uuid
-            first = iter([UUID(actor_id)])
-            with patch.object(auths, "uuid", SimpleNamespace(uuid4=lambda: next(first, None) or original_uuid.uuid4())):
-                actor = await Auths.insert_new_auth(label + "@catalog.invalid", auth.get_password_hash("isolated-catalog-password"),
-                    "Synthetic catalog " + label, role="user" if label == "employee" else "admin")
+            actor = await create_catalog_actor(actor_id=actor_id, email=label + "@catalog.invalid", password="isolated-catalog-password",
+                name="Synthetic catalog " + label, role="user" if label == "employee" else "admin")
             self.check("native catalog Auths owns isolated actor", actor.id == actor_id, role=actor.role)
             self.actors[label] = actor
         self.user = self.actors["employee"]
-        for row in self.catalog["models"]:
-            form = {key: row[key] for key in ("id", "base_model_id", "name", "params", "meta", "is_active", "access_grants")}
-            result = await Models.insert_new_model(ModelForm(**form), row["user_id"])
-            self.check("full native Model row seeded", result is not None, model=row["id"])
-        for row in self.catalog["skills"]:
-            await Skills.insert_new_skill(row["user_id"], SkillForm(**{key: row[key] for key in ("id", "name", "content", "access_grants")}))
-        for row in self.catalog["tools"]:
-            await Tools.insert_new_tool(row["user_id"], ToolForm(id=row["id"], name=row["name"], content=row["content"],
-                meta=ToolMeta(**(row.get("meta") or {})), access_grants=row["access_grants"]), specs=row["specs"])
-        for row in self.catalog["functions"]:
-            content = (self.source / "cost_filter.py").read_text(encoding="utf-8") if row["id"] == FILTER_ID else row["content"]
-            await Functions.insert_new_function(row["user_id"], row["type"], FunctionForm(id=row["id"], name=row["name"],
-                content=content, meta=FunctionMeta(**(row.get("meta") or {}))))
-            valves = copy.deepcopy(row["valves"])
-            if row["id"] == FILTER_ID:
-                valves.update(ledger_base_url=self.gateway, read_wait_seconds=0,
-                    anonymizer_response_barrier=True, service_payer_id=SERVICE_PAYER)
-            await Functions.update_function_by_id(row["id"], {"is_active": bool(row["is_active"]),
-                "is_global": bool(row["is_global"]), "valves": valves})
-        config = copy.deepcopy(self.catalog["config"])
-        connections = config["openai.api_configs"]
-        for entry in connections.values():
-            entry.setdefault("headers", {}).update({"X-OpenWebUI-User-Id": "{{USER_ID}}", "X-OpenWebUI-Task": "{{TASK}}"})
-        config.update({"openai.api_base_urls": [self.gateway + "/v1"] * len(connections),
-            "openai.api_keys": [SECRET] * len(connections), "models.base_models_cache": False,
-            "chat.tool_search.enable": False, "rag.embedding_engine": "", "rag.embedding_model": "",
-            "rag.enable_hybrid_search": False, "rag.reranking_engine": "", "rag.reranking_model": ""})
-        for entry in config.get("tool_server.connections", []):
-            entry.update(url=self.gateway.replace(":4000", ":4001") + "/office", auth_type="none")
-        await Config.upsert(config)
+        config = await seed_native_catalog(fixture=self.catalog, actors=self.actors, budget_source=self.source, gateway=self.gateway)
         self.report["auth_policy"] = {key: copy.deepcopy(config.get(key)) for key in (
             "user.permissions", "auth.enable_api_keys", "auth.api_key.endpoint_restrictions", "auth.api_key.allowed_endpoints")}
         self.main.app.state.redis = None
