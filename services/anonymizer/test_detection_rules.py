@@ -62,5 +62,84 @@ class DetectionRuleTest(unittest.TestCase):
         self.assertIn(("INN_RU", value), self.spans(f"Реквизиты заказчика {value}"))
 
 
+
+
+class NativeAddressRoomPartsTest(unittest.TestCase):
+    """Native part contracts; no model/factory or whole-field fallback."""
+
+    @classmethod
+    def setUpClass(cls):
+        from address_recognizer import NatashaAddressRecognizer
+
+        cls.recognizer = NatashaAddressRecognizer()
+
+    def located(self, text):
+        from presidio_analyzer import RecognizerResult
+
+        city = "Казань"
+        start = text.index(city)
+        # Exact native context seam; a city seed is not permission to widen
+        # the interval. The existing grammar cluster still owns every part.
+        results = self.recognizer.enhance_using_context(
+            text, [], [RecognizerResult("LOCATION", start, start + len(city), 0.85)], None
+        )
+        return {text[r.start:r.end] for r in results}
+
+    def parts(self, text):
+        return {text[r.start:r.end] for r in self.recognizer.analyze(text, ["LOCATION"])}
+
+    def test_existing_office_address_parts_are_retained(self):
+        text = "Адрес: 420000, г. Казань, ул. Лесная, д. 7, офис 3."
+        self.assertTrue({"420000", "г. Казань", "ул. Лесная", "д. 7", "офис 3"} <= self.parts(text))
+
+    def test_existing_apartment_address_parts_are_retained(self):
+        text = "Адрес: г. Казань, ул. Лесная, д. 7, кв. 12."
+        self.assertIn("кв. 12", self.parts(text))
+
+    def test_premise_fact_has_native_shape_and_exact_unicode_offsets(self):
+        text = "🙂 Место встречи: г. Казань, ул. Лесная, д. 7, помещение 17."
+        matches = [p for p in self.recognizer.extractor(text) if p.fact.type == "помещение"]
+        self.assertEqual(len(matches), 1)
+        part = matches[0]
+        self.assertEqual((part.start, part.stop), (text.index("помещение"), text.index("17") + 2))
+        self.assertEqual((part.fact.type, part.fact.value), ("помещение", "17"))
+        self.assertIn("помещение 17", self.located(text))
+
+    def test_warehouse_part_follows_existing_structured_address(self):
+        text = "Пункт встречи: г. Казань, ул. Лесная, д. 7, склад № 4."
+        self.assertIn("склад № 4", self.located(text))
+
+    def test_section_part_reuses_native_address_number(self):
+        text = "Пункт встречи: г. Казань, пер. Садовый, д. 7, секция 4/2."
+        self.assertIn("секция 4/2", self.located(text))
+
+    def test_isolated_added_unit_is_not_an_address(self):
+        self.assertEqual(self.parts("Адрес обращения: склад 2."), set())
+
+    def test_two_added_units_cannot_establish_an_address(self):
+        self.assertEqual(self.parts("Адрес обращения: помещение 2, секция 3."), set())
+
+    def test_amount_or_index_plus_added_unit_cannot_establish_address(self):
+        self.assertEqual(self.parts("Адрес согласования: бюджет 250000, склад 2."), set())
+
+    def test_order_section_and_amount_remain_ordinary(self):
+        self.assertEqual(self.parts("Адрес заявки: секция заказа 2, сумма 45000."), set())
+
+    def test_city_plus_added_unit_is_not_a_structured_address(self):
+        text = "Пункт встречи: г. Казань, склад 4."
+        self.assertEqual(self.located(text), set())
+
+    def test_separate_field_is_not_joined_to_address(self):
+        text = "Адрес: г. Казань, ул. Лесная, д. 7; Заказ: склад 4."
+        found = self.parts(text)
+        self.assertIn("д. 7", found)
+        self.assertNotIn("склад 4", found)
+
+    def test_prose_prevents_added_tail_from_joining_address(self):
+        text = "Пункт встречи: г. Казань, ул. Лесная, д. 7, после приёмки склад 4."
+        found = self.located(text)
+        self.assertIn("д. 7", found)
+        self.assertNotIn("склад 4", found)
+
 if __name__ == "__main__":
     unittest.main()

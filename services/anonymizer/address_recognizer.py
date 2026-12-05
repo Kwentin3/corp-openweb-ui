@@ -8,6 +8,9 @@ from razdel import sentenize
 from field_context import source_fields
 
 
+_ADDITIONAL_ROOM_TYPES = ("помещение", "склад", "секция")
+
+
 class NatashaAddressRecognizer(EntityRecognizer):
     """Adapt ready ADDR_PART spans in address-context sentences/fields only."""
 
@@ -16,11 +19,23 @@ class NatashaAddressRecognizer(EntityRecognizer):
         super().__init__(supported_entities=["LOCATION"], supported_language="ru")
 
     def load(self):
-        from natasha import AddrExtractor
+        from natasha.extractors import Extractor
+        from natasha.grammars.addr import ADDR_PART, ADDR_VALUE, AddrPart, Room
         from pymorphy3 import MorphAnalyzer
+        from yargy import or_, rule
+        from yargy.predicates import normalized
 
         self.morph = self.morph or MorphAnalyzer()
-        self.extractor = AddrExtractor(self.morph)
+        # Native Room/AddrPart facts and number grammar preserve the same
+        # extractor result shape and untouched source coordinates.
+        unit = rule(
+            or_(*(rule(normalized(kind)).interpretation(Room.type.const(kind))
+                  for kind in _ADDITIONAL_ROOM_TYPES)),
+            ADDR_VALUE.interpretation(Room.number),
+        ).interpretation(Room).interpretation(AddrPart.value)
+        self.extractor = Extractor(
+            or_(ADDR_PART, unit).interpretation(AddrPart), self.morph
+        )
 
     def analyze(self, text, entities, nlp_artifacts=None):
         if "LOCATION" not in entities:
@@ -62,8 +77,11 @@ class NatashaAddressRecognizer(EntityRecognizer):
                 # Any six-digit integer can be a native Index. An isolated
                 # amount/ID is not an address: require a structured cluster or
                 # an index immediately preceding another native address part.
-                non_index = [p for p in group if p.fact.type != "индекс"]
-                if len(non_index) < 2 and not (len(group) >= 2 and group[0].fact.type == "индекс" and non_index):
+                # Added unit meanings extend an established native address;
+                # they cannot make an amount/index or two units an address.
+                anchors = [p for p in group if p.fact.type not in _ADDITIONAL_ROOM_TYPES]
+                non_index = [p for p in anchors if p.fact.type != "индекс"]
+                if len(non_index) < 2 and not (len(anchors) >= 2 and anchors[0].fact.type == "индекс" and non_index):
                     continue
                 accepted.update((start + p.start, start + p.stop) for p in group)
         return [RecognizerResult("LOCATION", start, end, 0.8) for start, end in sorted(accepted)]
