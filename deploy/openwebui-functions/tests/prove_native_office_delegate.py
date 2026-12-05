@@ -929,6 +929,13 @@ class Proof:
             auth={"token": self.human_authorization.removeprefix("Bearer ")}, wait_timeout=15)
         sid = self.native_socket.get_sid("/")
         socket_owner = importlib.import_module("open_webui.socket.main")
+        # always_connect acknowledges the namespace before native async auth.
+        # The auth lookup disconnects an unready SID, so wait for its owner first.
+        auth_deadline = asyncio.get_running_loop().time() + 15
+        while sid not in socket_owner.LOCAL_AUTHENTICATED_SIDS:
+            if not self.native_socket.connected or asyncio.get_running_loop().time() >= auth_deadline:
+                raise TimeoutError("Native Socket.IO authenticated namespace readiness")
+            await asyncio.sleep(.05)
         actor = await socket_owner.get_socket_session_user(sid, wait_for_disconnect=False)
         self.check("real native Socket.IO namespace authenticates this ordinary human", self.native_socket.connected
             and isinstance(sid, str) and bool(sid) and actor is not None and actor["id"] == self.user.id and actor["role"] == "user")
