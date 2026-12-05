@@ -1,9 +1,66 @@
 # GOAL #623: minimal native SM quality candidate
 
-## Current source after the independent v5 failure
+## Current decision: first independent v6 failed
 
-The [first independent v5 FAIL](GOAL623_FRESH_V5_FAILURE.md) remains the quality
-decision: 66/71 identity values, 51/51 labelled requisites/contacts, 99/4002 extra
+The first independent v6 measurement on source `3c490447` completed with the
+unchanged acceptance thresholds. **Quality is not accepted; feature stays OFF.**
+The nine-document input was frozen before inference, including two numeric JSON
+INN values. Its SHA-256 is
+`6a54fcfa6cabb9a20252e2513802251a1d14e7d5beb08b54274565cf3dd4e859`.
+The independent author had no candidate source, earlier corpora or outputs.
+
+| Requirement on this set | First actual v6 |
+| --- | ---: |
+| Complete sensitive values | 77/78 |
+| Complete identity values | 47/47 |
+| Labelled requisites/contacts | 30/31: FAIL |
+| Extra ordinary alphanumeric characters | 37/4877 = 0.758663% |
+| Changed ordinary controls | 0/54 |
+| Cross-subject markers / wholly missed identity subjects | 0 / 0 |
+| Exact typed restoration | true |
+
+Run `4221bdb7311e4d81b7e4ca23654dfbac` captured current gateway requests,
+executed the native detector, and replayed the actual Session with the fixed
+numeric-capable verifier `ad04ad861dc2e6e3aa97e524e12328a8dc7ea774f82156d04f8701ab5702c4f3`.
+The JSON document passed all seven sensitive values and strict typed restoration.
+The sole missing value is a bank account in plain text: the existing RF
+recognizer found all 20 digits at its native score 0.3, but the global field
+context owner discarded that span after a qualified account caption. This is
+an observed context-policy defect, not evidence that another NER is needed.
+
+Native execution covered 42 texts, 438 span observations and 13 recognizer
+entries; elapsed/CPU was 15.289/15.281s and process peak RSS 810804 KiB.
+These are not API p95 or minimum hardware requirements. All owned phases,
+containers, units and staging were closed; managed exit was 0. Product FAIL is
+separate from successful execution. Private evidence is retained in
+`GOAL623_V6_FIRST_INDEPENDENT_FAILURE.private.md` and its source-bound artifacts.
+The first verdict is immutable; v6 is now seen. Four frozen role questions still
+need actual model evaluation; privacy coverage does not prove role utility.
+
+The subsequent source repair `79cc2109` plus `9b2a5f04` reuses existing BANK_CONTEXT classification
+for bounded lowercase-qualified colon captions. The ready RF recognizer still
+owns detection; short/OCR values are not newly declared bank accounts. Existing
+business precedence, quoted company bounds and supplied person/company spans
+remain protected. Five regressions accompany this change. The first 125-test
+native invocation exposed four failures: the older numeric-prefix matcher could
+claim an OCR-like initial letter in a qualifier before the qualified caption.
+The correction gives the qualified caption priority and requires a real decimal
+digit only for ambiguous BANK_CONTEXT numeric runs. Strong signed OCR policy,
+the ready 20-digit rule and test expectations remain unchanged.
+
+Corrected native run `b624f51fa83e4af690bc4c197cdb82a1` on source `9b2a5f04`
+passed all 125 tests in `test_source_fields` and `test_detection_rules`. It used
+the existing environment without neural inference, capped at 90s, 1 GiB, one
+CPU, 96 tasks, swap 0 and AF_UNIX. Native exit 0, removed stage, no remaining
+owned unit and managed cleanup were confirmed. The first failing unit artifacts
+remain retained. This verifies affected rule behavior, not a new quality PASS;
+neither the first v6 result nor its thresholds were changed. Production and the
+permanent API are unchanged.
+
+## Development after the independent v5 failure
+
+The [first independent v5 FAIL](GOAL623_FRESH_V5_FAILURE.md) remains retained:
+66/71 identity values, 51/51 labelled requisites/contacts, 99/4002 extra
 ordinary alphanumeric characters, four changed negatives and one cross-subject
 marker. A previous seen-v4 PASS does not supersede it. Feature/API selection is
 unchanged. The historical measurements below are not results for the new source.
@@ -96,10 +153,9 @@ Native six-file closure is the same as the 124-unit source above; unrelated
 Office/catalog commits did not change it. No model installation, full asset
 rehash, third NER, API deployment or feature activation occurred.
 
-An independent v6 corpus and four role questions are prepared privately before
-inference. Its numeric JSON requisites must be measured as numbers; converting
-them to strings or omitting them would narrow the contract. Numeric projection
-and strict typed restoration are being addressed before that acceptance run.
+Before v6 inference, its numeric JSON requisites required measurement as numbers;
+converting them to strings or omitting them would narrow the contract. Numeric
+projection and strict typed restoration were addressed before that first run.
 
 A separate actual guardrail/Session probe confirmed a typed JSON defect in the
 existing gateway source: three sensitive integer occurrences returned as strings,
@@ -110,7 +166,7 @@ resources were removed; the product verdict was FAIL. The first fixture attempt
 omitted its mock HTTP client's Bearer header and stopped before masking; it is
 retained separately and is not product evidence. A corrected private projection
 measures numeric source intervals and keeps the strict typed roundtrip failure.
-No v6 inference or production change occurred. The repair belongs to the existing
+At that diagnostic stage no v6 inference or production change occurred. The repair belongs to the existing
 gateway/Session owner; detector data types and acceptance thresholds stay fixed.
 
 The numeric repair is now integrated locally at
@@ -139,8 +195,8 @@ and the verified client-return path. No custom stream parser was introduced.
 Native guard/context/detector bytes match canonical. The probe's morphology
 file differs only by CRLF versus canonical LF; normalized bytes and Git blob
 match exactly. The six detector-service files are unchanged by this numeric
-repair. Current-source independent v6 requires a new capture and the corrected
-strict numeric projection; the earlier v5 result remains bound to its old source.
+repair. The first independent v6 above used a new capture and the corrected strict
+numeric projection; the earlier v5 result remains bound to its old source.
 
 ## Historical composition and measurements
 
