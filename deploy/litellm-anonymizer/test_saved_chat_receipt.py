@@ -2237,8 +2237,9 @@ async def execute(args):
             proof.http_observer.stop()
         from open_webui.utils import session_pool
         await session_pool.close_session()
-        (args.output / "saved-chat-receipt.safe.json").write_text(
-            json.dumps(proof.report, ensure_ascii=False, indent=2, default=str) + "\n", encoding="utf-8")
+        with (args.output / "saved-chat-receipt.safe.json").open("w", encoding="utf-8") as stream:
+            json.dump(proof.report, stream, ensure_ascii=False, indent=2, default=str)
+            stream.write("\n")
 
 
 if __name__ == "__main__":
