@@ -203,6 +203,9 @@ def _anonymizer_context(claims: dict, data: dict, *, validate, digest) -> dict:
     for name, descriptor in permissions["operations"].items():
         _require(name in schemas and digest(schemas[name]) == descriptor["schema_digest"],
                  403, "Signed native tool schema changed")
+    for name, descriptor in permissions.get("schema_roles", {}).items():
+        _require(name in schemas and digest(schemas[name]) == descriptor["schema_digest"],
+                 403, "Signed native header schema changed")
     chat = claims.get("root_chat_id", claims.get("chat_id"))
     context = chat or claims.get("operation_id") or claims.get("file_id")
     _require(isinstance(context, str) and bool(context), 403, "Verified anonymizer context unavailable")

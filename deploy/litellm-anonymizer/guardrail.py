@@ -134,6 +134,38 @@ def _get(value, key, default=None):
     return value.get(key, default) if isinstance(value, dict) else getattr(value, key, default)
 
 
+def _json_schema_roles(schema):
+    """Let native JSON Schema own keyword and valid type-token positions."""
+    from jsonschema.validators import validator_for
+    from jsonschema_specifications import REGISTRY
+    from referencing import Resource
+    from referencing.jsonschema import DRAFT202012
+
+    roles, dialects = {}, {}
+    pending = [(Resource.from_contents(schema, default_specification=DRAFT202012), validator_for(schema))]
+    while pending:
+        resource, inherited_validator = pending.pop()
+        node = resource.contents
+        if not isinstance(node, dict) or id(node) in roles:
+            continue
+        validator = validator_for(node, default=inherited_validator)
+        if validator not in dialects:
+            meta = validator.META_SCHEMA
+            resolver = REGISTRY.resolver(meta.get("$id", meta.get("id", "")))
+            metas = [meta, *(resolver.lookup(part["$ref"]).contents
+                            for part in meta.get("allOf", []) if "$ref" in part)]
+            keywords = frozenset(key for item in metas for key in item.get("properties", {}))
+            parent = next(item for item in metas if "type" in item.get("properties", {}))
+            type_validator = validator(parent, registry=REGISTRY).evolve(schema=parent["properties"]["type"])
+            dialects[validator] = keywords, type_validator
+        keywords, type_validator = dialects[validator]
+        roles[id(node)] = {"keys": keywords, "values": frozenset(
+            {"type"} if "type" in node and type_validator.is_valid(node["type"]) else ())}
+        # Native subresources exclude defaults/examples/property-name maps.
+        pending.extend((child, validator) for child in resource.subresources())
+    return roles
+
+
 def _set(value, key, content):
     if isinstance(value, dict):
         value[key] = content
@@ -241,7 +273,8 @@ class CorporateAnonymizer(CustomGuardrail):
                 spec = tool.get("function", tool)
                 schemas[spec.get("name")] = tool
         digest = getattr(configured_auth, "anonymizer_tool_digest", None)
-        for name, operation in scope.get("operations", {}).items():
+        for name, operation in [*scope.get("operations", {}).items(),
+                                *scope.get("schema_roles", {}).items()]:
             if (name not in schemas or not callable(digest)
                     or digest(schemas[name]) != operation.get("schema_digest")):
                 raise ContextUnavailable("Схема проверенного инструмента изменилась; раскрытие запрещено.")
@@ -645,25 +678,31 @@ class CorporateAnonymizer(CustomGuardrail):
         return rewritten
 
     @staticmethod
-    def _strings(container, key, slots, *, schema=False, trusted=False, protocol=False, json_context=False, context=None):
+    def _strings(container, key, slots, *, schema=False, trusted=False, protocol=False, json_context=False, context=None, schema_roles=None, machine_value=False):
         value = _get(container, key) if not isinstance(container, list) else container[key]
         if isinstance(value, str) or type(value) in (int, float):
-            machine = schema and key in ("name", "type", "$ref", "format", "model", "role", "id", "call_id", "tool_call_id", "item_id", "previous_response_id")
+            machine = machine_value or schema and key in ("name", "type", "$ref", "format", "model", "role", "id", "call_id", "tool_call_id", "item_id", "previous_response_id")
             slots.append((container, key, str(value), True if machine else "protocol" if protocol else "trusted" if trusted else False, context, "text"))
         elif isinstance(value, list):
             for index in range(len(value)):
                 CorporateAnonymizer._strings(value, index, slots, schema=schema, trusted=trusted, protocol=protocol,
-                                             json_context=json_context)
+                                             json_context=json_context, schema_roles=schema_roles,
+                                             machine_value=machine_value or schema and key == "type")
         elif isinstance(value, dict):
+            role = (schema_roles or {}).get(id(value), {})
             for field in value:
                 # Origin comes only from this structural owner, never a user
                 # field named source_kind. Keys are checked, never rewritten.
-                slots.append(([field], 0, field, True, None, "json_key"))
+                if field not in role.get("keys", ()):
+                    slots.append(([field], 0, field, True, None, "json_key"))
+                if field in role.get("values", ()):
+                    continue
                 opaque = (schema and value.get("type") in ("reasoning", "thinking", "redacted_thinking")
                           and field in ("encrypted_content", "signature", "thought_signature"))
                 if not opaque:
                     CorporateAnonymizer._strings(value, field, slots, schema=schema, trusted=trusted, protocol=protocol,
-                                                 json_context=json_context, context=field if json_context and field else None)
+                                                 json_context=json_context, context=field if json_context and field else None,
+                                                 schema_roles=schema_roles)
 
     @staticmethod
     def _trusted_text_indices(inputs, data, state):
@@ -992,7 +1031,21 @@ class CorporateAnonymizer(CustomGuardrail):
                         self._strings(result["texts"], index, slots, trusted=index in trusted_texts)
             if "tools" in result:
                 result["tools"] = copy.deepcopy(result["tools"])
-                self._strings(result, "tools", slots, schema=True)
+                schema_roles = {}
+                for tool in result["tools"]:
+                    function = _get(tool, "function", tool)
+                    parameters = _get(function, "parameters")
+                    if isinstance(parameters, (dict, bool)):
+                        schema_roles.update(_json_schema_roles(parameters))
+                    descriptor = state.scope.get("schema_roles", {}).get(_get(function, "name"))
+                    if descriptor:
+                        if descriptor.get("name") is True and isinstance(function, dict):
+                            schema_roles[id(function)] = {"values": frozenset({"name"})}
+                        if isinstance(parameters, dict) and descriptor.get("properties"):
+                            properties = parameters.get("properties")
+                            if isinstance(properties, dict):
+                                schema_roles[id(properties)] = {"keys": frozenset(descriptor["properties"])}
+                self._strings(result, "tools", slots, schema=True, schema_roles=schema_roles)
         for call in result.get("tool_calls", []):
             function = _get(call, "function")
             raw = _get(function, "arguments")

@@ -12,6 +12,7 @@ import time
 import hashlib
 import hmac
 import json
+import re
 from uuid import UUID, uuid4
 
 import jwt
@@ -330,7 +331,7 @@ def tool_schema_digest(schema: dict) -> str:
 def validate_anonymizer_context(value: dict) -> dict:
     """Bound signed operation permissions; this does not establish their origin."""
     _check(isinstance(value, dict) and {"operations", "url_hashes"} <= set(value)
-           and set(value) <= {"operations", "url_hashes", "images", "trusted_inputs", "inventory", "protocol_calls", "continuity", "checkpoint_sha256", "saved_checkpoint"})
+           and set(value) <= {"operations", "url_hashes", "images", "trusted_inputs", "inventory", "protocol_calls", "continuity", "checkpoint_sha256", "saved_checkpoint", "schema_roles"})
     operations, urls = value["operations"], value["url_hashes"]
     _check(isinstance(operations, dict) and len(operations) <= 32)
     for name, descriptor in operations.items():
@@ -353,6 +354,25 @@ def validate_anonymizer_context(value: dict) -> dict:
     _check(len(set(urls)) == len(urls))
     result = {"operations": {name: {**item, **({"files": item["files"].copy()} if "files" in item else {})}
                              for name, item in operations.items()}, "url_hashes": list(urls)}
+    if "schema_roles" in value:
+        roles = value["schema_roles"]
+        _check(isinstance(roles, dict) and len(roles) <= 32)
+        for name, descriptor in roles.items():
+            _model(name)
+            _check(isinstance(descriptor, dict) and "schema_digest" in descriptor
+                   and set(descriptor) <= {"schema_digest", "properties", "name"})
+            _sha256(descriptor["schema_digest"])
+            _check("name" not in descriptor or descriptor["name"] is True)
+            properties = descriptor.get("properties", [])
+            _check(isinstance(properties, list) and len(properties) <= 2
+                   and all(isinstance(key, str) for key in properties)
+                   and len(set(properties)) == len(properties))
+            _check(all(0 < len(key) <= 128
+                       and re.fullmatch(r"[!#$%&'*+.^_\x60|~0-9A-Za-z-]+", key)
+                       for key in properties))
+            _check(properties or descriptor.get("name") is True)
+        result["schema_roles"] = {name: {**item, **({"properties": list(item["properties"])}
+            if "properties" in item else {})} for name, item in roles.items()}
     if "images" in value:
         images = value["images"]
         _check(isinstance(images, dict) and set(images) == {"user_original_sha256", "masked_office_sha256"})

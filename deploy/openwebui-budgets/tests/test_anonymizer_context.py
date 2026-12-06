@@ -24,6 +24,148 @@ def load(name, path):
 issuer = load("employee_budget_anonymizer_native", Path(__file__).parents[1] / "anonymizer_native.py")
 
 
+class NativeSchemaRoleTests(unittest.TestCase):
+    def setUp(self):
+        self.request, self.user = SimpleNamespace(), SimpleNamespace(id=USER)
+        self.metadata = {"chat_id": CHAT, "message_id": ANSWER}
+        self.native = ModuleType("open_webui.utils.tools")
+        self.native.ENABLE_FORWARD_USER_INFO_HEADERS = True
+        self.native.FORWARD_SESSION_INFO_HEADER_CHAT_ID = "X-Native-Chat"
+        self.native.FORWARD_SESSION_INFO_HEADER_MESSAGE_ID = "X-Native-Message"
+        self.native.OPENAPI_HTTP_METHODS = {"post"}
+
+        # The tool framework is the external owner boundary. These closure
+        # objects exercise the actual issuer's code-identity and source binding.
+        def get_tools(request, user, metadata, tool_server_data, function_name, server_id):
+            async def tool_function(**kwargs):
+                return request, user, metadata, tool_server_data, function_name, server_id, kwargs
+            return tool_function
+        self.native.get_tools = get_tools
+        headers = ["X-Native-Chat", "X-Native-Message", "X-Custom-Header"]
+        self.openapi = {"paths": {"/run": {"post": {"operationId": "native_tool",
+            "parameters": [{"name": name, "in": "header", "schema": {"type": "string"}}
+                           for name in headers]}}}}
+        self.spec = {"name": "native_tool", "parameters": {"type": "object",
+            "properties": {name: {"type": "string", "description": ""} for name in headers}}}
+        self.native.convert_openapi_to_tool_payload = lambda source: [copy.deepcopy(self.spec)]
+        self.native.clean_openai_tool_schema = copy.deepcopy
+        self.native.resolve_schema = lambda schema, components: schema
+        self.server = {"id": "officecli", "openapi": self.openapi}
+        self.function = get_tools(self.request, self.user, self.metadata, self.server, "native_tool", "officecli")
+        self.tool = {"type": "external", "tool_id": "server:officecli", "spec": copy.deepcopy(self.spec),
+                     "callable": self.function}
+        self.advertised = {"native_tool": {"type": "function", "function": copy.deepcopy(self.spec)}}
+        base, utils = ModuleType("open_webui"), ModuleType("open_webui.utils")
+        base.utils, utils.tools = utils, self.native
+        self.modules = {"open_webui": base, "open_webui.utils": utils,
+                        "open_webui.utils.tools": self.native, "employee_budget_provenance": protocol}
+
+    def roles(self, tool=None, advertised=None, request=None, user=None):
+        with patch.dict(sys.modules, self.modules):
+            return issuer._native_schema_roles({"native_tool": tool or self.tool},
+                advertised or self.advertised, request or self.request, user or self.user, self.metadata)
+
+    def test_native_forwarded_aliases_only_and_no_mutable_role_schema_executor_bypass(self):
+        expected = {"native_tool": {"schema_digest": protocol.tool_schema_digest(self.spec),
+                                   "properties": ["X-Native-Chat", "X-Native-Message"], "name": True}}
+        name_only = {"native_tool": {key: value for key, value in expected["native_tool"].items() if key != "properties"}}
+        self.assertEqual(self.roles(), expected)
+        self.assertEqual(self.roles(user=SimpleNamespace(id=USER)), expected)
+        self.assertEqual(self.roles(user=SimpleNamespace(id=OTHER)), {})
+        self.native.ENABLE_FORWARD_USER_INFO_HEADERS = False
+        self.assertEqual(self.roles(), name_only)
+        self.native.ENABLE_FORWARD_USER_INFO_HEADERS = True
+        self.assertEqual(self.roles(request=SimpleNamespace()), {})
+        async def fake(**kwargs):
+            return kwargs
+        fake.__module__ = self.function.__module__
+        fake.__qualname__ = self.function.__qualname__
+        self.assertEqual(self.roles(tool=self.tool | {"callable": fake}), {})
+        self.assertEqual(self.roles(tool=self.tool | {"direct": True}), {})
+        changed = copy.deepcopy(self.advertised)
+        changed["native_tool"]["function"]["parameters"]["properties"]["X-Native-Chat"]["description"] = "changed"
+        self.assertEqual(self.roles(advertised=changed), {})
+        # The flattened schema is unchanged, so digest equality alone cannot
+        # establish header origin. Actual OpenAPI location still controls it.
+        for item in self.openapi["paths"]["/run"]["post"]["parameters"]:
+            if item["name"].startswith("X-Native-"):
+                item["in"] = "query"
+        self.assertEqual(self.roles(), name_only)
+
+    def test_dispatch_name_requires_native_owner_and_original_canonical_schema(self):
+        expected = {"native_tool": {"schema_digest": protocol.tool_schema_digest(self.spec),
+                                   "properties": ["X-Native-Chat", "X-Native-Message"], "name": True}}
+        self.assertEqual(self.roles(), expected)
+        # Both mutable schema copies and their recomputed digest can agree,
+        # while the actual native OpenAPI operation still owns another name.
+        foreign = copy.deepcopy(self.advertised["native_tool"])
+        foreign["function"]["name"] = "Private Company"
+        tool = {**self.tool, "spec": copy.deepcopy(foreign["function"])}
+        with patch.dict(sys.modules, self.modules):
+            self.assertEqual(issuer._native_schema_roles({"Private Company": tool},
+                {"Private Company": foreign}, self.request, self.user, self.metadata), {})
+
+    def test_foreign_external_with_correct_native_closure_and_hash_has_no_public_name(self):
+        server = {"id": "foreign", "openapi": copy.deepcopy(self.openapi)}
+        function = self.native.get_tools(self.request, self.user, self.metadata,
+            server, "native_tool", "foreign")
+        tool = self.tool | {"tool_id": "server:foreign", "callable": function}
+        roles = self.roles(tool=tool)
+        self.assertEqual(roles["native_tool"]["schema_digest"], protocol.tool_schema_digest(self.spec))
+        self.assertNotIn("name", roles["native_tool"])
+        # Its two native forwarded headers still have their separate protocol
+        # role; that does not make the foreign dispatch name public.
+        self.assertEqual(roles["native_tool"]["properties"], ["X-Native-Chat", "X-Native-Message"])
+        self.native.ENABLE_FORWARD_USER_INFO_HEADERS = False
+        self.assertEqual(self.roles(tool=tool), {})
+
+    def test_builtin_dispatch_name_is_bound_to_real_function_object_and_native_spec(self):
+        builtin = ModuleType("open_webui.tools.builtin")
+        def native_tool(**kwargs):
+            return kwargs
+        builtin.native_tool = native_tool
+        self.modules["open_webui.tools.builtin"] = builtin
+        self.native.get_builtin_tool_spec = lambda function: copy.deepcopy(self.spec)
+        tool = {"type": "builtin", "tool_id": "builtin:native_tool",
+                "spec": copy.deepcopy(self.spec), "callable": native_tool}
+        expected = {"native_tool": {"schema_digest": protocol.tool_schema_digest(self.spec), "name": True}}
+        self.assertEqual(self.roles(tool=tool), expected)
+        def foreign(**kwargs):
+            return kwargs
+        foreign.__name__, foreign.__module__ = native_tool.__name__, builtin.__name__
+        self.assertEqual(self.roles(tool=tool | {"callable": foreign}), {})
+        changed = copy.deepcopy(self.advertised)
+        changed["native_tool"]["function"]["description"] = "changed"
+        self.assertEqual(self.roles(tool=tool, advertised=changed), {})
+
+    def test_signed_roles_bind_full_schema_and_tampered_roles_fail_signature(self):
+        import base64
+        permission = {"operations": {}, "url_hashes": [], "schema_roles": self.roles()}
+        token = protocol.encode_call(SECRET, user_id=USER, chat_id=CHAT, answer_id=ANSWER,
+            root_chat_id=ROOT_CHAT, root_answer_id=ROOT_ANSWER, model=MODEL, anonymizer=permission)
+        claims = protocol.decode_call(token, SECRET, user_id=USER, model=MODEL)
+        data = {"tools": list(self.advertised.values())}
+        context = auth._anonymizer_context(claims, data,
+            validate=protocol.validate_anonymizer_context, digest=protocol.tool_schema_digest)
+        self.assertEqual(context["schema_roles"], permission["schema_roles"])
+        changed = copy.deepcopy(data)
+        changed["tools"][0]["function"]["parameters"]["properties"]["X-Native-Chat"]["default"] = "foreign"
+        with self.assertRaises(Exception):
+            auth._anonymizer_context(claims, changed,
+                validate=protocol.validate_anonymizer_context, digest=protocol.tool_schema_digest)
+        parts = token.split(".")
+        payload = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+        payload["anonymizer"]["schema_roles"]["native_tool"]["properties"] = ["X-Custom-Header"]
+        parts[1] = base64.urlsafe_b64encode(json.dumps(payload).encode()).rstrip(b"=").decode()
+        with self.assertRaises(protocol.ProtocolError):
+            protocol.decode_call(".".join(parts), SECRET, user_id=USER, model=MODEL)
+        for properties in (["X-Native-Chat"] * 2, ["Яндекс"], ["X-One", "X-Two", "X-Three"]):
+            invalid = copy.deepcopy(permission)
+            invalid["schema_roles"]["native_tool"]["properties"] = properties
+            with self.subTest(properties=properties), self.assertRaises(protocol.ProtocolError):
+                protocol.validate_anonymizer_context(invalid)
+
+
 class SignedExecutorTests(unittest.TestCase):
     def test_plain_office_wrap_is_only_a_boolean_cell_style(self):
         command = {"command": "set", "path": "/Sheet1/B2",

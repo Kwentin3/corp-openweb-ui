@@ -19,6 +19,7 @@ class KeyOriginBoundaryTest(unittest.IsolatedAsyncioTestCase):
         self.sent = []
         self.guard.detector.client = httpx.AsyncClient(transport=httpx.MockTransport(self.respond), trust_env=False)
         self.context_index = 0
+        self.ner_keys, self.private_texts = set(), set()
 
     async def asyncTearDown(self):
         await self.guard.detector.close()
@@ -40,7 +41,8 @@ class KeyOriginBoundaryTest(unittest.IsolatedAsyncioTestCase):
         known = {value for entry in body.get("ad_hoc_recognizers", []) for value in entry["deny_list"]}
         return httpx.Response(200, json=[
             [{"start": 0, "end": len(text), "entity_type": "ORGANIZATION", "score": .85}]
-            if text in known or (text == "same_identifier" and body.get("source_kind", "text") == "text") else []
+            if text in known or text in self.private_texts or (text in self.ner_keys and body.get("source_kind") == "json_key")
+            or (text == "same_identifier" and body.get("source_kind", "text") == "text") else []
             for text in body["text"]])
 
     async def test_same_bytes_key_list_and_protected_machine_value_keep_distinct_origin(self):
@@ -82,6 +84,169 @@ class KeyOriginBoundaryTest(unittest.IsolatedAsyncioTestCase):
             await self.guard.apply_guardrail({"texts": [json.dumps({private: "ordinary"})]}, data, "request")
         key_request = next(body for body in self.sent if body.get("source_kind") == "json_key")
         self.assertTrue(any(private in entry["deny_list"] for entry in key_request["ad_hoc_recognizers"]))
+
+    async def test_native_schema_keywords_preserve_full_schema_and_scan_all_values(self):
+        self.ner_keys = {"maxLength", "minLength", "maxItems", "minItems", "additionalProperties"}
+        private = "Fresh Company Without A Saved Mapping"
+        self.private_texts.add(private)
+        parameters = {"type": "object", "properties": {
+            "skill": {"type": "string", "maxLength": 64, "minLength": 1,
+                      "description": private, "default": private, "examples": [private]},
+            "commands": {"type": "array", "maxItems": 256, "minItems": 1,
+                         "items": {"type": "object", "additionalProperties": True}}},
+            "required": ["commands"]}
+        tools = [{"type": "function", "function": {"name": "whole_tool", "parameters": parameters}}]
+        output = await self.guard.apply_guardrail({"tools": tools}, self.request(), "request")
+        actual = output["tools"][0]["function"]["parameters"]
+        self.assertEqual(actual["required"], ["commands"])
+        self.assertEqual(actual["properties"]["commands"], parameters["properties"]["commands"])
+        self.assertEqual(actual["properties"]["skill"]["maxLength"], 64)
+        for value in (actual["properties"]["skill"]["description"],
+                      actual["properties"]["skill"]["default"],
+                      actual["properties"]["skill"]["examples"][0]):
+            self.assertTrue(MARKER.fullmatch(value))
+        self.assertEqual(tools[0]["function"]["parameters"], parameters)
+
+    async def test_schema_keyword_bytes_in_property_default_example_are_still_checked(self):
+        self.ner_keys.add("maxLength")
+        for parameters in (
+            {"type": "object", "properties": {"maxLength": {"type": "string"}}},
+            {"type": "object", "default": {"maxLength": "ordinary"}},
+            {"type": "object", "examples": [{"maxLength": "ordinary"}]},
+        ):
+            with self.subTest(parameters=parameters):
+                with self.assertRaisesRegex(ContextUnavailable, "машинном ключе"):
+                    await self.guard.apply_guardrail({"tools": [{"type": "function",
+                        "function": {"name": "ordinary_tool", "parameters": parameters}}]},
+                        self.request(), "request")
+
+    async def test_unknown_bare_company_property_is_not_exempted_from_org_ner(self):
+        self.ner_keys.add("Яндекс")
+        for inputs in (
+            {"texts": [json.dumps({"Яндекс": "ordinary"})]},
+            {"tools": [{"type": "function", "function": {"name": "ordinary_tool",
+                "parameters": {"type": "object", "properties": {"Яндекс": {"type": "string"}}}}}]},
+        ):
+            with self.subTest(inputs=inputs):
+                with self.assertRaisesRegex(ContextUnavailable, "машинном ключе"):
+                    await self.guard.apply_guardrail(inputs, self.request(), "request")
+
+    async def test_only_signed_bound_header_property_position_uses_native_role(self):
+        header = "X-OpenWebUI-Chat-Id"
+        self.ner_keys.add(header)
+        private = "Private description still protected"
+        self.private_texts.add(private)
+        parameters = {"type": "object", "properties": {
+            header: {"type": "string", "description": private},
+            "payload": {"type": "object", "properties": {}}}}
+        data = self.request()
+        data["litellm_logging_obj"]._corp_anonymizer_request.scope["schema_roles"] = {
+            "native_tool": {"schema_digest": "a" * 64, "properties": [header]}}
+        output = await self.guard.apply_guardrail({"tools": [{"type": "function",
+            "function": {"name": "native_tool", "parameters": parameters}}]}, data, "request")
+        actual = output["tools"][0]["function"]["parameters"]
+        self.assertIn(header, actual["properties"])
+        self.assertTrue(MARKER.fullmatch(actual["properties"][header]["description"]))
+        forged = self.request()
+        forged["schema_roles"] = data["litellm_logging_obj"]._corp_anonymizer_request.scope["schema_roles"]
+        forged["metadata"] = {"schema_roles": forged["schema_roles"]}
+        with self.assertRaisesRegex(ContextUnavailable, "машинном ключе"):
+            await self.guard.apply_guardrail({"tools": [{"type": "function",
+                "function": {"name": "native_tool", "parameters": parameters}}]}, forged, "request")
+        for inputs in (
+            {"texts": [json.dumps({header: "ordinary"})]},
+            {"tools": [{"type": "function", "function": {"name": "foreign_tool", "parameters": parameters}}]},
+            {"tools": [{"type": "function", "function": {"name": "native_tool",
+                "parameters": {"type": "object", "properties": {"payload": {
+                    "type": "object", "properties": {header: {"type": "string"}}}}}}}]},
+        ):
+            with self.subTest(inputs=inputs):
+                with self.assertRaisesRegex(ContextUnavailable, "машинном ключе"):
+                    await self.guard.apply_guardrail(inputs, data, "request")
+
+    async def test_native_schema_type_enum_is_position_bound_and_invalid_private_types_stop(self):
+        self.private_texts.update({"integer", "Private Company"})
+        for dialect in (None, "http://json-schema.org/draft-07/schema#"):
+            with self.subTest(dialect=dialect):
+                parameters = {"type": "object", "properties": {
+                    "page": {"type": "integer", "default": "integer"},
+                    "maybe": {"type": ["integer", "null"]}}}
+                if dialect:
+                    parameters["$schema"] = dialect
+                output = await self.guard.apply_guardrail({"tools": [{"type": "function",
+                    "function": {"name": "ordinary_tool", "parameters": parameters}}]},
+                    self.request(), "request")
+                actual = output["tools"][0]["function"]["parameters"]
+                self.assertEqual(actual["properties"]["page"]["type"], "integer")
+                self.assertEqual(actual["properties"]["maybe"]["type"], ["integer", "null"])
+                self.assertTrue(MARKER.fullmatch(actual["properties"]["page"]["default"]))
+        for invalid in ("Private Company", ["integer", "Private Company"]):
+            with self.subTest(invalid=invalid):
+                with self.assertRaisesRegex(ContextUnavailable, "машинном ключе"):
+                    await self.guard.apply_guardrail({"tools": [{"type": "function",
+                        "function": {"name": "ordinary_tool", "parameters": {
+                            "type": "object", "properties": {"page": {"type": invalid}}}}}]},
+                        self.request(), "request")
+
+    async def test_public_dispatch_value_role_does_not_exempt_foreign_names_or_descriptions(self):
+        dispatch = "get_officecli_help"
+        self.private_texts.update({dispatch, "Яндекс"})
+        tools = [{"type": "function", "function": {"name": dispatch,
+            "description": dispatch, "parameters": {"type": "object", "properties": {}}}}]
+        with self.assertRaisesRegex(ContextUnavailable, "машинном ключе"):
+            await self.guard.apply_guardrail({"tools": tools}, self.request(), "request")
+        data = self.request()
+        data["litellm_logging_obj"]._corp_anonymizer_request.scope["schema_roles"] = {
+            dispatch: {"schema_digest": "a" * 64, "name": True}}
+        header_only = self.request()
+        header_only["litellm_logging_obj"]._corp_anonymizer_request.scope["schema_roles"] = {
+            dispatch: {"schema_digest": "a" * 64, "properties": ["X-OpenWebUI-Chat-Id"]}}
+        with self.assertRaisesRegex(ContextUnavailable, "машинном ключе"):
+            await self.guard.apply_guardrail({"tools": tools}, header_only, "request")
+        output = await self.guard.apply_guardrail({"tools": tools}, data, "request")
+        actual = output["tools"][0]["function"]
+        self.assertEqual(actual["name"], dispatch)
+        self.assertTrue(MARKER.fullmatch(actual["description"]))
+        with self.assertRaisesRegex(ContextUnavailable, "машинном ключе"):
+            await self.guard.apply_guardrail({"tools": [{"type": "function", "function": {
+                "name": "Яндекс", "parameters": {"type": "object"}}}]}, data, "request")
+
+    async def test_native_prehook_rechecks_header_schema_after_auth_before_ner(self):
+        import copy
+        from datetime import datetime
+        from unittest.mock import patch
+        from litellm.caching.caching import DualCache
+        from litellm.litellm_core_utils.litellm_logging import Logging
+        from litellm.proxy import proxy_server
+        from litellm.proxy._types import UserAPIKeyAuth
+        from proxy_fixture import fixture_auth, stamp_fixture_scope
+
+        header = "X-OpenWebUI-Chat-Id"
+        self.ner_keys.add(header)
+        self.private_texts.add("native_tool")
+        schema = {"type": "function", "function": {"name": "native_tool", "parameters": {
+            "type": "object", "properties": {header: {"type": "string"}}}}}
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        auth._fixture_anonymizer_scope["schema_roles"] = {"native_tool": {
+            "schema_digest": fixture_auth.anonymizer_tool_digest(schema), "properties": [header], "name": True}}
+        with patch.object(proxy_server, "user_custom_auth", fixture_auth):
+            for changed in (False, True):
+                owner = Logging(model="synthetic-key-role", messages=[], stream=False, call_type="acompletion",
+                    start_time=datetime.now(), litellm_call_id="key-role", function_id="key-role")
+                data = {"model": "synthetic-key-role", "messages": [{"role": "user", "content": "ordinary"}],
+                        "tools": [copy.deepcopy(schema)], "litellm_logging_obj": owner}
+                if changed:
+                    data["tools"][0]["function"]["parameters"]["properties"][header]["description"] = "changed after auth"
+                self.sent.clear()
+                if changed:
+                    with self.assertRaisesRegex(ContextUnavailable, "Схема проверенного инструмента изменилась"):
+                        await self.guard.async_pre_call_hook(auth, DualCache(), data, "acompletion")
+                    self.assertEqual(self.sent, [])
+                    self.assertFalse(hasattr(owner, "_corp_anonymizer_request"))
+                else:
+                    await self.guard.async_pre_call_hook(auth, DualCache(), data, "acompletion")
+                    self.assertEqual(data["tools"], [schema])
+                    self.assertTrue(self.sent)
 
 
 if __name__ == "__main__":

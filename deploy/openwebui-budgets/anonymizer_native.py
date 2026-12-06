@@ -20,6 +20,8 @@ from uuid import uuid4
 
 RECEIPT_META_KEY = "owui_anonymizer"
 CHECKPOINT_META_KEY = "owui_anonymizer_checkpoints"
+OFFICE_SERVER_ID = "officecli"
+OFFICE_TOOL_ID = "server:" + OFFICE_SERVER_ID
 
 
 def bind_native_anonymizer_producer(request, metadata, claims, secret, user):
@@ -473,6 +475,109 @@ def _executor_original(function):
     return function
 
 
+def _native_schema_roles(resolved, advertised, request, user, metadata):
+    """Classify public native dispatch names and forwarded-session header keys."""
+    from types import CodeType
+    import sys
+    from employee_budget_provenance import tool_schema_digest
+
+    # The resolver has already loaded this owner. No owner means no role.
+    native = sys.modules.get("open_webui.utils.tools")
+    builtin = sys.modules.get("open_webui.tools.builtin")
+    if native is None or user is None:
+        return {}
+    headers = set()
+    if getattr(native, "ENABLE_FORWARD_USER_INFO_HEADERS", False):
+        headers = {name for name, field in (
+            (native.FORWARD_SESSION_INFO_HEADER_CHAT_ID, "chat_id"),
+            (native.FORWARD_SESSION_INFO_HEADER_MESSAGE_ID, "message_id"),
+        ) if metadata.get(field)}
+    codes, pending = set(), []
+    owner_code = getattr(getattr(native, "get_tools", None), "__code__", None)
+    if owner_code is not None:
+        pending.append(owner_code)
+    while pending:
+        code = pending.pop()
+        codes.add(id(code))
+        pending.extend(item for item in code.co_consts if isinstance(item, CodeType))
+    roles = {}
+    for name, tool in resolved.items():
+        if not isinstance(tool, dict) or tool.get("direct") or name not in advertised:
+            continue
+        original = _executor_original(tool.get("callable"))
+        source, public_name = None, False
+        if tool.get("type") == "builtin":
+            identifier = getattr(original, "__name__", "")
+            if (builtin is None or getattr(builtin, identifier, None) is not original
+                    or tool.get("tool_id") != "builtin:" + identifier):
+                continue
+            spec = native.get_builtin_tool_spec(original)
+            public_name = True
+        elif tool.get("type") == "external":
+            if id(getattr(original, "__code__", None)) not in codes:
+                continue
+            bound = inspect.getclosurevars(original).nonlocals
+            if (bound.get("request") is not request
+                    or getattr(bound.get("user"), "id", None) != user.id):
+                continue
+            source_metadata = bound.get("metadata")
+            if (not isinstance(source_metadata, dict)
+                    or any(source_metadata.get(field) != metadata.get(field)
+                           for field in ("chat_id", "message_id"))):
+                continue
+            server = bound.get("tool_server_data")
+            operation_id = bound.get("function_name")
+            if not isinstance(server, dict) or not isinstance(operation_id, str):
+                continue
+            openapi = server.get("openapi")
+            if not isinstance(openapi, dict):
+                continue
+            matches = [native.clean_openai_tool_schema(item)
+                       for item in native.convert_openapi_to_tool_payload(openapi)
+                       if item.get("name") == operation_id]
+            if len(matches) != 1:
+                continue
+            spec = matches[0]
+            source = openapi, operation_id
+            public_name = (tool.get("tool_id") == OFFICE_TOOL_ID
+                           and bound.get("server_id") == OFFICE_SERVER_ID
+                           and server.get("id") == OFFICE_SERVER_ID)
+        else:
+            continue
+        # Recomputed caller hashes cannot turn an arbitrary alias into the
+        # dispatch identifier owned by the native function/OpenAPI operation.
+        if (spec.get("name") != name
+                or tool_schema_digest(spec) != tool_schema_digest(tool.get("spec"))
+                or tool_schema_digest(spec) != tool_schema_digest(advertised[name])):
+            continue
+        descriptor = {"schema_digest": tool_schema_digest(advertised[name]),
+                      **({"name": True} if public_name else {})}
+        if source and headers:
+            openapi, operation_id = source
+            occurrences = [(path, operation)
+                for path in openapi.get("paths", {}).values() if isinstance(path, dict)
+                for method, operation in path.items()
+                if method in native.OPENAPI_HTTP_METHODS and isinstance(operation, dict)
+                and operation.get("operationId") == operation_id]
+            if len(occurrences) != 1:
+                continue
+            path, operation = occurrences[0]
+            parameters = [*path.get("parameters", []), *operation.get("parameters", [])]
+            properties = spec.get("parameters", {}).get("properties", {})
+            body = operation.get("requestBody") or {}
+            body_properties = [native.resolve_schema(media.get("schema", {}), openapi.get("components", {})).get("properties", {})
+                               for media in body.get("content", {}).values() if isinstance(media, dict)]
+            approved = [header for header in headers if header in properties
+                and {item.get("in") for item in parameters if isinstance(item, dict)
+                     and item.get("name") == header} == {"header"}
+                and not any(header in item for item in body_properties)]
+            if approved:
+                descriptor["properties"] = sorted(approved)
+        if descriptor.get("name") is True or descriptor.get("properties"):
+            roles[name] = descriptor
+    return roles
+
+
 def _image_urls(messages):
     for message in messages:
         content = message.get("content") if isinstance(message, dict) else None
@@ -695,7 +800,7 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
             bindings[file_id] = binding
     operations = {}
     for name, tool in (metadata.get("tools") or {}).items():
-        if (not isinstance(tool, dict) or tool.get("tool_id") != "server:officecli"
+        if (not isinstance(tool, dict) or tool.get("tool_id") != OFFICE_TOOL_ID
                 or tool.get("type") != "external" or tool.get("direct") or name not in advertised):
             continue
         function = tool.get("callable")
@@ -878,6 +983,7 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
         require(isinstance(name, str) and name not in advertised, "anonymizer_ambiguous_tools")
         advertised[name] = schema
 
+    schema_roles = _native_schema_roles(resolved, advertised, request, user, metadata)
     approved = getattr(request.state, "_corp_anonymizer_urls", None)
     if approved is None:
         approved = set()
@@ -973,6 +1079,7 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
         request.state._corp_anonymizer_image_notice = True
     trusted_inputs = history["trusted_inputs"] if history is not None and office_workflow else {}
     return validate_anonymizer_context({"operations": operations, "url_hashes": sorted(approved),
+        **({"schema_roles": schema_roles} if schema_roles else {}),
         **({"trusted_inputs": trusted_inputs} if trusted_inputs else {}),
         **({"inventory": sorted(history["inventory"]), "protocol_calls": history["protocol_calls"],
              "continuity": history["continuity"],
