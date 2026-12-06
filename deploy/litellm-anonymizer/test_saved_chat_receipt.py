@@ -353,7 +353,7 @@ class SavedChatProof:
                     await self.create_chat("deepseek-flash", prompt)
                     # Native execution loops run in the streaming response owner.
                     body = self.body("deepseek-flash", prompt, stream=True)
-                    body.update(filter_ids=[], tool_ids=["employee_budget_user"])
+                    body.update(filter_ids=[], tool_ids=["employee_budget_user"], stream_options={"include_usage": True})
                     before = await self.observation()
                     async with client.post(base + "/api/chat/completions", headers={"Authorization": tokens[actor]}, json=body) as response:
                         status, served = response.status, await response.text()
@@ -400,6 +400,11 @@ class SavedChatProof:
                         [{"model_id": model, "message_id": self.answer}])
                     source["branch"].append(self.user_message)
                     body = self.body(model, prompt, stream=stream)
+                    if stream:
+                        # The proxy can collect accounting usage while omitting
+                        # it from an unrequested client stream. Ask explicitly;
+                        # this does not qualify browser defaults or billing.
+                        body["stream_options"] = {"include_usage": True}
                     body["user_message"]["parentId"] = body_parent
                     body.update(filter_ids=[], tool_ids=(next((row for row in self.catalog["models"] if row["id"] == model), {})
                         .get("meta", {}).get("toolIds", [])))
@@ -489,12 +494,13 @@ class SavedChatProof:
                             for item in observations), model=model)
                     profile_system = (row.get("params") or {}).get("system")
                     if profile_system:
-                        actual_systems = [item["content"] for item in record["filter_inputs"][0]["before"].get("messages", [])
-                            if item.get("role") in ("system", "developer") and isinstance(item.get("content"), str)]
+                        # The native router adds this already selected prompt
+                        # after the request Filters, as a developer/system item.
+                        native_system = record["filter_inputs"][0]["metadata"].get("base_system_prompt")
                         self.check("complete selected profile system survives exactly once",
-                            bool(actual_systems) and all(sum(fragment.count(system) for fragment in catalog_strings(observations[0]["before"])) == 1
-                                and sum(fragment.count(system) for fragment in catalog_strings(calls[0]["body"])) == 1
-                                for system in actual_systems if system), model=model)
+                            isinstance(native_system, str) and native_system == profile_system
+                            and sum(fragment.count(native_system) for fragment in catalog_strings(observations[0]["before"])) == 1
+                            and sum(fragment.count(native_system) for fragment in catalog_strings(calls[0]["body"])) == 1, model=model)
                     for skill_id in row.get("meta", {}).get("skillIds", []):
                         skill = next(item for item in self.catalog["skills"] if item["id"] == skill_id)
                         self.check("complete native selected Skill source reaches provider exactly once",
