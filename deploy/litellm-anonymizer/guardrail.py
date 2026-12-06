@@ -17,7 +17,7 @@ from litellm.integrations.custom_guardrail import CustomGuardrail
 from litellm.llms.openai.chat.guardrail_translation.handler import OpenAIChatCompletionsHandler
 from litellm.llms.openai.responses.guardrail_translation.handler import OpenAIResponsesHandler
 from anonymizer_context import ContextCache, ContextUnavailable, KINDS, MARKER, MARKER_LIKE, Session
-from anonymizer_detector import DetectorClient
+from anonymizer_detector import DetectorClient, DetectorInputLimitError
 
 
 MODEL_HINT = (
@@ -605,6 +605,12 @@ class CorporateAnonymizer(CustomGuardrail):
                 if not isinstance(detected, list) or len(detected) != len(tasks):
                     raise ValueError("Detector returned an incomplete batch")
                 results.update((key, spans) for (key, text), spans in zip(tasks, detected))
+        except DetectorInputLimitError:
+            raise ContextUnavailable(
+                "Один фрагмент слишком велик для защищённой обработки. "
+                "Уменьшите объём документа или результата инструмента и повторите запрос; "
+                "исходные значения внешней модели не отправлены."
+            ) from None
         except Exception:
             raise ContextUnavailable("Сервис защиты данных недоступен; исходные значения внешней модели не отправлены.") from None
         result = [[] for _ in unique]

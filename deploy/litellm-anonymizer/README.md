@@ -50,6 +50,11 @@ and remaining fresh/API/role acceptance are recorded in the
 Batches are bounded to 256 texts/known strings, 100,000 combined text, known-value
 and context codepoints, and 512 KiB JSON. Partial
 batches, truncation, malformed offsets and detector failure are rejected.
+The client splits batches between complete text items. A single item that cannot
+fit with its context and matching known values raises `DetectorInputLimitError`;
+the guardrail reports an oversized fragment rather than a service outage and
+still stops the provider request. The exception carries counts, never source
+values. Transport failures retain the service-unavailable refusal.
 
 The actual configured `user_custom_auth` must expose its trusted
 `anonymizer_context(native_auth)` and `anonymizer_tool_digest(schema)` accessors.

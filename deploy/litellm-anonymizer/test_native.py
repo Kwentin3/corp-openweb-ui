@@ -233,6 +233,28 @@ def test_detector_failure_and_forged_bypass_do_not_open_request():
     asyncio.run(run())
 
 
+def test_oversized_complete_input_reports_its_size_without_a_service_outage():
+    async def run():
+        guardrail = CorporateAnonymizer(
+            "http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes",
+            detector_token="synthetic-detector-token-at-least-32-bytes", allow_http_loopback=True,
+        )
+        request = {"litellm_logging_obj": request_owner()}
+        bind_component_context(guardrail, request)
+        source = "x" * 100001
+        try:
+            with pytest.raises(ContextUnavailable, match="фрагмент слишком велик") as failure:
+                await guardrail.apply_guardrail(
+                    inputs={"texts": [source]}, request_data=request, input_type="request",
+                )
+            assert "внешней модели не отправлены" in str(failure.value)
+            assert "недоступен" not in str(failure.value)
+            assert source not in str(failure.value)
+        finally:
+            await guardrail.detector.close()
+    asyncio.run(run())
+
+
 def test_native_prehook_stamps_identity_from_auth_object_and_delegates_translator():
     async def run():
         guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
