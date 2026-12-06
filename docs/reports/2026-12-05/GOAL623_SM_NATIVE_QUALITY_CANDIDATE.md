@@ -1,6 +1,67 @@
 # GOAL #623: minimal native SM quality candidate
 
-## Current decision, 2026-12-06: first independent final-v8 failed
+## Current decision, 2026-12-06: first independent final-v9 failed
+
+The first v9 result is immutable: **99/103 complete, identity 49/50 = 98%,
+RF/contact 50/53 (FAIL), extra 6/5315 = 0.1128881%, zero changed controls,
+zero cross-subject markers and exact typed restoration**. Its nine documents,
+103 gold values, 45 controls and four role questions were independently authored
+and read before inference without annotation changes. Corpus SHA256:
+`15404b94b3425c212a153f906342fbefa7f78557ea16b658c92e1ad545b6ef9c`.
+Run `d768dc8a083a4395b0342c6f88d33387` completed capture/native/replay with
+27 requests, 49 texts and 507 native span observations. All nine actual encrypted
+checkpoints retained their input/source/context bindings. All phases and managed
+execution exited 0; owned units, containers and stages were removed.
+
+Two explicit passport values in a pipe table had no native candidate. The
+existing header guard rejected the entire table because its ordinal column was
+named `№`; its ordinary document cells therefore never reached the existing
+signed-field grammar. A numeric JSON bank account was detected by the ready
+recognizer but rejected because `bank_account` was absent from the field aliases.
+One partly hidden address remains within the agreed 98% identity threshold.
+Private first-run report SHA256:
+`981d3f9544643ed5e087eb674646752796762bd5471066f050e1029304ab7136`.
+
+Source `61f5a052` reuses the same field owner inside already parsed untyped
+physical cells, translating exact source offsets and retaining only sensitive
+numeric declarations. It permits only the standalone ordinal header `№`,
+without a new table parser, unconditional ten-digit recognizer or whole-cell
+mask. Native entity names and their exact `_RF`/`_RU`-less forms provide field
+aliases; lookalike keys do not become declarations. The existing quoted-CSV
+limitation remains. New tests distinguish that parser limitation from a claim
+that private values should be public; independent order controls differ from
+private bank-account values.
+
+All **148 native NoNN tests passed in 21.405 seconds** on exact source
+`98ea1bfa`. Run `45f63bbb2e3e41bc9ff24af40e5fc2d2` retained the existing
+90-second/1-GiB/one-CPU/PIDs-96/swap-zero/AF_UNIX bounds. Native and managed
+exit 0, empty PID/cgroup, removed staging and no remaining owned unit were
+confirmed. Receipt SHA256:
+`8dcec29ffc9a9af59183296c39d0d4a4cff6ff596c0d90b6cfe3183f37775df4`.
+
+Changed-source **seen-v9** run `e0ad9e535194485995633fcee29191ed` passed the
+unchanged criteria: 102/103 complete, identity 49/50 = 98%, RF/contact 53/53,
+extra 2/5315 = 0.03762935%, controls 0, crossing 0 and exact typed restoration.
+The passports and numeric bank leaf are now fully hidden; the address remains
+unchanged. All nine checkpoint bindings and both ordinary factory-number
+controls are preserved. The prior capture was reused with unchanged gateway
+inputs and verifier; no capture was repeated. Exact native/replay cleanup and
+managed exit 0 were confirmed. Private report SHA256:
+`7df27c913832e4797efb8d7c2c333432ada978c6e62afea57826e55c6c7edc94`.
+This is a regression result, not independent acceptance.
+
+The new independent v10 is frozen and was read before inference without data
+changes: nine documents, 100 gold values (56 identity, 44 RF/contact), 48 ordinary
+controls and two sensitive native integer JSON leaves. Corpus SHA256:
+`b651626eb5aab636e582ba9bdcf8554eb33b42dc581c6a1dbf146e2f7033a225`.
+No v10 grade is claimed here. Four fully protected v9 documents were prepared
+for separate real-model role utility; the first portal request was rejected by
+native budget authentication before provider dispatch because the owned test
+employee had no native user/model assignment. No model answer or utility PASS
+was inferred from that request. Feature remains OFF; production API selection
+and live portal acceptance remain separate requirements.
+
+## Previous first independent final-v8 failure
 
 The first final-v8 run did not meet the unchanged acceptance criteria. Feature
 remains OFF; neither production nor the permanent API selected this candidate.
@@ -80,6 +141,33 @@ empty native/replay owners and removed stages, although the window's fatal
 branch did not copy its replay-cleanup flag. The original fatal receipt is kept;
 the replay timing/cause remains under investigation. Independent acceptance
 remains pending; both preceding privacy FAIL results are kept.
+
+One authorized replay-only run then completed naturally. Run
+`3478e7b9ff5e432d8adacbaaffe386f2` reused the successful native DTOs, frozen
+input and unchanged verifier; no capture or neural inference was repeated.
+With a 90-second QA deadline it finished in 43.891 seconds: **112/112 complete,
+identity 62/62, RF/contact 50/50, extra 36/5338 = 0.6744099%, zero changed
+controls, zero cross-subject markers and exact typed restoration**. The three
+previous omissions are fully protected; roles and document ID remain visible.
+All nine new checkpoints retained their actual source/context bindings.
+Native/CLI/managed exits were 0, the exact replay stage was removed and no owned
+container remained. Result SHA256:
+`c0d00b8df1c0a691ab0445daff4d072baa5312b15dafbc8b7a92da14d542a6db`;
+receipt SHA256:
+`98cbe539fc56468d419d53567b9ce6c72625672239e50e5126e1cabdca8717d9`.
+This is a changed-source **seen** PASS. The earlier signal sender remains
+unknown and its fatal evidence is preserved; neither timing is API p95.
+
+The next independently authored set, v9, is frozen and was read before
+inference without annotation changes: nine documents, 103 sensitive values
+(50 identity and 53 RF/contact, including eight emails), 45 ordinary controls
+and four role questions. Corpus SHA256:
+`15404b94b3425c212a153f906342fbefa7f78557ea16b658c92e1ad545b6ef9c`;
+role-case SHA256:
+`227bf063e64b0d7ecbbc32d4b73b21e51b47e19bfbf33aada9e709cccd27ebf3`.
+The author's narrower RF count of 45 excludes its separately counted eight
+emails; the unchanged contact acceptance includes all 53. No v9 result or
+real-model utility is claimed here.
 
 All capture/native/replay units, containers and source stages were removed;
 managed exit 0 and exact cleanup were confirmed. Private first-run report SHA256:
