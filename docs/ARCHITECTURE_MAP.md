@@ -185,6 +185,7 @@ flowchart LR
   G -.->|"inventory + Fernet checkpoint → signer/carrier"| R
   R["provider-response-v0.12.2\nизолированный кандидат"] -.->|"квитанция + opaque packet · атомарно"| H["OpenWebUI Chats\nштатная история и инструменты"]
   H -.->|"ACL + signed digest / native schema roles → internal metadata"| G
+  O["Existing Office API\nкандидат typed Word/text response"] -.->|"public schema + actual result"| H
   R -.->|"кандидат Tasks / unsaved API"| Q["Service Pipe / request state\nприём без фиктивной истории"]
 ```
 
@@ -214,6 +215,16 @@ executor/OpenAPI/config, а публичные dispatch names — от stock bui
 классификацию к этим ключам. Пользовательские имена свойств, значения, defaults,
 examples и descriptions продолжают проверяться. Это кандидат расширений, без
 нового сервиса/БД/core patch и без общего обхода по имени tool/header prefix.
+Тот же Office HTTP owner описывает pinned Word1.0.152/view/text response
+типами Pydantic, сохраняя исходные значения и дополнительные ключи. Native issuer
+получает структурные позиции только из actual registered executor/OpenAPI;
+existing execution receipt связывает их с actor/root, аргументами, source File SHA
+и точным result text SHA. Existing Chats/history owner сохраняет эту привязку
+вместе с checkpoint; после восстановления проверяются ACL и неизменность файла.
+Guardrail освобождает только доказанные позиции ключей, а значения, неизвестные
+ключи и same-shaped пользовательский JSON остаются под NER. Projection имеет
+размер схемы, не числа элементов документа; anyOf/oneOf дают только общие позиции.
+Это изолированный кандидат, actual child→готовый Office-файл ещё не принят.
 Первое настоящее SM+Slovnet-окно с 18 tools остановилось до провайдера на
 служебных schema keys; после адресного исправления и включения issuer в qualification
 fixture Workspace/continuation прошли за5,88/5,25 s, три независимых сотрудника —

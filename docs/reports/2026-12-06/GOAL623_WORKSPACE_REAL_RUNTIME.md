@@ -154,7 +154,24 @@ Native NoNN:157 PASS для базового snapshot и6 PASS окончате�
 
 Третье фактическое Office-окно `42d0f19d56c946dcb184624b33d02a54` дошло до одного native child и двух настоящих CLI effects (`load_officecli_skill`, `inspect_office_document`), но конечного файла нет: следующий prehook отказал на ключах `officecli_result.data.totalElements` и `elements[].formFields`, определённых какORG0.85. Это реальный fail-closed product gap, а не oracle.4 provider requests,4 полных reconstruction и1 отказ;32 DetectorHTTP200.11 resource samples, WUI/GW/Office peaks798822400/635351040/103120896 B, min host available2201169920 B; OOMKilled=false и memory events0.22 files собраны с SHA exact, owned cleanup подтверждён. Перезапуск при min3,5GiB ранее не начинал QA; согласованный task bound3,25GiB с max2752MiB/floor512MiB прошёл. Ни один этап не объявлен6-op/File PASS.
 
-У native Word1.0.152 нет экспортируемой result JSON Schema: [pinned producer](https://github.com/iOfficeAI/OfficeCLI/blob/ffa8a0afbe2e9686abd636368e3da38c50f22131/src/officecli/Handlers/Word/WordHandler.View.cs#L1035-L1171) создаёт fixed JsonObject positions, а text/sdt/form-field name/value являются документными данными. Existing Office API объявляет inner result какAny. Выбранная тонкая адаптация — полный типизированный Word/text response у того же HTTP owner плюс existing native execution/result binding; фиксированные ключи выводятся из схемы, неизвестные ключи и human values проверяются. Список двух исключённых слов, общий CamelCase/Latin bypass и отключение ORG отвергнуты. Реализация и долговременная привязка истории ещё не приняты.
+У native Word1.0.152 нет экспортируемой result JSON Schema: [pinned producer](https://github.com/iOfficeAI/OfficeCLI/blob/ffa8a0afbe2e9686abd636368e3da38c50f22131/src/officecli/Handlers/Word/WordHandler.View.cs#L1035-L1171) создаёт fixed JsonObject positions, а text/sdt/form-field name/value являются документными данными. Existing Office API объявлял inner result какAny. Тонкая адаптация `7c74a5d1` описывает Word/text response у того же HTTP owner плюс existing native execution/result binding; фиксированные ключи выводятся из схемы, неизвестные ключи и human values проверяются. Список двух исключённых слов, общий CamelCase/Latin bypass и отключение ORG отвергнуты. Actor/root, native executor, аргументы, actual File SHA и exact result text SHA связывают роль с конкретным результатом. Existing Chats/history/checkpoint owner восстанавливает её при следующем запросе; новый владелец состояния не добавлен. Физический DOCX/Word main part проверяется до выдачи typed result, значения/дополнительные ключи сохраняются без coercion.
+
+На exact760 producer8 и schema-role byte-bound1 прошли. Первый Office8 FAIL был дефектом fixture module-alias, а не runtime: исправление только patch.dict(sys.modules,c.modules) позволило выполнить assertions; RunId `3ea4070e78f94d26a5c0377942cea3c3` дал8/8 PASS за6,525s. Проверены retained actual inspect result/native extraction mapping, неизвестные keys/values, чужой actor/root, изменение source/result, fresh request/history/Session restoration. Все6 evidence SHA exact, контейнер/PID/stage удалены, managed active/pending0. Root затем нашёл удаление empty union alternative из schema projection: это могло выдать лишнюю роль. Empty anyOf/oneOf теперь сохраняются и дают пересечение всех ветвей; allOf empty нейтрален. На actual issuer/consumer без NN проверены три варианта; source/test diff сохранён отдельно от прежнего8PASS. Projection имеет размер схемы, одинаковый для1/300 элементов. Новая полноценная Office app/CLI/NER/File-приёмка на760/a621 ещё впереди; старые инженерные51/102 не повторялись ради подтверждения себя.
+
+## Seen FINAL после исправления конкретных причин
+
+RunId `ed5666a481114a6689eb2694573c4c8d` наservice494/838 использует тот же corpus23e16fed/gold97215baf/scorere964 и capture SHA первого FINAL. Никакая разметка или отрицательный контроль не менялись.
+
+| Метрика | Первый независимый FINAL на231 | Seen FINAL на494 |
+| --- | ---: | ---: |
+| Полностью закрыты | 114/117 | 116/117 |
+| Реквизиты и контакты | 53/55 | 55/55 |
+| ФИО/компании/адреса | 61/62 | 61/62 =98,387% |
+| Лишние буквы/цифры | 64/3122 =2,049968% | 18/3122 =0,5765535% |
+| Изменённые controls / смешение | 0 / 0 | 0 / 0 |
+| Round-trip | exact | exact |
+
+Seen quality gate PASS;23 requests/44 texts/798 before-after spans. Все собственные units/containers/stages завершены и убраны. Прежний independent FAIL остаётся неизменным и не превращается в свежую оценку. Это подтверждение адресных исправлений на уже известном наборе; оно не доказывает независимое качество на новых документах и не закрывает продуктовую приёмку #623.
 
 ## Что остаётся непроверенным
 
