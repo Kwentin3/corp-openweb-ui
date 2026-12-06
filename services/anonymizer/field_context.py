@@ -235,7 +235,7 @@ def _metadata_fields(text, lines, fields, table_rows):
             dated = document is not None and (
                 re.match(rf"[ \t]+от[ \t]+{DOCUMENT_DATE}", body[document.end():])
                 or (not body[document.end():].strip() and index + 1 < len(lines)
-                    and re.match(rf"(?i)[ \t]*(?:дата[ \t]*:[ \t]*)?{DOCUMENT_DATE}(?=[ \t]*(?:,|$))", lines[index + 1].group().rstrip("\r\n"))))
+                    and re.match(rf"(?i)[ \t]*(?:дата[ \t]*:[ \t]*)?{DOCUMENT_DATE}(?=[ \t]*(?:,|\.(?=[ \t]|$)|$))", lines[index + 1].group().rstrip("\r\n"))))
             declared = PARTY_DOCUMENT_LINE.fullmatch(body)
             if declared is not None:
                 document = declared

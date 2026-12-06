@@ -1011,7 +1011,9 @@ class SourceFieldTest(unittest.TestCase):
 
     def test_document_metadata_accepts_an_explicit_next_line_date_without_weakening_the_gate(self):
         heading, company = "ВЕДОМОСТЬ ОТГРУЗКИ № КС-794", 'АО «Пробный модуль»'
-        for date in ("Дата: 03.04.2029", "дата : 03.04.2029, Казань"):
+        address = "г. Тверь, ул. Учебная, д. 11"
+        for date in ("Дата: 03.04.2029", "дата : 03.04.2029, Казань",
+                     f"Дата: 03.04.2029. Место: {address}"):
             with self.subTest(date=date):
                 text = f"{heading}\n{date}\nОрганизация: {company}"
                 fields = [f for f in source_fields(text) if f.kind == "DOCUMENT_HEADER"]
@@ -1021,8 +1023,13 @@ class SourceFieldTest(unittest.TestCase):
                 output = SourceFieldContextEnhancer().enhance_using_context(text, [public, private], None, [])
                 self.assertNotIn(public, output)
                 self.assertIn(private, output)
+                if address in date:
+                    private_address = self.native_result(text, address, "LOCATION", "SpacyRecognizer")
+                    self.assertIn(private_address, SourceFieldContextEnhancer().enhance_using_context(
+                        text, [private_address], None, []))
         for text in (f"{heading}\nДата: завтра", f"{heading}\nМатериалы готовы.",
                      f"{heading}\nДата документа: 03.04.2029",
+                     f"{heading}\nДата: 03.04.2029.1",
                      f'ООО «{heading}»\nДата: 03.04.2029'):
             with self.subTest(text=text):
                 self.assertFalse(any(f.kind == "DOCUMENT_HEADER" for f in source_fields(text)))
