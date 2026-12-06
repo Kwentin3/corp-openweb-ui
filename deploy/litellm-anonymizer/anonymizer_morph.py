@@ -24,6 +24,10 @@ def _analyzer():
 def inflect_person(source, target_case):
     if target_case not in CASES:
         raise ContextUnavailable("Неизвестный падеж служебной метки.")
+    # A strictly leading legal abbreviation is literal, not a name to inflect.
+    legal_prefix = re.match(r"\AИП[ \t]+", source)
+    prefix = legal_prefix.group() if legal_prefix else ""
+    source = source[len(prefix):]
     analyzer = _analyzer()
     matches = list(_WORD.finditer(source))
     if not matches:
@@ -75,4 +79,4 @@ def inflect_person(source, target_case):
             return result.upper()
         return result.capitalize() if original[0].isupper() else result
 
-    return _WORD.sub(lambda match: word(match.group()), source)
+    return prefix + _WORD.sub(lambda match: word(match.group()), source)

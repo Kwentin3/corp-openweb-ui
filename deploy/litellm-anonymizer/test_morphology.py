@@ -13,6 +13,9 @@ from anonymizer_context import ContextUnavailable, Session
     ("Анна Петрова", "datv", "Анне Петровой"),
     ("Анна Сергеевна Петрова", "gent", "Анны Сергеевны Петровой"),
     ("Петрова Сергеевна", "datv", "Петровой Сергеевне"),
+    ("ИП Агапов Леонид Михайлович", "datv", "ИП Агапову Леониду Михайловичу"),
+    ("ИП\tАнна Сергеевна Петрова", "gent", "ИП\tАнны Сергеевны Петровой"),
+    ("ИП ИВАН ПЕТРОВ", "datv", "ИП ИВАНУ ПЕТРОВУ"),
 ])
 def test_explicit_case_preserves_person_and_protects_generated_form(source, case, expected):
     session = Session(b"synthetic-case-secret-at-least-32bytes", "actor", "root")
@@ -38,7 +41,8 @@ def test_case_never_changes_requisites_or_guesses_an_unknown_name():
         session.restore(unknown[:-2] + "|datv]]")
 
 
-@pytest.mark.parametrize("source", ["Петрова", "Александра Петрова", "Иван Анна Петрова"])
+@pytest.mark.parametrize("source", ["Петрова", "Александра Петрова", "Иван Анна Петрова",
+                                     "ИП Петрова", "ИП Александра Петрова", "ИП Иван Анна Петрова"])
 def test_ambiguous_or_conflicting_name_gender_never_guesses_surname(source):
     from anonymizer_morph import inflect_person
     with pytest.raises(ContextUnavailable, match="неоднозначно"):
@@ -51,3 +55,14 @@ def test_name_gender_is_local_to_the_same_person_value():
     assert inflect_person("Иван Петров", "datv") == "Ивану Петрову"
     with pytest.raises(ContextUnavailable, match="неоднозначно"):
         inflect_person("Петрова", "datv")
+
+
+@pytest.mark.parametrize("source", [
+    "ип Иван Петров", " ИП Иван Петров",
+    "ИП: Иван Петров", "ООО Иван Петров",
+    "ИП", "ИП ", "ИП Ксальморенс",
+])
+def test_legal_prefix_never_discards_unknown_words_or_invents_a_person(source):
+    from anonymizer_morph import inflect_person
+    with pytest.raises(ContextUnavailable):
+        inflect_person(source, "datv")
