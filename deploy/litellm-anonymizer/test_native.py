@@ -380,7 +380,11 @@ async def _saved_key_origin_state(monkeypatch, *, public=True, schema=None):
     role = {"schema_digest": fixture_auth.anonymizer_tool_digest(schema), "name": True}
     if public:
         scope["schema_roles"] = {"research": role}
-    from provenance import anonymizer_opaque_bindings, execution_arguments_digest
+    from pathlib import Path
+    from litellm.proxy.types_utils.utils import get_instance_fn
+    config = str(Path(__file__).resolve().parents[1] / "openwebui-budgets/config.yaml")
+    anonymizer_opaque_bindings = get_instance_fn("provenance.anonymizer_opaque_bindings", config_file_path=config)
+    execution_arguments_digest = get_instance_fn("provenance.execution_arguments_digest", config_file_path=config)
     monkeypatch.setattr(fixture_auth, "anonymizer_arguments_digest", execution_arguments_digest, raising=False)
     monkeypatch.setattr(fixture_auth, "anonymizer_opaque_bindings", anonymizer_opaque_bindings, raising=False)
     data = {"model": "test", "litellm_logging_obj": request_owner(),
