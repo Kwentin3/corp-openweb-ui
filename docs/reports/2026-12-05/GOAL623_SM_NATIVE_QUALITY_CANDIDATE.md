@@ -37,13 +37,26 @@ PASS; it does not replace the first independent FAIL or final acceptance.
 Four fully protected v9 documents separately produced four real answers through
 the ordinary portal route and native billing, without request retries. The
 native ledger records 40535 prompt tokens, 319 completion tokens and USD
-0.01756035. Standard Session/morph restoration succeeded for three answers and
+0.01756035. Original Session/morph restoration succeeded for three answers and
 explicitly failed for a dative PERSON value beginning with the legal prefix
-`ИП`. All four original answers and the failure remain unchanged. Addressing
-that existing morphology defect requires no additional model calls. Exact
-provider-boundary context was not captured; the much larger native prompt-token
-counts must not be represented as proof of equality with prepared client JSON.
-Full semantic utility and ordinary-user delivery are not yet accepted.
+`ИП`; those answers, checkpoints and the original failure remain unchanged.
+The targeted fix preserves only the strictly leading legal abbreviation and
+inflects the remaining name through the existing native morphology algorithm.
+All 27 native morphology tests passed in 1.68 seconds. The same four actual
+answers then restored successfully, without another model call. Original
+producer hashes remain distinct from the new morphology reader hash; guardrail,
+context, request payloads and encrypted checkpoints were unchanged. Restored
+result SHA256:
+`046705a9648848bdf21312db4ef73318ad845a3f583917a2b4db3f0e36a4c593`.
+
+Root compared every restored answer with all four complete source documents and
+the frozen role questions: all 11 requested participant/obligation relationships
+were correct. This is scoped factual-role and restoration acceptance. It does
+not establish perfect prose: the second answer uses masculine agreement with a
+restored female name, and the third repeats the legal status in prose and `ИП`.
+Exact provider-boundary context was not captured; the much larger native
+prompt-token counts must not be represented as proof of equality with prepared
+client JSON. Ordinary-user delivery and full portal acceptance remain open.
 
 Feature remains OFF and the permanent API has not selected the new candidate.
 The source/dependency preparation, catalog matrix, API p95 and final portal
