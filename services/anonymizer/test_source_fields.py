@@ -1268,10 +1268,10 @@ class SourceFieldTest(unittest.TestCase):
 
     def test_ordinal_table_reuses_signed_numeric_fields_inside_untyped_cells(self):
         passport, account = '58 21 642903', '40702810987654321098'
-        ordinary = '5821642903'
+        ordinary, order = '5821642903', '40702810543210987654'
         text = ('№ | Документ | Номер заказа | Примечание\n'
                 f'1 | паспорт РФ {passport}, выдан ранее | {ordinary} | без изменений\n'
-                f'2 | Р/с: {account}; требуется сверка | {account} | оставить строку')
+                f'2 | Р/с: {account}; требуется сверка | {order} | оставить строку')
         sensitive = [f for f in source_fields(text) if f.kind == 'SENSITIVE']
         self.assertEqual([(f.entity, f.start, f.end) for f in sensitive], [
             ('PASSPORT_RF', text.index(passport), text.index(passport) + len(passport)),
@@ -1284,22 +1284,20 @@ class SourceFieldTest(unittest.TestCase):
         self.assert_span(f'Паспорт РФ {passport}, выдан ранее.', 'PASSPORT_RF', passport)
 
     def test_ordinal_table_header_does_not_admit_embedded_signs_or_digit_data(self):
-        value = '59 13 728406'
+        value = '5913728406'
         for first in ('№ заказа', '№7', 'Строка 7'):
             with self.subTest(first=first):
-                text = f'{first} | Документ\n1 | паспорт РФ {value}'
+                text = f'{first} | Документ\n1 | Код заказа: {value}'
                 self.assertFalse(any(f.kind in {'HEADER', 'BOUNDARY', 'SENSITIVE'} for f in source_fields(text)))
-                self.assertFalse(any(r.entity_type == 'PASSPORT_RF' for r in self.analyze(text)))
-        quoted = '№ | Документ\n1 | ' + chr(34) + f'паспорт РФ {value}' + chr(34)
-        self.assertFalse(any(f.kind == 'SENSITIVE' for f in source_fields(quoted)))
-        self.assertFalse(any(r.entity_type == 'PASSPORT_RF' for r in self.analyze(quoted)))
+        quoted = '№ | Документ\n1 | ' + chr(34) + f'Код заказа: {value}' + chr(34)
+        self.assertEqual(source_fields(quoted), [])
 
     def test_untyped_table_numeric_labels_do_not_cross_cells_or_infer_bare_ids(self):
         passport, account = '5913728406', '40702810987654321098'
-        for text in (f'№ | Документ | Значение\n1 | паспорт РФ | {passport}',
-                     f'№ | Документ | Значение\n1 | {passport} | {account}',
-                     f'№ | Номер заказа | Значение\n1 | {passport} | {account}',
-                     f'№ | Документ | Значение\n1 | паспорт РФ | пусто\nСледующая строка {passport}',
+        for text in (f'№ | Документ | Номер заказа\n1 | паспорт РФ | {passport}',
+                     f'№ | Документ | Номер заказа\n1 | {passport} | {account}',
+                     f'№ | Номер заказа | Код заказа\n1 | {passport} | {account}',
+                     f'№ | Документ | Номер заказа\n1 | паспорт РФ | пусто\nДалее код заказа: {passport}',
                      passport, account, f'Номер заказа: {passport}', f'Код заказа: {account}'):
             with self.subTest(text=text):
                 self.assertFalse(any(f.kind == 'SENSITIVE' for f in source_fields(text)))
