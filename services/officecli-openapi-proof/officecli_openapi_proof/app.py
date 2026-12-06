@@ -11,7 +11,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import Response
-from pydantic import BaseModel, Field, ValidationError, computed_field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SerializeAsAny, StrictStr, ValidationError, WrapValidator, computed_field, field_validator, model_validator
 
 from .config import Settings, load_settings
 from .discovery import ObjectReadPayload, bounded_result, help_arguments, object_arguments
@@ -301,12 +301,41 @@ class InspectPresentationRequest(NativePptxReference):
     command_payload: InspectPresentationCommandPayload
 
 
+class WordBodyFindReplaceProps(BaseModel):
+    model_config = ConfigDict(strict=True, extra="allow")
+    find: StrictStr
+    replace: StrictStr
+
+
+class WordBodyFindReplaceCommand(BaseModel):
+    """Existing native Word Set/ProcessFind form; text remains document data."""
+    model_config = ConfigDict(
+        strict=True, extra="allow",
+        json_schema_extra={"$id": "urn:officecli:1.0.152:word:set:body:find-replace"},
+    )
+    command: Literal["set"]
+    path: Literal["/body"]
+    props: WordBodyFindReplaceProps
+
+
+def _retain_batch_item_json(value, handler):
+    # Validate through the public union, retain actual HTTP JSON and the
+    # existing arbitrary-batch fallback without model dumps or coercion.
+    validated = handler(value)
+    return value if isinstance(value, dict) else validated
+
+
+NativeWordBatchItem = SerializeAsAny[Annotated[
+    WordBodyFindReplaceCommand | dict[str, Any], WrapValidator(_retain_batch_item_json)
+]]
+
+
 class ApplyOfficeBatchRequest(NativeDocxReference):
     anonymizer_finalize: bool = Field(default=False, description="Final local restoration after inspecting the masked layout. Completed legacy FORMTEXT values also become their defaults so Word keeps them on open/F9; do not render this restored copy to an external model.")
     expected_source_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$",
         description="SHA256 of the exact selected masked source; mandatory for final restoration.")
     output_name: str = Field(min_length=6, max_length=120)
-    commands: list[dict[str, Any]] = Field(
+    commands: list[NativeWordBatchItem] = Field(
         min_length=1,
         max_length=64,
         description=(
