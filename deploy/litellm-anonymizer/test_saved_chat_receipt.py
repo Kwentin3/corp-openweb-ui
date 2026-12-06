@@ -118,11 +118,52 @@ def catalog_wire_schemas(body, wire):
                 result[key] = normalize(child, True)
             else:
                 result[key] = child
+        # Native Gemini represents the explicit null alternative as nullable,
+        # moving identical outer annotations into the non-null branch. Apply
+        # this only to the observed wrapper; literal defaults are never walked.
+        if schema and set(result) <= {"anyOf", "title", "description"}:
+            alternatives = result.get("anyOf")
+            if isinstance(alternatives, list):
+                nonnull = [item for item in alternatives if item != {"type": "null"}]
+                null_pair = len(alternatives) == 2 and len(nonnull) == 1
+                nullable_single = (len(alternatives) == 1 and isinstance(alternatives[0], dict)
+                                   and alternatives[0].get("nullable") is True)
+                if (null_pair or nullable_single) and isinstance(nonnull[0], dict):
+                    branch = nonnull[0]
+                    annotations = {key: result[key] for key in ("title", "description") if key in result}
+                    if all(key not in branch or branch[key] == value for key, value in annotations.items()):
+                        return {**branch, **annotations, "nullable": True}
         return result
     # Provider wrappers omit OpenAI strict; property names (including strict)
     # and real schema constraints remain intact. Gemini type case is native.
     return {item["name"]: normalize({key: item[key] for key in ("name", "description", "parameters") if key in item})
             for item in tools}
+
+
+def test_catalog_nullable_schema_comparison():
+    def normalized(schema):
+        return catalog_wire_schemas({"tools": [{"function": {
+            "name": "nullable_contrast", "parameters": schema}}]}, "openai")
+
+    source = {"anyOf": [{"type": "string", "enum": ["only"]}, {"type": "null"}],
+              "title": "Intent", "description": "Preserve this complete description."}
+    native = {"anyOf": [{"type": "STRING", "enum": ["only"], "nullable": True,
+                        "title": "Intent", "description": source["description"]}]}
+    assert normalized(source) == normalized(native)
+    assert normalized(source) == normalized(native["anyOf"][0])
+    conflicting = copy.deepcopy(source)
+    conflicting["anyOf"][0]["description"] = "Different branch description."
+    assert normalized(conflicting) != normalized(native)
+    missing = copy.deepcopy(native)
+    missing["anyOf"][0].pop("description")
+    assert normalized(source) != normalized(missing)
+    old = {"anyOf": [{"type": "string", "const": "only"}, {"type": "null"}]}
+    dropped = {"anyOf": [{"type": "STRING", "nullable": True}]}
+    assert normalized(old) != normalized(dropped)
+    # A default is literal application data, even when it resembles a schema.
+    literal_source = {"type": "object", "default": source}
+    literal_native = {"type": "object", "default": native}
+    assert normalized(literal_source) != normalized(literal_native)
 
 
 async def create_catalog_actor(*, actor_id, email, password, name, role):
