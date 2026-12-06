@@ -56,6 +56,17 @@ the guardrail reports an oversized fragment rather than a service outage and
 still stops the provider request. The exception carries counts, never source
 values. Transport failures retain the service-unavailable refusal.
 
+Tool syntax is classified by its native owner, not by a list of NER exceptions.
+JSON Schema meta-schemas and subresources identify keyword positions and valid
+`schema.type` tokens; the same bytes in a user property/default/example remain
+data. The existing OpenWebUI issuer can add optional `schema_roles` to the signed
+context for actual stock builtin or registered Office dispatch names and native
+forwarded-session header properties. Auth and the native prehook bind each role
+to the full current tool-schema digest. These roles do not grant restoration of
+original arguments. Descriptions, defaults, examples, arbitrary external names,
+user properties and values retain normal detection; caller flags cannot grant
+roles. Machine keys and public identifiers keep their original bytes.
+
 The actual configured `user_custom_auth` must expose its trusted
 `anonymizer_context(native_auth)` and `anonymizer_tool_digest(schema)` accessors.
 For saved personal response receipts it also exposes the existing

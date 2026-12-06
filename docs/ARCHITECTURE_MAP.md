@@ -184,7 +184,7 @@ flowchart LR
   G["CustomGuardrail LiteLLM\nкандидат, чаты ещё не переключены"] -->|"проверенный HTTPS /analyze + bearer"| A["Отдельный VPS · systemd активен\nPresidio + готовый NER"]
   G -.->|"inventory + Fernet checkpoint → signer/carrier"| R
   R["provider-response-v0.12.2\nизолированный кандидат"] -.->|"квитанция + opaque packet · атомарно"| H["OpenWebUI Chats\nштатная история и инструменты"]
-  H -.->|"ACL + signed digest → internal metadata"| G
+  H -.->|"ACL + signed digest / native schema roles → internal metadata"| G
   R -.->|"кандидат Tasks / unsaved API"| Q["Service Pipe / request state\nприём без фиктивной истории"]
 ```
 
@@ -197,9 +197,25 @@ flowchart LR
 структурный `source_kind=json_key`, а detector применяет штатные NoOp-артефакты
 только к изолированным ключам. Одна Registry сохраняет Slovnet/FIO/RF/field/address
 и spaCy SM; локальные повторы компании дают буквальные privacy-маски без объединения
-участников. Development seen-v3: 134/134, отрицательные 0/67, extra 0,73455%; fresh,
-роли и HTTP/p95 ещё не приняты. Production/OFF не изменены. Источник и pins — в
+участников. Исторический development seen-v3: 134/134, отрицательные 0/67,
+extra 0,73455%; это не текущая приёмка. Последний независимый v11 — FAIL:
+реквизиты 49/53, identity 53/53, extra 1,63%. Production/OFF не изменены. Исходная линия и pins — в
 [отчёте кандидата](reports/2026-12-05/GOAL623_SM_NATIVE_QUALITY_CANDIDATE.md).
+Продолжение 06.12 сохраняет роль схемы у существующих владельцев: native JSON
+Schema определяет служебные keyword-позиции и допустимые type-enum значения.
+OpenWebUI issuer получает родные forwarded-session header aliases из actual
+executor/OpenAPI/config, а публичные dispatch names — от stock builtin либо
+зарегистрированного Office owner; произвольные external names не освобождаются.
+Минимальный `schema_roles` добавляется в уже подписанный контекст. Existing custom auth
+связывает разрешение с полным digest фактической схемы; Guardrail лишь применяет
+классификацию к этим ключам. Пользовательские имена свойств, значения, defaults,
+examples и descriptions продолжают проверяться. Это кандидат расширений, без
+нового сервиса/БД/core patch и без общего обхода по имени tool/header prefix.
+Первое настоящее SM+Slovnet-окно с 18 tools остановилось до провайдера на
+служебных schema keys; полный Workspace, continuation и нагрузка трёх сотрудников
+ещё не приняты. Последовательный HTTPS baseline отдельного текста 1,398/4,992 s
+не является p95 всего чата. Подробности и границы — в
+[отчёте связного маршрута](reports/2026-12-06/GOAL623_WORKSPACE_REAL_RUNTIME.md).
 Целевой охват — весь чатовый каталог; OCR и Research имеют согласованные
 исключения по операции. Их доверенная привязка дорабатывается. Владелец принял
 внешний просмотр обезличенного Office-макета с локальной финализацией и передачей
