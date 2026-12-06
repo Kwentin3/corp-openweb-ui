@@ -147,7 +147,8 @@ def create_registry(morph=None) -> RecognizerRegistry:
         patterns=[Pattern("IP name field", r"(?<=\bИП[ \t]{1,6})[А-ЯЁ][а-яё]+(?:-[А-ЯЁ]?[а-яё]+)?(?:[ \t]+[А-ЯЁ][а-яё]+(?:-[А-ЯЁ]?[а-яё]+)?){1,2}\b", 0.8)],
         global_regex_flags=0,
     ))
-    registry.add_recognizer(NatashaAddressRecognizer(morph))
+    address = NatashaAddressRecognizer(morph)
+    registry.add_recognizer(address)
     # Native card rules omit the Russian Mir IIN range; keep their Luhn validator.
     registry.add_recognizer(
         CreditCardRecognizer(
@@ -162,7 +163,7 @@ def create_registry(morph=None) -> RecognizerRegistry:
         name="EmailRecognizer", supported_entity="EMAIL_ADDRESS",
         supported_language="ru", patterns=EmailRecognizer.PATTERNS,
     ))
-    registry.add_recognizer(SignedFieldRecognizer())
+    registry.add_recognizer(SignedFieldRecognizer(address.morph))
     return registry
 
 

@@ -116,22 +116,119 @@ _CONTEXT_FIELDS = {
 }
 
 
-def _kind(label):
+# Field concepts, never full document captions, participant names or values.
+_CONCEPTS = {
+    **{key: role for key, role in _CONTEXT_FIELDS.items() if "_" not in key},
+    "account": ("BANK_CONTEXT", "BANK_ACCOUNT_RF"),
+    **{word: ("IDENTIFIER", None) for word in ("код", "номер", "марка", "маркировка", "серия", "артикул", "code", "number")},
+    **{word: ("PRODUCT", None) for word in ("товарный", "инвентарный", "каталожный", "товар", "изделие", "product")},
+    **{word: ("DOCUMENT", None) for word in ("форма", "документ", "акт", "договор", "накладная", "запрос", "отчёт")},
+    **{word: ("DOCUMENT_ACTION", None) for word in ("допуск", "регистрация", "приёмка")},
+}
+
+
+def _field_role(label):
     if label.casefold() in _CONTEXT_FIELDS:
-        return _CONTEXT_FIELDS[label.casefold()][0]
-    for expression, kind in ((rf"(?:{ADDRESS}|{ADDRESS_INTRODUCER}|{CITY})", "LOCATION"), (ORG, "ORGANIZATION"), (PERSON, "PERSON"), (BUSINESS, "BUSINESS"), (SENSITIVE, "SENSITIVE"), (BANK_CONTEXT, "BANK_CONTEXT")):
+        return _CONTEXT_FIELDS[label.casefold()]
+    entity = next((entity for entity, head in SENSITIVE_TYPES
+                   if re.match(rf"(?:{head})(?!\w)", label, re.I)), None)
+    entity = entity or ("BANK_ACCOUNT_RF" if re.fullmatch(rf"(?:{BANK_CONTEXT}|банк)", label, re.I) else None)
+    for expression, kind in ((rf"(?:{ADDRESS}|{ADDRESS_INTRODUCER}|{CITY})", "LOCATION"),
+                             (ORG, "ORGANIZATION"), (PERSON, "PERSON"), (BUSINESS, "BUSINESS"),
+                             (SENSITIVE, "SENSITIVE"), (BANK_CONTEXT, "BANK_CONTEXT")):
         if re.fullmatch(expression, label, re.I):
-            return kind
-    return None
+            return kind, entity
+    # Qualified keys/captions share a head concept. A status/suffix does not
+    # inherit sensitivity from a word elsewhere in its identifier.
+    words = re.findall(r"[^\W\d_]+", label.casefold())
+    if len(words) > 1:
+        head = _CONCEPTS.get(words[-1]) or _field_role(words[-1])
+        if head[0] in {"SENSITIVE", "BANK_CONTEXT"}:
+            return head
+        if head[0] == "IDENTIFIER" and any(_CONCEPTS.get(word, (None,))[0] == "PRODUCT" for word in words[:-1]):
+            return "BUSINESS", None
+    return None, entity
+
+
+def _kind(label):
+    return _field_role(label)[0]
 
 
 def _field_entity(label):
-    if label.casefold() in _CONTEXT_FIELDS:
-        return _CONTEXT_FIELDS[label.casefold()][1]
-    entity = next((entity for entity, head in SENSITIVE_TYPES if re.match(rf"(?:{head})(?!\w)", label, re.I)), None)
-    # These ambiguous headings supply context for the ready 20-digit rule;
-    # only kind SENSITIVE declares a complete arbitrary numeric value.
-    return entity or ("BANK_ACCOUNT_RF" if re.fullmatch(rf"(?:{BANK_CONTEXT}|банк)", label, re.I) else None)
+    return _field_role(label)[1]
+
+
+def _word_role(word, morph=None):
+    lemma = morph.parse(word)[0].normal_form if morph is not None else word.casefold()
+    return _CONCEPTS.get(lemma) or _field_role(lemma)
+
+
+def _nominal_attachment(word, morph):
+    # This establishes grammar/bounds only. The adjacent mark/series concept
+    # supplies the identifier role; an arbitrary noun never creates that role.
+    return (_word_role(word, morph)[0] not in {
+                "PERSON", "ORGANIZATION", "LOCATION", "SENSITIVE", "BANK_CONTEXT", "DOCUMENT"}
+            and any(parsed.tag.POS == "NOUN" and parsed.tag.animacy == "inan"
+                    and not parsed.tag.grammemes & {"Name", "Surn", "Patr", "Geox", "Orgn"}
+                    for parsed in morph.parse(word)))
+
+
+def _typed_document_heading(title, morph):
+    if morph is None:
+        return False
+    words = re.findall(r"[^\W\d_]+", title)
+    # This is a small declared document/action vocabulary, not inference that
+    # arbitrary uppercase words or common nouns cannot name an organization.
+    return (len(words) == 2 and _word_role(words[0], morph)[0] == "DOCUMENT"
+            and any(parsed.tag.POS == "NOUN" and parsed.tag.case == "gent"
+                    and _CONCEPTS.get(parsed.normal_form, (None,))[0] == "DOCUMENT_ACTION"
+                    for parsed in morph.parse(words[1])))
+
+
+def _product_fields(text, lines, fields, morph):
+    """One bounded nominal identifier construction; no product-name catalogue."""
+    if morph is None:
+        return []
+    output = []
+    for line in lines:
+        body = line.group().rstrip("\r\n")
+        words = list(re.finditer(r"[^\W\d_]+", body))
+        for index, word in enumerate(words):
+            if _word_role(word.group(), morph)[0] != "IDENTIFIER":
+                continue
+            lemma = morph.parse(word.group())[0].normal_form
+            previous = words[index - 1] if index else None
+            following = words[index + 1] if index + 1 < len(words) else None
+            end = word.end()
+            explicit_product = (previous is not None and not body[previous.end():word.start()].strip()
+                                and _word_role(previous.group(), morph)[0] == "PRODUCT")
+            nominal_mark = (lemma in {"марка", "маркировка", "серия"} and previous is not None
+                            and not body[previous.end():word.start()].strip()
+                            and _nominal_attachment(previous.group(), morph))
+            qualified_id = (lemma in {"код", "номер"} and following is not None
+                            and not body[word.end():following.start()].strip()
+                            and _word_role(following.group(), morph)[0] == "PRODUCT"
+                            and any(p.tag.POS == "NOUN" and p.tag.case == "gent"
+                                    for p in morph.parse(following.group())))
+            if qualified_id:
+                end = following.end()
+            if not (explicit_product or nominal_mark or qualified_id):
+                continue
+            tail = re.match(r"[ \t]*(?:[:№][ \t]*)?", body[end:])
+            start = end + tail.end()
+            number = re.match(IDENTIFIER, body[start:])
+            if number is None or not any(c.isdecimal() for c in number.group()):
+                continue
+            stop = start + number.end()
+            # A lexical value ends before prose/punctuation; never claim an
+            # adjacent caption or a remainder of the sentence as ordinary.
+            if stop < len(body) and (body[stop].isalnum() or body[stop] == "_"):
+                continue
+            start, stop = line.start() + start, line.start() + stop
+            if any(f.start == start and f.end == stop for f in fields):
+                continue
+            output.append(Field("BUSINESS", start, stop, start))
+    return output
 
 
 _ORDINARY_COLUMNS = {'№', "артикул", "кол-во", "количество", "цена", "цена, руб.", "сумма", "сумма, руб.", "роль"}
@@ -183,6 +280,22 @@ def _table_fields(lines):
             if cells is None:
                 continue
             labels = [value for value, _, _ in cells if value]
+            pair = list(cells)
+            while pair and not pair[0][0]:
+                pair.pop(0)
+            while pair and not pair[-1][0]:
+                pair.pop()
+            if len(pair) == 2:
+                label, caption_start, caption_end = pair[0]
+                value, value_start, value_end = pair[1]
+                kind, entity = _field_role(label)
+                if (kind is not None and _column_kind(value) is None
+                        and not any(c in ":№@" for c in label)):
+                    fields.extend((Field("HEADER", line.start() + caption_start, line.start() + caption_end, line.start() + caption_start),
+                                   Field(kind, line.start() + value_start, line.start() + value_end, line.start() + value_start, entity)))
+                    rows.add(line.start())
+                    columns = separator = None
+                    break
             exact = [kind for label in labels if (kind := _kind(label) or ("BUSINESS" if label.casefold() in _ORDINARY_COLUMNS else None))]
             # Unknown pipe/TSV headings still establish physical cell bounds
             # when the next row has the same native unquoted structure. They
@@ -195,6 +308,8 @@ def _table_fields(lines):
                     for label in labels):
                 header = (delimiter, [(_column_kind(value), _field_entity(value)) for value, _, _ in cells])
                 break
+        if line.start() in rows:
+            continue
         if header:
             separator, columns = header
             rows.add(line.start())
@@ -221,7 +336,7 @@ def _starts_field(text, header, sentences, *, line_start=True):
     return sentence is not None and not text[sentence.start:header].strip(" \t-*#")
 
 
-def _metadata_fields(text, lines, fields, table_rows):
+def _metadata_fields(text, lines, fields, table_rows, morph=None):
     """Exact local public syntax; never a whole-line/value allow-list."""
     output = []
     declared_roles = []
@@ -240,7 +355,10 @@ def _metadata_fields(text, lines, fields, table_rows):
             declared = PARTY_DOCUMENT_LINE.fullmatch(body)
             if declared is not None:
                 document = declared
-            if (dated or declared is not None) and any(c.isdecimal() for c in document.group("id")):
+            title = body[:document.start("id")] if document is not None else ""
+            typed_heading = (_typed_document_heading(title, morph)
+                             and not re.search(rf"(?<!\w){LEGAL_FORM}(?!\w)", title))
+            if (dated or declared is not None or typed_heading) and document is not None and any(c.isdecimal() for c in document.group("id")):
                 output.append(Field("DOCUMENT_HEADER", line.start(), line.start() + document.end("id"), line.start()))
         for alias in [*PARTY_ALIAS.finditer(body), *PARTY_NAMED.finditer(body)]:
             start, end = line.start() + alias.start("role"), line.start() + alias.end("role")
@@ -280,7 +398,7 @@ def _metadata_fields(text, lines, fields, table_rows):
             and not any(owner.start() < f.end and f.start < owner.end() for owner in quoted)]
 
 
-def source_fields(text):
+def source_fields(text, morph=None):
     """Only explicitly signed values; offsets always refer to untouched input."""
     lines = list(re.finditer(r"[^\n]*(?:\n|$)", text))
     fields, table_rows = _table_fields(lines)
@@ -288,7 +406,7 @@ def source_fields(text):
     # numeric grammar locally; the column itself declares no sensitive type.
     for cell in tuple(fields):
         if cell.kind == 'BOUNDARY':
-            for field in source_fields(text[cell.start:cell.end]):
+            for field in source_fields(text[cell.start:cell.end], morph):
                 if field.kind == 'SENSITIVE':
                     fields.append(Field(field.kind, cell.start + field.start,
                                         cell.start + field.end, cell.start + field.header,
@@ -452,7 +570,8 @@ def source_fields(text):
 
     # A label-looking fragment inside an explicitly typed value cannot make
     # that value public. Keep one field owner, including multiline declarations.
-    fields.extend(_metadata_fields(text, lines, fields, table_rows))
+    fields.extend(_product_fields(text, lines, fields, morph))
+    fields.extend(_metadata_fields(text, lines, fields, table_rows, morph))
     typed = [f for f in fields if f.kind in {"PERSON", "ORGANIZATION", "LOCATION", "SENSITIVE"}]
     return [f for f in fields if f.kind != "BUSINESS" or not any(
         owner.header < f.header and owner.start <= f.header and f.end <= owner.end
@@ -631,13 +750,14 @@ def _person_sentence_end(text, result, names, observed_people, sentences, nlp_ar
 class SignedFieldRecognizer(EntityRecognizer):
     """Complete explicitly typed company/name values, without identity inference."""
 
-    def __init__(self):
+    def __init__(self, morph=None):
+        self.morph = morph
         super().__init__(supported_entities=["PERSON", "ORGANIZATION", "LOCATION", *[entity for entity, _ in SENSITIVE_TYPES]], supported_language="ru")
 
     def analyze(self, text, entities, nlp_artifacts=None):
         results = []
         companies = []
-        for field in source_fields(text):
+        for field in source_fields(text, self.morph):
             value = text[field.start:field.end]
             entity = field.entity if field.kind == "SENSITIVE" else field.kind
             if entity not in self.supported_entities or entity not in entities or not value:
@@ -694,7 +814,8 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
         super().__init__(0, 0, 0, 0)
 
     def enhance_using_context(self, text, raw_results, nlp_artifacts, recognizers, context=None):
-        fields = source_fields(text)
+        morph = next((r.morph for r in recognizers if r.name == "NatashaAddressRecognizer"), None)
+        fields = source_fields(text, morph)
         metadata = [f for f in fields if f.kind in METADATA_KINDS]
         known = {id(r) for r in raw_results if _known_result(r)}
         affected = [(r.start, r.end) for r in raw_results if id(r) not in known
@@ -838,6 +959,14 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                     and not (f.kind == "DOCUMENT_HEADER" and result.entity_type == "PERSON")
                     for f in metadata) and not any(start < result.end and result.start < end for start, end in protected):
                 continue
+            # A syntactically complete native email owns the same exact
+            # interval over a statistical ORG guess. Signed/known literals and
+            # merely crossing/containing ORGs retain their existing ownership.
+            if (result.entity_type == "ORGANIZATION" and owner in {"SpacyRecognizer", "SlovnetRecognizer"}
+                    and any(r.entity_type == "EMAIL_ADDRESS" and r.start == result.start and r.end == result.end
+                            and (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY) == "EmailRecognizer"
+                            for r in raw_results)):
+                continue
             if result.entity_type == "LOCATION" and owner == "SignedFieldRecognizer":
                 meaningful = {i for i in range(result.start, result.end) if text[i].isalnum()}
                 if meaningful and meaningful <= emails:
@@ -878,7 +1007,7 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                     continue
             # The decoded immediate JSON key is classifier input for a numeric
             # scalar, never permission to suppress people/companies/addresses.
-            if context and len(context) == 1 and _kind(context[0].strip()) == "BUSINESS" and result.entity_type not in {"PERSON", "ORGANIZATION", "LOCATION", "ADDRESS", "PER", "ORG", "LOC", "ADR", "LITERAL", "LIT"} and text.strip() and all(c.isdecimal() or c in " \t\r\n-./" for c in text) and any(c.isdecimal() for c in text):
+            if context and len(context) == 1 and _kind(context[0].strip()) == "BUSINESS" and result.entity_type not in {"PERSON", "ORGANIZATION", "LOCATION", "ADDRESS", "PER", "ORG", "LOC", "ADR", "LITERAL", "LIT"} and text.strip() and re.fullmatch(IDENTIFIER, text.strip()) and any(c.isdecimal() for c in text):
                 continue
             # Apply the existing whole-value exclusion to the final bounded
             # result. Never subtract arbitrary business fragments from a name.

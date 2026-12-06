@@ -1,4 +1,4 @@
-"""Native rule/context regressions on values outside either historical holdout."""
+"""Native field/context regressions; saved failures are seen cases, not independent acceptance."""
 
 import unittest
 
@@ -1367,7 +1367,7 @@ class SourceFieldTest(unittest.TestCase):
                 self.assertFalse(any(f.kind == 'SENSITIVE' for f in source_fields(text)))
                 self.assertFalse(any(r.entity_type in {'PASSPORT_RF', 'BANK_ACCOUNT_RF'} for r in self.analyze(text)))
 
-    def test_native_entity_aliases_are_exact_decoded_keys_and_typed_columns(self):
+    def test_native_entity_aliases_and_qualified_heads_are_source_local(self):
         cases = (('bank_account', 'BANK_ACCOUNT_RF', '40702810987654321098'),
                  ('BANK_ACCOUNT_RF', 'BANK_ACCOUNT_RF', '40702810987654321098'),
                  ('passport', 'PASSPORT_RF', '59 13 728406'),
@@ -1382,7 +1382,7 @@ class SourceFieldTest(unittest.TestCase):
                 text = f'{key} | Сумма\n{value} | 3400'
                 self.assert_span(text, entity, value)
                 self.assertFalse(any(text[r.start:r.end] == '3400' for r in self.analyze(text)))
-        for key in ('order_bank_account', 'bank_account_ref', 'passport_number_ref', 'Номер заказа'):
+        for key in ('bank_account_status', 'bank_account_ref', 'passport_number_ref', 'Номер заказа'):
             for value in ('5913728406', '40702810987654321098'):
                 with self.subTest(key=key, value=value):
                     self.assertFalse(any(r.entity_type in {'PASSPORT_RF', 'BANK_ACCOUNT_RF'}
@@ -1416,6 +1416,105 @@ class SourceFieldTest(unittest.TestCase):
         SourceFieldContextEnhancer().enhance_using_context(text, [*parts, person], None, [])
         self.assertEqual(parts[-1].end, text.index("г. Киров") + len("г. Киров"))
 
+
+    def test_key_value_geometry_uses_shared_qualified_role_and_exact_raw_bounds(self):
+        for separator in ("|", "\t", ";"):
+            text = f"🙂\nКПП продавца {separator} 56O3 01 842\nКПП получателя {separator} 572301001"
+            with self.subTest(separator=separator):
+                for value in ("56O3 01 842", "572301001"):
+                    self.assert_span(text, "KPP_RU", value)
+                self.assertFalse(any("продавца" in text[r.start:r.end] for r in self.analyze(text)))
+        text = "| Поле | Значение |\n| КПП продавца | 572301001 |"
+        self.assert_span(text, "KPP_RU", "572301001")
+        # Two field concepts still form a column header, not a key/value row.
+        text = "КПП|ИНН\n572301001|5723018421"
+        self.assert_span(text, "KPP_RU", "572301001")
+        self.assert_span(text, "INN_RU", "5723018421")
+
+    def test_qualified_json_heads_share_concepts_without_full_key_aliases(self):
+        for key in ("bank_bik", "payout_bik", "recipient_kpp"):
+            entity = "KPP_RU" if key.endswith("kpp") else "BIK_RU"
+            value = "0499O0157"
+            with self.subTest(key=key):
+                output = self.analyzer.analyze(value, "ru", context=[key])
+                self.assertTrue(any(r.entity_type == entity and r.start == 0 and r.end == len(value) for r in output))
+        account = "40702810888888888888"
+        for key in ("refund_account", "order_bank_account"):
+            output = self.analyzer.analyze(account, "ru", context=[key])
+            self.assertTrue(any(r.entity_type == "BANK_ACCOUNT_RF" and r.start == 0 and r.end == len(account)
+                                and r.recognition_metadata["recognizer_name"] == "BankAccountRfRecognizer" for r in output))
+        for key in ("user_account", "account_status", "settlement_acc"):
+            value = "4901" if key == "user_account" else account
+            with self.subTest(key=key):
+                self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF"
+                                     for r in self.analyzer.analyze(value, "ru", context=[key])))
+        self.assertFalse(any(r.entity_type == "BIK_RU"
+                             for r in self.analyzer.analyze("049900157", "ru", context=["bik_status"])))
+
+    def test_bounded_product_identifier_keeps_same_native_phone_private_elsewhere(self):
+        number = "8-495-631-22-19"
+        prefixes = ("Поставка коробов марки ТК-", "На коробах товарный код ",
+                    "Втулка серии ", "Код изделия ", "Инвентарный номер ")
+        for prefix in prefixes:
+            text = prefix + number + ". Телефон: " + number
+            with self.subTest(prefix=prefix):
+                phones = [r for r in self.analyze(text) if r.entity_type == "PHONE_RF"]
+                self.assertEqual([(r.start, r.end) for r in phones],
+                                 [(text.rindex(number), text.rindex(number) + len(number))])
+        for prefix in ("Код ", "Код уголка ", "Код клиента ", "Код контрагента ", "Номер участника ", "Код Иванова ", "Серия паспорта: ", "Телефон: Код изделия "):
+            text = prefix + number
+            with self.subTest(private_or_unknown=prefix):
+                covered = {i for r in self.analyze(text) for i in range(r.start, r.end)}
+                self.assertTrue(all(i in covered for i in range(text.index(number), len(text)) if text[i].isalnum()))
+        value = next(f"730104275{digit}" for digit in range(10) if inn10(f"730104275{digit}"))
+        text = f"Код изделия {value}; ИНН поставщика: {value}"
+        spans = [r for r in self.analyze(text) if r.entity_type == "INN_RU"]
+        self.assertTrue(any(r.start == text.rindex(value) and r.end == len(text) for r in spans))
+        self.assertFalse(any(r.start == text.index(value) for r in spans))
+        signed = "Код изделия " + number
+        self.assert_span("Телефон: " + signed, "PHONE_RF", signed)
+        for key in ("product_code", "product_number"):
+            with self.subTest(product_key=key):
+                self.assertFalse(any(r.entity_type == "PHONE_RF" for r in
+                    self.analyzer.analyze("ТК-" + number, "ru", context=[key])))
+        self.assertTrue(any(r.entity_type == "PHONE_RF" for r in
+            self.analyzer.analyze(number, "ru", context=["customer_code"])))
+
+    def test_typed_document_header_excludes_only_its_bounded_public_part(self):
+        number = "8-495-631-22-19"
+        title = "ФОРМА РЕГИСТРАЦИИ № МК-217"
+        text = title + "; Телефон: " + number
+        raw = self.native_result(text, title, owner="SpacyRecognizer")
+        output = SourceFieldContextEnhancer().enhance_using_context(
+            text, [raw], None, self.analyzer.registry.recognizers)
+        self.assertFalse(any(r.entity_type == "ORGANIZATION" for r in output))
+        self.assert_span(text, "PHONE_RF", number)
+        for title in ("СЕВЕРНЫЙ СТЕНД № МК-217", "ФОРМА ООО УЧЕБНЫЙ СТЕНД № МК-217",
+                      "ФОРМА ЯНДЕКС № МК-217", "ОТЧЁТ ГАЗПРОМ № МК-217",
+                      "ФОРМА РЕГИСТРАЦИИ ЯНДЕКС № МК-217"):
+            with self.subTest(private_title=title):
+                raw = self.native_result(title, title, owner="SpacyRecognizer")
+                output = SourceFieldContextEnhancer().enhance_using_context(
+                    title, [raw], None, self.analyzer.registry.recognizers)
+                self.assertTrue(any(r.entity_type == "ORGANIZATION" for r in output))
+
+    def test_exact_native_email_beats_only_coextensive_statistical_org(self):
+        value = "engineer@sample.example"
+        email = self.native_result(value, value, entity="EMAIL_ADDRESS", owner="EmailRecognizer", score=.5)
+        for owner in ("SpacyRecognizer", "SlovnetRecognizer"):
+            raw = self.native_result(value, value, owner=owner, score=.85)
+            output = SourceFieldContextEnhancer().enhance_using_context(value, [email, raw], None, [])
+            self.assertEqual([(r.entity_type, r.start, r.end) for r in output],
+                             [("EMAIL_ADDRESS", 0, len(value))])
+        for owner in ("SignedFieldRecognizer", "KnownSourceValues", "KnownSession0"):
+            raw = self.native_result(value, value, owner=owner, score=1)
+            output = SourceFieldContextEnhancer().enhance_using_context(value, [email, raw], None, [])
+            self.assertTrue(any(r.entity_type == "ORGANIZATION" for r in output))
+        text = "Контрагент " + value
+        raw = self.native_result(text, text, owner="SpacyRecognizer", score=.85)
+        email = self.native_result(text, value, entity="EMAIL_ADDRESS", owner="EmailRecognizer", score=.5)
+        output = SourceFieldContextEnhancer().enhance_using_context(text, [email, raw], None, [])
+        self.assertTrue(any(r.entity_type == "ORGANIZATION" for r in output))
 
 class SourceSemanticBoundaryTest(unittest.TestCase):
     """Field/context behavior only: no registry, morphology or neural model."""
@@ -1608,6 +1707,7 @@ class SourceSemanticBoundaryTest(unittest.TestCase):
                 output = SourceFieldContextEnhancer().enhance_using_context(text, [crossing], None, [])
                 self.assertEqual(output, [crossing])
                 self.assertEqual(text[crossing.start:crossing.end], f"{value}; Казань")
+
 
 
 if __name__ == "__main__":
