@@ -1,6 +1,96 @@
 # GOAL #623: minimal native SM quality candidate
 
-## Current decision: first independent final-v7 failed
+## Current decision, 2026-12-06: first independent final-v8 failed
+
+The first final-v8 run did not meet the unchanged acceptance criteria. Feature
+remains OFF; neither production nor the permanent API selected this candidate.
+The independently authored input was read before inference without annotation
+changes: nine documents, 112 sensitive values, 66 ordinary controls and four
+role questions. Input SHA256:
+`a7221facc1741f804ab604f05b6336a074b03597a7d2c2211205053687aab8a6`.
+
+| Requirement on this set | First actual final-v8 |
+| --- | ---: |
+| Completely hidden sensitive values | 109/112 |
+| Identity values | 61/62 = 98.3871% |
+| Labelled RF/contact values | 48/50: FAIL |
+| Extra ordinary alphanumeric characters | 66/5338 = 1.236418%: FAIL |
+| Changed ordinary controls | 1/66: FAIL |
+| Cross-subject markers | 0 |
+| Exact typed restoration | true |
+
+Run `cbe0d3585d6d4903bd6295061c08c2d2` used published source `86513573`,
+30 captured requests / 61 native texts, 701 span observations, the existing
+13-recognizer registry and actual guardrail/Session replay. The verifier,
+thresholds and frozen inputs were unchanged. All 14 sensitive JSON values,
+including six native integer leaves, were hidden and restored with exact types.
+All nine actual encrypted Session checkpoints retained their source/context
+bindings. The first failure is immutable; this set is now seen.
+
+The three omissions have different observed causes. A four-digit-area-code
+landline had no native phone candidate. A bank account had a complete ready RF
+candidate that the source-context gate discarded after a qualified caption.
+An address tail had no native room fact. Extra replacements included declared
+business roles and a numbered heading followed by an explicitly labelled date.
+Attribution of all 66 extra characters is spaCy 44, Slovnet 20, SignedField 2.
+These findings do not justify another model or lowering the agreed thresholds.
+
+Local source `1aeec421` / `54bf7fad` replaces the package's fixed-grouping phone
+regex with the already installed native Presidio PhoneRecognizer, configured
+for Russian text and the existing PHONE_RF entity/context. It preserves one
+phone owner and explicit OCR-field handling. The same existing field owner
+accepts a qualified account caption only within its physical line, native
+sentence and first colon; invoice/order precedence and private caption values
+remain protected. The existing Natasha room grammar gains a meeting-room noun;
+anchored role declarations accept the unparenthesized thereafter form; dated
+headings accept an explicit date label and sentence boundary. There is no new
+dependency, model, identity merger, test-name catalogue or scoring change.
+All 143 native NoNN tests passed in 21.411 seconds on exact Git LF sources
+from `54bf7fad`, including real phone-parser/address-grammar behavior and the
+source-context regressions. Run `a33f67b04fc847e1aeb036008a09eddc` used the
+existing environment with a 90-second, 1-GiB, one-CPU, PIDs-96, swap-zero,
+AF_UNIX-only unit. Native and managed exits were 0; MainPID/cgroup were empty,
+the owned stage was removed and no owned native unit remained. Receipt SHA256:
+`85102082615c21c59569acbe7ff5314d526f0f6d05a42cac26523c902404cb4f`.
+Changed-source measurement `98e43f057b4c4007b2cd56c7592996a9` on the same
+seen-v8 input completed with 111/112 complete values, identity 62/62,
+RF/contact 49/50, extra 36/5338 = 0.6744109%, zero changed controls, zero
+cross-subject markers and exact typed restoration. The phone, address tail,
+role declarations and heading are corrected. The unchanged bank account is
+still missing, so this result remains FAIL. Native/replay stages were removed,
+MainPID/cgroup were empty and no owned unit/container remained; managed exit 0.
+
+Saved text and native candidate intervals establish the remaining cause:
+non-overlapping regex iteration first consumed an earlier account cue and the
+valid later caption across a sentence boundary. Rejecting that whole match
+afterward could not rediscover the later cue. Source `e4fb2918` now scans only
+the intersections of already computed native sentences and physical lines
+before matching. It adds one regression with both an earlier bare cue and an
+earlier strong account field; private caption owners and unrelated later
+colons are checked. No score, input or threshold changed. All 144 native NoNN
+tests passed in 21.045 seconds on exact source `e4fb2918`; native and managed
+exits were 0 and owned PID/cgroup/stage cleanup was confirmed. Receipt SHA256:
+`d957e9f19bbfc443f4cbb64c6a396a84840f31d0d6324405fc7893133e56c2d3`.
+
+Changed-source run `c401768d8d954e97817d450c872241ee` completed all 61 native
+observations with 706 span records, then its actual Session replay process
+ended 143 without a verifier result. This is an execution failure, not a new
+privacy grade. No retry or data/scorer change ran. Existing receipts confirmed
+empty native/replay owners and removed stages, although the window's fatal
+branch did not copy its replay-cleanup flag. The original fatal receipt is kept;
+the replay timing/cause remains under investigation. Independent acceptance
+remains pending; both preceding privacy FAIL results are kept.
+
+All capture/native/replay units, containers and source stages were removed;
+managed exit 0 and exact cleanup were confirmed. Private first-run report SHA256:
+`3ed0f2bf6b35ff5d5ae48e653001ace3eda6e51d8ffe3e5102b2848314a82ae1`;
+replay result SHA256:
+`782e7ab874f45023ef5abccc073426e58cb3cf0436ec2d714388fe956d83938d`.
+No real role-model requests were sent with this insufficiently protected input.
+Real-model utility, authenticated API performance and live portal acceptance
+remain required under Issue #623.
+
+## Previous first independent final-v7 failure
 
 The first final-v7 measurement fully hid all 110 sensitive values, but **failed
 the unchanged ordinary-text and subject-separation requirements**. Feature and
