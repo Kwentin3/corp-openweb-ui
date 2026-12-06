@@ -919,7 +919,7 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
                     params = {key: value for key, value in kwargs.items() if not key.startswith("__")}
                     await _record_native_execution(request, metadata, _name, params, result,
                         "masked_office" if masked_read else "office_response", file_id=file_id, source_sha256=actual,
-                        response_roles=_office_response_roles(typed) if typed else None)
+                        **({"response_roles": _office_response_roles(typed)} if typed else {}))
             elif _operation == "render_office_file":
                 require(isinstance(data, str) and data.startswith("data:image/png;base64,")
                         and headers.get("X-OfficeCLI-Source-SHA256") == source["sha256"], "anonymizer_office_preview_snapshot")
