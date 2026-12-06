@@ -1461,7 +1461,7 @@ class SourceFieldTest(unittest.TestCase):
                 phones = [r for r in self.analyze(text) if r.entity_type == "PHONE_RF"]
                 self.assertEqual([(r.start, r.end) for r in phones],
                                  [(text.rindex(number), text.rindex(number) + len(number))])
-        for prefix in ("Код ", "Код уголка ", "Код клиента ", "Код контрагента ", "Номер участника ", "Код Иванова ", "Серия паспорта: ", "Телефон: Код изделия "):
+        for prefix in ("Код ", "Номер участника ", "Код Иванова ", "Код телефона ", "Серия паспорта: ", "Телефон: Код изделия "):
             text = prefix + number
             with self.subTest(private_or_unknown=prefix):
                 covered = {i for r in self.analyze(text) for i in range(r.start, r.end)}
@@ -1515,6 +1515,50 @@ class SourceFieldTest(unittest.TestCase):
         email = self.native_result(text, value, entity="EMAIL_ADDRESS", owner="EmailRecognizer", score=.5)
         output = SourceFieldContextEnhancer().enhance_using_context(text, [email, raw], None, [])
         self.assertTrue(any(r.entity_type == "ORGANIZATION" for r in output))
+    def test_bounded_code_identifier_changes_only_weak_native_phone_not_rf_or_known(self):
+        from presidio_analyzer.predefined_recognizers import PhoneRecognizer
+
+        number = "8-903-284-17-60"
+        for caption in ("Код уголка", "Код клиента", "Код контрагента"):
+            text = caption + " " + number + "; Телефон: " + number
+            with self.subTest(caption=caption):
+                phones = [r for r in self.analyze(text) if r.entity_type == "PHONE_RF"]
+                self.assertEqual([(r.start, r.end) for r in phones],
+                                 [(text.rindex(number), text.rindex(number) + len(number))])
+        inn = next(f"730104275{digit}" for digit in range(10) if inn10(f"730104275{digit}"))
+        text = "Код контрагента " + inn
+        self.assert_span(text, "INN_RU", inn)
+        # Higher-confidence, typed, known and non-phone evidence survives even
+        # when its entire value occupies the same generic code field.
+        text = "Код клиента " + number
+        for entity, owner, score in (("PHONE_RF", "SignedFieldRecognizer", .8),
+                                     ("PHONE_RF", "PhoneRecognizer", .7),
+                                     ("TEL", "KnownSession0", 1),
+                                     ("ORGANIZATION", "SpacyRecognizer", .85),
+                                     ("LOCATION", "NatashaAddressRecognizer", .8)):
+            with self.subTest(entity=entity, owner=owner):
+                weak = self.native_result(text, number, entity="PHONE_RF",
+                                          owner="PhoneRecognizer", score=PhoneRecognizer.SCORE)
+                protected = self.native_result(text, number, entity=entity, owner=owner, score=score)
+                output = SourceFieldContextEnhancer().enhance_using_context(
+                    text, [weak, protected], None, self.analyzer.registry.recognizers)
+                self.assertNotIn(weak, output)
+                self.assertIn(protected, output)
+        value = "Код клиента " + number
+        self.assert_span("Телефон: " + value, "PHONE_RF", value)
+        for caption in ("Код клиента", "Код уголка", "Код изделия"):
+            text = f'ООО «{caption} {number}»'
+            with self.subTest(quoted_company=caption):
+                self.assertFalse(any(f.kind in {"PHONE_ID", "BUSINESS"}
+                    for f in source_fields(text, next(r.morph for r in self.analyzer.registry.recognizers
+                        if r.name == "NatashaAddressRecognizer"))))
+                self.assertTrue(any(r.entity_type == "PHONE_RF" and text[r.start:r.end] == number
+                                    for r in self.analyze(text)))
+        for caption in ("Код", "Код Иванова", "Номер участника", "Код телефона"):
+            text = caption + " " + number
+            with self.subTest(no_identifier_grant=caption):
+                self.assertTrue(any(r.entity_type == "PHONE_RF" for r in self.analyze(text)))
+
 
 class SourceSemanticBoundaryTest(unittest.TestCase):
     """Field/context behavior only: no registry, morphology or neural model."""

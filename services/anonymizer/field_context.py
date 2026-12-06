@@ -13,6 +13,7 @@ from razdel import sentenize
 
 from presidio_analyzer import EntityRecognizer, PatternRecognizer, RecognizerResult
 from presidio_analyzer.context_aware_enhancers import ContextAwareEnhancer
+from presidio_analyzer.predefined_recognizers import PhoneRecognizer
 
 
 ORG = r"(?:организация|компания|поставщик|покупатель|заказчик|банк|клиент|подрядчик|исполнитель|продавец|плательщик|отправитель|получатель|перевозчик)(?:[ \t]+(?:покупателя|поставщика|получателя|отправителя))?"
@@ -185,11 +186,12 @@ def _typed_document_heading(title, morph):
                     for parsed in morph.parse(words[1])))
 
 
-def _product_fields(text, lines, fields, morph):
-    """One bounded nominal identifier construction; no product-name catalogue."""
+def _identifier_fields(text, lines, fields, morph):
+    """Bounded identifier declarations; never infer a product from a noun."""
     if morph is None:
         return []
     output = []
+    companies = [(match.start(), match.end()) for match in QUOTED_COMPANY.finditer(text)]
     for line in lines:
         body = line.group().rstrip("\r\n")
         words = list(re.finditer(r"[^\W\d_]+", body))
@@ -210,9 +212,18 @@ def _product_fields(text, lines, fields, morph):
                             and _word_role(following.group(), morph)[0] == "PRODUCT"
                             and any(p.tag.POS == "NOUN" and p.tag.case == "gent"
                                     for p in morph.parse(following.group())))
-            if qualified_id:
+            # "Code of <caption>" declares a bounded identifier, not a
+            # product. It can contradict only the weak native phone guess.
+            code_id = (lemma == "код" and following is not None
+                       and following.group()[0].islower()
+                       and not body[word.end():following.start()].strip()
+                       and _word_role(following.group(), morph)[0] not in {"SENSITIVE", "BANK_CONTEXT"}
+                       and any(p.tag.POS == "NOUN" and p.tag.case == "gent"
+                               and not p.tag.grammemes & {"Name", "Surn", "Patr", "Geox", "Orgn"}
+                               for p in morph.parse(following.group())))
+            if qualified_id or code_id:
                 end = following.end()
-            if not (explicit_product or nominal_mark or qualified_id):
+            if not (explicit_product or nominal_mark or qualified_id or code_id):
                 continue
             tail = re.match(r"[ \t]*(?:[:№][ \t]*)?", body[end:])
             start = end + tail.end()
@@ -225,9 +236,12 @@ def _product_fields(text, lines, fields, morph):
             if stop < len(body) and (body[stop].isalnum() or body[stop] == "_"):
                 continue
             start, stop = line.start() + start, line.start() + stop
+            if any(company_start <= start < stop <= company_end for company_start, company_end in companies):
+                continue
             if any(f.start == start and f.end == stop for f in fields):
                 continue
-            output.append(Field("BUSINESS", start, stop, start))
+            kind = "BUSINESS" if explicit_product or nominal_mark or qualified_id else "PHONE_ID"
+            output.append(Field(kind, start, stop, start))
     return output
 
 
@@ -570,10 +584,10 @@ def source_fields(text, morph=None):
 
     # A label-looking fragment inside an explicitly typed value cannot make
     # that value public. Keep one field owner, including multiline declarations.
-    fields.extend(_product_fields(text, lines, fields, morph))
+    fields.extend(_identifier_fields(text, lines, fields, morph))
     fields.extend(_metadata_fields(text, lines, fields, table_rows, morph))
     typed = [f for f in fields if f.kind in {"PERSON", "ORGANIZATION", "LOCATION", "SENSITIVE"}]
-    return [f for f in fields if f.kind != "BUSINESS" or not any(
+    return [f for f in fields if f.kind not in {"BUSINESS", "PHONE_ID"} or not any(
         owner.header < f.header and owner.start <= f.header and f.end <= owner.end
         for owner in typed
     )]
@@ -835,7 +849,7 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
         for result in raw_results:
             owner = (result.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY)
             for field in fields:
-                if field.kind in METADATA_KINDS or id(result) in known:
+                if field.kind in METADATA_KINDS or field.kind == "PHONE_ID" or id(result) in known:
                     continue
                 # A lowercase owner can itself be a native person/company.
                 # Account context must not turn that supplied private span
@@ -1008,6 +1022,14 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
             # The decoded immediate JSON key is classifier input for a numeric
             # scalar, never permission to suppress people/companies/addresses.
             if context and len(context) == 1 and _kind(context[0].strip()) == "BUSINESS" and result.entity_type not in {"PERSON", "ORGANIZATION", "LOCATION", "ADDRESS", "PER", "ORG", "LOC", "ADR", "LITERAL", "LIT"} and text.strip() and re.fullmatch(IDENTIFIER, text.strip()) and any(c.isdecimal() for c in text):
+                continue
+            # This weaker identifier role changes only the native parser's
+            # baseline phone candidate. It never clips or excludes RF/NER,
+            # signed contact results or previously issued known literals.
+            if (result.entity_type == "PHONE_RF" and owner == PhoneRecognizer.__name__
+                    and result.score == PhoneRecognizer.SCORE
+                    and any(f.kind == "PHONE_ID" and f.start <= result.start and result.end <= f.end
+                            for f in fields)):
                 continue
             # Apply the existing whole-value exclusion to the final bounded
             # result. Never subtract arbitrary business fragments from a name.
