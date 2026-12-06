@@ -356,7 +356,7 @@ def validate_anonymizer_context(value: dict) -> dict:
                              for name, item in operations.items()}, "url_hashes": list(urls)}
     if "schema_roles" in value:
         roles = value["schema_roles"]
-        _check(isinstance(roles, dict) and len(roles) <= 32)
+        _check(isinstance(roles, dict))
         for name, descriptor in roles.items():
             _model(name)
             _check(isinstance(descriptor, dict) and "schema_digest" in descriptor
