@@ -1,6 +1,55 @@
 # GOAL #623: minimal native SM quality candidate
 
-## Current decision, 2026-12-06: first independent final-v9 failed
+## Current decision, 2026-12-06: first independent final-v10 failed
+
+FIRST v10 completely hid **100/100 sensitive values**, including 56/56 identity
+values and 44/44 RF/contact values. It nevertheless **failed** the unchanged
+criteria: 71/5206 extra ordinary alphanumeric characters (1.363811%) and two
+changed controls out of 48. Cross-subject markers were zero and all nine
+checkpoints restored exact JSON types. Frozen corpus SHA256:
+`b651626eb5aab636e582ba9bdcf8554eb33b42dc581c6a1dbf146e2f7033a225`.
+Run `1bae53ed208a493e82470789149cc967` retained the original inputs, annotations,
+scorer, native observations and first verdict. Private first-report SHA256:
+`db4157dd87eae4dc78b9e37825bd08b566eda080300ca4771cff2dbddd9d1236`.
+
+The principal cause is a native spaCy ORGANIZATION span crossing from a complete
+quoted legal company on its own physical line into the following public header.
+That one span accounts for 53 of the 71 extra characters and both changed
+controls. This is a candidate-boundary defect, not a reason to change the gold
+data, lower the threshold, add another model or introduce a company-name list.
+Source `a65ec682` bounds this case with the existing quoted-company declaration
+and physical-line boundaries. Known private values, multiline company names,
+ordinary prose and independent following private witnesses retain their scope.
+All **152 native NoNN tests passed in 21.130 seconds** on the exact Git LF
+source. Run `031074afd540417992f1b02d81e40bf2` exited 0 with empty PID/cgroup,
+removed staging and confirmed cleanup. Receipt SHA256:
+`77c92f2f105c0d15460c598bdd83f81e88b8bdb0fd5e2352356ee402148c37fb`.
+Changed-source **seen-v10 passed** on the same frozen input and unchanged
+criteria: 100/100 hidden, identity 56/56, RF/contact 44/44, extra 18/5206 =
+0.3457549%, zero changed controls, zero cross-subject markers and exact typed
+restoration. Run `e7a5c4df856a45c89c0f52e3c794bd8c` reused the retained capture
+with unchanged pre-detector inputs, rebuilt the native detector results and
+completed actual Session/scorer replay. Native, replay and managed execution
+exited 0 with cleanup confirmed. The 53 extra characters and both changed
+controls were removed by the targeted boundary repair. This is a regression
+PASS; it does not replace the first independent FAIL or final acceptance.
+
+Four fully protected v9 documents separately produced four real answers through
+the ordinary portal route and native billing, without request retries. The
+native ledger records 40535 prompt tokens, 319 completion tokens and USD
+0.01756035. Standard Session/morph restoration succeeded for three answers and
+explicitly failed for a dative PERSON value beginning with the legal prefix
+`ИП`. All four original answers and the failure remain unchanged. Addressing
+that existing morphology defect requires no additional model calls. Exact
+provider-boundary context was not captured; the much larger native prompt-token
+counts must not be represented as proof of equality with prepared client JSON.
+Full semantic utility and ordinary-user delivery are not yet accepted.
+
+Feature remains OFF and the permanent API has not selected the new candidate.
+The source/dependency preparation, catalog matrix, API p95 and final portal
+acceptance remain separate requirements.
+
+## Previous first independent final-v9 failure and seen repair
 
 The first v9 result is immutable: **99/103 complete, identity 49/50 = 98%,
 RF/contact 50/53 (FAIL), extra 6/5315 = 0.1128881%, zero changed controls,
@@ -54,12 +103,12 @@ The new independent v10 is frozen and was read before inference without data
 changes: nine documents, 100 gold values (56 identity, 44 RF/contact), 48 ordinary
 controls and two sensitive native integer JSON leaves. Corpus SHA256:
 `b651626eb5aab636e582ba9bdcf8554eb33b42dc581c6a1dbf146e2f7033a225`.
-No v10 grade is claimed here. Four fully protected v9 documents were prepared
-for separate real-model role utility; the first portal request was rejected by
-native budget authentication before provider dispatch because the owned test
-employee had no native user/model assignment. No model answer or utility PASS
-was inferred from that request. Feature remains OFF; production API selection
-and live portal acceptance remain separate requirements.
+The first v10 grade and subsequent role-utility outcome are recorded above. The
+earlier initial role request was rejected by native budget authentication before
+provider dispatch because the owned test employee had no native user/model
+assignment. That rejected attempt remains separate from the later four completed
+calls after the authorized, narrowly scoped native budget setup. No model answer
+or utility PASS was inferred from the rejected request.
 
 ## Previous first independent final-v8 failure
 
