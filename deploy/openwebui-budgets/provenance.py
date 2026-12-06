@@ -116,6 +116,37 @@ def execution_arguments_digest(arguments: dict) -> str:
         separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
+def _anonymizer_response_roles(value):
+    """Bound a data-free standard schema projection, independent of row count."""
+    _check(isinstance(value, dict) and set(value) == {"schema_id", "schema_sha256", "projection"})
+    identifier = value["schema_id"]
+    _check(isinstance(identifier, str) and 0 < len(identifier) <= 256 and all(ord(c) >= 32 for c in identifier))
+    _sha256(value["schema_sha256"])
+    count = 0
+    def projection(node, depth=0):
+        nonlocal count
+        count += 1
+        _check(count <= 256 and depth <= 16 and isinstance(node, dict)
+               and set(node) <= {"properties", "items", "anyOf", "oneOf", "allOf"})
+        result = {}
+        if "properties" in node:
+            properties = node["properties"]
+            _check(isinstance(properties, dict) and len(properties) <= 64
+                   and all(isinstance(key, str) and 0 < len(key) <= 128 for key in properties))
+            result["properties"] = {key: projection(child, depth + 1) for key, child in properties.items()}
+        if "items" in node:
+            result["items"] = projection(node["items"], depth + 1)
+        for keyword in ("anyOf", "oneOf", "allOf"):
+            if keyword in node:
+                branches = node[keyword]
+                _check(isinstance(branches, list) and 0 < len(branches) <= 16)
+                result[keyword] = [projection(child, depth + 1) for child in branches]
+        return result
+    normalized = projection(value["projection"])
+    _check(normalized)
+    return {"schema_id": identifier, "schema_sha256": value["schema_sha256"], "projection": normalized}
+
+
 def _anonymizer_receipt_payload(value: dict) -> dict:
     """One bounded representation for model inventory and native source proofs."""
     required = {"schema", "actor_id", "root_chat_id", "context_id", "producer", "inventory",
@@ -168,14 +199,19 @@ def _anonymizer_receipt_payload(value: dict) -> dict:
         _uuid(execution_id)
         _check(isinstance(descriptor, dict))
         kind = descriptor.get("kind")
-        _check(isinstance(kind, str) and kind in {"masked_office", "research_search", "research_fetch"})
+        _check(isinstance(kind, str) and kind in {"masked_office", "office_response", "research_search", "research_fetch"})
         fields = {"name", "arguments_sha256", "text_sha256", "kind"}
-        fields |= {"file_id", "source_sha256"} if kind == "masked_office" else {"url_hashes"}
+        fields |= {"file_id", "source_sha256"} if kind in {"masked_office", "office_response"} else {"url_hashes"}
+        if "response_roles" in descriptor:
+            _check(kind in {"masked_office", "office_response"})
+            fields.add("response_roles")
+            _anonymizer_response_roles(descriptor["response_roles"])
+        _check(kind != "office_response" or "response_roles" in descriptor)
         _check(set(descriptor) == fields)
         _model(descriptor["name"])
         for key in ("arguments_sha256", "text_sha256"):
             _sha256(descriptor[key])
-        if kind == "masked_office":
+        if kind in {"masked_office", "office_response"}:
             _uuid(descriptor["file_id"])
             _sha256(descriptor["source_sha256"])
         else:
@@ -390,13 +426,18 @@ def validate_anonymizer_context(value: dict) -> dict:
             # signed-token total bound applies; never truncate their bytes.
             _check(isinstance(call_id, str) and 0 < len(call_id) <= MAX_PROVENANCE_TOKEN_BYTES and all(ord(c) >= 32 for c in call_id))
             _check(isinstance(descriptor, dict)
-                   and set(descriptor) == {"text_sha256", "kind", "file_id", "source_sha256"}
-                   and descriptor["kind"] == "masked_office")
+                   and {"text_sha256", "kind", "file_id", "source_sha256"} <= set(descriptor)
+                   and set(descriptor) <= {"text_sha256", "kind", "file_id", "source_sha256", "response_roles"}
+                   and descriptor["kind"] in {"masked_office", "office_response"})
+            _check(descriptor["kind"] != "office_response" or "response_roles" in descriptor)
+            if "response_roles" in descriptor:
+                _anonymizer_response_roles(descriptor["response_roles"])
             _uuid(descriptor["file_id"])
             for key in ("text_sha256", "source_sha256"):
                 digest = descriptor[key]
                 _check(isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest))
-        result["trusted_inputs"] = {call_id: dict(descriptor) for call_id, descriptor in inputs.items()}
+        result["trusted_inputs"] = {call_id: {**descriptor, **({"response_roles": _anonymizer_response_roles(descriptor["response_roles"])}
+            if "response_roles" in descriptor else {})} for call_id, descriptor in inputs.items()}
     if "inventory" in value:
         _anonymizer_inventory(value["inventory"])
         result["inventory"] = list(value["inventory"])

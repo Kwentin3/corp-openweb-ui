@@ -11,7 +11,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import Response
-from pydantic import BaseModel, Field, computed_field, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationError, computed_field, field_validator, model_validator
 
 from .config import Settings, load_settings
 from .discovery import ObjectReadPayload, bounded_result, help_arguments, object_arguments
@@ -22,6 +22,7 @@ from .officecli import (
     SubprocessOfficeCliExecutor,
 )
 from .rendering import RenderOfficeRequest, checked_png
+from .word_text_response import OfficeCliDocumentResult, validate_word_text_result
 from .docx_text import body_paragraphs, require_preserved_text, synchronize_formtext_defaults
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
@@ -556,6 +557,10 @@ class InspectionResponse(BaseModel):
     auto_resident_disabled: bool
 
 
+class DocumentInspectionResponse(InspectionResponse):
+    officecli_result: OfficeCliDocumentResult
+
+
 class ApplyResponse(BaseModel):
     source: str
     source_file_id: str
@@ -903,7 +908,8 @@ def create_app(
 
     @app.post(
         "/v1/officecli/documents/inspect",
-        response_model=InspectionResponse,
+        response_model=DocumentInspectionResponse,
+        response_model_exclude_unset=True,
         operation_id="inspect_office_document",
         description=(
             "Read the single nearest DOCX attachment from the native current-message ancestry and return "
@@ -919,7 +925,7 @@ def create_app(
         message_id: Annotated[
             str | None, Header(alias="X-OpenWebUI-Message-Id")
         ] = None,
-    ) -> InspectionResponse:
+    ) -> DocumentInspectionResponse:
         bearer = authenticated_bearer(authorization)
         native_chat_id, native_message_id = _native_chat_message_ids(
             chat_id, message_id
@@ -938,6 +944,15 @@ def create_app(
                 payload = request.command_payload
                 annotated_output = officecli.run(*object_arguments(str(source), payload))
                 result = _inspection_result(annotated_output, payload)
+                try:
+                    validate_word_text_result(
+                        result, version=active_settings.expected_version,
+                        command=payload.command, mode=payload.mode, source=source,
+                    )
+                except ValidationError as error:
+                    raise OfficeCliFailure(
+                        "native Word text output does not match its pinned response contract"
+                    ) from error
                 auto_resident_disabled = annotated_output.auto_resident_disabled
                 result = bounded_result(result, payload)
                 result_sha256 = sha256(
@@ -945,7 +960,7 @@ def create_app(
                 ).hexdigest()
         except (OfficeCliFailure, OpenWebUiFailure, OSError) as error:
             raise _http_error(error) from error
-        return InspectionResponse(
+        return DocumentInspectionResponse(
             source=f"officecli v{active_settings.expected_version}",
             file_id=source_file_id,
             source_sha256=source_sha256,

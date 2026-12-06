@@ -705,7 +705,7 @@ class CorporateAnonymizer(CustomGuardrail):
                                                  schema_roles=schema_roles)
 
     @staticmethod
-    def _trusted_text_indices(inputs, data, state):
+    def _native_result_text_permissions(inputs, data, state):
         """Use the pinned native extraction mappings, never a global text hash.
 
         The same bytes in a foreign tool/user slot remain untrusted. Re-running
@@ -713,7 +713,7 @@ class CorporateAnonymizer(CustomGuardrail):
         """
         permissions = state.scope.get("trusted_inputs") or {}
         if not permissions:
-            return set()
+            return {}
         raw = data.get("input")
         if state.api == "responses":
             extracted = ResponsesInputHandler()._extract_guardrail_inputs(data, raw, ())
@@ -730,7 +730,7 @@ class CorporateAnonymizer(CustomGuardrail):
             offset = 0
         if texts != inputs.get("texts", []):
             raise ContextUnavailable("Штатное соответствие входных полей изменилось; доверенные результаты не отправлены.")
-        trusted, used = set(), set()
+        trusted, used = {}, set()
         for index, (message_index, content_index) in enumerate(mappings, offset):
             message = messages[message_index]
             identifier = _get(message, "call_id") if _get(message, "type") == "function_call_output" else _get(message, "tool_call_id")
@@ -741,15 +741,45 @@ class CorporateAnonymizer(CustomGuardrail):
             content = _get(message, field)
             if ((_get(message, "role") != "tool" and _get(message, "type") != "function_call_output")
                     or content_index is not None or not isinstance(content, str)
-                    or permission.get("kind") != "masked_office"
+                    or permission.get("kind") not in {"masked_office", "office_response"}
                     or hashlib.sha256(content.encode("utf-8")).hexdigest() != permission.get("text_sha256")):
                 raise ContextUnavailable("Проверенный результат чтения файла изменён; передача остановлена.")
-            state.session.validate_markers(content)
-            trusted.add(index)
+            if permission["kind"] == "masked_office":
+                state.session.validate_markers(content)
+            trusted[index] = permission
             used.add(identifier)
         if used != set(permissions):
             raise ContextUnavailable("Не найдено точное поле проверенного результата файла.")
         return trusted
+
+    @staticmethod
+    def _response_key_roles(value, descriptor):
+        """Expand a signed schema projection only after exact result-byte proof."""
+        def merge(target, source):
+            for identifier, keys in source.items():
+                target[identifier] = target.get(identifier, frozenset()) | keys
+        def visit(schema, node):
+            roles = {}
+            if isinstance(node, dict) and "properties" in schema:
+                properties = schema["properties"]
+                roles[id(node)] = frozenset(key for key in node if key in properties)
+                for key in node.keys() & properties.keys():
+                    merge(roles, visit(properties[key], node[key]))
+            if isinstance(node, list) and "items" in schema:
+                for child in node:
+                    merge(roles, visit(schema["items"], child))
+            for branch in schema.get("allOf", []):
+                merge(roles, visit(branch, node))
+            for keyword in ("anyOf", "oneOf"):
+                branches = [visit(branch, node) for branch in schema.get(keyword, [])]
+                if branches:
+                    common = set.intersection(*(set(branch) for branch in branches))
+                    # No type/discriminator guesses: differing object branches
+                    # can grant only the positions common to every branch.
+                    merge(roles, {identifier: frozenset.intersection(*(branch[identifier] for branch in branches))
+                                  for identifier in common})
+            return roles
+        return {identifier: {"keys": keys} for identifier, keys in visit(descriptor["projection"], value).items()}
 
     def _extra_strings(self, request_data, slots):
         # These are actual outbound provider-data surfaces, not LiteLLM's
@@ -1014,9 +1044,19 @@ class CorporateAnonymizer(CustomGuardrail):
             result["tool_calls"] = copy.deepcopy(inputs["tool_calls"])
         slots, arguments, content_json = [], [], []
         if masking:
-            trusted_texts = self._trusted_text_indices(inputs, request_data, state)
+            result_permissions = self._native_result_text_permissions(inputs, request_data, state)
+            trusted_texts = {index for index, permission in result_permissions.items() if permission["kind"] == "masked_office"}
             for index, text in enumerate(result["texts"]):
-                if text in argument_texts:
+                response_roles = result_permissions.get(index, {}).get("response_roles")
+                if response_roles:
+                    try:
+                        holder = [json.loads(text)]
+                    except ValueError as error:
+                        raise ContextUnavailable("Подтверждённый JSON результата не прочитан; отправка остановлена.") from error
+                    arguments.append((result["texts"], index, holder))
+                    self._strings(holder, 0, slots, trusted=index in trusted_texts, json_context=True,
+                                  schema_roles=self._response_key_roles(holder[0], response_roles))
+                elif text in argument_texts:
                     holder = [json.loads(text)]
                     arguments.append((result["texts"], index, holder))
                     self._strings(holder, 0, slots, trusted=index in trusted_texts, json_context=True)

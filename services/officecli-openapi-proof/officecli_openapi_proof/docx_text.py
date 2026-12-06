@@ -15,6 +15,30 @@ WORD = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
 WORD_NS = WORD[1:-1]
 
 
+def require_docx_package(path: Path) -> None:
+    """Confirm the actual Word main part, independently of a caller filename."""
+    try:
+        with ZipFile(path) as package:
+            relationships = ElementTree.fromstring(package.read('_rels/.rels'))
+            office = [part for part in relationships if part.get('Type') in {
+                'http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument',
+                'http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument',
+            }]
+            if (len(office) != 1 or office[0].get('TargetMode') == 'External'
+                    or office[0].get('Target', '').lstrip('/') != 'word/document.xml'):
+                raise ValueError('not a DOCX main document relationship')
+            types = ElementTree.fromstring(package.read('[Content_Types].xml'))
+            main = [part for part in types if part.get('PartName') == '/word/document.xml']
+            if len(main) != 1 or main[0].get('ContentType') != (
+                'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml'
+            ):
+                raise ValueError('not a DOCX Word main part')
+            if ElementTree.fromstring(package.read('word/document.xml')).tag != WORD + 'document':
+                raise ValueError('not a Word document root')
+    except (BadZipFile, KeyError, ElementTree.ParseError, ValueError) as error:
+        raise OfficeCliFailure('native Word text response requires actual DOCX bytes') from error
+
+
 def synchronize_formtext_defaults(path: Path, officecli) -> None:
     """Freeze completed FORMTEXT values for Word's open/F9, which uses ffData defaults.
 

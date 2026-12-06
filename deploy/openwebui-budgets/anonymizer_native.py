@@ -189,7 +189,7 @@ def _native_tool_text(result):
     return json.dumps(data, indent=2, ensure_ascii=False) if isinstance(data, dict) else str(data or "")
 
 
-async def _record_native_execution(request, metadata, name, arguments, result, kind, *, urls=None, file_id=None, source_sha256=None):
+async def _record_native_execution(request, metadata, name, arguments, result, kind, *, urls=None, file_id=None, source_sha256=None, response_roles=None):
     from employee_budget_provenance import sign_anonymizer_receipt, execution_arguments_digest, ANONYMIZER_MAX_URL_HASHES
 
     context = getattr(request.state, "_corp_anonymizer_native_producers", {}).get(id(metadata))
@@ -200,8 +200,10 @@ async def _record_native_execution(request, metadata, name, arguments, result, k
     arguments = {key: value for key, value in arguments.items() if not key.startswith("__")}
     descriptor = {"name": name, "arguments_sha256": execution_arguments_digest(arguments),
         "text_sha256": hashlib.sha256(_native_tool_text(result).encode()).hexdigest(), "kind": kind}
-    if kind == "masked_office":
+    if kind in {"masked_office", "office_response"}:
         descriptor.update(file_id=file_id, source_sha256=source_sha256)
+        if response_roles:
+            descriptor["response_roles"] = response_roles
     else:
         descriptor["url_hashes"] = sorted(set(urls or []))
     value = {**context["receipt"], "url_hashes": sorted(set(urls or [])), "executions": {str(uuid4()): descriptor}}
@@ -305,21 +307,25 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
                     execution["name"], execution["arguments_sha256"], execution["text_sha256"])}
                 if not matches:
                     continue
-                if execution["kind"] != "masked_office":
+                if execution["kind"] not in {"masked_office", "office_response"}:
                     if container_active or matches.intersection(prepared):
                         result["url_hashes"].update(execution["url_hashes"])
                     continue
                 try:
-                    _, actual, binding = await _office_file(execution["file_id"], user, root_chat_id, secret)
+                    _, actual, binding = await _office_file(execution["file_id"], user, root_chat_id, secret,
+                        require_classified=execution["kind"] == "masked_office")
                 except (ValueError, OSError):
                     continue
-                if binding["stage"] != "masked" or actual != execution["source_sha256"]:
+                if (actual != execution["source_sha256"] or execution["kind"] == "masked_office"
+                        and binding["stage"] != "masked"):
                     continue
                 for call_id in matches:
                     if (prepared.get(call_id) == (execution["name"], execution["arguments_sha256"])
                             and texts.get(call_id) == execution["text_sha256"]):
                         result["trusted_inputs"][call_id] = {key: execution[key]
                             for key in ("kind", "text_sha256", "file_id", "source_sha256")}
+                        if execution.get("response_roles"):
+                            result["trusted_inputs"][call_id]["response_roles"] = execution["response_roles"]
     if checkpoints_enabled:
         carrier = body.setdefault("litellm_metadata", {})
         require(isinstance(carrier, dict), "anonymizer_checkpoint_metadata")
@@ -767,6 +773,56 @@ def _plain_office_creation(params):
     return True
 
 
+def _office_response_contract(tool, name, advertised, request, user, metadata):
+    """Reuse the native resolver owner; caller schemas cannot issue result roles."""
+    if not _native_schema_roles({name: tool}, {name: advertised[name]}, request, user, metadata).get(name, {}).get("name"):
+        return None
+    original = _executor_original(tool["callable"])
+    bound = inspect.getclosurevars(original).nonlocals
+    native = __import__("sys").modules["open_webui.utils.tools"]
+    openapi = bound["tool_server_data"]["openapi"]
+    operations = [operation for path in openapi.get("paths", {}).values() if isinstance(path, dict)
+        for method, operation in path.items() if method in native.OPENAPI_HTTP_METHODS
+        and isinstance(operation, dict) and operation.get("operationId") == bound["function_name"]]
+    if len(operations) != 1:
+        return None
+    response = operations[0].get("responses", {}).get("200", {}).get("content", {}).get("application/json", {}).get("schema", {})
+    schema = native.resolve_schema(response, openapi.get("components", {}))
+    result = schema.get("properties", {}).get("officecli_result", {})
+    branches = result.get("anyOf", [result])
+    typed = [branch for branch in branches if isinstance(branch, dict) and branch.get("$id")
+             and branch.get("type") == "object" and branch.get("properties")]
+    if len(typed) != 1:
+        return None
+    schema["properties"]["officecli_result"] = typed[0]
+    return {"schema_id": typed[0]["$id"], "schema_sha256": hashlib.sha256(json.dumps(schema,
+        ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest(), "schema": schema}
+
+
+def _office_response_roles(contract):
+    """Transport a data-free property/items projection of the public schema."""
+    def project(schema):
+        result = {}
+        if isinstance(schema.get("properties"), dict):
+            result["properties"] = {key: project(child) for key, child in schema["properties"].items()}
+        if isinstance(schema.get("items"), dict):
+            result["items"] = project(schema["items"])
+        for keyword in ("anyOf", "oneOf", "allOf"):
+            branches = [project(child) for child in schema.get(keyword, []) if isinstance(child, dict)]
+            if branches:
+                result[keyword] = branches
+        return result
+    return {"schema_id": contract["schema_id"], "schema_sha256": contract["schema_sha256"],
+            "projection": project(contract["schema"])}
+
+
+def _office_response_applicable(contract, data, payload):
+    # Match the versioned public producer contract, never an Any-body shape.
+    return (contract is not None and contract["schema_id"] == "urn:officecli:1.0.152:word:view:text"
+            and data.get("source") == "officecli v1.0.152"
+            and payload.get("command", "view") == "view" and payload.get("mode", "annotated") == "text")
+
+
 async def _office_permissions(body, metadata, request, user, root_chat_id, secret, advertised):
     """Reuse native File ownership/classification and the registered Office API."""
     from employee_budget_provenance import tool_schema_digest
@@ -823,7 +879,9 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
                 "files": {fid: value["sha256"] for fid, value in bindings.items() if value["format"] == format}}
         if hasattr(function, "_anonymizer_office_original"):
             continue
-        async def office(*args, _function=function, _operation=operation, _name=name, **kwargs):
+        contract = (_office_response_contract(tool, name, advertised, request, user, metadata)
+                    if operation == "inspect_office_document" else None)
+        async def office(*args, _function=function, _operation=operation, _name=name, _contract=contract, **kwargs):
             format = creates.get(_operation, applies.get(_operation))
             source = None
             if _operation in applies or _operation == "render_office_file":
@@ -842,18 +900,26 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
             data, headers = result if isinstance(result, tuple) and len(result) == 2 else (result, {})
             if _operation in inspects and isinstance(data, dict) and data.get("file_id"):
                 file_id = data["file_id"]
+                payload = kwargs.get("command_payload") or {}
+                typed = _contract if _office_response_applicable(_contract, data, payload) else None
                 try:
                     _, actual, binding = await _office_file(file_id, user, root_chat_id, secret)
                 except (ValueError, OSError):
-                    return result  # Ordinary templates stay protected, without issued-marker trust.
+                    if not typed:
+                        return result  # Unclassified documents never grant issued-marker trust.
+                    _, actual, _ = await _office_file(file_id, user, root_chat_id, secret, require_classified=False)
+                    binding = None
                 require(not kwargs.get("file_id") or kwargs["file_id"] == file_id, "anonymizer_office_read_file")
                 require(data.get("source_sha256") == actual, "anonymizer_office_read_snapshot")
-                data["anonymizer_stage"] = ("approved_baseline" if binding["stage"] == "approved_baseline"
-                    else "masked_with_approved_baseline" if binding.get("baseline") and binding["stage"] == "masked" else binding["stage"])
-                if binding["stage"] == "masked":
+                if binding:
+                    data["anonymizer_stage"] = ("approved_baseline" if binding["stage"] == "approved_baseline"
+                        else "masked_with_approved_baseline" if binding.get("baseline") and binding["stage"] == "masked" else binding["stage"])
+                masked_read = binding is not None and binding["stage"] == "masked"
+                if masked_read or typed:
                     params = {key: value for key, value in kwargs.items() if not key.startswith("__")}
-                    await _record_native_execution(request, metadata, _name, params, result, "masked_office",
-                        file_id=file_id, source_sha256=actual)
+                    await _record_native_execution(request, metadata, _name, params, result,
+                        "masked_office" if masked_read else "office_response", file_id=file_id, source_sha256=actual,
+                        response_roles=_office_response_roles(typed) if typed else None)
             elif _operation == "render_office_file":
                 require(isinstance(data, str) and data.startswith("data:image/png;base64,")
                         and headers.get("X-OfficeCLI-Source-SHA256") == source["sha256"], "anonymizer_office_preview_snapshot")
