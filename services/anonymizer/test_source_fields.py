@@ -405,6 +405,70 @@ class SourceFieldTest(unittest.TestCase):
                 self.assertEqual((raw.entity_type, raw.score, other.entity_type, other.score),
                                  ("ORGANIZATION", .85, "ORGANIZATION", .73))
 
+    def test_standalone_quoted_company_bounds_crossing_native_org_at_its_line(self):
+        company = 'АО «Пробная мастерская»'
+        text = f'  {company} \t\r\nРЕЕСТР: февраль–апрель; подразделение Ж-728'
+        start = text.index(company)
+        for owner in ('SpacyRecognizer', 'SlovnetRecognizer'):
+            with self.subTest(owner=owner):
+                raw = RecognizerResult('ORGANIZATION', start, len(text), .85,
+                    recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: owner})
+                output = SourceFieldContextEnhancer().enhance_using_context(text, [raw], None, [])
+                self.assertIn(raw, output)
+                self.assertEqual([(r.start, r.end) for r in output], [(start, start + len(company))])
+                self.assertEqual((raw.entity_type, raw.score), ('ORGANIZATION', .85))
+
+    def test_standalone_company_limit_keeps_following_independent_private_witnesses(self):
+        company, second = 'АО «Пробная мастерская»', 'ООО «Учебная пристань»'
+        person, account = 'Карпов Артём Викторович', '40702810765432109876'
+        text = (f'{company}\nРЕЕСТР: февраль–апрель; подразделение Ж-728\n'
+                f'{person}\nР/с: {account}\n{second}')
+        raw = self.native_result(text, text, 'ORGANIZATION', 'SpacyRecognizer')
+        other = [self.native_result(text, person, 'PERSON', 'SlovnetRecognizer'),
+                 self.native_result(text, second, 'ORGANIZATION', 'SpacyRecognizer')]
+        signed = SignedFieldRecognizer().analyze(text, ['BANK_ACCOUNT_RF'])
+        for result in signed:
+            result.recognition_metadata = {RecognizerResult.RECOGNIZER_NAME_KEY: 'SignedFieldRecognizer'}
+        output = SourceFieldContextEnhancer().enhance_using_context(text, [raw, *other, *signed], None, [])
+        self.assertEqual((raw.start, raw.end), (0, len(company)))
+        for result, value in zip(other, (person, second)):
+            self.assertIn(result, output)
+            self.assertEqual((result.start, result.end), (text.index(value), text.index(value) + len(value)))
+        self.assertTrue(any(r.entity_type == 'BANK_ACCOUNT_RF' and (r.start, r.end) ==
+                            (text.index(account), text.index(account) + len(account)) for r in output))
+
+    def test_standalone_company_limit_retains_known_and_decoded_private_values(self):
+        company = 'АО «Пробная мастерская»'
+        text = f'{company}\nОтделение Северного узла'
+        for owner in ('KnownSourceValues', 'KnownSession0'):
+            with self.subTest(owner=owner):
+                raw = self.native_result(text, text, 'ORGANIZATION', 'SpacyRecognizer')
+                known = self.native_result(text, text, 'ORGANIZATION', owner, 1.0)
+                output = SourceFieldContextEnhancer().enhance_using_context(text, [raw, known], None, [])
+                self.assertIn(known, output)
+                self.assertEqual((known.start, known.end, known.score), (0, len(text), 1.0))
+        for key in ('legal_name', 'short_name'):
+            with self.subTest(key=key):
+                raw = self.native_result(text, text, 'ORGANIZATION', 'SpacyRecognizer')
+                declared = SignedFieldRecognizer().enhance_using_context(text, [], [], None, context=[key])
+                output = SourceFieldContextEnhancer().enhance_using_context(text, [raw, *declared], None, [], context=[key])
+                self.assertIn(raw, output)
+                self.assertEqual((raw.start, raw.end), (0, len(text)))
+                self.assertTrue(any(r in output and (r.start, r.end) == (0, len(text)) for r in declared))
+
+    def test_standalone_company_limit_does_not_clip_multiline_or_quoted_prose(self):
+        cases = (('АО «Пробная\nмастерская»\nОтделение узла', 0),
+                 ('Обсудили АО «Пробная мастерская»\nОтделение узла', len('Обсудили ')),
+                 ('АО «Пробная мастерская» направило письмо\nОтделение узла', 0),
+                 ('«Пробная мастерская»\nОтделение узла', 0))
+        for text, start in cases:
+            with self.subTest(text=text):
+                raw = RecognizerResult('ORGANIZATION', start, len(text), .85,
+                    recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: 'SpacyRecognizer'})
+                output = SourceFieldContextEnhancer().enhance_using_context(text, [raw], None, [])
+                self.assertIn(raw, output)
+                self.assertEqual((raw.start, raw.end), (start, len(text)))
+
     def test_pipe_and_tsv_columns_keep_empty_cells_and_repeated_offsets(self):
         for separator in ("|", "\t"):
             lines = [separator.join(("Компания", "Представитель", "Роль", "Сумма")), separator.join(("Тестовая мастерская", "Зотов Пётр Ильич", "исполнитель", "3405073817")), separator.join(("Тестовая мастерская", "", "заказчик", "3405073817"))]

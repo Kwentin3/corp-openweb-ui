@@ -779,9 +779,21 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                     and any(r.end <= person.start and person.end <= declared.end for person in native_people)]
             if ends:
                 company_ends[declared.start] = max(ends)
+        declared_org_context = context and len(context) == 1 and _kind(context[0].strip()) == 'ORGANIZATION'
         for result in raw_results:
-            if not _known_result(result) and result.entity_type == "ORGANIZATION" and result.start in company_ends:
-                result.end = min(result.end, company_ends[result.start])
+            if not _known_result(result) and result.entity_type == 'ORGANIZATION':
+                result.end = min(result.end, company_ends.get(result.start, result.end))
+                # A complete legal/quoted company alone on a physical line is
+                # already bounded. Only crossing native NER uses this limit;
+                # typed/known values and independent following witnesses remain.
+                if not declared_org_context and any(result is native for native in native_orgs):
+                    quoted = QUOTED_COMPANY.match(text, result.start, result.end)
+                    if quoted and quoted.end() < result.end:
+                        line_start = text.rfind('\n', 0, result.start) + 1
+                        line_end = text.find('\n', quoted.end(), result.end)
+                        if (line_end >= 0 and not text[line_start:result.start].strip()
+                                and not text[quoted.end():line_end].strip()):
+                            result.end = quoted.end()
         # Generation is source-local. Session receives finalized actual values,
         # preserving normal known-literal recovery, never unseen candidates.
         repeated = _document_org_repeats(text, native_orgs, raw_results, nlp_artifacts, fields, include_covered=bool(metadata))
