@@ -41,9 +41,13 @@ SENSITIVE_TYPES = (
     ("BANK_ACCOUNT_RF", rf"(?:{_rf_label('р/с')}|{_rf_label('к/с')}|(?:лицевой|расч[её]тный|корреспондентский|банковский)[ \t]+сч[её]т|сч[её]т[ \t]+для[ \t]+перечисления)"),
     ("CREDIT_CARD", r"(?:карта|номер[ \t]+карты)"),
     ("PHONE_RF", r"(?:телефон|тел\.)"),
-    ("EMAIL_ADDRESS", r"(?:(?:эл\.?[ \t]*)?почта|e-mail)"),
+    ("EMAIL_ADDRESS", r"(?:(?:эл\.?[ \t]*)?почта|e-?mail)"),
 )
 SENSITIVE = r"(?:" + "|".join(head for _, head in SENSITIVE_TYPES) + r")(?:[ \t]+[а-яёa-z]+){0,4}"
+# A caption extension uses exactly the existing email head, not its optional
+# free-form qualifiers. Its next source coordinate is a ready native email.
+EMAIL_CAPTION = re.compile(r"(?:" + next(head for entity, head in SENSITIVE_TYPES
+    if entity == "EMAIL_ADDRESS") + r")(?:[ \t]*:[ \t]*|[ \t]+)", re.I)
 ADDRESS_INTRODUCER = r"(?:по[ \t]+адресу|адрес(?=[ \t]+[0-9]))"
 CITY = r"(?:город|city)"
 # A typed line can omit the colon before an abbreviated, quoted company.
@@ -59,7 +63,9 @@ SENSITIVE_NUMBER = re.compile(rf"(?i)(?<!\w)(?P<label>{SENSITIVE}|{BANK_CONTEXT}
 # The caption is bounded by its physical line/colon and native sentence below;
 # its words never declare a private value or replace an observed person/company.
 BANK_SLOT = re.compile(rf"(?i)(?<!\w)(?P<label>{BANK_CONTEXT})(?!\w)[ \t]+[^:\r\n;!?]+:[ \t]*")
-RAW_NUMBER = re.compile(r"[+0-9ОоOoІіIlLЗз]+(?:[ \t\r\n()/.-]+[0-9ОоOoІіIlLЗз]+)*")
+# A printed number sign is internal grouping only when followed by another
+# numeric/OCR group; it never consumes a word or repairs source characters.
+RAW_NUMBER = re.compile(r"[+0-9ОоOoІіIlLЗз]+(?:[ \t\r\n()/№.-]+[0-9ОоOoІіIlLЗз]+)*")
 NEXT_VALUE_HEADER = re.compile(r"[^\W\d_]+(?:[ \t]+[^\W\d_]+){0,4}[ \t]*:")
 SEPARATOR = r"[:№—–]"
 HEADER = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS}|{CITY}|{ORG}|{PERSON}|{BUSINESS}|{SENSITIVE}|{BANK_CONTEXT})(?!\w)[ \t]*(?P<sep>{SEPARATOR})[ \t]*")
@@ -299,7 +305,9 @@ def _table_fields(lines):
                 pair.pop(0)
             while pair and not pair[-1][0]:
                 pair.pop()
-            if len(pair) == 2:
+            # A lone semicolon also separates ordinary prose. Its CSV path
+            # below still requires a real multi-column header/data structure.
+            if delimiter in {"|", "\t"} and len(pair) == 2:
                 label, caption_start, caption_end = pair[0]
                 value, value_start, value_end = pair[1]
                 kind, entity = _field_role(label)
@@ -515,6 +523,10 @@ def source_fields(text, morph=None):
                 if not re.search(SEPARATOR, header.group()):
                     number = RAW_NUMBER.match(text, start, end)
                     if number is not None:
+                        # Confusable OCR letters at the start of an ordinary
+                        # word are not a complete numeric value token.
+                        if number.end() < end and (text[number.end()].isalnum() or text[number.end()] == "_"):
+                            continue
                         end = number.end()
                 else:
                     next_index = index + (2 if start >= line.end() else 1)
@@ -940,6 +952,11 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
         results = []
         people = {i for r in raw_results if r.entity_type == "PERSON" for i in range(r.start, r.end)}
         emails = {i for r in raw_results if r.entity_type == "EMAIL_ADDRESS" for i in range(r.start, r.end)}
+        private_orgs = [(f.start, f.end) for f in fields if f.kind == "ORGANIZATION"]
+        private_orgs.extend((m.start(), m.end()) for m in QUOTED_COMPANY.finditer(text))
+        private_orgs.extend((r.start, r.end) for r in raw_results if r.entity_type == "ORGANIZATION"
+            and (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY)
+            not in {"SpacyRecognizer", "SlovnetRecognizer"})
         address_parts = [r for r in raw_results if (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY) == "NatashaAddressRecognizer"]
         # A structured native address prefix can complete its own untyped
         # physical table cell. A separate person/company in the remaining
@@ -973,12 +990,16 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                     and not (f.kind == "DOCUMENT_HEADER" and result.entity_type == "PERSON")
                     for f in metadata) and not any(start < result.end and result.start < end for start, end in protected):
                 continue
-            # A syntactically complete native email owns the same exact
-            # interval over a statistical ORG guess. Signed/known literals and
-            # merely crossing/containing ORGs retain their existing ownership.
+            # A ready email owns its exact interval. A containing statistical
+            # ORG can additionally consist only of the bounded email caption;
+            # explicit/known company values and arbitrary extra words stay private.
             if (result.entity_type == "ORGANIZATION" and owner in {"SpacyRecognizer", "SlovnetRecognizer"}
-                    and any(r.entity_type == "EMAIL_ADDRESS" and r.start == result.start and r.end == result.end
+                    and any(r.entity_type == "EMAIL_ADDRESS" and r.end == result.end
                             and (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY) == "EmailRecognizer"
+                            and (r.start == result.start or (
+                                result.start < r.start and not declared_org_context
+                                and EMAIL_CAPTION.fullmatch(text[result.start:r.start])
+                                and not any(a <= result.start and result.end <= b for a, b in private_orgs)))
                             for r in raw_results)):
                 continue
             if result.entity_type == "LOCATION" and owner == "SignedFieldRecognizer":

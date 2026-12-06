@@ -1418,7 +1418,7 @@ class SourceFieldTest(unittest.TestCase):
 
 
     def test_key_value_geometry_uses_shared_qualified_role_and_exact_raw_bounds(self):
-        for separator in ("|", "\t", ";"):
+        for separator in ("|", "\t"):
             text = f"🙂\nКПП продавца {separator} 56O3 01 842\nКПП получателя {separator} 572301001"
             with self.subTest(separator=separator):
                 for value in ("56O3 01 842", "572301001"):
@@ -1558,6 +1558,76 @@ class SourceFieldTest(unittest.TestCase):
             text = caption + " " + number
             with self.subTest(no_identifier_grant=caption):
                 self.assertTrue(any(r.entity_type == "PHONE_RF" for r in self.analyze(text)))
+
+
+
+    def test_semicolon_prose_does_not_declare_a_two_cell_rf_value(self):
+        for text in ("Паспорта сверены оператором; символ O сохранён в исходной записи.",
+                     "ИНН ещё уточняется; копия будет направлена позже.",
+                     "Паспорт; 56 19 № 371842"):
+            with self.subTest(narrative=text):
+                self.assertFalse(any(f.kind == "SENSITIVE" for f in source_fields(text)))
+                self.assertFalse(any(r.entity_type == "PASSPORT_RF" for r in self.analyze(text)))
+        # Existing native semicolon CSV columns are a different geometry.
+        text = "КПП;ИНН\n572301001;5723018421"
+        self.assert_span(text, "KPP_RU", "572301001")
+        self.assert_span(text, "INN_RU", "5723018421")
+        self.assert_span("Паспорт: 56 19 № 371842; Номер заказа: 872",
+                         "PASSPORT_RF", "56 19 № 371842")
+
+    def test_printed_number_sign_groups_only_the_local_signed_numeric_value(self):
+        for value in ("56 19 № 371842", "56 1O № 371843", "56 1O№371843"):
+            for label in ("паспорт ", "Паспорт: "):
+                text = "🙂\nДокумент: " + label + value + "; Номер заказа: 872"
+                with self.subTest(value=value, label=label):
+                    self.assert_span(text, "PASSPORT_RF", value)
+                    self.assertFalse(any(r.entity_type == "PASSPORT_RF" and "872" in text[r.start:r.end]
+                                         for r in self.analyze(text)))
+        # The grouping rule belongs to explicit RF values, not passport digits
+        # from this regression, and never makes bare/ordinary numbers sensitive.
+        self.assert_span("СНИЛС 148 № 629 № 537 05, Номер заказа: 872",
+                         "SNILS", "148 № 629 № 537 05")
+        for text in ("56 19 № 371842", "Номер заказа: 56 19 № 371842"):
+            self.assertFalse(any(r.entity_type == "PASSPORT_RF" for r in self.analyze(text)))
+        text = "паспорт 56 19 № Документ: копия"
+        self.assert_span(text, "PASSPORT_RF", "56 19")
+        self.assertFalse(any("Документ" in text[r.start:r.end] for r in self.analyze(text)))
+
+    def test_native_email_caption_beats_only_a_proven_statistical_extension(self):
+        value = "engineer@sample.example"
+        # Exercise the existing registry's native-pattern owner, including its
+        # privacy policy for reserved/private domains; no second PSL validator.
+        recognizer = next(r for r in self.analyzer.registry.recognizers if r.name == "EmailRecognizer")
+
+        def enhance(text, org, other=()):
+            emails = recognizer.analyze(text, ["EMAIL_ADDRESS"])
+            self.assertTrue(any(text[r.start:r.end] == value for r in emails))
+            return SourceFieldContextEnhancer().enhance_using_context(
+                text, [*emails, org, *other], None, self.analyzer.registry.recognizers)
+
+        for caption in ("email ", "E-Mail ", "Почта ", "эл. почта: "):
+            text = "Сообщение: " + caption + value
+            for owner in ("SpacyRecognizer", "SlovnetRecognizer"):
+                raw = self.native_result(text, caption + value, owner=owner, score=.85)
+                with self.subTest(caption=caption, owner=owner):
+                    output = enhance(text, raw)
+                    self.assertNotIn(raw, output)
+                    self.assertTrue(any(r.entity_type == "EMAIL_ADDRESS" and text[r.start:r.end] == value
+                                        for r in output))
+        for text in ("Контрагент " + value, "email Академия " + value, "email " + value + " отдел"):
+            raw = self.native_result(text, text, owner="SpacyRecognizer", score=.85)
+            self.assertIn(raw, enhance(text, raw))
+        for text in ('ООО «email ' + value + '»', "Компания: email " + value):
+            raw = self.native_result(text, "email " + value, owner="SpacyRecognizer", score=.85)
+            self.assertIn(raw, enhance(text, raw))
+        text = "email " + value
+        for owner in ("SignedFieldRecognizer", "KnownSourceValues", "KnownSession0"):
+            raw = self.native_result(text, text, owner="SpacyRecognizer", score=.85)
+            literal = self.native_result(text, text, owner=owner, score=1)
+            with self.subTest(private_owner=owner):
+                output = enhance(text, raw, [literal])
+                self.assertIn(raw, output)
+                self.assertIn(literal, output)
 
 
 class SourceSemanticBoundaryTest(unittest.TestCase):
