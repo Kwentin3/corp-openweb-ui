@@ -1,5 +1,36 @@
 # Native child to actual Office artifact
 
+## Native schema qualification, 2026-12-06
+
+The immutable CI Office candidate from source `6a61a340` exported its complete
+OpenAPI through the installed app, without a source overlay. App SHA256
+`e8b44e576e64c338595b31682a532134fb3a306c4992302aa88fd62146cb5e90`
+and all 21 locked dependency versions matched, including FastAPI 0.142.2,
+Pydantic 2.13.5 and Python 3.11.16. Native export: 78,187 bytes, SHA256
+`e68f7ea2ddeb336c572a1d2b8a4156814a2333d2418afda093fb53de86e2922c`.
+The optional presentation source intent accepts only omission, null or its one
+allowed string; eight wrong values failed validation before any Office effect.
+The single-member enum preserves this constraint through native Gemini schema
+conversion, where the former single-value `const` was lost.
+
+The full candidate intentionally differs from the frozen production schema:
+five enum representation changes and ten previously accepted Office
+finalization/source-hash/guidance changes. The strict old-production equality
+check failed and remains retained. Against the same-source local candidate,
+only two native FastAPI validation-error response metadata fields differed;
+all 14 tool input schemas matched the already qualified native Gemini
+projection. This qualifies the candidate schema, not unchanged production.
+
+CI export identified config digest `381d4279...`; the importing Docker engine
+identified immutable OCI manifest `b4a7bc13...`. Their exact retained archive
+chain and all ten RootFS layers matched. The initial config-as-engine-ID
+inspection failure is retained; no second import was needed. One schema-only
+container ran with no network, 512 MiB, one CPU, PIDs 96 and a 60-second bound.
+Office effects, model calls and database calls were zero. The container and
+both owned staging directories were removed; immutable images and private
+evidence remain for delivery. The catalog consumer uses the full native export
+with explicit image/app/schema pins; production configuration was not changed.
+
 ## Accepted XLSX/PPTX engineering scope
 
 Run `a38ed3ac6d714d39bbfe615e603f2edf` completed on actual mounted source
