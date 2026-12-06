@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from enum import StrEnum
 from threading import BoundedSemaphore
 from hashlib import sha256
 from pathlib import Path
@@ -473,9 +474,14 @@ class ApplyPresentationBatchRequest(NativePptxReference):
         return value
 
 
+class PresentationSourceIntent(StrEnum):
+    # Native Gemini tool schemas retain enum, but omit Literal's const keyword.
+    NEW_INDEPENDENT_PRESENTATION = "new_independent_presentation"
+
+
 class CreatePresentationRequest(BaseModel):
     output_name: str = Field(min_length=6, max_length=120)
-    source_intent: Literal["new_independent_presentation"] | None = Field(
+    source_intent: PresentationSourceIntent | None = Field(
         default=None,
         description=(
             "Set only when the user explicitly requests a new presentation independent of "

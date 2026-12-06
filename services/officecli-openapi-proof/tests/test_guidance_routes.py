@@ -753,6 +753,64 @@ def test_create_presentation_allows_explicitly_independent_deck_with_attached_pp
     assert [call[0] for call in files.calls] == ["upload", "attach"]
 
 
+def test_presentation_source_intent_openapi_exposes_single_string_enum() -> None:
+    client = TestClient(create_app(RecordingOfficeCli(), RecordingOpenWebUi(), settings()))
+    schema = client.get("/openapi.json").json()
+    components = schema["components"]["schemas"]
+    intent = components["CreatePresentationRequest"]["properties"]["source_intent"]
+
+    assert intent["anyOf"] == [
+        {"$ref": "#/components/schemas/PresentationSourceIntent"},
+        {"type": "null"},
+    ]
+    assert "source_intent" not in components["CreatePresentationRequest"]["required"]
+    assert components["PresentationSourceIntent"] == {
+        "type": "string",
+        "enum": ["new_independent_presentation"],
+        "title": "PresentationSourceIntent",
+    }
+
+
+@pytest.mark.parametrize("source_intent", [None, "new_independent_presentation"])
+def test_create_presentation_accepts_optional_source_intent(source_intent: str | None) -> None:
+    executor = RecordingOfficeCli()
+    files = RecordingOpenWebUi()
+    response = TestClient(create_app(executor, files, settings())).post(
+        "/v1/officecli/presentations/create",
+        headers={"Authorization": "Bearer user-session", "X-OpenWebUI-Chat-Id": "chat",
+                 "X-OpenWebUI-Message-Id": "assistant-now"},
+        json={"output_name": "proposal.pptx", "source_intent": source_intent,
+              "commands": [{"command": "add", "type": "slide"}]},
+    )
+
+    assert response.status_code == 200, response.text
+    assert [call[0] for call in executor.calls] == ["create", "batch", "validate"]
+    assert files.uploaded is not None
+    if source_intent is None:
+        assert ("has-pptx", ("chat", "assistant-now")) in files.calls
+    else:
+        assert not any(call[0] == "has-pptx" for call in files.calls)
+
+
+@pytest.mark.parametrize("source_intent", ["", "other", "NEW_INDEPENDENT_PRESENTATION", True, 0, [], {}])
+def test_create_presentation_rejects_other_source_intents_before_effects(source_intent: object) -> None:
+    executor = RecordingOfficeCli()
+    files = RecordingOpenWebUi()
+    response = TestClient(create_app(executor, files, settings())).post(
+        "/v1/officecli/presentations/create",
+        headers={"Authorization": "Bearer user-session", "X-OpenWebUI-Chat-Id": "chat",
+                 "X-OpenWebUI-Message-Id": "assistant-now"},
+        json={"output_name": "proposal.pptx", "source_intent": source_intent,
+              "commands": [{"command": "add", "type": "slide"}]},
+    )
+
+    assert response.status_code == 422
+    assert any(error["loc"] == ["body", "source_intent"] for error in response.json()["detail"])
+    assert executor.calls == []
+    assert files.calls == []
+    assert files.uploaded is None
+
+
 def test_create_presentation_does_not_guess_when_native_history_is_unavailable() -> None:
     class UnavailableHistory(RecordingOpenWebUi):
         def has_nearest_pptx_attachment(self, chat_id: str, message_id: str, authorization: str) -> bool:
