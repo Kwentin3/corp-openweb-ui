@@ -8,6 +8,16 @@ from urllib.parse import urlsplit
 import httpx
 
 
+class DetectorInputLimitError(ValueError):
+    """A complete input item cannot fit; carries counts, never source values."""
+
+    def __init__(self, reason, actual, maximum):
+        self.reason = reason
+        self.actual = actual
+        self.maximum = maximum
+        super().__init__(f"Detector input limit exceeded ({reason}: {actual} > {maximum})")
+
+
 class DetectorClient:
     def __init__(self, url, token, ca_file, *, allow_http_loopback=False, timeout=20.0):
         parsed = urlsplit(url)
@@ -55,15 +65,24 @@ class DetectorClient:
                 data["source_kind"] = source_kind
             return data
 
-        def exceeds(items, candidates):
-            return (len(items) > 256 or len(candidates) > 256
-                    or sum(map(len, items)) + sum(len(value) for kind, value in candidates) + sum(map(len, context)) > 100000
-                    or len(json.dumps(payload(items, candidates), ensure_ascii=False).encode("utf-8")) > 512 * 1024)
+        def limit_violation(items, candidates):
+            for reason, actual, maximum in (
+                ("text_items", len(items), 256),
+                ("known_values", len(candidates), 256),
+                ("combined_chars", sum(map(len, items)) + sum(len(value) for kind, value in candidates) + sum(map(len, context)), 100000),
+            ):
+                if actual > maximum:
+                    return reason, actual, maximum
+            size = len(json.dumps(payload(items, candidates), ensure_ascii=False).encode("utf-8"))
+            if size > 512 * 1024:
+                return "json_bytes", size, 512 * 1024
+            return None
 
         async def send():
             raw = json.dumps(payload(batch, known_batch), ensure_ascii=False).encode("utf-8")
-            if exceeds(batch, known_batch):
-                raise ValueError("Detector batch exceeds the complete JSON limit")
+            violation = limit_violation(batch, known_batch)
+            if violation is not None:
+                raise DetectorInputLimitError(*violation)
             response = await self.client.post(self.url, content=raw, headers={"Content-Type": "application/json"})
             response.raise_for_status()
             result = response.json()
@@ -72,12 +91,14 @@ class DetectorClient:
             output.extend(result)
 
         for text in texts:
-            if not isinstance(text, str) or len(text) > 100000:
-                raise ValueError("Detector text exceeds the complete input limit")
+            if not isinstance(text, str):
+                raise ValueError("Detector text must be a string")
+            if len(text) > 100000:
+                raise DetectorInputLimitError("text_chars", len(text), 100000)
             # Split between complete texts, never truncate a semantic value.
             candidate = batch + [text]
             matches = {(kind, value) for kind, value in known if value in text}
-            if batch and exceeds(candidate, known_batch | matches):
+            if batch and limit_violation(candidate, known_batch | matches) is not None:
                 await send()
                 batch = []
                 known_batch = set()
