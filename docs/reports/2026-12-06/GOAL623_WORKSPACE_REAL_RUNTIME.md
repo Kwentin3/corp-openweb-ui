@@ -2,7 +2,7 @@
 
 Дата: 6 декабря 2026 года. Текущая запись исполнения и полный продуктовый контракт — [issue #623](https://github.com/Kwentin3/corp-openweb-ui/issues/623). Этот документ фиксирует фактические результаты продолжения после [ревью 7457021799](https://github.com/Kwentin3/corp-openweb-ui/issues/623#issuecomment-7457021799), а не отдельный план.
 
-Владелец поручил продолжить полный GOAL. Принятый последовательный HTTPS baseline отдельного текста сохраняется; он не подтверждает полный Workspace-ход. Качество сохранённого v11 — FAIL. Защита рабочего портала OFF; PRODUCT PASS и разрешение на включение не заявляются.
+Владелец поручил продолжить полный GOAL. Принятый последовательный HTTPS baseline отдельного текста сохраняется; он не подтверждает полный Workspace-ход. Первый независимый v11 дал FAIL; после ограниченной доработки тот же набор прошёл как seen-регрессия. Новый независимый итог также FAIL; критерии не изменены. Защита рабочего портала OFF; PRODUCT PASS и разрешение на включение не заявляются.
 
 ## Исходное реальное окно: отказ до провайдера
 
@@ -92,11 +92,61 @@ Read-only snapshot actual profile подтвердил использовани�
 
 Для actual child-окна native Config остаётся единственным владельцем лимитов:12 iterations/30000 chars, scoped concurrency/background=false; глобальный builtin enable=false сохраняется, direct internal delegate не требует его включения. Этот Config общий для native subsystem, его rollout требует учёта других callers. Реальный NER/OfficeCLI/File сценарий ещё не принят; прежние51 native adapter tests не повторяются ради отчёта.
 
+Два первых actual Office-окна сохранены как FAIL до Office effects. В `89a7f3f8466d4bde94fa7bf8606b8f86` было2 настоящих DetectorHTTP200 и один provider request: fixed oracle искал FileID в USER, хотя native Skill уже передал его модели в instructions. Искусственно дописанный тестом USER metadata хвост вместе с компанией попал в один ORG span; full-context reconstruction не доказывает правильные семантические границы этой маски. Коррекция убирает искусственный append и копирует публичную ссылку из actual native Skill, без private original map. Во втором окне `0cb789d083ec45bc86b02f9b5a58ab48` выполнен один native child и3 provider requests; oracle не учитывал, что child получает тот же полный Skill в native Responses input с role=developer, а не только в instructions. Повторная source-only коррекция проверена на всех трёх сохранённых parent/child/parent payloads, с отказом для USER/tool decoys. Потери Skill в runtime не было; все3 full-context comparisons true.
+
+Оба owned cleanup подтверждены, production/API35d не менялись. При втором запуске WUI peak достиг832 MiB cap; это само по себе не доказательство OOM. Existing supervisor ошибочно выбирал прежнюю blocking-ветвь вместо своего готового resource-sampling loop: host abort-floor в двух отрицательных окнах не подтверждён. Исправлен выбор того же loop, без нового monitor/runner. Следующее адресное окно использует WUI1280/GW960/Office512 MiB, суммарно2752 MiB/2CPU, preflight MemAvailable3,5GiB, host floor512MiB и прежние deadlines/case caps. Terminal OOM/memory events сохраняются до exact-owned удаления. Scope — direct attachment + pinned Skill; generic employee discovery этим не принимается.
+
+## Ограниченная доработка полей и seen-регрессия
+
+Кандидат `04988c70` + `23147574` меняет три service-файла. В существующем source-field owner общий label/key terminal-head contract даёт тип для составных банковских ключей; native CSV geometry распознаёт пару «подпись | значение» с исходными координатами. Публичные заголовки ограничены типом документа и конкретной nominal action-конструкцией, а не любым uppercase-текстом. Явные product/series identifiers используют прежнюю business-роль; generic «код + bounded genitive caption» создаёт лишь PHONE_ID: он исключает только baseline weak native PhoneRecognizer, не RF/NER/signed/known, и не внутри quoted company. Новый общий semantic parser не добавлен. MorphAnalyzer переиспользуется от существующего address recognizer. Точный native EmailRecognizer подавляет только coextensive statistical ORG; общая overlap policy и ИП не меняются.
+
+Native NoNN:157 PASS для базового snapshot и6 PASS окончательных PHONE_ID/quoted/known/RF кейсов. Первый тестовый FAIL из-за ошибочного размещения helpers сохранён; legacy exact-key предпосылка заменена новым terminal-head contract с положительным и отрицательными примерами. Эти проверки подтверждают механизм, не служат независимым качественным набором.
+
+Один повтор неизменного v11 (RunId `aba94f7ef69b43f98f07771517f6317a`, tag `v11-seen-fields-7e0e0313`) дал:
+
+| Метрика | Исходный независимый v11 | Seen после доработки |
+| --- | ---: | ---: |
+| Полностью закрытые значения | 102/106 | 106/106 |
+| Реквизиты и контакты | 49/53 | 53/53 |
+| ФИО/компании/адреса | 53/53 | 53/53 |
+| Лишние буквы/цифры | 63/3863 =1,63086% | 2/3863 =0,0517732% |
+| Изменённые отрицательные контроли | 5 | 0 |
+| Смешение участников / round-trip | 0 / exact | 0 / exact |
+
+Все44 phone-extra действительно присутствовали до enhancer как native Phone0.4 и исчезли после;17 header-extra возникли от spaCy и исчезли после. Два КПП и БИК теперь создаются SignedFieldRecognizer; существующий BankAccount candidate для refund_account сохраняется. Оба EMAIL→ORG устранены. Оставшиеся2 extra — прежний префикс ИП; type diagnostics105/106, единственное ИП+ФИО→ORG отражает прежнюю representation policy, не новый автоматический gate. Native startup2,627s/RSS482576KiB не выдаются за p95.
+
+Это **SEEN PASS**, исходный независимый FAIL не переписан. Тот же corpus SHA, исправленный verifierе964, 81/81 projected texts, native Flask/Analyzer SM+Slovnet838 и typed Session replay;647 before/after spans. SM tree/Slovnet/Navec проверены отдельным hash-only pin receipt перед окном; унаследованное поле native report `model_manifest_verified_this_run=false` не скрыто и не подменено. Capture/native/replay завершены; собственные units/containers/stages удалены. Работающий API35d не переключён.
+
+После выбора и ограниченной доработки независимый автор, не читавший runtime/прежние корпуса/результаты, заморозил **один** новый final corpus:9 документов/117 значений (62 identity,55 contacts/RF),63 ordinary controls,6 намеренно ошибочных checksum и4 OCR-подмены. SHA256 `23e16fedf2ee07a2e85def275dbcc62788804022ec255de4024c7c8b0b42faa2`. Автор проверил смысл/полноту/координаты офлайн; recognizer/LLM/HTTP не запускал. Первое независимое окно на candidate231, RunId `7d77373d6dc648beb23733ce4b7a6ba4`, завершилось **FAIL**:
+
+| Первый independent FINAL | Факт |
+| --- | ---: |
+| Полностью закрыты | 114/117 |
+| Реквизиты и контакты | 53/55 — порог100% не выполнен |
+| ФИО/компании/адреса | 61/62 =98,387% — порог98% выполнен |
+| Лишние буквы/цифры | 64/3122 =2,049968% — порог1% не выполнен |
+| Изменённые controls / смешение | 0 / 0 |
+| Полностью пропущенные субъекты / round-trip | 0 / exact |
+
+Код выполнения0 и44/44 native texts не являются quality PASS. Первая candidate231/source snapshot, corpus, gold, scorerе964 и сырые результаты заморожены; all owned units/containers/stages очищены. Offline-разбор установил конкретные причины без нового inference:
+
+- Два явно подписанных паспортных значения обрываются перед печатным знаком№: SignedField создаёт лишь серию, кандидат на номер отсутствует. Обычный и OCR-вариант ломаются одинаково.
+- Единственный ADDRESS miss — окончание адреса «корпус + буква»: native extractor дал части адреса, tail не получил кандидата; enhancer/gateway его не удаляли. Это не делает текущие61/62 ниже согласованных98%.
+- 36 лишних символов — наша новая geometry-регрессия: двухколоночная эвристика приняла semicolon-прозу за подписанный паспорт. Это не ошибка vendor NER.
+- 18 — самостоятельные ложные PERSON от spaCy/Slovnet. Безопасного общего one-token/noun исключения из этих двух примеров не следует.
+- 10 — два ORG, содержащие public email-caption и правильный native Email; более длинный ORG выигрывает overlap. Предыдущий coextensive fix их намеренно не затрагивал. Type diagnostics112/117: три partial и два EMAIL→ORG; нового type-порога не добавлено.
+
+Разметка ошибочной не признана. Следующий кандидат исправляет общие границы печатных числовых значений, введённую нами semicolon-регрессию и только доказанный EMAIL-caption overlap. ADDRESS tail и обычные PERSON-слова не превращаются в новые обязательные улучшения. Любая проверка изменённого кода на этом корпусе будет **seen**, первый independent FAIL не переименовывается. Нового независимого набора автоматически не создаём.
+
+Третье фактическое Office-окно `42d0f19d56c946dcb184624b33d02a54` дошло до одного native child и двух настоящих CLI effects (`load_officecli_skill`, `inspect_office_document`), но конечного файла нет: следующий prehook отказал на ключах `officecli_result.data.totalElements` и `elements[].formFields`, определённых какORG0.85. Это реальный fail-closed product gap, а не oracle.4 provider requests,4 полных reconstruction и1 отказ;32 DetectorHTTP200.11 resource samples, WUI/GW/Office peaks798822400/635351040/103120896 B, min host available2201169920 B; OOMKilled=false и memory events0.22 files собраны с SHA exact, owned cleanup подтверждён. Перезапуск при min3,5GiB ранее не начинал QA; согласованный task bound3,25GiB с max2752MiB/floor512MiB прошёл. Ни один этап не объявлен6-op/File PASS.
+
+У native Word1.0.152 нет экспортируемой result JSON Schema: [pinned producer](https://github.com/iOfficeAI/OfficeCLI/blob/ffa8a0afbe2e9686abd636368e3da38c50f22131/src/officecli/Handlers/Word/WordHandler.View.cs#L1035-L1171) создаёт fixed JsonObject positions, а text/sdt/form-field name/value являются документными данными. Existing Office API объявляет inner result какAny. Выбранная тонкая адаптация — полный типизированный Word/text response у того же HTTP owner плюс existing native execution/result binding; фиксированные ключи выводятся из схемы, неизвестные ключи и human values проверяются. Список двух исключённых слов, общий CamelCase/Latin bypass и отключение ORG отвергнуты. Реализация и долговременная привязка истории ещё не приняты.
+
 ## Что остаётся непроверенным
 
 Описанные single/continuation и три независимых сотрудника прошли в ограниченных границах fixed provider и согласованных15 s дополнительного ожидания. Последовательные пороги анализа 2/10 s сохраняются. Реальная внешняя LLM добавит своё время; готовность маршрута не доказывает пригодность всего продукта.
 
-Дальнейшая реализация качества выбирается по конкретным причинам: в сохранённом v11 есть и геометрия/классификация полей, и overlap-представление EMAIL/ORG, и неоднозначность ИП. Общее переписывание field_context не считается доказанным единственным решением. История, Research/Office/дочерние/API, полный каталог, изоляция, восстановление, выпуск и пользовательская приёмка остаются обязательными по #623.
+Ограниченная доработка прошла seen-регрессию, но новый независимый итогFAIL. Причинные исправления не подменяют независимую приёмку. История, Research/Office/дочерние/API, полный каталог, изоляция, восстановление, выпуск и пользовательская приёмка остаются обязательными по #623. Инженерная готовность срезов не заменяет PRODUCT PASS.
 
 ## Приватная привязка результатов
 
@@ -111,3 +161,7 @@ Read-only snapshot actual profile подтвердил использовани�
 | `text-slot-mapping.private.json` | `b189c4d969430c34bc516c7ccd2d78a35697e1bb0b030439dac6ddaf9f85e804` |
 | `../route-cost-single-issuer/outcome.safe.json` | `fbb7ed535ee464f50b3d31657148198aa3ede27f4de50cab9ce0f963f9e61149` |
 | `../route-cost-three-workspace/outcome.safe.json` | `2ebb95ded88753db95685e451a828b33b7f3a7abd4eb883bd52ebc015d237939` |
+| `../quality-native-v11-seen-fields-7e0e0313-window-result.safe.json` | `83e31033c0c4b8e04d6af4d9d9c14ec306d5f52e5f045f84ba02e5a5a340ba09` |
+| `../quality-native-v11-seen-fields-7e0e0313-replay-role-result.json` | `b9f9bad92042912cd3a9fc94872d9de9da86bed1c60f298de9ae882770885f8d` |
+| `../quality-native-v11-seen-fields-7e0e0313-native-analysis-result.json` | `179e5cdd36606b3ad7ad37cdfd8c69587eb86864471d7489db822cdfe3206e9d` |
+| `../quality-native-final-independent-20261206-3a7fa46b-causal.private.json` | `8d5f1880e3058cd5cba1aaf47ebf4ed864424aefd8b3bc00207846f49b26c917` |
