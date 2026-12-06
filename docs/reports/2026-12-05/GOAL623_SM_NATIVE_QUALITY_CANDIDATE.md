@@ -1,6 +1,19 @@
 # GOAL #623: minimal native SM quality candidate
 
-## Current decision, 2026-12-06: first independent final-v10 failed
+## Current decision, 2026-12-06: independent v11 failed; paused for review
+
+FIRST v11 hid 102/106 values, including all 53 identity values, but missed four
+RF/contact values, masked 63/3863 extra ordinary alphanumeric characters
+(1.6308568%) and changed five of 54 controls. Cross-subject markers were zero
+and exact typed restoration was true. The verifier's hardcoded LABELED set
+omits 29 valid *_RF annotations: raw 23/24 is not the complete requisite/contact
+count; the saved per-item flags show 49/53. Neither the original result nor the
+verifier was rewritten. No source repair, new inference or API cutover followed.
+The owner paused GOAL #623 for intermediate review. See the
+[review materials](../2026-12-06/GOAL623_INTERIM_REVIEW.md) for observations,
+evidence identities, scope limitations and questions. Feature remains OFF.
+
+## Previous first independent final-v10 failure and seen repair
 
 FIRST v10 completely hid **100/100 sensitive values**, including 56/56 identity
 values and 44/44 RF/contact values. It nevertheless **failed** the unchanged
