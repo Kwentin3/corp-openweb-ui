@@ -406,6 +406,34 @@ class Filter:
         from employee_budget_anonymizer_native import accept_native_anonymizer_receipt, pure_native_provider_error
         if pure_native_provider_error(body):
             return body
+        if isinstance(body, dict) and set(body) == {"selected_model_id"}:
+            # Native utils.chat prefixes this public selection before reading
+            # the provider stream. It carries no answer/tool content and must
+            # never accept a receipt or unlock the following provider payload.
+            scope = __metadata__[ISSUED_SCOPE]
+            producer = __request__.state._corp_anonymizer_native_producers[id(__metadata__)]
+            receipt = producer["receipt"]
+            original = __metadata__.get("model")
+            models = getattr(__request__.app.state, "MODELS", {})
+            selected_id = body["selected_model_id"]
+            selected = models.get(selected_id) if isinstance(models, dict) and isinstance(selected_id, str) else None
+            require(__body__.get("stream") is True
+                    and __metadata__.get("task") in (None, "") and __metadata__.get("internal") in (None, False)
+                    and not getattr(__request__.state, "internal", False)
+                    and isinstance(original, dict) and isinstance(original.get("id"), str)
+                    and original.get("owned_by") == "arena" and models.get(original["id"]) is original
+                    and getattr(__request__.state, "model_id", None) == original["id"]
+                    and isinstance(selected, dict) and selected.get("id") == selected_id
+                    and selected.get("owned_by") == "openai" and not selected.get("pipe")
+                    and selected_id == scope.get("model") == __body__.get("model")
+                    and __metadata__.get("user_id") == scope.get("user_id")
+                    == getattr(producer.get("user"), "id", None) == receipt.get("actor_id")
+                    and isinstance(scope.get("root_chat_id"), str) and bool(scope["root_chat_id"])
+                    and scope["root_chat_id"] == __metadata__.get("chat_id") == receipt.get("root_chat_id")
+                    and isinstance(scope.get("root_answer_id"), str) and bool(scope["root_answer_id"])
+                    and scope["root_answer_id"] == __metadata__.get("message_id") == producer.get("root_message_id"),
+                    "anonymizer_response_arena_control")
+            return body
         return await accept_native_anonymizer_receipt(body, __metadata__, __request__, required=True)
 
     async def stream(self, event: dict, __metadata__: dict = None, __request__=None) -> dict:

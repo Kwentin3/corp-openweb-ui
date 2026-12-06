@@ -2,6 +2,7 @@
 
 import ast
 import copy
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from dataclasses import replace
 from decimal import Decimal
@@ -697,6 +698,80 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
         self.request.state.metadata = self.metadata
         self.request.state.model_id = wrapper["id"]
         return wrapper
+
+    async def test_native_arena_control_never_unlocks_content_before_the_signed_receipt(self):
+        load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")
+        self.arena_context()
+        self.filter.valves.anonymizer_response_barrier = True
+        prepared = await self.sign()
+        # Match native utils.chat: selection is removed from metadata before
+        # its local control prelude is prefixed to the real provider stream.
+        self.metadata.pop("selected_model_id")
+        producer = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]
+        writes = []
+
+        @asynccontextmanager
+        async def edit_message(chat_id, message_id):
+            writes.append((chat_id, message_id))
+            yield self.messages[(chat_id, message_id)]
+
+        self.chats.edit_message_output = edit_message
+        control = {"selected_model_id": MODEL}
+        self.assertIs(await self.filter.provider_response(control, prepared, self.metadata, self.request), control)
+        self.assertNotIn("response_accepted", producer)
+        self.assertEqual(writes, [])
+        with self.assertRaisesRegex(ValueError, "anonymizer_response_receipt_required"):
+            await self.filter.provider_response({"choices": [{"delta": {"content": "withheld"}}]},
+                prepared, self.metadata, self.request)
+        self.assertNotIn("response_accepted", producer)
+        self.assertEqual(writes, [])
+        event = {"choices": [{"delta": {"content": "accepted"}}], "provider_specific_fields": {
+            "corporate_anonymizer_receipt": protocol.sign_anonymizer_receipt(SECRET, producer["receipt"])}}
+        admitted = await self.filter.provider_response(event, prepared, self.metadata, self.request)
+        self.assertEqual(admitted["choices"][0]["delta"]["content"], "accepted")
+        self.assertTrue(producer["response_accepted"])
+        self.assertEqual(writes, [(CHAT, ANSWER)])
+        self.assertEqual(len(self.messages[(CHAT, ANSWER)]["meta"]["owui_anonymizer"]), 1)
+        self.assertNotIn("corporate_anonymizer_receipt", admitted["provider_specific_fields"])
+
+    async def test_native_arena_control_rejects_spoofed_scope_and_mixed_content(self):
+        load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")
+        for case in ("wrong_selection", "malformed_selection", "mixed_content", "client_wrapper", "stale_wrapper",
+                     "wrong_selected_cache", "wrong_request_model", "wrong_actor", "wrong_chat", "wrong_answer",
+                     "foreign_producer", "internal", "nonstream"):
+            with self.subTest(case=case):
+                self.metadata.update(user_id=USER, chat_id=CHAT, message_id=ANSWER, task=None, internal=False)
+                self.request.state.internal = False
+                wrapper = self.arena_context()
+                self.filter.valves.anonymizer_response_barrier = True
+                prepared = await self.sign()
+                self.metadata.pop("selected_model_id")
+                producer = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]
+                control = {"selected_model_id": MODEL}
+                if case == "wrong_selection": control["selected_model_id"] = "another-model"
+                elif case == "malformed_selection": control["selected_model_id"] = [MODEL]
+                elif case == "mixed_content": control["choices"] = [{"delta": {"content": "withheld"}}]
+                elif case == "client_wrapper": self.metadata["model"] = copy.deepcopy(wrapper)
+                elif case == "stale_wrapper": self.request.app.state.MODELS[wrapper["id"]] = copy.deepcopy(wrapper)
+                elif case == "wrong_selected_cache": self.request.app.state.MODELS[MODEL] = {"id": "foreign", "owned_by": "openai"}
+                elif case == "wrong_request_model": self.request.state.model_id = MODEL
+                elif case == "wrong_actor": self.metadata["user_id"] = OTHER
+                elif case == "wrong_chat": self.metadata["chat_id"] = CHILD_CHAT
+                elif case == "wrong_answer": self.metadata["message_id"] = NEXT_ANSWER
+                elif case == "foreign_producer": producer["receipt"]["actor_id"] = OTHER
+                elif case == "internal": self.request.state.internal = True
+                elif case == "nonstream": prepared["stream"] = False
+                with self.assertRaises(ValueError):
+                    await self.filter.provider_response(control, prepared, self.metadata, self.request)
+                self.assertNotIn("response_accepted", producer)
+                self.assertNotIn("meta", self.messages[(CHAT, ANSWER)])
+
+    async def test_native_arena_control_does_not_select_the_response_barrier_when_off(self):
+        self.arena_context()
+        self.filter.valves.anonymizer_response_barrier = False
+        prepared = await self.sign()
+        self.assertFalse(await self.filter.provider_response_enabled(prepared, self.metadata, self.request))
+        self.assertFalse(hasattr(self.request.state, "_corp_anonymizer_native_producers"))
 
     async def test_native_arena_signs_selected_provider_without_rewriting_saved_wrapper(self):
         self.arena_context()

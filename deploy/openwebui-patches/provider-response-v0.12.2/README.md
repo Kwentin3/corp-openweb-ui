@@ -97,6 +97,12 @@ stream-stage receipt ingestion is removed. A small conservative set of
 output-free native errors can pass without a receipt. An error together with
 output must satisfy ordinary receipt admission.
 
+Native Arena streams prefix a public, selection-only `selected_model_id` event
+before reading provider content. The budget adapter accepts that exact event
+only for the server-cached Arena and selected model, current signed round, actor,
+chat and answer. It neither accepts a receipt nor releases following content;
+provider content still requires the ordinary verified and persisted receipt.
+
 The saved-chat path also serves authenticated 1C calls carrying their real chat
 and answer IDs. Enabled unsaved managed API calls currently fail explicitly in
 the request hook before provider dispatch: their existing signer deliberately
