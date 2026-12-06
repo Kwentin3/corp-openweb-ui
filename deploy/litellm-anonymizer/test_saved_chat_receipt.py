@@ -97,15 +97,30 @@ def catalog_wire_schemas(body, wire):
                   "parameters": item["input_schema"]} for item in body.get("tools", [])]
     else:
         tools = list(catalog_function_schemas(body.get("tools")).values())
-    def normalize(value):
-        if isinstance(value, dict):
-            return {key: (child.lower() if key == "type" and isinstance(child, str) else normalize(child))
-                    for key, child in value.items() if key != "strict"}
-        if isinstance(value, list):
-            return [normalize(item) for item in value]
-        return value
-    # Provider wire has no OpenAI strict flag; schema properties/requirements,
-    # names and descriptions must remain complete. Gemini enum case is native.
+    def normalize(value, schema=False):
+        if not isinstance(value, dict):
+            return value
+        result = {}
+        object_schema = schema and str(value.get("type", "")).lower() == "object"
+        for key, child in value.items():
+            # These absent object-schema fields have the same JSON Schema
+            # meaning. Never remove constraints such as const/enum or false.
+            if object_schema and ((key == "additionalProperties" and child is True)
+                    or (key == "properties" and child == {}) or (key == "required" and child == [])):
+                continue
+            if schema and key == "type" and isinstance(child, str):
+                result[key] = child.lower()
+            elif schema and key in ("properties", "$defs", "definitions", "patternProperties") and isinstance(child, dict):
+                result[key] = {name: normalize(item, True) for name, item in child.items()}
+            elif schema and key in ("anyOf", "oneOf", "allOf", "prefixItems") and isinstance(child, list):
+                result[key] = [normalize(item, True) for item in child]
+            elif key == "parameters" or schema and key in ("items", "additionalProperties", "not"):
+                result[key] = normalize(child, True)
+            else:
+                result[key] = child
+        return result
+    # Provider wrappers omit OpenAI strict; property names (including strict)
+    # and real schema constraints remain intact. Gemini type case is native.
     return {item["name"]: normalize({key: item[key] for key in ("name", "description", "parameters") if key in item})
             for item in tools}
 
