@@ -225,6 +225,13 @@ Guardrail освобождает только доказанные позици�
 ключи и same-shaped пользовательский JSON остаются под NER. Projection имеет
 размер схемы, не числа элементов документа; anyOf/oneOf дают только общие позиции.
 Это изолированный кандидат, actual child→готовый Office-файл ещё не принят.
+При сохранении модельного tool call тот же проверенный native owner/full-schema
+digest подтверждает только объявленные корневые ключи аргументов. Session хранит
+прежний encrypted raw call; вложенные/неизвестные ключи и все значения проверяются
+как раньше. Protocol descriptor публикуется после успешного приёма raw call.
+Existing Word batch API дополнительно описывает уже поддерживаемый body find/replace
+типизированным вариантом с public `$id` и const; legacy JSON сохраняется. Это ещё
+не разрешение обхода для command/path values и не новый исполнитель.
 Первое настоящее SM+Slovnet-окно с 18 tools остановилось до провайдера на
 служебных schema keys; после адресного исправления и включения issuer в qualification
 fixture Workspace/continuation прошли за5,88/5,25 s, три независимых сотрудника —
