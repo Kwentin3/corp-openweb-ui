@@ -45,18 +45,6 @@ tool calls. Это server-internal вызов; provider payload и receipt не 
 Для новой версии Cost ON наличие completion method входит в согласованный
 артефакт: старый consumer нельзя считать исправленным. OFF не выбирает эти функции.
 
-Неприменённый source sketch (точка L5979):
-
-```diff
-                     # end of async for line in response.body_iterator
-+                    if barrier_functions:
-+                        await provider_response_complete_filter_handler(
-+                            response, form_data, request, barrier_functions,
-+                            filter_context, filter_extra_params,
-+                        )
-                     await flush_pending_delta_data()
-```
-
 Одна затронутая core source file — `open_webui/utils/middleware.py`; ниже полный
 предлагаемый hunk seam, а не применённый patch artifact. Новый метод optional для
 старых Filters: наличие `provider_response` само по себе не меняет их контракт.
@@ -71,47 +59,31 @@ tool calls. Это server-internal вызов; provider payload и receipt не 
 @@
 -            filter_type='provider_response',
 +            filter_type=filter_type,
-@@
-         raise ProviderResponseFilterError(
-             status_code=503, detail='Provider response rejected by a response filter.'
-         ) from None
-
-+async def provider_response_complete_filter_handler(response, form_data, request, barrier_functions,
-+                                                    filter_context, filter_extra_params):
-+    try:
-+        complete_functions = []
-+        for function in barrier_functions:
-+            module = await get_function_module(request, function.id, load_from_db=False, function=function)
-+            if callable(getattr(module, 'provider_response_complete', None)):
-+                complete_functions.append(function)
-+    except Exception:
-+        # Reuse current iterator closure and fail-closed error owner.
-+        return await provider_response_filter_handler(
-+            response, None, request, [], filter_context, filter_extra_params,
-+        )
-+    if complete_functions:
-+        await provider_response_filter_handler(
-+            response, form_data, request, complete_functions, filter_context, filter_extra_params,
-+            filter_type='provider_response_complete',
-+        )
 @@ stream_body_handler, immediately after async for response.body_iterator
 +                    if barrier_functions:
-+                        await provider_response_complete_filter_handler(
++                        await provider_response_filter_handler(
 +                            response, form_data, request, barrier_functions,
 +                            filter_context, filter_extra_params,
++                            filter_type='provider_response_complete',
 +                        )
                      await flush_pending_delta_data()
 @@ stream_wrapper, immediately after async for original_generator, before outlet_task
 +                if barrier_functions:
-+                    await provider_response_complete_filter_handler(
++                    await provider_response_filter_handler(
 +                        response, form_data, request, barrier_functions,
 +                        filter_context, filter_extra_params,
++                        filter_type='provider_response_complete',
 +                    )
                  if outlet_task is not None:
 ```
 
-Helper использует существующие загрузку Filter, signature injection, закрытие
-iterator и `ProviderResponseFilterError`. Возвращаемый completion body игнорируется:
+`process_filter_function()` уже делает `getattr(module, filter_type, None)` и
+возвращает прежний `form_data`, когда метод не callable (retained
+`review630-scope/runtime-utils-filter.py` L180–182, SHA-256
+`744b35d55b77411a52133e211d3d60fe3f78a8910cd30aeeec5b1448366ee990`).
+Поэтому дополнительный helper/module discovery не нужен: переиспользуются
+существующие signature injection, закрытие iterator и `ProviderResponseFilterError`.
+Возвращаемый completion body игнорируется:
 это assertion, а не переписывание provider payload. Consumer должен вернуть исходный
 `body` без мутации. Callback не создаёт event, не интерпретирует SSE. Exact insertion
 offsets сдвинутся после hunk; исходные точки a621 — L5979 и L7027. Это новая native
