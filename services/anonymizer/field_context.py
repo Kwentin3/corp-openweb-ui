@@ -289,12 +289,14 @@ def source_fields(text):
         if not body.strip() or line.start() in table_rows or "|" in body:
             continue
         headers = list(HEADER.finditer(body))
-        for extra in [*ADDRESS_SLOT.finditer(body), *BANK_SLOT.finditer(body),
+        bank_slots = [match for sentence in sentences
+                      if sentence.start < line.start() + len(body) and line.start() < sentence.stop
+                      for match in BANK_SLOT.finditer(body, max(0, sentence.start - line.start()),
+                                                     min(len(body), sentence.stop - line.start()))]
+        for extra in [*ADDRESS_SLOT.finditer(body), *bank_slots,
                       *SENSITIVE_NUMBER.finditer(body), *COMPANY_SLOT.finditer(body)]:
             if extra.re is BANK_SLOT:
-                sentence = next((s for s in sentences if s.start <= line.start() + extra.start() < s.stop), None)
-                if (sentence is None or line.start() + extra.end() > sentence.stop
-                        or any(company.start() < extra.start() < company.end() for company in QUOTED_COMPANY.finditer(body))
+                if (any(company.start() < extra.start() < company.end() for company in QUOTED_COMPANY.finditer(body))
                         or any(business.start() == extra.start() for business in BUSINESS_HEADER.finditer(body))):
                     continue
             if not any(h.start() <= extra.start() < h.end() for h in headers):

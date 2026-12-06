@@ -714,6 +714,34 @@ class SourceFieldTest(unittest.TestCase):
                             and r.recognition_metadata["recognizer_name"] == "BankAccountRfRecognizer"
                             for r in output))
 
+    def test_later_bank_caption_is_matched_inside_its_own_native_sentence(self):
+        earlier, value = "40702810222222222222", "40702810999999999999"
+        for prefix, first_bank in (("Старый счёт закрыт.", False),
+                                   (f"Расчётный счёт получателя {earlier}.", True)):
+            for private, entity in (("Серов Виктор Семёнович", "PERSON"),
+                                    ('АО «Учебный центр»', "ORGANIZATION")):
+                with self.subTest(prefix=prefix, private=private):
+                    caption = f"Счёт {private}, указанный в акте согласования: "
+                    text = f"{prefix} {caption}{value}."
+                    fields = [f for f in source_fields(text) if f.kind == "BANK_CONTEXT"]
+                    self.assertEqual([(f.header, f.start, f.end) for f in fields],
+                                     [(text.index(caption), text.index(value), text.index(value) + len(value))])
+                    expected = [(text.index(value), text.index(value) + len(value))]
+                    if first_bank:
+                        expected.insert(0, (text.index(earlier), text.index(earlier) + len(earlier)))
+                    self.assertEqual(sorted((r.start, r.end) for r in self.analyze(text)
+                                            if r.entity_type == "BANK_ACCOUNT_RF"), expected)
+                    owner = self.native_result(text, private, entity, "SpacyRecognizer")
+                    before = (owner.start, owner.end, owner.entity_type, owner.score)
+                    output = SourceFieldContextEnhancer().enhance_using_context(text, [owner], None, [])
+                    self.assertIn(owner, output)
+                    self.assertEqual((owner.start, owner.end, owner.entity_type, owner.score), before)
+                    known = self.native_result(text, private, entity, "KnownSession0")
+                    self.assertIn(known, SourceFieldContextEnhancer().enhance_using_context(text, [known], None, []))
+        text = f"Старый счёт закрыт. Уведомление: {value}."
+        self.assertFalse(any(f.kind == "BANK_CONTEXT" for f in source_fields(text)))
+        self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in self.analyze(text)))
+
     def test_printed_rf_headings_preserve_values_and_original_offsets(self):
         cases = (("И H H", "INN_RU", "12О  48 73"),
                  ("К П П", "KPP_RU", "56AО  AB  21"),
