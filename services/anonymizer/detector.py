@@ -8,7 +8,7 @@ from navec import Navec
 from presidio_analyzer import AnalyzerEngine, EntityRecognizer, Pattern, PatternRecognizer
 from presidio_analyzer import RecognizerRegistry, RecognizerResult
 from presidio_analyzer.nlp_engine import NoOpNlpEngine, SpacyNlpEngine
-from presidio_analyzer.predefined_recognizers import CreditCardRecognizer, EmailRecognizer, SpacyRecognizer
+from presidio_analyzer.predefined_recognizers import CreditCardRecognizer, EmailRecognizer, PhoneRecognizer, SpacyRecognizer
 from presidio_ru_recognizers import register_all_ru_recognizers
 from slovnet import NER
 
@@ -123,6 +123,14 @@ def create_registry(morph=None) -> RecognizerRegistry:
     """One owner for the RF and global recognizer composition, shared by NER candidates."""
     registry = RecognizerRegistry(supported_languages=["ru"])
     register_all_ru_recognizers(registry)
+    # The package regex fixes digit grouping to 3-3-2-2 and misses landlines
+    # with four/five-digit area codes. Use the already installed native parser.
+    phone_context = next(r.context for r in registry.recognizers if r.name == "PhoneRfRecognizer")
+    registry.remove_recognizer("PhoneRfRecognizer")
+    registry.add_recognizer(PhoneRecognizer(
+        supported_language="ru", supported_entity="PHONE_RF", supported_regions=["RU"],
+        context=phone_context,
+    ))
     # Ready numeric recognizers retain their validators. Source-local ordinary
     # business fields are handled uniformly at the native context seam below.
     # The ready passport regex accepts arbitrary ten-digit business IDs. A

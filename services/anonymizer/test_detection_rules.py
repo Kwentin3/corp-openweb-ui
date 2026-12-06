@@ -61,6 +61,25 @@ class DetectionRuleTest(unittest.TestCase):
         self.assertIn(("INN_RU", value), self.spans(value))
         self.assertIn(("INN_RU", value), self.spans(f"Реквизиты заказчика {value}"))
 
+    def test_native_phone_parser_keeps_landline_grouping_mobile_and_source_offsets(self):
+        for value in ("+7(8442)61-23-45", "8 (8442) 61-23-45",
+                      "+7 (495) 123-45-67", "+7 926 123-45-67"):
+            with self.subTest(value=value):
+                text = f"🙂 Связаться по {value}. Осмотр завершён."
+                results = [r for r in self.analyzer.analyze(text, "ru") if r.entity_type == "PHONE_RF"]
+                self.assertEqual([(r.start, r.end) for r in results],
+                                 [(text.index(value), text.index(value) + len(value))])
+                self.assertEqual(results[0].recognition_metadata["recognizer_name"], "PhoneRecognizer")
+
+    def test_native_phone_validation_does_not_replace_explicit_ocr_or_business_scope(self):
+        for text in ("Без подписи 12345678901.", "Связаться по +7 (0000) 00-00-00.",
+                     "Сумма 250000; дата 12.03.2028; версия 1.2.3.",
+                     "Код заказа: 84951234567; артикул 40702810987654321098"):
+            with self.subTest(text=text):
+                self.assertFalse(any(entity == "PHONE_RF" for entity, _ in self.spans(text)))
+        value = "+7 (О00) 12-О3-45"
+        self.assertIn(("PHONE_RF", value), self.spans(f"Телефон: {value}; Сумма: 2500"))
+
 
 
 
@@ -153,6 +172,27 @@ class NativeAddressRoomPartsTest(unittest.TestCase):
                                  [(text.index(value), text.index(value) + len(value))])
                 self.assertIsNotNone(parts[0].fact.value)
                 self.assertIn(value, self.located(text))
+
+    def test_meeting_room_is_a_native_numbered_room_only_inside_a_structured_address(self):
+        for value in ("переговорная 8", "переговорной 12"):
+            with self.subTest(value=value):
+                text = f"🙂 Место встречи: г. Казань, ул. Лесная, д. 7, {value}."
+                parts = [p for p in self.recognizer.extractor(text) if p.fact.type == "переговорная"]
+                self.assertEqual([(p.start, p.stop) for p in parts],
+                                 [(text.index(value), text.index(value) + len(value))])
+                self.assertIsNotNone(parts[0].fact.value)
+                self.assertIn(value, self.located(text))
+        for text in ("Адрес обращения: переговорная 8.",
+                     "Адрес согласования: 250000, переговорная 8.",
+                     "Место встречи: г. Казань, переговорная 8."):
+            with self.subTest(text=text):
+                self.assertNotIn("переговорная 8", self.parts(text))
+        for separator in (", после приёмки ", "; ", ". Серов Виктор Семёнович посетил "):
+            text = f"Место встречи: г. Казань, ул. Лесная, д. 7{separator}переговорная 8."
+            with self.subTest(separator=separator):
+                found = self.located(text)
+                self.assertIn("д. 7", found)
+                self.assertNotIn("переговорная 8", found)
 
     def test_qualified_unnumbered_building_has_native_fact_without_invented_number(self):
         for value in ("лабораторный корпус", "технический корпус", "лабораторного корпуса"):

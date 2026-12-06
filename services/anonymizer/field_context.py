@@ -55,8 +55,9 @@ QUOTED_COMPANY = re.compile(rf'(?<!\w){LEGAL_FORM}[ \t]+(?:«(?P<guillemet>[^«�
 SENSITIVE_NUMBER = re.compile(rf"(?i)(?<!\w)(?P<label>{SENSITIVE}|{BANK_CONTEXT})[ \t]+(?=[+0-9ОоOoІіIlLЗз])")
 # A qualified account caption supplies only the existing native bank context,
 # not permission to declare arbitrary numeric/OCR values as a bank account.
-# Capitalized names and quoted owners remain outside this generic label path.
-BANK_SLOT = re.compile(rf"(?i)(?<!\w)(?P<label>{BANK_CONTEXT})(?:[ \t]+(?-i:[а-яё]+)){{1,4}}[ \t]*:[ \t]*")
+# The caption is bounded by its physical line/colon and native sentence below;
+# its words never declare a private value or replace an observed person/company.
+BANK_SLOT = re.compile(rf"(?i)(?<!\w)(?P<label>{BANK_CONTEXT})(?!\w)[ \t]+[^:\r\n;!?]+:[ \t]*")
 RAW_NUMBER = re.compile(r"[+0-9ОоOoІіIlLЗз]+(?:[ \t\r\n()/.-]+[0-9ОоOoІіIlLЗз]+)*")
 NEXT_VALUE_HEADER = re.compile(r"[^\W\d_]+(?:[ \t]+[^\W\d_]+){0,4}[ \t]*:")
 SEPARATOR = r"[:№—–]"
@@ -77,7 +78,7 @@ PARTY_ROLE = r"(?:" + "|".join(PARTY_ROLES) + r")"
 # An unknown owner, quoted name or lowercase place stays part of the value.
 ADDRESS_SLOT = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS_INTRODUCER})(?:[ \t]+{PARTY_ROLE}[ \t]*:[ \t]*|[ \t]*:[ \t]*|[ \t]+)")
 PARTY_ALIAS = re.compile(rf"(?i){QUOTED_COMPANY.pattern}[ \t]*\([ \t]*далее[ \t]*[—–-][ \t]*(?P<role>{PARTY_ROLE})[ \t]*\)")
-PARTY_NAMED = re.compile(rf"(?i){QUOTED_COMPANY.pattern}[ \t]*,[ \t]*именуем(?:ый|ая|ое|ые)[ \t]+(?:(?:далее|в[ \t]+дальнейшем)[ \t]+)?(?P<role>{PARTY_ROLE})(?=[ \t]*(?:[,.;)]|$))")
+PARTY_NAMED = re.compile(rf"(?i){QUOTED_COMPANY.pattern}[ \t]*,[ \t]*(?:именуем(?:ый|ая|ое|ые)[ \t]+(?:(?:далее|в[ \t]+дальнейшем)[ \t]+)?|далее[ \t]+)(?P<role>{PARTY_ROLE})(?=[ \t]*(?:[,.;)]|$))")
 REQUISITES = re.compile(rf"(?i)(?<!\w)реквизиты[ \t]+{PARTY_ROLE}[ \t]*:")
 IDENTIFIER = r"[^\W_]+(?:[-/.][^\W_]+)*"
 DOCUMENT_LINE = re.compile(rf"^[ \t]*(?!{LEGAL_FORM}(?!\w))[А-ЯЁA-Z][А-ЯЁA-Z \t-]{{1,79}}[ \t]+№[ \t]*(?P<id>{IDENTIFIER})(?!\w)")
@@ -234,7 +235,7 @@ def _metadata_fields(text, lines, fields, table_rows):
             dated = document is not None and (
                 re.match(rf"[ \t]+от[ \t]+{DOCUMENT_DATE}", body[document.end():])
                 or (not body[document.end():].strip() and index + 1 < len(lines)
-                    and re.match(rf"[ \t]*{DOCUMENT_DATE}(?=[ \t]*(?:,|$))", lines[index + 1].group().rstrip("\r\n"))))
+                    and re.match(rf"(?i)[ \t]*(?:дата[ \t]*:[ \t]*)?{DOCUMENT_DATE}(?=[ \t]*(?:,|$))", lines[index + 1].group().rstrip("\r\n"))))
             declared = PARTY_DOCUMENT_LINE.fullmatch(body)
             if declared is not None:
                 document = declared
@@ -290,10 +291,12 @@ def source_fields(text):
         headers = list(HEADER.finditer(body))
         for extra in [*ADDRESS_SLOT.finditer(body), *BANK_SLOT.finditer(body),
                       *SENSITIVE_NUMBER.finditer(body), *COMPANY_SLOT.finditer(body)]:
-            if extra.re is BANK_SLOT and any(
-                    company.start() < extra.start() < company.end()
-                    for company in QUOTED_COMPANY.finditer(body)):
-                continue
+            if extra.re is BANK_SLOT:
+                sentence = next((s for s in sentences if s.start <= line.start() + extra.start() < s.stop), None)
+                if (sentence is None or line.start() + extra.end() > sentence.stop
+                        or any(company.start() < extra.start() < company.end() for company in QUOTED_COMPANY.finditer(body))
+                        or any(business.start() == extra.start() for business in BUSINESS_HEADER.finditer(body))):
+                    continue
             if not any(h.start() <= extra.start() < h.end() for h in headers):
                 headers.append(extra)
         for business in BUSINESS_HEADER.finditer(body):

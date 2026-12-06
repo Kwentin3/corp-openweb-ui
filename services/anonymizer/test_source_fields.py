@@ -706,6 +706,14 @@ class SourceFieldTest(unittest.TestCase):
         self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in self.analyze(f"Счёт на оплату № {value}")))
         self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in self.analyze(value)))
 
+    def test_qualified_bank_clause_keeps_the_real_ready_recognizer_candidate(self):
+        value = "40702810888888888888"
+        text = f"Счёт подразделения, указанный в приложении к договору: {value}."
+        output = self.analyze(text)
+        self.assertTrue(any(r.entity_type == "BANK_ACCOUNT_RF" and text[r.start:r.end] == value
+                            and r.recognition_metadata["recognizer_name"] == "BankAccountRfRecognizer"
+                            for r in output))
+
     def test_printed_rf_headings_preserve_values_and_original_offsets(self):
         cases = (("И H H", "INN_RU", "12О  48 73"),
                  ("К П П", "KPP_RU", "56AО  AB  21"),
@@ -978,6 +986,50 @@ class SourceFieldTest(unittest.TestCase):
                 self.assertIn(known, SourceFieldContextEnhancer().enhance_using_context(
                     text, [known], None, []))
 
+    def test_unparenthesized_thereafter_role_requires_the_same_private_company_anchor(self):
+        company, role = 'АО «Пробный модуль»', "Поставщик"
+        text = f"{company}, далее {role}, передало материалы. Поставщику направлен аванс."
+        metadata = [f for f in source_fields(text) if f.kind == "METADATA"]
+        self.assertEqual([text[f.start:f.end] for f in metadata], [role, "Поставщику"])
+        private = self.native_result(text, company, "ORGANIZATION", "SpacyRecognizer")
+        public = self.native_result(text, role, "PERSON", "SpacyRecognizer")
+        recipient = self.native_result(text, "Поставщику", "LOCATION", "SpacyRecognizer")
+        output = SourceFieldContextEnhancer().enhance_using_context(text, [private, public, recipient], None, [])
+        self.assertIn(private, output)
+        self.assertNotIn(public, output)
+        self.assertNotIn(recipient, output)
+        for text in ("Документ, далее Поставщик, передан.",
+                     'АО «Пробный модуль», далее Серов Виктор Семёнович, передало материалы.',
+                     'АО «далее Поставщик» передало материалы.',
+                     'Контактное лицо: АО «Пробный модуль», далее Поставщик, передало материалы.'):
+            with self.subTest(text=text):
+                self.assertFalse(any(f.kind == "METADATA" for f in source_fields(text)))
+        for owner in ("KnownSourceValues", "KnownSession0"):
+            text = f"{company}, далее {role}, передало материалы."
+            known = self.native_result(text, role, "PERSON", owner)
+            self.assertIn(known, SourceFieldContextEnhancer().enhance_using_context(text, [known], None, []))
+
+    def test_document_metadata_accepts_an_explicit_next_line_date_without_weakening_the_gate(self):
+        heading, company = "ВЕДОМОСТЬ ОТГРУЗКИ № КС-794", 'АО «Пробный модуль»'
+        for date in ("Дата: 03.04.2029", "дата : 03.04.2029, Казань"):
+            with self.subTest(date=date):
+                text = f"{heading}\n{date}\nОрганизация: {company}"
+                fields = [f for f in source_fields(text) if f.kind == "DOCUMENT_HEADER"]
+                self.assertEqual([(f.start, f.end) for f in fields], [(0, len(heading))])
+                public = self.native_result(text, heading, "ORGANIZATION", "SpacyRecognizer")
+                private = self.native_result(text, company, "ORGANIZATION", "SpacyRecognizer")
+                output = SourceFieldContextEnhancer().enhance_using_context(text, [public, private], None, [])
+                self.assertNotIn(public, output)
+                self.assertIn(private, output)
+        for text in (f"{heading}\nДата: завтра", f"{heading}\nМатериалы готовы.",
+                     f"{heading}\nДата документа: 03.04.2029",
+                     f'ООО «{heading}»\nДата: 03.04.2029'):
+            with self.subTest(text=text):
+                self.assertFalse(any(f.kind == "DOCUMENT_HEADER" for f in source_fields(text)))
+        text = "СЕРОВ ВИКТОР СЕМЁНОВИЧ № КС-794\nДата: 03.04.2029"
+        person = self.native_result(text, "СЕРОВ ВИКТОР СЕМЁНОВИЧ", "PERSON", "SpacyRecognizer")
+        self.assertIn(person, SourceFieldContextEnhancer().enhance_using_context(text, [person], None, []))
+
     def test_named_party_declaration_does_not_make_names_or_private_values_public(self):
         for text in ('Документ, именуемый Заказчиком, передан.',
                      'АО «Пробная форма», именуемое Виктором Семёновичем Серовым, передано.',
@@ -1228,9 +1280,66 @@ class SourceSemanticBoundaryTest(unittest.TestCase):
                               ('ООО «Учебный центр»', "ORGANIZATION")):
             with self.subTest(owner=owner):
                 text = f"Счёт {owner}: {value}."
-                self.assertFalse(any(f.kind == "BANK_CONTEXT" for f in source_fields(text)))
+                # A caption can now contain a named owner; its context binds
+                # the following number without making that owner public.
+                self.assertEqual([text[f.start:f.end] for f in source_fields(text)
+                                  if f.kind == "BANK_CONTEXT"], [value])
                 known = self.native(text, owner, entity, "KnownSession0")
                 self.assertEqual(SourceFieldContextEnhancer().enhance_using_context(text, [known], None, []), [known])
+
+    def test_bank_context_allows_bounded_qualified_clauses_without_declaring_ocr_values(self):
+        value = "40702810888888888888"
+        for heading in ("Счёт заказчика, указанный в приложении к договору:",
+                        "Счёт подразделения, с которого перечисляется аванс:",
+                        "Счёт для согласованного сторонами способа оплаты:"):
+            with self.subTest(heading=heading):
+                text = f"{heading} {value}; иной номер {value}."
+                fields = [f for f in source_fields(text) if f.kind == "BANK_CONTEXT"]
+                self.assertEqual([(f.start, f.end) for f in fields],
+                                 [(text.index(value), text.index(value) + len(value))])
+                ready = self.native(text, value, "BANK_ACCOUNT_RF", "BankAccountRfRecognizer")
+                output = SourceFieldContextEnhancer().enhance_using_context(text, [ready], None, [])
+                self.assertIn(ready, output)
+                self.assertEqual(SignedFieldRecognizer().analyze(text, ["BANK_ACCOUNT_RF"]), [])
+        for value in ("12345", "ООО", "О1О 234"):
+            text = f"Счёт подразделения, указанный в приложении: {value}."
+            self.assertEqual(SignedFieldRecognizer().analyze(text, ["BANK_ACCOUNT_RF"]), [])
+
+    def test_bank_clause_caption_preserves_native_private_owner_and_known_literal(self):
+        value = "40702810888888888888"
+        for owner, entity in (("Серов Виктор Семёнович", "PERSON"),
+                              ('ООО «Учебный центр»', "ORGANIZATION")):
+            with self.subTest(owner=owner):
+                text = f"Счёт {owner}, указанный в приложении к договору: {value}."
+                private = self.native(text, owner, entity)
+                ready = self.native(text, value, "BANK_ACCOUNT_RF", "BankAccountRfRecognizer")
+                before = (private.start, private.end, private.entity_type, private.score)
+                output = SourceFieldContextEnhancer().enhance_using_context(text, [private, ready], None, [])
+                self.assertIn(private, output)
+                self.assertIn(ready, output)
+                self.assertEqual((private.start, private.end, private.entity_type, private.score), before)
+                known = self.native(text, owner, entity, "KnownSession0")
+                self.assertIn(known, SourceFieldContextEnhancer().enhance_using_context(text, [known], None, []))
+
+    def test_bank_caption_stops_at_native_sentence_line_and_field_boundaries(self):
+        value = "40702810888888888888"
+        for text in (f"Счёт отдела. Уведомление: {value}.",
+                     f"Счёт отдела; Уведомление: {value}.",
+                     f"Счёт отдела\nУведомление: {value}.",
+                     f"Счёт отдела! Уведомление: {value}."):
+            with self.subTest(text=text):
+                self.assertFalse(any(f.kind == "BANK_CONTEXT" for f in source_fields(text)))
+                raw = self.native(text, value, "BANK_ACCOUNT_RF", "BankAccountRfRecognizer")
+                self.assertEqual(SourceFieldContextEnhancer().enhance_using_context(text, [raw], None, []), [])
+
+    def test_qualified_invoice_and_ordinary_order_do_not_admit_a_ready_bank_number(self):
+        value = "40702810888888888888"
+        for heading in ("Счёт на оплату:", "Счёт на оплату строительных работ:", "Номер заказа:"):
+            with self.subTest(heading=heading):
+                text = f"{heading} {value}."
+                self.assertFalse(any(f.kind == "BANK_CONTEXT" for f in source_fields(text)))
+                raw = self.native(text, value, "BANK_ACCOUNT_RF", "BankAccountRfRecognizer")
+                self.assertEqual(SourceFieldContextEnhancer().enhance_using_context(text, [raw], None, []), [])
 
     def test_qualified_bank_context_preserves_signed_child_and_semicolon_bounds(self):
         value, inn = "40702810987654321098", "7707083893"

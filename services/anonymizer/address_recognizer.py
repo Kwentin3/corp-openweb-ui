@@ -10,7 +10,7 @@ from field_context import known_value_recognizer, source_fields
 
 _ADDITIONAL_ROOM_TYPES = (
     "помещение", "склад", "секция", "ворота", "ангар", "аудитория",
-    "кабинет", "зал", "павильон", "блок",
+    "кабинет", "зал", "павильон", "блок", "переговорная",
 )
 
 
