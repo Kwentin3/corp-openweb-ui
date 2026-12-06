@@ -75,6 +75,7 @@ class _RequestState:
             and all(scope.get(key) for key in ("operation_id", "call_id", "model"))
             and all(scope.get(key) is None for key in ("root_chat_id", "chat_id", "message_id", "root_message_id")))
         self.protocol_calls = {}
+        self.tool_schemas = {}
         self.receipt_snapshot = None
         self.replay_sources = set()
         self.input_sha256 = None
@@ -283,6 +284,10 @@ class CorporateAnonymizer(CustomGuardrail):
             session, scope, self.contexts, owner, auth_owner=configured_auth, auth=user_api_key_dict)
         owner._corp_anonymizer_request.api = "responses" if call_type in ("responses", "aresponses") else "chat"
         state = owner._corp_anonymizer_request
+        # Keep the already owner/digest-verified native public contract in this
+        # request only. Caller schemas and header-only roles grant no key origin.
+        state.tool_schemas = {name: copy.deepcopy(schemas[name])
+            for name, role in scope.get("schema_roles", {}).items() if role.get("name") is True}
         try:
             for item in (scope.get("checkpoints") or []) if scope.get("saved_checkpoint") is True else []:
                 state.replay_sources.update(session.import_checkpoint(item["checkpoint"], item["receipt"]["producer"]))
@@ -491,7 +496,8 @@ class CorporateAnonymizer(CustomGuardrail):
         if not callable(digest) or not isinstance(call_id, str) or not call_id or not isinstance(name, str) or not name:
             raise ContextUnavailable("Нет проверенной привязки завершённого вызова инструмента.")
         try:
-            descriptor = {"name": name, "arguments_sha256": digest(json.loads(raw_arguments))}
+            raw = json.loads(raw_arguments)
+            descriptor = {"name": name, "arguments_sha256": digest(raw)}
         except (TypeError, ValueError):
             raise ContextUnavailable("Невозможно подтвердить завершённые аргументы инструмента.") from None
         previous = state.protocol_calls.get(call_id)
@@ -499,10 +505,25 @@ class CorporateAnonymizer(CustomGuardrail):
             raise ContextUnavailable("Завершённый вызов инструмента изменён; ответ остановлен.")
         if call_id not in state.protocol_calls and len(state.protocol_calls) >= 64:
             raise ContextUnavailable("Превышен лимит привязок инструментов.")
-        state.protocol_calls[call_id] = descriptor
         if state.checkpoint_producer is not None:
+            keys = frozenset()
+            schema = state.tool_schemas.get(name)
+            role = state.scope.get("schema_roles", {}).get(name, {})
+            if schema is not None and role.get("name") is True:
+                schema_digest = getattr(state.auth_owner, "anonymizer_tool_digest", None)
+                if not callable(schema_digest) or schema_digest(schema) != role.get("schema_digest"):
+                    raise ContextUnavailable("Схема проверенного инструмента изменилась; раскрытие запрещено.")
+                parameters = _get(_get(schema, "function", schema), "parameters")
+                # Only declared root parameters are this public dispatch's
+                # machine keys. Nested/additional maps retain their old checks.
+                properties = parameters.get("properties") if isinstance(parameters, dict) else None
+                if isinstance(raw, dict) and isinstance(properties, dict):
+                    keys = frozenset((key,) for key in raw if key in properties)
             served = self._arguments(raw_arguments, state, name=name)
-            state.session.record_call(state.checkpoint_producer, call_id, name, raw_arguments, served)
+            state.session.record_call(state.checkpoint_producer, call_id, name, raw_arguments, served,
+                                      key_positions=keys)
+        # A rejected raw source must never acquire a published protocol binding.
+        state.protocol_calls[call_id] = descriptor
 
     @staticmethod
     def _attach_receipt(event, state):

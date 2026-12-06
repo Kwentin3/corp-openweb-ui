@@ -362,3 +362,74 @@ def test_one_c_duplicate_json_key_fails_closed():
         finally:
             await guardrail.async_post_call_failure_hook(payload, RuntimeError("synthetic cleanup"), auth)
     asyncio.run(run())
+
+
+async def _saved_key_origin_state(monkeypatch, *, public=True, schema=None):
+    # Component boundary: the existing configured auth owner supplies a verified
+    # public role, never one copied from request metadata. Native issuer source
+    # identity is covered by its existing tests and the actual native window.
+    guardrail = FixedDetector("http://127.0.0.1:1",
+        server_secret="test-server-secret-at-least-32-bytes", guardrail_name="anonymizer")
+    schema = copy.deepcopy(schema or {"type": "function", "function": {
+        "name": "research", "parameters": {"type": "object",
+        "properties": {"query": {"type": "string"}, "meta": {"type": "object"}}}}})
+    auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"), [schema])
+    scope = auth._fixture_anonymizer_scope
+    scope.update(chat_id=scope["context_id"], message_id="answer", call_id="dispatch",
+                 model="test", saved_checkpoint=True, checkpoints=[], inventory=[])
+    role = {"schema_digest": fixture_auth.anonymizer_tool_digest(schema), "name": True}
+    if public:
+        scope["schema_roles"] = {"research": role}
+    from provenance import anonymizer_opaque_bindings, execution_arguments_digest
+    monkeypatch.setattr(fixture_auth, "anonymizer_arguments_digest", execution_arguments_digest, raising=False)
+    monkeypatch.setattr(fixture_auth, "anonymizer_opaque_bindings", anonymizer_opaque_bindings, raising=False)
+    data = {"model": "test", "litellm_logging_obj": request_owner(),
+            "messages": [{"role": "user", "content": "safe request"}], "tools": [schema],
+            "metadata": {"schema_roles": {"research": role}}}
+    await guardrail.async_pre_call_hook(auth, DualCache(), data, "acompletion")
+    state = data["litellm_logging_obj"]._corp_anonymizer_request
+    state.session.token("query", "ORG")
+    marker = state.session.token("Иванов", "PER")
+    return guardrail, state, marker
+
+
+def test_saved_tool_public_root_key_origin_survives_cold_checkpoint(monkeypatch):
+    async def run():
+        guardrail, state, marker = await _saved_key_origin_state(monkeypatch)
+        raw = json.dumps({"query": marker})
+        guardrail._record_protocol(state, "call", "research", raw)
+        assert "call" in state.protocol_calls
+        producer = state.checkpoint_producer
+        # Use the same master-secret contract as this test's context cache.
+        cold = Session(b"test-server-secret-at-least-32-bytes", state.session.actor, state.session.context)
+        owned = cold.import_checkpoint(state.session.checkpoint(producer), producer)
+        served = guardrail._arguments(raw, state, name="research")
+        assert cold.replay_arguments("call", "research", served, sources=owned) == raw
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("case", ["caller_role", "unknown_name", "nested", "unknown_key", "raw_value", "late_schema"])
+def test_saved_tool_key_origin_never_promotes_caller_or_unknown_data(monkeypatch, case):
+    async def run():
+        schema = None
+        if case == "caller_role":
+            schema = {"type": "function", "function": {"name": "research", "parameters": {
+                "type": "object", "properties": {"query": {"type": "string"}}}}}
+        guardrail, state, marker = await _saved_key_origin_state(monkeypatch,
+            public=case != "caller_role", schema=schema)
+        raw, name = {"query": marker}, "research"
+        if case == "unknown_name":
+            name = "unresolved"
+        elif case == "nested":
+            raw = {"meta": {"query": marker}}
+        elif case == "unknown_key":
+            state.session.token("ЧастнаяКомпания", "ORG")
+            raw = {"ЧастнаяКомпания": marker}
+        elif case == "raw_value":
+            raw = {"query": "query"}
+        elif case == "late_schema":
+            state.tool_schemas["research"]["function"]["parameters"]["properties"]["query"]["type"] = "object"
+        with pytest.raises(ContextUnavailable):
+            guardrail._record_protocol(state, "unsafe", name, json.dumps(raw))
+        assert state.protocol_calls == {} and state.session.raw_calls == {}
+    asyncio.run(run())

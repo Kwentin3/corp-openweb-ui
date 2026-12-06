@@ -239,14 +239,15 @@ class Session:
                 self.urls[masked] = original
                 self.revision += 1
 
-    def record_call(self, producer, call_id, name, raw_arguments, served_arguments):
-        """Retain the actual masked JSON, never invert employee-facing forms."""
+    def record_call(self, producer, call_id, name, raw_arguments, served_arguments, *, key_positions=()):
+        """Retain masked JSON; the protocol owner may attest exact machine keys."""
         if self.closed:
             raise ContextUnavailable("Контекст обезличивания утрачен.")
         raw, served = json.loads(raw_arguments), json.loads(served_arguments)
         if not isinstance(raw, dict) or not isinstance(served, dict):
             raise ContextUnavailable("Неизвестная форма аргументов сохранённого вызова.")
-        def protected(value):
+        checked_keys = frozenset(key_positions)
+        def protected(value, path=()):
             if isinstance(value, str):
                 self.validate_markers(value)
                 if self.mask_known(value) != value:
@@ -255,12 +256,15 @@ class Session:
                 if self.mask_known(str(value)) != str(value):
                     raise ContextUnavailable("Raw история инструмента содержит исходный реквизит; точный повтор запрещён.")
             elif isinstance(value, list):
-                for item in value:
-                    protected(item)
+                for index, item in enumerate(value):
+                    protected(item, path + (index,))
             elif isinstance(value, dict):
                 for key, item in value.items():
-                    protected(key)
-                    protected(item)
+                    if path + (key,) in checked_keys:
+                        self.validate_markers(key)
+                    else:
+                        protected(key)
+                    protected(item, path + (key,))
         protected(raw)
         descriptor = {"producer": dict(producer), "call_id": call_id, "name": name,
             "raw_arguments": raw_arguments, "served_arguments_sha256": self._arguments_digest(served)}

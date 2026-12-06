@@ -404,3 +404,36 @@ def test_exact_raw_call_binding_accepts_only_the_existing_responses_id_projectio
     assert source.replay_arguments(projected, "research", served) is None
     assert source.replay_arguments(projected, "research", served, projected_ids=True) == raw
     assert next(iter(source.raw_calls.values()))["call_id"] == identifier
+
+
+def test_saved_call_key_positions_do_not_authorize_values_or_nested_keys():
+    producer = {"call_id": "dispatch", "model": "test", "chat_id": "root", "message_id": "answer"}
+    source = Session(SECRET, "actor", "root")
+    source.token("query", "ORG")  # prose recognition collides with a machine parameter
+    person = source.token("Иванов", "PER")
+    raw = json.dumps({"query": person})
+    served = json.dumps({"query": "Иванов"})
+    source.record_call(producer, "checked", "research", raw, served, key_positions={("query",)})
+    cold = Session(SECRET, "actor", "root")
+    owned = cold.import_checkpoint(source.checkpoint(producer), producer)
+    assert cold.replay_arguments("checked", "research", served, sources=owned) == raw
+    assert set(next(iter(cold.raw_calls.values()))) == {
+        "producer", "call_id", "name", "raw_arguments", "served_arguments_sha256"}
+    for value in ({"query": "query"}, {"meta": {"query": person}}, {"query": person, "Иванов": person}):
+        with pytest.raises(ContextUnavailable, match="исходное"):
+            source.record_call(producer, "unsafe", "research", json.dumps(value),
+                               json.dumps(value), key_positions={("query",)})
+    for actor, root in (("foreign", "root"), ("actor", "foreign")):
+        with pytest.raises(ContextUnavailable):
+            Session(SECRET, actor, root).import_checkpoint(source.checkpoint(producer), producer)
+
+
+@pytest.mark.parametrize("original,value", [("set", "set"), ("body", "/body")])
+def test_saved_call_office_value_collision_remains_denied(original, value):
+    session = Session(SECRET, "actor", "root")
+    session.token(original, "ORG")
+    producer = {"call_id": "dispatch", "model": "test", "chat_id": "root", "message_id": "answer"}
+    raw = json.dumps({"commands": [{"command": value}]})
+    with pytest.raises(ContextUnavailable, match="исходное"):
+        session.record_call(producer, "call", "apply", raw, raw, key_positions={("commands",)})
+    assert session.raw_calls == {}
