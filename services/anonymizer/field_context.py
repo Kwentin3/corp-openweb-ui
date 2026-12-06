@@ -103,8 +103,9 @@ class Field:
 # Immediate decoded keys use the same field owner as signed source values.
 # These are explicit field semantics, not raw JSON matching or value inference.
 _CONTEXT_FIELDS = {
-    **{entity.removesuffix("_RU").casefold(): ("SENSITIVE", entity)
-       for entity, _ in SENSITIVE_TYPES if entity in {"INN_RU", "KPP_RU", "BIK_RU", "OGRN", "OGRNIP", "SNILS"}},
+    **{label.casefold(): ('SENSITIVE', entity)
+       for entity, _ in SENSITIVE_TYPES
+       for label in (entity, entity.removesuffix('_RF').removesuffix('_RU'))},
     "account": ("SENSITIVE", "BANK_ACCOUNT_RF"),
     "correspondent_account": ("SENSITIVE", "BANK_ACCOUNT_RF"),
     "legal_name": ("ORGANIZATION", None),
@@ -133,7 +134,7 @@ def _field_entity(label):
     return entity or ("BANK_ACCOUNT_RF" if re.fullmatch(rf"(?:{BANK_CONTEXT}|банк)", label, re.I) else None)
 
 
-_ORDINARY_COLUMNS = {"артикул", "кол-во", "количество", "цена", "цена, руб.", "сумма", "сумма, руб.", "роль"}
+_ORDINARY_COLUMNS = {'№', "артикул", "кол-во", "количество", "цена", "цена, руб.", "сумма", "сумма, руб.", "роль"}
 
 
 def _column_kind(label):
@@ -189,7 +190,7 @@ def _table_fields(lines):
             following = _plain_cells(lines[index + 1].group().rstrip("\r\n"), delimiter) if index + 1 < len(lines) else None
             structural = columns is None and delimiter in {"|", "\t"} and len(labels) >= 2 and following is not None and len(following) == len(cells)
             if (len(exact) >= 2 or structural) and labels and all(
-                    not any(c in ":№@" for c in label)
+                    (label == '№' or not any(c in ':№@' for c in label))
                     and (not any(c.isdigit() for c in label) or _kind(label) is not None)
                     for label in labels):
                 header = (delimiter, [(_column_kind(value), _field_entity(value)) for value, _, _ in cells])
@@ -283,6 +284,15 @@ def source_fields(text):
     """Only explicitly signed values; offsets always refer to untouched input."""
     lines = list(re.finditer(r"[^\n]*(?:\n|$)", text))
     fields, table_rows = _table_fields(lines)
+    # Untyped physical cells retain their native bounds. Reuse the same signed
+    # numeric grammar locally; the column itself declares no sensitive type.
+    for cell in tuple(fields):
+        if cell.kind == 'BOUNDARY':
+            for field in source_fields(text[cell.start:cell.end]):
+                if field.kind == 'SENSITIVE':
+                    fields.append(Field(field.kind, cell.start + field.start,
+                                        cell.start + field.end, cell.start + field.header,
+                                        field.entity, field.declared))
     sentences = list(sentenize(text))
     for index, line in enumerate(lines):
         body = line.group().rstrip("\r\n")
