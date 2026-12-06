@@ -212,8 +212,10 @@ executor/OpenAPI/config, а публичные dispatch names — от stock bui
 examples и descriptions продолжают проверяться. Это кандидат расширений, без
 нового сервиса/БД/core patch и без общего обхода по имени tool/header prefix.
 Первое настоящее SM+Slovnet-окно с 18 tools остановилось до провайдера на
-служебных schema keys; полный Workspace, continuation и нагрузка трёх сотрудников
-ещё не приняты. Последовательный HTTPS baseline отдельного текста 1,398/4,992 s
+служебных schema keys; после адресного исправления и включения issuer в qualification
+fixture Workspace/continuation прошли за5,88/5,25 s, три независимых сотрудника —
+за13,13–13,32 s без ошибок. Это bounded semantic PASS с fixed внешним provider,
+не качество реальной LLM и не whole-turn p95/SLA. Последовательный HTTPS baseline отдельного текста 1,398/4,992 s
 не является p95 всего чата. Подробности и границы — в
 [отчёте связного маршрута](reports/2026-12-06/GOAL623_WORKSPACE_REAL_RUNTIME.md).
 Целевой охват — весь чатовый каталог; OCR и Research имеют согласованные
@@ -246,6 +248,8 @@ per-task error contract. Подписанная операция delegate доп
 раскрытия не получают. Inner community RAM loop в выбранной ветви не запускается.
 Native Config владеет concurrency и лимитами: isolated candidate использует
 12 итераций и 30000 символов summary; global production config не изменён.
+Existing release operator предлагает явный `apply --native-corporate-delegation`
+с прежними backup/readback/rollback; global builtin enable=false сохраняется.
 Native Workspace profile владеет builtin settings; legacy ENABLE_* Tool valves
 этой native ветвью не управляют. Native gateway/child phase 1 принята с fixed
 LLM/detector/financial/Office IO leaves; реальный Office-артефакт остаётся phase 2. См.

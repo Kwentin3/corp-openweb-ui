@@ -442,11 +442,20 @@ existing Tool `corporate_document_delegation`. Оба используют foreg
 Для будущего rollout оператор сначала задаёт через существующий native Config
 `subagents.max_iterations=12` и `subagents.max_output=30000`, проверяет readback,
 затем квалифицирует согласованный worker и включает existing Filter valve.
+Также явно задаёт scoped concurrency и `background=false`, сохраняя global
+`enable=false`: direct internal delegate не требует включения builtin-инструмента.
 Это Config всей native child subsystem, а не per-request/per-child override;
 существующие native callers также получат этот предел. Production/default Config
 сейчас не изменяется. Штатный default iterations равен 30; тихо переходить с
 community 12 на 30 нельзя. `MAX_PARALLEL_AGENTS` existing Tool сохраняет прежнюю
 валидацию размера batch, native Config владеет фактической concurrency.
+
+После квалификации существующий оператор
+`deploy/openwebui-tools/office_workflow_release.py apply --native-corporate-delegation`
+обновляет поддерживаемый Filter и явно задаёт его valve. Он использует прежние
+backup/readback/rollback; без флага сохраняется предыдущее значение valve.
+Оператор сам не меняет общий native Config. Source/valve readback подтверждает
+применение, но не заменяет фактический child/Office сценарий и приёмку файла.
 
 Native Workspace worker profile — единственный владелец builtin settings и
 своих инструкций/параметров; legacy `ENABLE_*` Tool valves native ветвью не

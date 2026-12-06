@@ -66,9 +66,35 @@ Final focused package: **102 PASS / 4 прежних SKIP**, 20,05 s, exact gate
 
 Десять focused client tests приняты. Новый native guardrail behavior case и существующая обработка outage проверены [обязательным active-ci](https://github.com/Kwentin3/corp-openweb-ui/actions/runs/47652964580); [Portal help contracts](https://github.com/Kwentin3/corp-openweb-ui/actions/runs/47652964469) также SUCCESS. Это extension change; ядро и работающий API не изменялись. Временный task worktree убран после проверки сохранности идентичного дерева в опубликованной ветке.
 
+## Реальный маршрут после исправления: single и три сотрудника
+
+Первый postfix RunId `3b021a2e3e17427894d1888afb782d51` также остановился до provider. В старом qualification fixture `anonymizer_operations` оставался false: тест не вызывал native issuer и не мог проверить `schema_roles`. Формальные JSON Schema keywords/type tokens уже проходили; public names и forwarded-session properties оставались без подписанных ролей. Это ошибка конфигурации тестового маршрута, а не доказательство неисправности нового issuer. Исходный FAIL сохранён. Последующий fixture явно включает существующий valve; API, модели и runtime-код не менялись.
+
+Два конечных окна с runtime `2c1461f012fad39ffd5a331d2c3b5df6e36733cf` прошли семантические проверки. Qualified gateway `760609a082b2760a9af9b82b8f1efb950ffd528862155bdb937235886f7243a1`, OpenWebUI `a6212d0eebb91af02e4c6cd3a12d1fb1ba3a77faa0c499ab6167f60078515a2c`, настоящий HTTPS SM+Slovnet API35d/venv838; только внешний provider фиксирован. Фактически импортированные SHA пяти изменённых extension-модулей совпали со staged bytes. Это не проверка качества ответов реальной внешней LLM.
+
+| Сценарий | HTTP-время | Результат |
+| --- | ---: | --- |
+| Single Workspace | 5,8767 s | HTTP200 / semantic PASS |
+| Сохранённое stream-продолжение | 5,2544 s | HTTP200 / semantic PASS |
+| Три сотрудника одновременно | 13,1573 / 13,3187 / 13,1261 s | Три HTTP200 / semantic PASS |
+
+Single RunId `ade083637e0f4acbb2880b4cc2381eb2`: четыре provider leaves вместе с двумя warmup, 14 настоящих Detector HTTP. Workspace input 41824 B, продолжение 47749 B; 18 tools, schema 33463 B. Проверены полный source composite system/profile ровно один раз, история и результаты инструментов, Session reconstruction, соответствие protected provider wire, actor/root, SQLite/usage. Native issuer/auth предъявили 14 ролей, отсутствующих ролей нет. Увеличенный относительно старой малой диагностики checkpoint bundle 32286 B импортирован за 3,46–3,56 ms; эти факты не переносятся на произвольную длинную историю.
+
+Тройной RunId `f6cd505e461f40ddae4d0f1474ff07dd` использует три настоящих отдельных Auths/users/signins/owned Chats. После шести последовательных seed/warmup leaves три полных Workspace POST стартовали с разбросом 0,613 ms; все интервалы перекрылись. Всего девять fixed provider leaves, 30 Detector HTTP / 211971 символ, ошибок0. Каждый контекст 41823 B / 18 tools; plaintext source/schema совпадают по смыслу, actors/roots/answers и protected mappings различны. Девять native ACL owner/cross-owner checks, committed SQLite, usage и полное восстановление контекста прошли. На сотрудника два checkpoint packets: bundle 21210 B, token wire16048 B/plaintext11909 B; import2,49–2,68 ms.
+
+Whole-turn SLA владельцем не задан. Это один тройной замер, **не p95 и не SLA-PASS**. Суммы четырёх Detector HTTP на сотрудника 10,119/10,896/11,618 s включают очередь и transport, не являются чистым временем inference. После-HTTP наблюдение4,47–6,51 s и completion barrier не включены в приведённое HTTP-время; дополнительная reconstruction/decrypt диагностика не выдаётся за штатную цену чата. Bootstrap116,87–124,00 s включает imports, migrations и native seed, а не только распознавание. Предыдущие194 s gaps не объясняются этими числами задним числом.
+
+В каждом окне собраны17 evidence-файлов с точным local/remote SHA. Собственные containers/networks/auth/stages удалены; managed active/pending пусты. Ограничения: суммарно2 GiB/2 CPU,128 PIDs на контейнер, WebUI360/Gateway430/local600 s; постоянный API и production не переключались. Ни один принятый результат не требует нового NER replay ради подтверждения самого себя.
+
+## Явное подключение уже имеющегося native child
+
+Read-only snapshot actual profile подтвердил использование community `corporate_document_delegation` и старый live Filter без native switch. Поддерживаемый default-OFF native adapter уже существует. Минимальное дополнение existing `office_workflow_release.py apply --native-corporate-delegation` лишь явно включает его через прежний valve; сохранение исходного состояния, source/valve readback и rollback остаются у того же оператора. Без opt-in переключение не происходит; три новых operator behavior tests PASS. Это кандидат поставки, не применение на портале.
+
+Для actual child-окна native Config остаётся единственным владельцем лимитов:12 iterations/30000 chars, scoped concurrency/background=false; глобальный builtin enable=false сохраняется, direct internal delegate не требует его включения. Этот Config общий для native subsystem, его rollout требует учёта других callers. Реальный NER/OfficeCLI/File сценарий ещё не принят; прежние51 native adapter tests не повторяются ради отчёта.
+
 ## Что остаётся непроверенным
 
-Полный Workspace и продолжение с реальным детектором пока не проходят. По решению владельца нагрузочный сценарий — **три независимых сотрудника с активными чатами**. Допустимое whole-turn ожидание ещё не согласовано; последовательные пороги анализа 2/10 s сохраняются. Целевую конкурентность нельзя подменить несколькими запросами одного чата.
+Описанные single/continuation и три независимых сотрудника прошли в ограниченных границах fixed provider. Допустимое whole-turn ожидание ещё не согласовано; последовательные пороги анализа 2/10 s сохраняются. Реальная внешняя LLM добавит своё время; готовность маршрута не доказывает пригодность всего продукта.
 
 Дальнейшая реализация качества выбирается по конкретным причинам: в сохранённом v11 есть и геометрия/классификация полей, и overlap-представление EMAIL/ORG, и неоднозначность ИП. Общее переписывание field_context не считается доказанным единственным решением. История, Research/Office/дочерние/API, полный каталог, изоляция, восстановление, выпуск и пользовательская приёмка остаются обязательными по #623.
 
@@ -83,3 +109,5 @@ Final focused package: **102 PASS / 4 прежних SKIP**, 20,05 s, exact gate
 | Replay `response.private.json` | `0593bb5a6e05b60013e1a91e7459b2a31a9a2869e73544fafa13046690df3567` |
 | Text replay `response.private.json` | `42958663e1a3d341697521d3f8c87d54d12c4a0ea1d96a5a519ebba1c99f3358` |
 | `text-slot-mapping.private.json` | `b189c4d969430c34bc516c7ccd2d78a35697e1bb0b030439dac6ddaf9f85e804` |
+| `../route-cost-single-issuer/outcome.safe.json` | `fbb7ed535ee464f50b3d31657148198aa3ede27f4de50cab9ce0f963f9e61149` |
+| `../route-cost-three-workspace/outcome.safe.json` | `2ebb95ded88753db95685e451a828b33b7f3a7abd4eb883bd52ebc015d237939` |
