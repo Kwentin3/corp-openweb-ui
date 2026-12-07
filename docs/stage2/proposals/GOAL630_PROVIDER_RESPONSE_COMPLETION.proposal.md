@@ -9,11 +9,17 @@
 Прежняя вставка после `[DONE]` в `stream_wrapper` **отозвана**: завершение уже
 выдано и outlet запущен. Fallback остаётся обязательной частью приёмки #623.
 
-Предлагается изменить существующий пакет `provider-response-v0.12.2`, только
-один core-файл `open_webui/utils/middleware.py`, и существующие расширения.
+Предлагается изменить существующий пакет `provider-response-v0.12.2`,
+`open_webui/utils/middleware.py`, существующие расширения и узкий приватный
+route-контракт `open_webui/main.py`: два core-файла, не one-file patch.
 Добавление terminal-поля **меняет signed receipt contract**. Новых receipt phase,
 carrier, store, SSE-парсера, буфера, provider client или dispatcher tools нет.
 Реализация требует отдельного разрешения; данный документ его не предоставляет.
+
+Учтены [7478780769](https://github.com/Kwentin3/corp-openweb-ui/issues/630#issuecomment-7478780769)
+и [ответ7479014517](https://github.com/Kwentin3/corp-openweb-ui/issues/630#issuecomment-7479014517).
+EOF gate перед forced completed; display/reducer mappings сняты. Storage failure
+остаётся обязательной незакрытой recovery-границей полного #623.
 
 ## Наблюдаемое расхождение и источники
 
@@ -50,6 +56,9 @@ runtime pins. Middleware9fc прежний; core hunks function-relative, core �
 | `deploy/openwebui-budgets/provenance.py` | `0c585560b9ddf2b8a6f27b085c024ee4100525a5f3fe9f4ad215b9cc12891ae5` |
 | `deploy/openwebui-budgets/litellm_auth.py` | `5f0aa719acc3b9ce868e5f3cc65e03bbe9b0f13a71b01cc66616b91b96c1f4f5` |
 | retained `research-native-scope/installed-utils-misc.py` | `9098c447441e2f6bfa529ae8506a03acab6400a8205c7942e86b004c07833068` |
+| retained `response-barrier-isolated/api-frontdoor-http/actual-main.py` | `72b5a4e804ea01930df40e56fa75b904c93601d952f197508ceb70b81feadbf3` |
+| retained `round2-history/runtime-tasks.py` | `0e79d1da4b7064316cdf8994170b9d53eac1678d11369961fc2fe136f9d63e83` |
+| retained `round2-history/runtime-env.py` | `c44eb4ddc6fb0fe66ee36d6910c9e128d11e91ba4df61534075437c247f7c78a` |
 | retained `response-barrier-isolated/office-socket-source/socket-main.py` | `027ed837214a7df3184a42f41972b66986f62569fc70947c698b5c8e9040c1ca` |
 
 Retained paths относительно private `local/goal623-stage1/`, не опубликованные
@@ -85,7 +94,8 @@ Outlet выполняется позже tool-loop.
 | Current producer и SQL persistence → `anonymizer_native.py` | Проверенные actor/context/producer и commit/readback → Cost |
 | Opt-in и terminal/error decision → `Cost.Filter` | Состояние текущего вызова → completion assertion |
 | Порядок EOF → effects → middleware | Один native Filter-вызов после чистого сбора queue, до outer effects |
-| Допущенный partial output / native reason → существующие reducer, response_handler и Chats | Выдача/SQL отдельно от разрешения effects; один общий partial-save owner |
+| Admitted partial/error → response_handler и Chats | SQL-first reuse прежнего cancel-save; без нового display reducer |
+| Route ошибки → main.process_chat/fan-out | Новый private per-call ctx из scheduler owner |
 
 `stream()`/`provider_response` видят frames, но не normal EOF или `[DONE]`;
 `outlet()` находится после effects. Между iterator и сбором tools Filter-вызова
@@ -126,7 +136,10 @@ Proposed hunks, не применённый patch. Capability добавляет
 @@
 -            filter_type='provider_response',
 +            filter_type=filter_type,
-@@ stream_body_handler: after existing flush AND native tool queue harvest, before L6070 return
+@@ stream_body_handler: immediately after existing flush
++                    # MOVE pure L6038 append(_split_tool_calls(response_tool_calls)) here.
++                    # MOVE unchanged Responses harvest L6040-6068 here, once.
+@@ stream_body_handler: after pure harvest, BEFORE EOF-only completed/status/emits
 +                    if barrier_functions:
 +                        filter_extra_params['__provider_response_pending_effects__'] = (
 +                            bool(tool_calls)
@@ -138,6 +151,11 @@ Proposed hunks, не применённый patch. Capability добавляет
 +                            filter_context, filter_extra_params,
 +                            filter_type='provider_response_complete',
 +                        )
+@@ stream_body_handler: after successful assertion
+                     # Existing EOF cleanup/reasoning finalization L5983-6012.
+                     # Existing arguments/status/completion emits L6014-6037.
+-                    tool_calls.append(_split_tool_calls(response_tool_calls))
+-                    # Responses harvest L6040-6068 moved above, not copied.
                      return normalize_usage(response_usage)
 ```
 
@@ -145,8 +163,10 @@ Completion получает пустой **внутренний dict**, не `Re
 существующий handler отвергнет его до dispatch. Возвращает тот же dict, не меняет
 provider payload. Consumer хранит terminal/error на current producer; core передаёт
 actual pending-effects boolean от существующего queue owner и вызывает assertion.
-Это одна completion seam после уже существующих flush/чистого сбора очереди:
-она **не находится перед flush**, как в67811a25. Создание queue ещё не effects;
+Это одна completion seam после flush и чистого harvest, **до** EOF-only
+reasoning ended_at/status и function-call completed/completion emits L6004–6037.
+Прежнее место после них было поздним. Queue/parser не дублируется; genuinely
+closed prior reasoning/A не откатываются. Создание queue ещё не effects;
 вызов стоит до return к outer `while tool_calls` и legacy CI execution. Открытый
 placeholder попадает в native queue даже при `protocol_calls=0`; проверяется queue,
 не receipt counter. Очередь и `full_output` не переписываются consumer.
@@ -399,57 +419,25 @@ Option пока подтверждён только наличием native text
    повторный terminal отказывает и после неё, не «реабилитирует» поток. Сохранённый
    terminal чужого call JTI нельзя использовать даже в том же actor/chat/message.
 
-## Ошибки, неполный ответ и Stop
+## Конечный outcome и completion contract
 
-Нельзя сохранять прежнее утверждение «ранний throw перед flush сохраняет partial»:
-L5105/5157 пишут только Redis, SQLite `output` появляется в финальном save L6845.
-Старый catch L6881 очищает Redis, а main error-finalizer пишет только error/done.
-Receipt persistence не сохраняет текст ответа. Поэтому меняются и расположение
-completion, и **существующий** outer partial-save path; одного HTTPException passthrough мало.
-
-Конечный consumer contract без нового result DTO: completion возвращает тот же
-внутренний `{}` либо отказывает. Порядок его решения:
-
-1. Проверить actual mode/capability/pending-effects type и current producer.
-   Сначала обработать provider error и sticky rejection/повтор terminal: они не
-   превращаются в допустимый partial даже при пустой queue.
-2. Свой signed terminal после commit/readback допускает существующую очередь tools.
-3. Только явно наблюдённый native `length`, `content_filter`, `response.incomplete`
-   или refusal **при actual pending-effects=False** допускает обычное завершение
-   отображения. `terminal_accepted` для tools остаётся False. Это не разрешение
-   неизвестного EOF: без одного из этих native исходов completion отказывает.
-4. Тот же исход с pending queue=True, включая открытый placeholder/protocol_calls0,
-   отказывает **до** outer while/CI. Допущенный текст и native reason сохраняет
-   partial-save ниже; unexecuted call становится incomplete. Нового result,
-   autoexecute либо переписывания истории consumer не создаёт.
-
-Known-incomplete/refusal наблюдает уже существующий per-frame consumer только на
-admitted native carrier текущего producer; обычный текст ответа, prompt и строка
-ошибки не являются классификаторами. Predicate/mode/terminal ошибки не пользуются
-исключением «легитимный partial». Для protected legacy CI capability не выдаётся.
-
-Конкретный native consumer seam (не новый wire/result protocol):
+Actual mode None отказывает ON для stream и nonstream; legitimate injected False
+означает известный nonstream. Accepted predicate/terminal/receipt контракты выше
+сохраняются. Cost использует прежний private current-producer context.
 
 ```diff
 @@ Cost existing imports
 +from fastapi import HTTPException
-@@ Cost.provider_response signature and its existing internal predicate call
-+                                __provider_response_streaming__=None,
-+                                __provider_response_completion__=None):
-         require(await self.provider_response_enabled(
-             __body__, __metadata__, __request__,
-+            __provider_response_streaming__=__provider_response_streaming__,
-+            __provider_response_completion__=__provider_response_completion__,
-         ), 'anonymizer_response_not_selected')
-@@ existing pure_native_provider_error branch in Cost.provider_response
-         if pure_native_provider_error(body):
-+            producer = __request__.state._corp_anonymizer_native_producers[id(__metadata__)]
-+            producer['provider_error'] = (body['response']['error']
-+                if body.get('type') == 'response.failed' else body['error'])
-+            producer['terminal_accepted'] = False
-+            producer['round_rejected'] = True
-             return body
-@@ new method on that same Cost.Filter
+@@ Cost.provider_response signature/internal predicate call
++    # Pass the accepted actual-mode and completion capability parameters through here too.
+@@ Cost.provider_response: existing pure_native_provider_error branch
++        producer = __request__.state._corp_anonymizer_native_producers[id(__metadata__)]
++        producer['provider_error'] = (body['response']['error']
++            if body.get('type') == 'response.failed' else body['error'])
++        producer['round_rejected'] = True
++        producer['terminal_accepted'] = False
+         return body
+@@ Cost.Filter: new completion method, same Filter dispatcher/signature injection
 +    async def provider_response_complete(self, body, __body__=None, __metadata__=None,
 +            __request__=None, __provider_response_streaming__=None,
 +            __provider_response_completion__=None, __provider_response_pending_effects__=None):
@@ -471,470 +459,274 @@ admitted native carrier текущего producer; обычный текст о�
 +                in ('length', 'content_filter', 'response.incomplete', 'refusal')):
 +            return body
 +        raise HTTPException(status_code=503, detail={
-+            'message': 'Поток ответа не завершён; действия текущего раунда не выполнены.',
++            'message': 'Provider response did not complete; current-round actions were not executed.',
 +            **({'reason': producer['native_incomplete']} if producer.get('native_incomplete') else {}),
 +        })
-```
-
-Поля здесь — finite additions к уже существующему private producer context, не
-второй state/store: `pure_native_provider_error` уже проверяет конечные output-free
-формы, а две проекции выше сохраняют **тот же error object**, который native UI/DB
-получили из error или response.failed. Envelope не подставляется вместо message.
-Error/contradiction устанавливает sticky `round_rejected` и снимает admission.
-`native_incomplete` получает только указанные native enum/kind после per-frame
-admission (CC index0; Responses actual incomplete/refusal), не произвольный текст.
-Инициализация нового producer остаётся прежней; эти transient поля не подмешиваются
-в SQL receipt. Обработка signed terminal остаётся проверкой incoming event до merge.
-
-Чистый native provider error consumer возвращает без изменения для штатной
-выдачи/сохранения. Error запоминается на current producer и снимает admission.
-В completion Cost поднимает публичный `fastapi.HTTPException` с прежним
-error/message в detail, а не `ValueError`, который handler превращает в общий503.
-Нужен небольшой hunk **в том же handler**, после существующего iterator cleanup:
-
-```diff
-@@ provider_response_filter_handler
+@@ provider_response_filter_handler: keep iterator cleanup inside this except
 -    except Exception:
 +    except Exception as exc:
-         # existing iterator aclose and cleanup error handling
++        # Existing iterator cleanup remains before passthrough.
 +        if isinstance(exc, HTTPException):
-+            raise ProviderResponseFilterError(
-+                status_code=exc.status_code, detail=exc.detail,
-+            ) from None
-         raise ProviderResponseFilterError(
-             status_code=503, detail='Provider response rejected by a response filter.'
-         ) from None
++            raise ProviderResponseFilterError(status_code=exc.status_code, detail=exc.detail) from None
+         # Existing generic503 otherwise.
 ```
 
-Cost не импортирует middleware implementation. Cancellation/KeyboardInterrupt
-не перехватываются. Не выдумываем provider HTTP status из SSE HTTP200: если
-оригинальный status неизвестен, completion использует502 с исходным error object.
-Scope/signature/storage ошибки сохраняют обычный отказ503. Известный partial без
-pending effects не поднимает HTTPException/502 вообще. При pending effects отказ
-содержит исходный native reason и указание, что действия текущего раунда не выполнены;
-это не стирает уже принятые результаты A.
+Cost импортирует публичный FastAPI HTTPException, не middleware. Native error
+object/message не подменяется envelope. HTTP200 SSE не даёт upstream status:
+если он неизвестен, completion использует502 с исходной ошибкой. Scope/signature
+errors остаются503. Completion принимает/возвращает прежний внутренний dict.
 
-| Текущий round | Поведение перед tools |
-| --- | --- |
-| Свой signed terminal → normal EOF | Допуск после arguments/protocol admission |
-| Intermediate → тихий EOF, включая пустой placeholder | Отказ до outer effects; partial-save сохраняет только допущенное |
-| Error без tools либо после partial tool | Исходный message виден/сохранён; effects0 |
-| Terminal → usage-only → EOF | Штатный usage; admission сохраняется |
-| Terminal → late error / content / tool delta | Admission снят; исходный late error сохранён; effects0 |
-| Явный `length`, `content_filter`, `response.incomplete`, refusal; pending=False | Обычная native finalization без502, сохранены admitted text/reason; tools admission=False |
-| Тот же исход + admitted text + OPEN call; pending=True, protocol_calls0 | Completion отказывает до outer while; partial-save сохраняет text/reason, call incomplete, effects0 |
-| Stop/disconnect/CancelledError до admission | Прежнее закрытие iterator/cancelled-state; completion не вызывается, effects B0 |
-
-### Native reason и refusal display: конкретные изменения прежних owners
-
-CC finish_reason уже извлекается L5469, но в прежний финальный SQLite upsert не
-попадает. `response.incomplete` вообще не имеет ветки в reducer L976–992.
-Native refusal part содержит `refusal`, тогда как server `get_output_text` и
-frontend structured message text читают `text`. Нельзя обещать сохранение/показ
-этих причин без следующих небольших representation changes.
-
-В `handle_responses_streaming_event` добавить optional keyword
-`preserve_partial=False`; новый native caller передаёт `bool(barrier_functions)`.
-OFF сохраняет прежнюю проекцию. Для ON та же pure reducer локально проецирует
-refusal в отображаемый текст **после** receipt admission; исходный event, который
-проверил/выдаёт provider-response consumer, не мутируется:
+### Sticky native outcomes: существующие guardrail/producer owners
 
 ```diff
-@@ handle_responses_streaming_event signature
-     current_output: list,
-+    *,
-+    preserve_partial: bool = False,
- ) -> tuple[list, dict | None]:
-@@ same existing reducer body
-+    refusal_observed = False
-+    def display_part(part):
-+        nonlocal refusal_observed
-+        if (preserve_partial and isinstance(part, dict) and part.get('type') == 'refusal'
-+                and isinstance(part.get('refusal'), str)):
-+            refusal_observed = True
-+            return {**part, 'type': 'output_text', 'text': part['refusal']}
-+        return part
-+
-+    def display_item(item):
-+        if (preserve_partial and isinstance(item, dict) and item.get('type') == 'message'
-+                and isinstance(item.get('content'), list)):
-+            return {**item, 'content': [display_part(part) for part in item['content']]}
-+        return item
-@@ response.output_item.added, existing item assignment
--        item = data.get('item', {})
-+        item = display_item(data.get('item', {}))
-@@ response.output_item.done, existing item assignment
--        item = data.get('item')
-+        item = display_item(data.get('item'))
-@@ response.content_part.added, existing part assignment
--        part = data.get('part', {})
-+        part = display_part(data.get('part', {}))
-@@ response.content_part.done, existing part assignment
--                part = data.get('part')
-+                part = display_part(data.get('part'))
-@@ before dispatch on event_type, ON refusal delta/done only
-+    if (preserve_partial and event_type in ('response.refusal.delta', 'response.refusal.done')
-+            and isinstance(data.get('delta' if event_type.endswith('.delta') else 'refusal'), str)):
-+        refusal_observed = True
-+        data = {**data, 'type': event_type.replace('.refusal.', '.output_text.')}
-+        if event_type == 'response.refusal.done':
-+            data['text'] = data['refusal']
-+        event_type = data['type']
-@@ existing successful output_item/content_part/delta returns whose metadata was None
--            return new_output, None
-+            return new_output, {'refusal': True} if refusal_observed else None
-@@ existing successful done returns whose metadata was empty dict
--                            return new_output, {}
-+                            return new_output, {'refusal': True} if refusal_observed else {}
-@@ existing response.completed branch, extend to response.incomplete only for ON
--    elif event_type == 'response.completed':
-+    elif event_type == 'response.completed' or (preserve_partial and event_type == 'response.incomplete'):
-         response_data = data.get('response', {})
-+        native_incomplete = preserve_partial and (
-+            event_type == 'response.incomplete' or response_data.get('status') == 'incomplete'
-+        )
--        final_output = response_data.get('output')
-+        raw_output = response_data.get('output')
-+        final_output = ([display_item(item) for item in raw_output]
-+                        if preserve_partial and isinstance(raw_output, list) else raw_output)
-@@ only mark reasoning completed for actual completed, not incomplete
--        if new_output:
-+        if new_output and event_type == 'response.completed' and not native_incomplete:
-@@ existing returned metadata, retain native fields
-+            **({'refusal': True} if refusal_observed else {}),
-+            **({'incomplete_details': response_data.get('incomplete_details'), 'status': 'incomplete'}
-+               if native_incomplete else {}),
+@@ guardrail _RequestState, current round initialization
++    refusal_seen: bool = False
++    native_end_seen: bool = False
+@@ existing CC delta handling, BEFORE terminal signing
++    state.refusal_seen |= bool(_get(delta, 'refusal'))
+@@ existing CC successful terminal condition
++    # Require not state.refusal_seen, including when final delta is empty.
+@@ existing Responses refusal.delta/done / refusal-part branches
++    # Set refusal_seen; these events are not whole-response EOF.
+@@ existing real response.completed/incomplete/failed or CC finish_reason branch
++    # Mark native_end_seen only after processing this real end.
+@@ existing post-native-end payload branch
++    # Reject later content/tool data; preserve allowed usage-only tails.
++    # Never reset native_end_seen/round_rejected after error/repeated terminal.
 ```
 
-Это две конечные dict-проекции известных native parts в уже существующей reducer,
-не SSE/parser framework. Поле `refusal` сохраняется в part; его текст не выдумывается
-и не извлекается из prompts. Показанные два return hunk применяются к успешным
-веткам той же reducer, которые уже вернули projected item/part/delta; skip/no-update
-return не меняется. Delta/done идут по прежней output_text ветке, terminal
-output не перезаписывает показанный отказ обратно в невидимую форму. Known-refusal
-exemption требует настоящего native string field, а не отсутствующего поля с
-выдуманным пустым default. Эта проекция не исправляет malformed provider carrier.
+Function-relative changes reuse existing finite dispatch; новый parser/wordlist
+или state owner не вводится. CC earlier refusal→empty terminal не даёт success.
+Responses refusal.delta сама не EOF; refusal.done→completed — нормальный lifecycle,
+terminal snapshot не ошибочно считается поздней delta. Real incomplete/length/
+content_filter закрывает исход, поздние content/tool данные sticky-reject.
+Consumer берёт native kind/enums после admission текущего producer. Explicit
+incomplete/refusal без pending effects допускает native finalization (tools
+admission=False). Pending OPEN call/protocol_calls0 требует отказа до effects.
+Silent EOF/provider error/sticky rejection/legacy CI этим исключением не пользуются.
 
-В outer `response_handler` рядом с прежним finish_reason держать только текущие
-native `incomplete_details`, `response_incomplete`, `refusal_seen`; сбрасывать их
-на начале выбранного защищённого round. Refusal берётся из display metadata той же
-reducer, а не второго вложенного scan в caller. Это display state прежнего owner,
-не копия receipt authority. В stream-body caller:
+## Сокращённый partial-save: SQL success, не обещание all recovery
 
-```diff
-@@ response_handler: alongside existing finish_reason
-+            incomplete_details = None
-+            response_incomplete = False
-+            refusal_seen = False
-@@ stream_body_handler: existing nonlocal declarations
-+                    nonlocal incomplete_details, response_incomplete, refusal_seen
-@@ immediately after native selector, for the selected protected round only
-+                    if barrier_functions:
-+                        finish_reason = None
-+                        incomplete_details = None
-+                        response_incomplete = False
-+                        refusal_seen = False
-@@ Responses branch, after per-frame admission, at existing reducer call
--                                    output, response_metadata = handle_responses_streaming_event(data, output)
-+                                    output, response_metadata = handle_responses_streaming_event(
-+                                        data, output, preserve_partial=bool(barrier_functions),
-+                                    )
-@@ alongside existing usage/response_id metadata handling
-+                                        if response_metadata.get('refusal') is True:
-+                                            refusal_seen = True
-+                                        if response_metadata.get('status') == 'incomplete':
-+                                            response_incomplete = True
-+                                            incomplete_details = response_metadata.get('incomplete_details')
-@@ response_handler, representation-only fields used by normal AND partial save
-+            def native_reason_fields():
-+                if not provider_response_barrier_selected:
-+                    return {}
-+                return {
-+                    **({'finish_reason': finish_reason} if finish_reason else {}),
-+                    **({'incomplete_details': incomplete_details} if response_incomplete else {}),
-+                }
-@@ native finalization, before the existing item loop
-+                current_item_ids = {id(item) for item in output}
-@@ same item loop, only current-round in-progress items become incomplete
--                        item['status'] = 'completed'
-+                        item['status'] = ('incomplete' if provider_response_barrier_selected
-+                            and id(item) in current_item_ids and (response_incomplete
-+                                or finish_reason in ('length', 'content_filter')) else 'completed')
-@@ BOTH existing final data event AND Chats upsert dictionary (after output/usage)
-+                            **native_reason_fields(),
-@@ existing final Chats output save, bind the existing native operation result
--                    await Chats.upsert_message_to_chat_by_id_and_message_id(
-+                    saved_chat = await Chats.upsert_message_to_chat_by_id_and_message_id(
-                         # same native chat/message/output fields, no second write
-                     )
-+                    if provider_response_barrier_selected and saved_chat is None:
-+                        raise HTTPException(status_code=503, detail='Не удалось сохранить допущенный ответ.')
-@@ existing ctx.assistant_message, preserve fields for native outlet as well
-+                    **native_reason_fields(),
-```
+Новые reducer/refusal→output_text, display metadata и русские reason notices
+**удалены**. Сохраняются admitted full_output(), прежние native поля и исходный
+object-error. Raw rejected buffered payload не становится admitted output.
+CC finish_reason сейчас не сохраняется final SQLite upsert; новая persistence/
+проекция Responses reason тоже не предлагается. Полный ordinary reason/refusal UX
+остаётся обязательным остатком; этот security cut его не объявляет выполненным.
 
-`nonlocal` declarations for этих native variables добавляются в nested
-stream_body_handler; никаких request/provider полей для управления режимом нет.
-Завершённый prior_output A не помечается incomplete: hunk использует identity
-текущих items, а не сравнение одинаковых dict по значению.
-Нормальный отказ (`status=completed` с refusal) сохраняется как ответ модели;
-он не объявляется сетевой ошибкой или успешным разрешением tools.
+### Один прежний SQL-first partial owner
 
-Видимая причина использует существующий status event, только ON. Конечная
-presentation mapping из native reason, без анализа текста или arbitrary echo:
+Nested save_cancelled_state L6900–6933 переносится в тот же response_handler рядом
+с full_output. Existing loop остаётся один: in_progress/unexecuted calls incomplete,
+completed A с парным result сохраняется; нового history/result writer нет.
 
 ```diff
-@@ response_handler: next to native_reason_fields
-+            async def emit_native_reason_status():
-+                if not provider_response_barrier_selected:
-+                    return
-+                if finish_reason == 'length':
-+                    notice = 'Ответ неполный: достигнут лимит длины.'
-+                elif finish_reason == 'content_filter':
-+                    notice = 'Ответ ограничен фильтром провайдера.'
-+                elif response_incomplete:
-+                    reason = (incomplete_details.get('reason')
-+                              if isinstance(incomplete_details, dict) else None)
-+                    notice = {
-+                        'max_output_tokens': 'Ответ неполный: достигнут лимит длины.',
-+                        'content_filter': 'Ответ ограничен фильтром провайдера.',
-+                    }.get(reason, 'Провайдер завершил ответ как incomplete.')
-+                elif refusal_seen:
-+                    notice = 'Модель вернула отказ; его текст сохранён в ответе.'
-+                else:
-+                    return
-+                try:
-+                    await event_emitter({'type': 'status', 'data': {
-+                        'action': 'response_incomplete', 'description': notice, 'done': True,
-+                    }})
-+                except Exception:
-+                    log.warning('Native partial reason notice could not be emitted')
-@@ after successful normal final Chats save, before clear_response_stream
-+                await emit_native_reason_status()
-```
-
-Notice не заменяет исходный текст отказа; raw incomplete_details остаются в
-native поле, не подставляются произвольной строкой в notice. Native
-`get_event_emitter(update_db=True)` умеет сохранять status через
-`Chats.add_message_status_to_chat_by_id_and_message_id` (retained socket L1324/1408),
-но **до этого делает unguarded sio.emit** L1345/1392. Он не является durable-save
-барьером. Raw reason/output сначала пишет прежний Chats owner; status — best-effort
-display. Его transport/Redis failure не откатывает SQL и не превращает ответ в502.
-В [Chat.svelte v0.12.2](https://github.com/open-webui/open-webui/blob/v0.12.2/src/lib/components/chat/Chat.svelte)
-status поступает в statusHistory, а
-[ResponseMessage.svelte](https://github.com/open-webui/open-webui/blob/v0.12.2/src/lib/components/chat/Messages/ResponseMessage.svelte)
-показывает его; frontend patch не предлагается. Это source fit, а не принятая UI-проверка.
-
-### Один существующий partial-save owner для error и Stop
-
-Перенести тело nested `save_cancelled_state` из CancelledError L6900 в lexical
-scope outer response_handler рядом с `full_output`; назвать `save_partial_state`.
-Его прежний status loop остаётся одним владельцем: полный admitted output,
-сопоставление call/result и отметка unexecuted calls incomplete. Не копировать
-эту логику в Cost, reducer, Chats helper или новый history writer.
-
-```diff
-@@ response_handler: MOVE old nested save_cancelled_state body here, extend its arguments
-+            async def save_partial_state(event_type='chat:tasks:cancel', error_content=None):
+@@ response_handler: MOVE former nested save_cancelled_state body here
++            async def save_partial_state(error_content=None):
 +                partial_output = full_output()
-+                result_call_ids = {
-+                    item.get('call_id') for item in partial_output
-+                    if item.get('type') == 'function_call_output' and item.get('call_id')
-+                }
-+                for item in partial_output:
-+                    is_running_tool_call = (
-+                        item.get('type') == 'function_call' and item.get('status') == 'completed'
-+                        and (item.get('call_id') or item.get('id')) not in result_call_ids
-+                    )
-+                    if item.get('status') == 'in_progress' or is_running_tool_call:
-+                        item['status'] = 'incomplete'
-+                saved = {'done': True, 'output': partial_output, **native_reason_fields()}
++                # MOVE unchanged native result_call_ids/incomplete-status loop here.
++                saved = {'done': True, 'output': partial_output}
 +                if error_content is not None:
 +                    saved['error'] = {'content': error_content}
-+                payload = {'type': event_type, 'data': (
-+                    {'output': partial_output} if event_type == 'chat:tasks:cancel' else saved
-+                )}
 +                if save_to_chat:
 +                    saved_chat = await Chats.upsert_message_to_chat_by_id_and_message_id(
 +                        metadata['chat_id'], metadata['message_id'], saved,
 +                    )
 +                    if saved_chat is None:
-+                        raise HTTPException(status_code=503, detail='Не удалось сохранить частичный ответ.')
-+                # Same owner: SQL commit precedes fallible transport for error AND Stop.
-+                try:
-+                    await event_emitter(payload)
-+                except Exception:
-+                    log.warning('Committed partial output could not be emitted')
-+                await emit_native_reason_status()
-+                await clear_response_stream(request.app.state.redis, response_stream_task_id)
-@@ response_handler, replace former ProviderResponseFilterError clear-only catch
--            except ProviderResponseFilterError:
-+            except ProviderResponseFilterError as exc:
-                 try:
--                    await clear_response_stream(request.app.state.redis, response_stream_task_id)
-+                    await asyncio.shield(save_partial_state(
-+                        'chat:completion', get_message_error_content(exc),
-+                    ))
-                 except (asyncio.CancelledError, Exception):
--                    log.warning('Provider response filter: response stream cleanup failed')
-+                    log.warning('Provider response filter: admitted partial state could not be saved')
-                 raise
-@@ CancelledError, after the unchanged upstream iterator close
--                async def save_cancelled_state():
--                    # entire old nested body MOVED above, not duplicated
-                 try:
++                        return None
++                return saved
+@@ CancelledError: unchanged iterator close, shield and re-raise
 -                    await asyncio.shield(save_cancelled_state())
-+                    await asyncio.shield(save_partial_state())
-                 except (asyncio.CancelledError, Exception):
-                     pass
++                    saved = await asyncio.shield(save_partial_state())
++                    if saved is not None:
++                        await event_emitter({'type': 'chat:tasks:cancel',
++                                             'data': {'output': saved['output']}})
++                        await clear_response_stream(request.app.state.redis, response_stream_task_id)
                  raise
 ```
 
-Existing `Chats.upsert_message_to_chat_by_id_and_message_id` возвращает
-`ChatModel | None`: retained `catalog-source-preparation/qualified-models-chats.py`
-выходит с model после transaction, но ловит DB exception и возвращает None.
-Поэтому await без проверки результата не означает commit. Два hunk выше
-обрабатывают **результат той же native операции**, не добавляют readback/checker
-или повторный write. На normal final-save None поднимается обычный HTTPException,
-а не ProviderResponseFilterError: не запускать partial-save как скрытый retry.
+Chats L1328–1365 возвращает model после transaction, DB exception→None; await
+без проверки не commit. SQL precedes fallible emit. None не вызывает retry,
+helper emit/clear или утверждение durable save. ON/OFF native cancel shape,
+shield и re-raise сохраняются. ~35 native строк перемещаются, не копируются.
+SQL-success/A переживают emit failure; None recovery остаётся незакрытым.
 
-Для saved-chat path этот **один** SQL update идёт первым и сохраняет
-прежние meta/receipt/result A. Лишь затем best-effort emit/status; main error
-finalizer дописывает error/done без удаления committed output. Stop ON/OFF сохраняет
-прежний cancel event shape, incomplete маркировку и re-raise CancelledError;
-меняется порядок persistence→emit того же native owner, без новых grants. OFF не
-получает ON reason notice/receipt state. При storage failure helper не достигает
-emit/status/clear Redis: единственная
-оставшаяся native copy не очищается; успешное сохранение не заявляется, исходный
-отказ остаётся. Для намеренно unsaved route SQLite не выдумывается. Это не новый
-fallback store/retention policy, retry или другой DB writer. Поля usage
-при необходимости берутся из прежней native usage, без повторного учёта расходов.
-Progress A сохраняется; отмена уже начавшегося принятого tool не обещает откат
-внешнего effects. Stop → next-turn остаётся прежним converter/history контрактом.
-В существующем ResponseMessage output показывается и при error object (скрывает
-его только legacy `error === true`); новый path сохраняет object с content,
-поэтому admitted text не заменяется пустым сообщением об ошибке.
+### Новый main seam: authoritative route decision, не SID predicate
 
-Дополнительный history repair по source не обоснован. Middleware
-`save_cancelled_state` L6900–6933 помечает unexecuted calls `incomplete` и
-сохраняет output с `done=True`; это UI-завершение, не admission. Retained misc
-`convert_output_to_messages` L389–399 берёт только completed/failed/rejected calls
-**с парным result**, L513/526 пропускает остальные. Middleware L2368 использует
-этот converter, L2577 — существующий `sanitize_tool_pairs`. Placeholder остаётся
-в SQLite, но native проекция не посылает его модели и не выдумывает result.
-Живое продолжение пока не принято; конкретный обязательный случай ниже.
+Main L1816–1917 session/chat branch включает internal прямой await и automation
+gather; message/task id создаются раньше. Middleware L3416 emitter также доступен
+не-UI callers. SID/chat/emitter truthy не доказывают asynchronous UI. Достоверный
+owner — существующий main fan-out. Цена: **новый private per-call контракт**:
 
-## Остаток охвата и приёмка
+```diff
+@@ main.py: nested process_chat signature
+-    async def process_chat(request, form_data, user, metadata, model, tasks=None):
++    async def process_chat(request, form_data, user, metadata, model, tasks=None,
++                           *, response_errors_via_events=False):
+@@ main.py: before existing process_chat_response(response, ctx)
++                ctx['response_errors_via_events'] = response_errors_via_events
+@@ main.py: existing fan-out process_chat call, unchanged positional args
++                response_errors_via_events=(
++                    not is_internal and not metadata.get('automation_id')
++                ),
+```
 
-В fallback нет server-side tools. After-loop hook был после yield DONE и запуска
-outlet, мог не выполниться при GeneratorExit; общий except давал trailing error
-и второй DONE. Он удалён из предложения полностью. Fallback не выставляет
-`server-tools-v1`, поэтому новый selector отказывает Cost ON до выдачи frames.
-Это безопасная граница первого среза, **не выполнение fallback-продукта**.
-Для допуска остаётся работа у существующего owner
-`update_assistant_message_from_stream`/outlet/yield до клиентского DONE, normal EOF
-и disconnect. Возможная дополнительная core seam объявлена заранее; main-loop hunk
-её не разрешает. Второй SSE parser/буфер или classification в wrapper не предлагаются.
+Direct/API/internal default False; automation False, её caller ждёт итог.
+Ctx передаётся в existing streaming handler, не общий request.state/request
+metadata. Actual-stream bool и nonstream contract не меняются.
 
-После отдельного согласования — один связный candidate и адресная приёмка:
+```diff
+@@ response_handler: replace clear-only ProviderResponseFilterError catch
+-            except ProviderResponseFilterError:
++            except ProviderResponseFilterError as exc:
++                if not (ctx.get('response_errors_via_events') is True
++                        and save_to_chat and event_emitter):
++                    raise
++                saved = await asyncio.shield(save_partial_state(get_message_error_content(exc)))
++                if saved is None:
++                    log.error('Admitted partial output was not saved')
++                    return  # no retry/success event/helper clear; recovery NOT solved
++                try:
++                    emit_only = await get_event_emitter(metadata, update_db=False)
++                    if emit_only:
++                        await emit_only({'type': 'chat:completion', 'data': saved})
++                except Exception:
++                    log.warning('Committed partial output could not be emitted')
++                try:
++                    await clear_response_stream(request.app.state.redis, response_stream_task_id)
++                except Exception:
++                    log.warning('Committed partial response stream could not be cleared')
++                return
+@@ response_handler: existing normal final-save, same one DB operation
+-                    await Chats.upsert_message_to_chat_by_id_and_message_id(
++                    saved_chat = await Chats.upsert_message_to_chat_by_id_and_message_id(
+                         # unchanged chat/message/output/usage payload
+                     )
++                    if saved_chat is None:
++                        if ctx.get('response_errors_via_events') is True:
++                            log.error('Final admitted output was not saved')
++                            return  # no completion/finished/outlet/clear; recovery NOT solved
++                        raise HTTPException(status_code=503, detail='Final response was not saved')
+@@ same owner: MOVE single outer response.background call into common finally
+-            if response.background is not None:
+-                await response.background()
++            finally:
++                if response.background is not None:
++                    await response.background()
+```
 
-1. Exact022c, silent EOF после placeholder, normal terminal при неизменном
-   snapshot. Изменить actual terminal id/status/reason/producer и replay intermediate
-   receipt: forged terminal не проходит, execute0. Проверить обе несовместимые пары.
-   Default Filter без predicate/complete сохраняет optional поведение; predicate
-   True без complete отказывает. Terminal в merged execution receipt не считается
-   frame; terminal → late error → повтор terminal остаётся отказом.
-   Отдельно old patched core + new Cost: missing actual mode=None отказывает ON
-   и для actual stream с omitted request.stream, и для actual nonstream. Legitimate
-   injected False допускает известный nonstream; True с missing cap — отказ.
-2. Совместимая пара: normal text/valid tool-call; merge после actual execution
-   сохраняет terminal/checkpoint/progress. На native carriers: исходная error без
-   tools и с partial tool, late error, trailing usage, length/content_filter/
-   incomplete/refusal. Сверить error/reason в UI/DB, actual effects и usage.
-   Для length/content_filter/Responses incomplete/refusal выполнить **оба** случая:
-   только admitted text → обычное завершение, текст/reason в SQLite и UI, не502;
-   text + OPEN function_call с protocol_calls0 → pending queue=True, до outer while
-   отказ/effects0, текст/reason сохранены, unexecuted call incomplete. После reload
-   и следующего user turn orphan пропущен native converter; result не придуман.
-   Status visibility/полный refusal text проверяются в целевом обычном UI, не JSON.
-   При доступной SQLite инъецировать transport/Redis error именно в sio.emit до
-   event/status DB-ветки: protected admitted output/reason уже committed, A остаётся,
-   B incomplete; ошибка notice не стирает SQL и не создаёт502. Отдельный SQL failure
-   (включая native quiet None) не доходит до emit/status/clear: native Redis copy не удалена, durability
-   не заявлена. Эти случаи проверяют изменённый partial owner, не отдельный writer.
-   Для buffered Responses использовать существующий `test_proxy.py`
-   `synthetic-buffered` профиль, затем его actual declared-profile carrier:
-   canonical Responses POST stream=True → upstream HTTP stream=False → full
-   ResponsesAPIResponse completed/no-error → native synthetic SSE completed.
-   Actual declared case сохраняет native mode/supports_native_streaming=False/id
-   из owner, а не только mode+fixture prices. Capture подтверждает полный HTTP
-   completion до первого served text, не один счётчик/отсутствующий request.stream.
-   При неизменном receipt snapshot served terminal всё равно содержит signed
-   response_terminal текущего producer; intermediate не считается terminal.
-   Также full post-success Responses result → approved +2 CC projection сохраняет
-   aresponses/id/carrier. Отдельно проверить отсутствие/чужой producer/id binding.
-   Callback/encoder не теряет receipt на terminal, consumer проверяет frame до
-   merge, effects только после admission. Это адресная приёмка новой правки,
-   не повтор принятой three-user/3NN базы или новый whitelist aliases.
-   Synthetic completed wrapper с native status=incomplete/error/refusal не получает
-   signed success: native fields остаются авторитетными, admitted partial/error
-   сохраняются по тем же правилам, а raw отклонённое upstream не подставляется.
-3. Тот же saved chat: completed A с tool result/receipt → B added/partial arguments
-   → Stop до terminal → обычный следующий user turn. В DB остаются A/incomplete B;
-   protocol_calls B0; в actual следующем provider input нет orphan B/выдуманного
-   result, A сохранён; нет autoexecute, обычный ответ продолжается. Использовать
-   actual converter/history path, не тестовую проекцию. Новый repair не планируется.
-4. Один ограниченный полный Workspace UI путь с image/source/config binding и
-   cleanup. Уже принятые OFF/per-round/progress из дополнения ревью повторно
-   не ревьюить; проверять затронутый terminal binding и новые свидетельства.
-   Native legacy CI закрывающий тег/internal break не пользуется no-effects
-   исключением: при protected legacy CI отказ, executor calls0. Этот отказ —
-   остаток продукта, не PASS его поддержки. Для разрешённых моделей сохранить
-   реальные terminal tails: usage-only/пустой delta/timings не получают слепого
-   обхода, content-bearing annotations/citations требуют прежней admission.
+Handled refusal normal return — только помеченный saved asynchronous event route.
+Main error_detail остаётся None: нет второго upsert/error event L1698–1733.
+Предыдущее save→rethrow было дефектным. Chats L1073 merge **не стирает** committed
+output; дефект — двойные writes/events и первый None→main done=True без partial.
+Update_db=False у existing emitter исключает второй DB write. Normal return не
+запускает outlet/followups/tools и не является HTTP API success.
 
-## Цена и возражения к выбранному scope
+На None return лишь предотвращает ложную повторную durable finalization этого
+route. Не обещаны done=False/UI feedback/reload: Chat.svelte L1595/4338 native
+chat:message:error сам ставит done=True в памяти, поэтому здесь не добавлен.
+Best-effort notification возможен отдельно, но recovery не решает и не входит
+в hunk. Saved SQL/output с object-error может рендериться existing
+[ResponseMessage](https://github.com/open-webui/open-webui/blob/v0.12.2/src/lib/components/chat/Messages/ResponseMessage.svelte)
+(error===true скрывает, object-error нет); это source fit, не browser PASS.
 
-Это **один core-файл с семью затронутыми native areas**, а не обещание «добавить
-один EOF-вызов»: selector actual-mode/compatibility; stream-body params и поздний
-gate; handler dispatch/error; Responses reducer/refusal projection; native reason/
-final-save/status; partial-save extraction; error/Stop reuse. Прежние ~35 строк
-cancel-save перемещаются, не получают второго writer. Дополнительно меняются
-пять существующих extension owners из таблицы и embedded verify-runtime fixture;
-новых runtime modules/services/registries нет. Exact diffstat появится только у
-реализации на согласованной базе — doc hunks не выдаются за готовый patch artifact.
+Common finally заменяет единственный outer background call, не дублирует.
+Initial iterator finally L6074 и continuation close paths сохраняются.
+CancelledError не глотается. Main outer finally L1734–1809 сохраняет MCP disconnect
+в прежнем task без shield/new task вокруг anyio-owned cleanup, task deregistration/
+active=false. Эти пути требуют адресной проверки implementation, не запуска сейчас.
+Другие реальные exceptions остаются в прежнем main path.
+Quiet None из normal final-save также не запускает partial-save как скрытый retry.
+На адресованном async route нет completion/finished/outlet/clear; у остальных
+routes HTTPException и последующий main finalizer остаются объявленным gap ниже,
+а не будто бы готовым исправлением всех save failures. Background cleanup error
+остаётся реальной native ошибкой; этот документ не маскирует его как refusal.
+Этот normal-save guard затрагивает quiet DB-failure branch async route и при OFF;
+это явная дополнительная цена, а не утверждение полной неизменности OFF. Здоровый
+OFF/прежний per-round/progress не пересматриваются; failure branch нужен owner review.
 
-- Возражение: partial save сохраняет незавершённый вызов. Да, как native incomplete
-  display/history data, а не execution receipt. Он не попадает в outer effects;
-  следующий native converter отбрасывает unpaired/orphan call. Сохранение только
-  receipt без текста эту задачу не решало бы.
-- Возражение: queue harvesting до assertion уже изменяет output/status. Это чистая
-  native подготовка без executor; при отказе один прежний status owner помечает
-  unexecuted call incomplete до сохранения. Новый consumer не парсит/не чистит queue.
-- Возражение: разрешён partial без signed success terminal. Только явный native
-  incomplete/refusal, отсутствующие pending effects и отсутствие error/stickyreject
-  дают normal display finalization. Tools admission=False; silent EOF и mixed
-  placeholder не пользуются этим исключением. Это необходимое разведение display
-  и effects, а не общее послабление barrier.
-- Возражение: display mappings увеличивают сопровождение core. Они конечны,
-  используют existing reducer/status/Chats, сохраняют original admitted frame и
-  raw refusal. Без них обещание «refusal/partial/reason сохранены» неверно. При
-  upstream upgrade нужно сверить эти native fields и убрать equivalent backport.
-- Неизвестные terminal tails могут дать ложный отказ. Не добавлять blanket bypass
-  annotations/citations: это потенциальные данные. Квалификация actual carriers
-  разрешённых моделей остаётся необходимой; база04f/a002 её за proposal не проходила.
+### Storage None и routes: обязательные непринятые границы
 
-Это план, не выполненные тесты или performance PASS. Fallback — обязательный
-незавершённый остаток #630/#623. Такими же обязательными остаются gateway buffered
-non-success/refusal (включая четыре declared models), защищённый legacy CI,
-multi-choice CC и прочие ранее согласованные маршруты. Нынешний completed-force
-и admitted-partial срез не выполняет ordinary partial/refusal UX всех моделей.
-Office `f5579b06…` успел accepted inspect A, B остановлен на raw VALUE `set`/`body`:
-completion не выдаёт этим значениям trust и не маскирует VALUE-contract gap.
+Tasks.cleanup_task удаляет response_streams entry; его вызывают main finally
+L1766, create_task done callback, stop/stale cleanup. Return не обходит уборку.
+Reader get_response_streams_by_chat_id использует active task ids. Local dict
+не имеет TTL/cap; Redis REDIS_RESPONSE_STREAM_TTL default3600 допускает отключение,
+hexpire под suppress(Exception) best-effort. Гарантированной bounded retention нет.
 
-При реализации обновить существующие package hashes/patch-registry entry,
-совместимые extension pins и обе архитектурные карты. Сейчас изменён только
-proposal: карты/реестр не переписываются как будто patch принят. Поддержка — один
-middleware backport; retirement при upstream equivalent before-tools completion/
-capability seam, carrier qualification при обновлении версий. Полный #630 нельзя
-закрыть первым срезом или зелёным CI документа.
+Отозван claim «не clear в helper значит последняя server copy сохранится».
+При DB None/exception first-round partial может исчезнуть при native cleanup;
+committed A остаётся в SQL, новая durability не заявлена. Root отложил retention
+subsystem: tasks.py не меняется, нового store/registry/retry/TTL нет. Это
+**частичное решение** критерия747878 и обязательная непринятая recovery-граница
+полного #623, не PASS и не отказ от требования. Нужно следующее явное owner
+решение по main/tasks cleanup/read seam с доказанным bounded lifecycle/feedback
+или иному согласованному native durable recovery; unbounded dict не удерживаем.
+
+Unsaved/API/internal/automation не объявлены исправленными этим normal return;
+их необходимое main-finalizer/error решение остаётся mandatory route gap.
+Неподдерживаемый ON refusal не completed product. Native converter/history
+прежний: misc L389–399/513/526 требует парный result, middleware L2368/2577
+использует convert_output_to_messages/sanitize_tool_pairs. Incomplete B не
+становится orphan provider call и не получает выдуманный result.
+
+## Конечная приёмка после отдельного code grant
+
+1. Exact022c/silent EOF/OPEN placeholder: effects0; gate раньше EOF completed,
+   arguments.done/output_item.done/reasoning-finalize. Pure harvest один;
+   genuinely closed prior reasoning/A не откатывается.
+2. Actual-mode None в oldcore+newCost отказывает ON для stream с omitted request
+   stream и nonstream; injected False известен. Оба mismatch направления;
+   generic Filter без predicate optional, predicate True требует completion.
+3. CC early refusal→empty terminal не signed success. Responses refusal.delta→
+   refusal.done→completed не fake EOF; tools запрещены. Real incomplete/length/
+   content_filter→late content/tool sticky reject. Terminal→usage-only допустим,
+   terminal→late error→повтор terminal запрещён.
+4. Explicit partial/no queue: native finalization без искусственного502, прежний
+   admitted output/native error. Text+OPEN call/protocol_calls0: queue=True,
+   refuse before effects, SQL success сохраняет output/error/B incomplete.
+   Новый reason/refusal display не ожидается; raw gateway rejection не admitted.
+5. Saved async route: SQL перед emit; transport failure не стирает output/A,
+   нет второго main write/event. Quiet None: no retry/success event/helper clear;
+   наблюдать возможную потерю при cleanup, **не PASS recovery**. UI feedback/reload,
+   storage failure и direct/API/internal/automation/unsaved остаются gap cases.
+6. A/result/receipt→B partial→Stop→next user turn: A сохранён, B incomplete,
+   следующий provider input без orphan B/выдуманного result, B effects0.
+   ON/OFF Stop/iterator/background/MCP/task cleanup сохраняются.
+7. Incoming terminal frame binding до merge; historical terminal не admission.
+   Buffered declared mode/supportsFalse/id→upstream effectiveFalse/full completed
+   JSON→served SSETrue: обе force paths (post-success и streamhook) подписывают
+   terminal при unchanged inventory. Это patch acceptance, не повтор базы3ee/c7b8.
+8. Protected legacy CI не пользуется no-pending exception, executor0. Адресный
+   Workspace UI actual context/tools/receipt/SQLite/cleanup; accepted неизменные
+   OFF/per-round/progress не ревьюить заново.
+
+## Цена и обязательный остаток
+
+Core: middleware selector/dispatch/EOF ordering, один reused partial-save owner,
+общий background cleanup; main.py — новый private route→ctx контракт. Удалены
+reducer/refusal→text/reason-notice hunks. Tasks retention не входит. Existing
+extension owners: guardrail, provenance/signer, anonymizer_native, Cost; embedded
+fixture требует совместимого predicate. Старый счёт «семь areas/один файл» снят.
+Implementation diffstat отсутствует: doc hunks function-relative, не применены.
+
+Main-free нельзя называть решением #2: SID/emitter не доказательство, rethrow
+даёт второй finalizer. SQL-first даёт сохранность только при успешной DB;
+None recovery не доказан. Снятые display mappings сокращают первый patch,
+но не выполняют ordinary refusal/reason UX. Queue exception не разрешает tools.
+
+Fallback after-DONE hook отозван: там нет tools, но DONE/outlet уже слишком поздно.
+Fallback не выдаёт capability, ON refuse до frames — безопасная граница,
+не выполненный продукт; existing update_assistant_message_from_stream/outlet
+до yield DONE/disconnect требует отдельного owner решения, без нового SSE parser.
+
+Fallback, четыре declared buffered non-success/refusal routes, protected legacy
+CI, multi-choice CC, ordinary reason/refusal UX, API/unsaved и storage recovery
+остаются **обязательными** #630/#623. Text-only gateway option выше — отдельное
+owner решение; mixed buffered partial/tool payload fail-closed, не квалифицирован.
+Office f5579b06 accepted A/B VALUE-contract gap terminal не маскирует.
+
+При implementation нужны package hashes/patch registry, compatible extension pins
+и обе карты. Сейчас только документ: runtime68c753/source3a045 без изменений.
+Retirement — upstream equivalent before-tools completion/capability seam.
+Никакие core/app/tests/NN/CI не запускались. Готовность документа не закрывает
+#630/#623 и не даёт core permission; owner review/route recovery выбор остаются.
