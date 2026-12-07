@@ -826,7 +826,7 @@ observer7f8610c1: genuine verified scope/actual role/unique intact body,
 NER exclusion и полный контекст проверяются на каждом из трёх calls.
 Исходные403070 и958020 сохранены, product PASS из них не выводится.
 
-## Новый независимый итоговый набор: только source freeze
+## Новый независимый итоговый набор: первый результат6ae — FAIL
 
 После фиксации body-only подхода отдельный автор подготовил9 вымышленных
 рабочих документов без чтения старого corpus/gold и NER outputs.9 552 символа,
@@ -838,11 +838,74 @@ validate_gold/projection_preflight прошли локально без inferenc
 Private `final-independent-body-only-20261207/corpus.json` SHA256
 `6ae54579ad677c45ce08ff2e44e8098b4a2ee88f1a4610b82823927525b942c6`,
 manifest `068a1195483b57df95645896638a9085403d666122995bdb8afddfde2487aef2`.
-Оценка ещё не запускалась. Первый result сохраняется даже при FAIL; набор,
-gold/scorer/критерии не исправляются по outputs, новая серия наборов не создаётся.
+Первый result уже получен и сохранён как independent FAIL; набор,
+gold/scorer/критерии не исправлялись по outputs, новая серия наборов не создавалась.
 Native source pin494 подтверждён byte-for-byte к текущему HEAD:
 field_context a0bac7a548a2e8ff734a3d4cb5fc912a946da25f19f6e5559801d42f9dd1054b;
 старые c85/fdc из prepare231 относятся к коду до causal repair.
+
+Run `b614c09e128944a7addaf8c8775447b1`, source_ref `dd0a14ab`: actual
+apply_guardrail JSON projection → native Flask app/test_client SM+Slovnet838 →
+exact HTTPX transport replay/typed Session/e964 scorer. Все три phase code0,
+cleanup_confirmed=true, native unit inactive/dead/MainPID0, remaining empty.
+Exact upload bytes native6/gateway4 совпали с freeze54ec; это source494 и текущий
+body-only runtimec295/2f. HTTP network/provider/обычный сотрудник этим окном
+не квалифицированы. `model_manifest_verified_this_run=false`: веса в этом окне
+заново не хэшировались; fresh weight verification не заявлена.
+
+| Первый independent6ae | Факт | Вердикт |
+| --- | --- | --- |
+| Labelled contacts/requisites |39/40 (97,5%) | **FAIL**: одно значение карты полностью пропущено |
+| Identity |82/83 (98,795%) | PASS |
+| Лишнее маскирование ordinary alnum |35/5275 (0,6635%) | PASS |
+| Ordinary controls |65/65 без изменений | PASS |
+| Exact roundtrip | true | PASS |
+| Полностью пропущенные subjects / cross-subject markers |0 /0 | PASS |
+| Полностью скрытые значения / совместимый тип |121/123; type mismatches0 | Диагностика, не общий PASS |
+
+Карта в travel-reimbursement не получила ни одного покрывающего marker:
+0/16 sensitive characters скрыто. У адреса facilities-ticket закрыты34/37
+sensitive characters; остались сокращения «г»/«ул». Это неполное покрытие одного
+ADDRESS (11/12 адресов скрыты полностью), а не неверный тип: LOC совместим с gold.
+Ни одного полностью пропущенного subject нет; это не отменяет wholly missed
+card value и `quality_pass=false`. Raw values здесь не публикуются. NER/scorer/
+corpus не исправлялись, rerun не было; первый independent FAIL immutable.
+PRODUCT PASS и включение защиты не разрешены.
+
+Source audit `6c9eb319…` локализовал причину: у синтетического PAN Luhn sum77,
+77%10=7, поэтому stock CreditCardRecognizer отклоняет его до context; existing
+field_context не узнаёт caption «Номер банковской карты». Это product FAIL
+требования скрывать100% подписанных, в том числе ошибочных, реквизитов; gold
+не объявлен неверным. Отдельный владелец готовит минимальное расширение existing
+label grammar на4c829834 и source tests. Результат кандидата ещё неизвестен.
+Первый independent FAIL не переименовывается, новый blind corpus loop не нужен;
+последующая проверка на этом уже известном наборе будет seen-регрессией.
+
+Existing evidence prefix `quality-native-final-body-20261207-6ae54579-`:
+
+| Artifact | SHA256 |
+| --- | --- |
+| `first-result-explanation.safe.json` | `c381b3654e49d68162880e5397fc37717240ba560b9b4eee92405fe1abd8aa44` |
+| `replay-role-result.json` | `17f69df4740bb04b41f6a7023091339cc776968e2faa6bb309f7e093fc55f102` |
+| `evidence.sha256` | `6a60e1f3796d6046a7fb2a2d7c5a0e0a7cd512bec8839d34d77325ec72b818a3` |
+| `window-result.safe.json` | `1953c61e7edf73e3fa41e09de7422750ea3307c2cf3f6a1a82bdb9f39bf2eb3e` |
+
+## Native schema reuse: function proof, UI/SLA ещё впереди
+
+Perf source `ecd339ce` интегрирован в canonical `4c829834`. Run
+`0557ca9d8d3b464baddf12c963ff0e9c` на exact760:6 PASS/2,24s/noSKIP.
+Existing native Office converter вызывается28→2, все14 roles идентичны прежнему
+owner; distinct owners не объединяются принудительно, mutation/fallback
+сохранены. Это native function/source proof без app/SQL/HTTP/NN/token admission;
+actual UI и новый SLA ещё не запускались. Последний real3 SLA15,044911204s>15
+остаётся FAIL; function proof не заменяет его и не является ускорением чата.
+
+Actual Python3.13.16 / PyJWT2.15.0 / pydantic2.13.4 / LiteLLM1.105.1.
+Terminal exit0/Pid0/OOMKilled=false; cgroup oom/oom_kill0, шесть evidence SHAexact,
+container/stage отсутствуют, remaining empty, SSH закрыт. Receipt
+`response-barrier-isolated/goal623-schema-reuse-ecd339ce/run.safe.json` SHA256
+`8bc06a58799cc88ec16c5bcca0c9d712ee62935ea71c472d0e66ec9b22ae6f94`.
+Production privacy OFF, полный GOAL и продуктовая приёмка открыты.
 
 ## Что остаётся непроверенным
 
