@@ -622,6 +622,42 @@ baseline images/cache/чужие stages не затронуты. Cleanup receipt
 свои прежние границы: native tasks cleanup может потерять uncommitted partial;
 committed A остаётся. Новый retention subsystem не добавлен.
 
+## CI309: наблюдавшийся native usage footer и адресное исправление
+
+CI309 на e19 прошёл core backend, installer, Office production artifact и212
+gateway lifecycle cases, затем упал в одном существующем HTTP True-chat case:
+`Provider data after native response end`. Следующие anonymizer шаги пропущены;
+этот CI не является зелёным общим gate.
+
+Один диагностический Run `2a4ca7f006674c2a9c32abff66f5886f` воспроизвёл FAIL
+на exact gateway760, без внешних provider/NER. Перед неизменённым gate сохранены
+два фактических `ModelResponseStream`: terminal `tool_calls`, затем usage footer
+с `choices:[{index:0,delta:{}}]` и numeric `usage.cost=7.5e-6`. В None-preserving
+форме delta содержит только null content/role/function_call/tool_calls/audio/
+provider_specific_fields; содержательных данных нет. Raw JSONL SHA256
+`eb06f65f64bb80280aca47f5ba80420906ce42f736d18cb6d087591a62096e87`.
+Диагностика осталась FAIL, девять evidence SHA совпали; stage/container убраны,
+SSH закрыт. Native SDK openai2.33 отличается от CI openai2.54; паритет версий
+не заявляется, воспроизведена одна и та же ошибка finite-form допуска.
+
+Исправление705d добавляет эту конечную форму в существующие producer/consumer
+helpers: пустой choices либо ровно один index0 с null-only delta; известные
+token counters и конечный неотрицательный native cost. Unknown keys, payload,
+annotations, иной choice/tool, bool/NaN/Inf/negative не получают допуска.
+None fields не скрываются сериализацией. Нового parser/state/module нет;
+WUI не получает gateway-only зависимости ради общего helper.
+
+Run `0d80884f54e64dadab33649fb816640a` на публичном исправленном guard прошёл
+тот же HTTP case за37,83s и шесть paired случаев за0,280s: фактический footer,
+старый choices[], Cost после реального signed terminal без второй записи/
+terminal и отрицательные формы со sticky refusal. Это время всего pytest/
+proxy bootstrap, не NER/API/chat latency. Остальные core/Office/catalogue
+серии не повторялись. Десять evidence SHA совпали, peak836829184B без OOM,
+stage/container отсутствуют, SSH закрыт. Run receipt SHA256
+`c07ab5416b74c715ba6618dc3b38400569332b3ec05c71ba87d2118d02c25492`.
+Core pins2fde/3f9b/551 не менялись; текущий guard c1f9/native helper8a85.
+Обязательный CI нового опубликованного кандидата остаётся отдельным gate.
+
 ## Что остаётся непроверенным
 
 Исторический маршрут с 18 tools и новый полный маршрут с 42 tools
