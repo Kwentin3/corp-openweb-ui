@@ -451,7 +451,7 @@ def test_public_schema_skips_only_bound_fields_and_never_teaches_session_static_
         homonyms = await guardrail.apply_guardrail({"texts": ["query Set"], "tools": [schema]}, data, "request")
         assert homonyms["tools"] == [schema]
         assert "query" not in homonyms["texts"][0] and "Set" not in homonyms["texts"][0]
-        await guardrail.contexts.release(scope["actor_id"], scope["context_id"], session)
+        guardrail.contexts.release(scope["actor_id"], scope["context_id"], session)
     asyncio.run(run())
 
 
@@ -488,7 +488,7 @@ def test_public_schema_extra_changed_unknown_and_caller_content_remains_ner(case
             {"litellm_logging_obj": owner}, "request")
         assert COMPANY not in json.dumps(result["tools"], ensure_ascii=False)
         assert len(session.inventory()) == 1
-        await guardrail.contexts.release(scope["actor_id"], scope["context_id"], session)
+        guardrail.contexts.release(scope["actor_id"], scope["context_id"], session)
     asyncio.run(run())
 
 
