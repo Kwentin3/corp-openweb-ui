@@ -935,6 +935,40 @@ run c9a4f33487f61c748a52e32fcd66bfd2945353d461c321026ecd16c802dff754.
 Private artifacts: `full-ui-buffered-three-preparation/current-combined-preparation/`.
 Production privacy OFF; браузер, качество realLLM и весь продукт не приняты.
 
+Адресный final8192 сохранил три semantic PASS и all9body/context; native timing
+из retained timestamps12,487294334s,30HTTP/33726chars. Его early writer
+пытался сериализовать весь live report с Python function; final report projection
+не сохранял новый key. Capture FAIL/report4453cd55/run547e15e6 сохранён,
+after-measure rows из этого run не восстановлены догадкой. Две точки исправлены
+в existing caller: ранний writer сохраняет только actual native rows, тот же key
+проходит существующую final projection. Old TypeError воспроизведён offline;
+actual writer/projection AST на retained baseline row shapes прошли точный JSON
+roundtrip. Это serialization test, не подмена after-measure evidence.
+
+Разрешённый addressed40aacb22119c4278bb64dfa05b37e59d выполнил ту же current
+real3 нагрузку/runtime2f: три semantic cases PASS,292 checks, all9 genuine
+body/current version/unique eligible slot/intact/absentNER/fullcontext и measured
+SQL положительны. SAME3native Chats getters теперь выполнены сразу после
+measurement и реальные rows сохранены до aggregate assertions. Но whole-turn
+15,044911204s>15; actors13,689415/15,044456/13,887846s. Это SLA FAIL, его нельзя
+округлить до PASS.30NNHTTP/32826text+66context+834adHoc=33726chars,9fixedLLM
+leaves/paid0,API494/3aee/SM838/d8e8 неизменны.21SHAexact, owned stage/auth/
+containers/network отсутствуют, SSH закрыт. Новых inference после этого нет.
+
+В отдельном postrun verdict выполнены ТОЧНО существующие tail comparisons на
+immutable captured evidence: wire/filter/native-prepared counts46/46/46 для
+каждого actor, schema hashes set1, total provider9 и equality
+content/output/meta/usage/parentId/done для всех трёх genuine after-measure
+warmup rows против baseline. Все шесть comparisons PASS; недостающий DB факт
+закрыт. Original report/run/SLA не переписаны, whole-run PASS не присвоен.
+Report `f2780122d3427e26638c0f8a28fc1876b4ceac11f307d8a9a2a041789e9a0ec1`,
+run `e458ef834e1297e06496ecdaac35be629f9380e256f2018ed32e3a04ccb44719`;
+`goal623-public-skill-three-capture-fixed-20261207-181234/postrun-tail-verdict.safe.json`
+SHA `aa0b1546a1ca40172a672f94a5ed1f5f13364a4eaf3dc6f9c3c350f9e2aebddd`.
+Source/privacy/context/schema/Session/SQL/retention срез подтверждён в этих
+границах; устойчивый≤15s SLA, браузер, realLLM quality и весь продукт остаются
+не приняты. Старые13,189/12,487s факты и все FAIL сохранены, production OFF.
+
 Тексты запросов, полные detector responses, source trace и операционные сведения остаются в `local/goal623-stage1/route-cost-real-workspace/`.
 
 | Артефакт | SHA256 |

@@ -242,10 +242,12 @@ untrusted-role binding возвращает обычный NER. Native rendering
 остаётся со своими владельцами; изменение окружения не разрешает раскрывать
 новые байты. Новый core не нужен. Body-only native34 и полный UI NoNN109/3calls
 прошли. Real3 подтвердил body exclusion на9calls, полные context/schema/SQL и
-whole-turn13,189s≤15. Исходный run exit1 сохранён: stale42 в private summary
-исправлен на равенство actual native prepared/wire; после него не выполнен
-warmup-after-measure getter, его факт остаётся неизвестным. Это ограниченные
-положительные факты, не полный PRODUCT PASS;
+whole-turn13,189s≤15. Исходный run exit1/stale42 сохранён, count constraint
+исправлен на равенство actual native prepared/wire. Адресный40aac сохранил
+три after-measure warmup native rows; те же tail comparisons на immutable
+evidence положительны. Но его whole-turn15,044911s>15 — SLA FAIL без округления
+и без переписывания run. Это ограниченные положительные факты, не устойчивый
+SLA или полный PRODUCT PASS;
 production privacy OFF. Предыдущие 109/292 checks и SLA FAIL 20,402 s сохраняются.
 Минимальный `schema_roles` передаётся в уже подписанном контексте. В кандидате
 07.12 разрешение `public_schema` отделено от публичного dispatch name: issuer
