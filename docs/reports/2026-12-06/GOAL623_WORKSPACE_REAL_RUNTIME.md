@@ -840,7 +840,7 @@ Private `final-independent-body-only-20261207/corpus.json` SHA256
 manifest `068a1195483b57df95645896638a9085403d666122995bdb8afddfde2487aef2`.
 Первый result уже получен и сохранён как independent FAIL; набор,
 gold/scorer/критерии не исправлялись по outputs, новая серия наборов не создавалась.
-Native source pin494 подтверждён byte-for-byte к текущему HEAD:
+Native source pin494 подтверждён byte-for-byte к dd0a14ab на момент запуска:
 field_context a0bac7a548a2e8ff734a3d4cb5fc912a946da25f19f6e5559801d42f9dd1054b;
 старые c85/fdc из prepare231 относятся к коду до causal repair.
 
@@ -876,10 +876,21 @@ Source audit `6c9eb319…` локализовал причину: у синте�
 77%10=7, поэтому stock CreditCardRecognizer отклоняет его до context; existing
 field_context не узнаёт caption «Номер банковской карты». Это product FAIL
 требования скрывать100% подписанных, в том числе ошибочных, реквизитов; gold
-не объявлен неверным. Отдельный владелец готовит минимальное расширение existing
-label grammar на4c829834 и source tests. Результат кандидата ещё неизвестен.
+не объявлен неверным. Минимальная правка existing label grammar добавляет
+optional «банковской»; Luhn/free-text/пороги и правила заказов не меняются.
+Source a8f8a141 интегрирован в canonical53246b85, API ещё не переключён.
 Первый independent FAIL не переименовывается, новый blind corpus loop не нужен;
 последующая проверка на этом уже известном наборе будет seen-регрессией.
+
+Native NoOpNlpEngine/AnalyzerEngine/create_registry проверка трёх existing
+SourceFieldTest методов прошла: Ran3tests/0,299s/OK, noSKIP. Invalid/valid/OCR
+значения под обеими метками защищены; bare/business номера и границы следующего
+поля сохранены. SM838 Python, без загрузки моделей или повторной quality оценки.
+Первый upload до unittest упал из-за Paramiko xb; исправлен только транспорт
+на штатный wx, прежний FAIL сохранён. r2 Run0a8119d38afe4fa89d6ac636c5706b4c
+terminal0, shared08finactive/dead/MainPID0/emptyCG; шесть sourceSHA проверены,
+ownedstage удалён, SSH закрыт. Receipt d95a70c85caff53c3e43fa48b71f5b4d189df3af2ad73093995d6d564ad155b3.
+Это адресная regression, не новый independent PASS и не deployment API.
 
 Existing evidence prefix `quality-native-final-body-20261207-6ae54579-`:
 
@@ -890,14 +901,14 @@ Existing evidence prefix `quality-native-final-body-20261207-6ae54579-`:
 | `evidence.sha256` | `6a60e1f3796d6046a7fb2a2d7c5a0e0a7cd512bec8839d34d77325ec72b818a3` |
 | `window-result.safe.json` | `1953c61e7edf73e3fa41e09de7422750ea3307c2cf3f6a1a82bdb9f39bf2eb3e` |
 
-## Native schema reuse: function proof, UI/SLA ещё впереди
+## Native schema reuse: функция и полный UI, новый SLA впереди
 
 Perf source `ecd339ce` интегрирован в canonical `4c829834`. Run
 `0557ca9d8d3b464baddf12c963ff0e9c` на exact760:6 PASS/2,24s/noSKIP.
 Existing native Office converter вызывается28→2, все14 roles идентичны прежнему
 owner; distinct owners не объединяются принудительно, mutation/fallback
 сохранены. Это native function/source proof без app/SQL/HTTP/NN/token admission;
-actual UI и новый SLA ещё не запускались. Последний real3 SLA15,044911204s>15
+actual UI NoNN уже прошёл109 checks; новый real3 пока не получен. SLA15,044911204s>15
 остаётся FAIL; function proof не заменяет его и не является ускорением чата.
 
 Actual Python3.13.16 / PyJWT2.15.0 / pydantic2.13.4 / LiteLLM1.105.1.
@@ -905,6 +916,32 @@ Terminal exit0/Pid0/OOMKilled=false; cgroup oom/oom_kill0, шесть evidence S
 container/stage отсутствуют, remaining empty, SSH закрыт. Receipt
 `response-barrier-isolated/goal623-schema-reuse-ecd339ce/run.safe.json` SHA256
 `8bc06a58799cc88ec16c5bcca0c9d712ee62935ea71c472d0e66ec9b22ae6f94`.
+Actual saved-UI NoNN delta e3e162a651e64cdc83ad891e9e6460b4 прошёл109 checks:
+один measurement actor/три fixed-provider leaves, realNN0/paid0. Caller7316,
+leaf7f861, fixture8e733, ROartifact8676, driver296e сохранены; полный профиль,
+семь сообщений, native Skills, Office14/46tools43roles и SQLite assertions
+остались в проверке. Stock check/apply/check3 corefiles выполнен до appimport.
+19SHAexact, ownedstage/auth/containers/network отсутствуют, SSH закрыт.
+RunSHA 0fd0f68a4bb249ed5c9181f5217c2cf18e5aa608a76fd148cb3ef7d55eeb2517;
+reportSHA c1e4463a2749c5acdc0af8f4c075a812357a564f0af91d5cecda0b5d676b1a4f.
+NoNN timing не заменяет real-NER SLA. Один real3 delta frozen aea25e62 на
+последнем capture-fixed caller403ad/source80ec/leaf7a28/fixture41d/APIbindingd8e8,
+без изменения observer/14 after-measure warmup contracts. Root разрешил одно
+bounded окно после terminal card/RO; API3aee остаётся прежним во время измерения.
+
+Один real3 на оптимизации состоялся: Run4c65c3efbc394e9ca36e1254dcd85d9a,
+source HEADd11a3a2e (docs-only descendant runtimeecd/4c), API3aee/SM838/d8
+проверен свежим preflight. Все три semantic cases PASS/292checks, native
+context/Session/checkpoint/SQL capture сохранён. **Новый SLA FAIL18,169459814s**:
+actors17,063312734/18,169459644/17,357823701,9fixedLLM/paid0. Это не timeout и
+не product PASS. Оптимизация преобразований не обеспечила15s; новый круг
+нагрузочных повторов не запускается. Анализируются existingrawtimings и
+существующие nativeAPIresource facts без нагрузки/настройкиworker.
+ReportSHA f8ec5dacafbaccb0bd43e234c316f7a351cf0ec7e94f46c1ad3ab07fa509dc13,
+runSHA f5a80b77e0ca5e38fbecb08250387fe643cf19c7b9678166289b07cb2800d538.
+21SHAexact, ownedstage/auth/containers/network отсутствуют, SSH закрыт,
+managed terminalexit1. Старые15,044911204FAIL/13,189/12,487 неизменны.
+
 Production privacy OFF, полный GOAL и продуктовая приёмка открыты.
 
 ## Что остаётся непроверенным
