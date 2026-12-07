@@ -298,6 +298,9 @@ Function-relative caller hunks в прежнем guardrail (общий `_attach_
 +                terminal = {'native_api': 'aresponses', 'id': _get(result, 'id'), 'status': 'completed'}
 +            elif state.api == 'chat':
 +                rows = _get(result, 'choices', []) or []
++                state.refusal_seen |= any(
++                    bool(_get(_get(row, 'message'), 'refusal')) for row in rows
++                )
 +                if (len(rows) == 1 and _get(rows[0], 'index') == 0
 +                        and not state.refusal_seen and not state.round_rejected
 +                        and ((_get(rows[0], 'finish_reason') == 'stop' and not state.protocol_calls)
@@ -529,6 +532,38 @@ errors остаются503. Completion принимает/возвращает �
 +    })
 @@ Cost.provider_response, replace final return-await with admitted-frame observation
 -        return await accept_native_anonymizer_receipt(body, __metadata__, __request__, required=True)
++        producer = __request__.state._corp_anonymizer_native_producers[id(__metadata__)]
++        if producer['native_end_seen']:
++            usage = body.get('usage')
++            prompt_details = usage.get('prompt_tokens_details') if isinstance(usage, dict) else None
++            completion_details = usage.get('completion_tokens_details') if isinstance(usage, dict) else None
++            usage_tail = (
++                set(body) <= {'id', 'object', 'created', 'model', 'system_fingerprint',
++                              'service_tier', 'choices', 'usage', 'provider_specific_fields'}
++                and body.get('object') == 'chat.completion.chunk'
++                and body.get('choices') == []
++                and body.get('provider_specific_fields') in (None, {})
++                and isinstance(usage, dict)
++                and set(usage) <= {'prompt_tokens', 'completion_tokens', 'total_tokens',
++                                   'prompt_tokens_details', 'completion_tokens_details'}
++                and any(k in usage for k in ('prompt_tokens', 'completion_tokens', 'total_tokens'))
++                and all(type(usage[k]) is int and usage[k] >= 0
++                        for k in ('prompt_tokens', 'completion_tokens', 'total_tokens') if k in usage)
++                and (prompt_details is None or isinstance(prompt_details, dict)
++                     and set(prompt_details) <= {'cached_tokens', 'audio_tokens'}
++                     and all(type(v) is int and v >= 0 for v in prompt_details.values()))
++                and (completion_details is None or isinstance(completion_details, dict)
++                     and set(completion_details) <= {'reasoning_tokens', 'audio_tokens',
++                                                     'accepted_prediction_tokens', 'rejected_prediction_tokens'}
++                     and all(type(v) is int and v >= 0 for v in completion_details.values()))
++                and all(body.get(k) is None or isinstance(body[k], str)
++                        for k in ('id', 'model', 'system_fingerprint', 'service_tier'))
++                and (body.get('created') is None or type(body['created']) is int)
++            )
++            if not usage_tail:
++                producer['round_rejected'] = True
++                producer['terminal_accepted'] = False
++                require(False, 'anonymizer_response_data_after_native_end')
 +        body = await accept_native_anonymizer_receipt(body, __metadata__, __request__, required=True)
 +        producer = __request__.state._corp_anonymizer_native_producers[id(__metadata__)]
 +        kind = body.get('type')
@@ -556,10 +591,24 @@ Function-relative changes reuse existing finite dispatch; новый parser/word
 или state owner не вводится. CC earlier refusal→empty terminal не даёт success.
 Fresh flags инициализируются только constructor/new producer bind: новый
 server-issued call JTI получает новый dictionary. При поздней ошибке, повторном
-terminal и очередном frame того же producer ничего не сбрасывается. Empty-choices
-CC trailer всё равно проходит существующую content/receipt admission; это не
-blanket bypass неизвестных annotations. Output-free late error идёт прежним
+terminal и очередном frame того же producer ничего не сбрасывается.
+Source accept_native_anonymizer_receipt L137–154 сам проверяет receipt, а не
+отсутствие arbitrary late data. Поэтому новый Cost pre-accept hunk **читает**
+native_end_seen после любого реального end, включая incomplete/length/refusal,
+и ограничивает последующий frame конечной CC usage-формой. Ни annotations,
+content, неизвестный top-level/provider field, произвольная вложенная usage
+строка, новый terminal или choices с delta не проходят до accept/persist.
+Receipt-bearing tail не объявляется usage-only: такой carrier требует отдельной
+native qualification, здесь fail-closed. Guardrail empty-choices guard — ранняя
+проекция, **не** доказательство strict usage: authoritative serialized JSON gate
+теперь находится в существующем consumer до accept, без второго SSE parser.
+Неизвестные timing/vendor usage формы не blanket bypass; их qualification остаётся
+обязательной, нельзя заявлять совместимость всех tails по одному choices=[].
+Pure-native-error branch выполняется до этого gate; output-free late error идёт прежним
 error owner с исходным message, снимает admission; late content/tool вызывает отказ.
+Full CC success hook теперь наблюдает actual choice.message.refusal перед signing,
+stream hook — choice_delta.refusal; отсутствие delta у full result больше не
+оставляет refusal_seen ложно False. Новых refusal→text mappings нет.
 Responses refusal.delta сама не EOF; refusal.done→completed — нормальный lifecycle,
 terminal snapshot не ошибочно считается поздней delta. Real incomplete/length/
 content_filter закрывает исход, поздние content/tool данные sticky-reject.
@@ -778,6 +827,12 @@ Unsaved/API/internal/automation не объявлены исправленным
    refusal.done→completed не fake EOF; tools запрещены. Real incomplete/length/
    content_filter→late content/tool sticky reject. Terminal→usage-only допустим,
    terminal→late error→повтор terminal запрещён.
+   Full CC message.refusal с finish_reason=stop также не signed success.
+   После response.incomplete и CC length/content_filter проверить separately:
+   обычный строго numeric usage trailer проходит; choices=[] с annotations,
+   provider fields, content или неизвестным usage полем отказывает **до** accept/
+   persist. Та же проверка после successful terminal; native_end_seen не мёртвый
+   flag. Other actual vendor/timing tails пока не квалифицированы этим hunk.
 4. Explicit partial/no queue: native finalization без искусственного502, прежний
    admitted output/native error. Text+OPEN call/protocol_calls0: queue=True,
    refuse before effects, SQL success сохраняет output/error/B incomplete.
