@@ -299,6 +299,7 @@ Function-relative caller hunks в прежнем guardrail (общий `_attach_
 +            elif state.api == 'chat':
 +                rows = _get(result, 'choices', []) or []
 +                if (len(rows) == 1 and _get(rows[0], 'index') == 0
++                        and not state.refusal_seen and not state.round_rejected
 +                        and ((_get(rows[0], 'finish_reason') == 'stop' and not state.protocol_calls)
 +                             or (_get(rows[0], 'finish_reason') == 'tool_calls' and state.protocol_calls))):
 +                    terminal = {'native_api': 'acompletion', 'id': _get(result, 'id'), 'index': 0,
@@ -310,6 +311,7 @@ Function-relative caller hunks в прежнем guardrail (общий `_attach_
 +                if state.api == 'responses' and kind == 'response.completed':
 +                    native = _get(event, 'response')
 +                    if (_get(native, 'status') == 'completed' and _get(native, 'error') is None
++                            and not state.refusal_seen and not state.round_rejected
 +                            and not tool_buffers
 +                            and not any(_get(part, 'type') == 'refusal'
 +                                for item in _get(native, 'output', []) or []
@@ -318,6 +320,7 @@ Function-relative caller hunks в прежнем guardrail (общий `_attach_
 +                elif state.api == 'chat':
 +                    rows = _get(event, 'choices', []) or []
 +                    if (len(rows) == 1 and _get(rows[0], 'index') == 0
++                            and not state.refusal_seen and not state.round_rejected
 +                            and ((_get(rows[0], 'finish_reason') == 'stop' and not state.protocol_calls)
 +                                 or (_get(rows[0], 'finish_reason') == 'tool_calls' and state.protocol_calls))):
 +                        terminal = {'native_api': 'acompletion', 'id': _get(event, 'id'), 'index': 0,
@@ -479,24 +482,84 @@ errors остаются503. Completion принимает/возвращает �
 ### Sticky native outcomes: существующие guardrail/producer owners
 
 ```diff
-@@ guardrail _RequestState, current round initialization
-+    refusal_seen: bool = False
-+    native_end_seen: bool = False
-@@ existing CC delta handling, BEFORE terminal signing
-+    state.refusal_seen |= bool(_get(delta, 'refusal'))
-@@ existing CC successful terminal condition
-+    # Require not state.refusal_seen, including when final delta is empty.
-@@ existing Responses refusal.delta/done / refusal-part branches
-+    # Set refusal_seen; these events are not whole-response EOF.
-@@ existing real response.completed/incomplete/failed or CC finish_reason branch
-+    # Mark native_end_seen only after processing this real end.
-@@ existing post-native-end payload branch
-+    # Reject later content/tool data; preserve allowed usage-only tails.
-+    # Never reset native_end_seen/round_rejected after error/repeated terminal.
+@@ guardrail _RequestState.__init__, after self.receipt_snapshot = None
++        self.refusal_seen = False
++        self.native_end_seen = False
++        self.round_rejected = False
+@@ async_post_call_streaming_iterator_hook, after kind = _get(event, "type")
++                envelope = _get(event, 'response')
++                native_error = (_get(envelope, 'error') if kind == 'response.failed'
++                                else _get(event, 'error'))
++                output_free_error = (native_error is not None
++                    and not _get(envelope, 'output') and not _get(event, 'choices'))
++                if output_free_error:
++                    state.round_rejected = True
++                if state.native_end_seen:
++                    if output_free_error:
++                        state.round_rejected = True
++                    elif not (kind is None and _get(event, 'choices') == []):
++                        state.round_rejected = True
++                        raise ContextUnavailable('Provider data after native response end')
+@@ existing CC loop, immediately after choice_delta = choice.delta
++                        state.refusal_seen |= bool(_get(choice_delta, 'refusal'))
+@@ existing Responses output_text/reasoning/refusal delta branch, before delta(...)
++                    state.refusal_seen |= kind == 'response.refusal.delta'
+@@ existing Responses output_text/reasoning/refusal done branch, before text restore
++                    state.refusal_seen |= kind == 'response.refusal.done'
+@@ _restore_item, existing refusal part branch before state.restore
++                state.refusal_seen = True
+@@ iterator, immediately before the existing final yield self._attach_receipt(event, state)
++                if (output_free_error
++                        or kind in ('response.completed', 'response.incomplete', 'response.failed')
++                        or kind is None and any(_get(c, 'finish_reason') is not None
++                                                for c in _get(event, 'choices', []) or [])):
++                    state.native_end_seen = True
+@@ anonymizer_native.bind_native_anonymizer_producer, API assignment, before existing return
++        producers[id(metadata)].update({
++            'refusal_seen': False, 'native_end_seen': False, 'native_incomplete': None,
++            'provider_error': None, 'terminal_seen': False, 'terminal_accepted': False,
++            'round_rejected': False,
++        })
+         return
+@@ same bind, immediately after the personal fresh dictionary assignment
++    producers[id(metadata)].update({
++        'refusal_seen': False, 'native_end_seen': False, 'native_incomplete': None,
++        'provider_error': None, 'terminal_seen': False, 'terminal_accepted': False,
++        'round_rejected': False,
++    })
+@@ Cost.provider_response, replace final return-await with admitted-frame observation
+-        return await accept_native_anonymizer_receipt(body, __metadata__, __request__, required=True)
++        body = await accept_native_anonymizer_receipt(body, __metadata__, __request__, required=True)
++        producer = __request__.state._corp_anonymizer_native_producers[id(__metadata__)]
++        kind = body.get('type')
++        if kind in ('response.refusal.delta', 'response.refusal.done'):
++            producer['refusal_seen'] = True
++            producer['native_incomplete'] = 'refusal'
++        if kind in ('response.completed', 'response.incomplete', 'response.failed'):
++            producer['native_end_seen'] = True
++            if kind == 'response.incomplete':
++                producer['native_incomplete'] = kind
++        for choice in body.get('choices') or []:
++            producer['refusal_seen'] |= bool((choice.get('delta') or {}).get('refusal'))
++            reason = choice.get('finish_reason')
++            if reason is not None:
++                producer['native_end_seen'] = True
++                if reason in ('length', 'content_filter'):
++                    producer['native_incomplete'] = reason
++        if producer['refusal_seen']:
++            producer['native_incomplete'] = 'refusal'
++            producer['terminal_accepted'] = False
++        return body
 ```
 
 Function-relative changes reuse existing finite dispatch; новый parser/wordlist
 или state owner не вводится. CC earlier refusal→empty terminal не даёт success.
+Fresh flags инициализируются только constructor/new producer bind: новый
+server-issued call JTI получает новый dictionary. При поздней ошибке, повторном
+terminal и очередном frame того же producer ничего не сбрасывается. Empty-choices
+CC trailer всё равно проходит существующую content/receipt admission; это не
+blanket bypass неизвестных annotations. Output-free late error идёт прежним
+error owner с исходным message, снимает admission; late content/tool вызывает отказ.
 Responses refusal.delta сама не EOF; refusal.done→completed — нормальный lifecycle,
 terminal snapshot не ошибочно считается поздней delta. Real incomplete/length/
 content_filter закрывает исход, поздние content/tool данные sticky-reject.
@@ -581,11 +644,27 @@ metadata. Actual-stream bool и nonstream contract не меняются.
 +            except ProviderResponseFilterError as exc:
 +                if not (ctx.get('response_errors_via_events') is True
 +                        and save_to_chat and event_emitter):
++                    try:
++                        await clear_response_stream(request.app.state.redis, response_stream_task_id)
++                    except Exception:
++                        log.warning('Provider response filter: response stream cleanup failed')
 +                    raise
 +                saved = await asyncio.shield(save_partial_state(get_message_error_content(exc)))
 +                if saved is None:
 +                    log.error('Admitted partial output was not saved')
-+                    return  # no retry/success event/helper clear; recovery NOT solved
++                    try:
++                        emit_only = await get_event_emitter(metadata, update_db=False)
++                        if emit_only:
++                            await emit_only({'type': 'chat:completion', 'data': {
++                                'done': True, 'output': full_output(),
++                                'error': {'content': (
++                                    'Response could not be saved; its unsaved output may be lost. '
++                                    + str(get_message_error_content(exc))
++                                )},
++                            }})
++                    except Exception:
++                        log.exception('Failed to emit unsaved partial response error')
++                    return  # handled UI error, no retry/SQL-done/helper clear; recovery NOT solved
 +                try:
 +                    emit_only = await get_event_emitter(metadata, update_db=False)
 +                    if emit_only:
@@ -605,7 +684,18 @@ metadata. Actual-stream bool и nonstream contract не меняются.
 +                    if saved_chat is None:
 +                        if ctx.get('response_errors_via_events') is True:
 +                            log.error('Final admitted output was not saved')
-+                            return  # no completion/finished/outlet/clear; recovery NOT solved
++                            try:
++                                emit_only = await get_event_emitter(metadata, update_db=False)
++                                if emit_only:
++                                    await emit_only({'type': 'chat:completion', 'data': {
++                                        'done': True, 'output': current_output,
++                                        'error': {'content': (
++                                            'Response could not be saved; its unsaved output may be lost.'
++                                        )},
++                                    }})
++                            except Exception:
++                                log.exception('Failed to emit unsaved final response error')
++                            return  # UI error, no finished/outlet/helper clear; recovery NOT solved
 +                        raise HTTPException(status_code=503, detail='Final response was not saved')
 @@ same owner: MOVE single outer response.background call into common finally
 -            if response.background is not None:
@@ -622,11 +712,18 @@ output; дефект — двойные writes/events и первый None→mai
 Update_db=False у existing emitter исключает второй DB write. Normal return не
 запускает outlet/followups/tools и не является HTTP API success.
 
-На None return лишь предотвращает ложную повторную durable finalization этого
-route. Не обещаны done=False/UI feedback/reload: Chat.svelte L1595/4338 native
-chat:message:error сам ставит done=True в памяти, поэтому здесь не добавлен.
-Best-effort notification возможен отдельно, но recovery не решает и не входит
-в hunk. Saved SQL/output с object-error может рендериться existing
+На None адресованный route выдаёт обычный native **error**, содержащий partial
+output и явное предупреждение о неуспешном сохранении, затем normal return
+предотвращает второй main DB finalizer. `done=True` в этом event означает конец
+UI error processing, **не** successful SQL persistence. Не обещается done=False:
+Chat.svelte chatCompletionEventHandler L3346 сначала обрабатывает object-error
+через handleOpenAIError L4338 (ставит UI done=True), затем присваивает output;
+его done/error branch выходит до success chatCompletedHandler. У shared route
+done=True также завершает UI error. Это source fit без нового UI/status mapping.
+get_event_emitter(update_db=False) отключает запись именно этого socket owner;
+это не утверждение отсутствия всех возможных browser autosave/queue writes.
+При transport failure feedback best-effort и ошибку логируют; reload/durable
+recovery остаётся непринятым. Saved SQL/output с object-error может рендериться existing
 [ResponseMessage](https://github.com/open-webui/open-webui/blob/v0.12.2/src/lib/components/chat/Messages/ResponseMessage.svelte)
 (error===true скрывает, object-error нет); это source fit, не browser PASS.
 
@@ -637,7 +734,7 @@ CancelledError не глотается. Main outer finally L1734–1809 сохр
 active=false. Эти пути требуют адресной проверки implementation, не запуска сейчас.
 Другие реальные exceptions остаются в прежнем main path.
 Quiet None из normal final-save также не запускает partial-save как скрытый retry.
-На адресованном async route нет completion/finished/outlet/clear; у остальных
+На адресованном async route есть только error completion, нет success/finished/outlet/clear; у остальных
 routes HTTPException и последующий main finalizer остаются объявленным gap ниже,
 а не будто бы готовым исправлением всех save failures. Background cleanup error
 остаётся реальной native ошибкой; этот документ не маскирует его как refusal.
@@ -686,8 +783,10 @@ Unsaved/API/internal/automation не объявлены исправленным
    refuse before effects, SQL success сохраняет output/error/B incomplete.
    Новый reason/refusal display не ожидается; raw gateway rejection не admitted.
 5. Saved async route: SQL перед emit; transport failure не стирает output/A,
-   нет второго main write/event. Quiet None: no retry/success event/helper clear;
-   наблюдать возможную потерю при cleanup, **не PASS recovery**. UI feedback/reload,
+   нет второго main write/event. Quiet None: error completion с admitted output и
+   явной storage error, UI done не SQL-done; no retry/success/helper clear.
+   Проверить existing UI render/queue handler и возможные client writes;
+   transport failure и возможная потеря при cleanup — **не PASS recovery**. Reload,
    storage failure и direct/API/internal/automation/unsaved остаются gap cases.
 6. A/result/receipt→B partial→Stop→next user turn: A сохранён, B incomplete,
    следующий provider input без orphan B/выдуманного result, B effects0.
