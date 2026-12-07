@@ -6,18 +6,22 @@ working portal. The existing four production overlays remain the production
 baseline. The anonymizer and its new response barrier are disabled by default.
 Full GOAL #623 acceptance remains open.
 
-The 2026-12-07 refinement stays in this existing package. It changes middleware
-and main, and retains the router's existing two-line carrier projection. Current
-source candidates are middleware `3afa47c8…`, main `551ddf47…`, router `7b6278d4…`.
-The owner authorized refining this existing patch; this is not a new standalone
-overlay or production activation. No image/native-app/NN qualification of this
-refinement has run yet.
+The 2026-12-07 refinement stays in this existing package. It now changes all
+three package-owned core files: middleware `2fde282e`, main `551ddf47`, router
+`3f9b13e3`. Router retains the two-line carrier projection and attaches the native
+`cleanup_response` BackgroundTask to its chat StreamingResponse. A lazy unstarted
+iterator cannot run its own finally; the callback closes that raw response without
+closing the shared session. Middleware consumes/clears the same callback once on
+admission failure; fallback stream finally and ASGI share that existing owner.
+No provider read moves before selection, and no second closer/session is added.
+This refines the existing patch; release image and browser acceptance remain
+unqualified.
 
 On 2026-12-04 the owner separately approved implementing and qualifying the
 nonstream Responses carrier projection in isolation. `apply_response.py` now owns
 both `open_webui/utils/middleware.py` and `open_webui/routers/openai.py` in this
-same package. Middleware remains exactly `9fc3dcd8…`; the router's only new change
-is the approved two-line `provider_specific_fields` projection, `0039f04d…` to
+same package. At that stage middleware remained `9fc3dcd8…`; the router's change
+was the approved two-line `provider_specific_fields` projection, `0039f04d…` to
 `7b6278d4…`. Public diffs are `middleware.patch` and `router.patch`.
 
 The installer validates all three native baselines/candidates before writing any,
@@ -47,6 +51,21 @@ before release. The imported manifest `a621…` refers to CI config `22da…`, a
 all nine actual module pins match. See the
 [native report and limits](../../../docs/reports/2026-12-04/GOAL623_RESPONSES_TERMINAL_FOLLOWUP.md).
 This is not production installation or full GOAL acceptance.
+
+The first ephemeral native qualification on exact baseline39 applied the prior
+three candidates and passed all nine installer groups plus 30 native checks,
+including real SQLite checkpoint/next-turn history and same-background-once.
+Its overall result FAILED at early API selection: the raw upstream connection
+remained acquired before the lazy iterator began. The callback refinement above
+addresses that observed cause; its real transport rerun is pending. The existing
+transport fixture now evaluates the actual native router constructor rather than
+constructing a response with the prior missing callback. The `raw.closed`, shared
+session reuse and rejection-before-yield assertions remain.
+
+Next phases are `transport,scope,legacy_refusal` plus the existing completion
+suite. Installer upgrade/drift/idempotence remains mandatory because its router
+candidate changed. These ephemeral source/application checks do not establish a
+built release artifact or full current UI acceptance.
 
 ## Boundary contract
 

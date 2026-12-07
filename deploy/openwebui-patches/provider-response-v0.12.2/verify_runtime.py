@@ -7,6 +7,7 @@ Run with a writable private DATA_DIR and --output to retain bounded evidence.
 from __future__ import annotations
 
 import argparse
+import ast
 import asyncio
 import copy
 from contextlib import asynccontextmanager
@@ -571,11 +572,30 @@ class NativeProof:
         await site.start()
         port = site._server.sockets[0].getsockname()[1]
         session = await session_pool.get_session()
+        # Execute the actual native chat router's StreamingResponse expression;
+        # its callback must own raw cleanup before the lazy iterator starts.
+        from importlib import import_module
+        native_router = import_module('open_webui.routers.openai')
+        router_tree = ast.parse(Path(native_router.__file__).read_text())
+        owner = next(node for node in router_tree.body if isinstance(node, ast.AsyncFunctionDef)
+                     and node.name == 'generate_chat_completion')
+        constructor = next(node.value for node in ast.walk(owner) if isinstance(node, ast.Return)
+            and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name)
+            and node.value.func.id == 'StreamingResponse' and node.value.args
+            and isinstance(node.value.args[0], ast.Call) and len(node.value.args[0].args) == 1
+            and isinstance(node.value.args[0].func, ast.Name) and node.value.args[0].func.id == 'stream_wrapper')
         try:
             for mode in ('API', 'portal'):
                 raw = await session.get(f'http://127.0.0.1:{port}/reject')
                 self.check(mode + ' real transport starts open', not raw.closed)
-                response = StreamingResponse(session_pool.stream_wrapper(raw), media_type='text/event-stream')
+                response = eval(compile(ast.Expression(copy.deepcopy(constructor)), '<actual-native-router-response>', 'eval'),
+                                native_router.__dict__, {'r': raw})
+                background = response.background
+                background_calls = []
+                async def observed_background():
+                    background_calls.append(mode)
+                    await background()
+                response.background = observed_background
                 request = self.request()
                 request.state.fixture_adapter_enabled = False
                 metadata = {'user_id': self.user.id, 'chat_id': 'local:synthetic', 'message_id': identifier()}
@@ -589,10 +609,14 @@ class NativeProof:
                     if mode == 'API':
                         wire = ''.join([x.decode() if isinstance(x,bytes) else x async for x in result.body_iterator])
                         self.check('actual API transport rejects before raw yield', 'fixture_reject' not in wire and 'Chat completion stream failed' in wire)
+                        # Exercise the ASGI background owner after stream finally.
+                        if result.background:
+                            await result.background()
                 except self.mw.ProviderResponseFilterError:
                     self.check('actual portal transport terminal error', mode == 'portal')
                 self.check(mode + ' native transport closed after barrier failure', raw.closed,
                            session_closed=session.closed, connector_acquired=len(session.connector._acquired))
+                self.check(mode + ' native response callback consumed exactly once', background_calls == [mode])
                 self.check(mode + ' shared session survived', not session.closed)
                 reused = await session.get(f'http://127.0.0.1:{port}/reuse')
                 self.check(mode + ' shared session remains usable', await reused.text() == 'data: [DONE]\n\n')

@@ -223,7 +223,8 @@ def verify_completion(source, main_source):
     print('PASS: actual A/B success, denial and cancellation cleanup owners run each background once and close current B')
 
 from apply_response import (apply, BASELINE, CANDIDATE, ROUTER_BASELINE, ROUTER_CANDIDATE,
-                            MAIN_BASELINE, MAIN_CANDIDATE, PREVIOUS_CANDIDATE, REPLACEMENTS)
+                            MAIN_BASELINE, MAIN_CANDIDATE, PREVIOUS_CANDIDATE, REPLACEMENTS,
+                            ROUTER_PREVIOUS_CANDIDATE, ROUTER_REPLACEMENTS)
 
 
 def verify(root):
@@ -253,11 +254,15 @@ def verify(root):
             previous = previous.replace(old.encode(), new.encode(), 1)
         assert hashlib.sha256(previous).hexdigest() == PREVIOUS_CANDIDATE
         (target / 'utils/middleware.py').write_bytes(previous)
-        (target / 'routers/openai.py').write_bytes(installed['routers/openai.py'])
+        previous_router = originals['routers/openai.py']
+        for old, new in ROUTER_REPLACEMENTS:
+            previous_router = previous_router.replace(old.encode(), new.encode(), 1)
+        assert hashlib.sha256(previous_router).hexdigest() == ROUTER_PREVIOUS_CANDIDATE
+        (target / 'routers/openai.py').write_bytes(previous_router)
         upgrade = snapshot()
         assert apply(target, check=True) == expected and snapshot() == upgrade
         assert apply(target) == expected and snapshot() == installed
-        print('PASS: existing exact package upgrades without replacing its unchanged router')
+        print('PASS: previous exact middleware/router package upgrades with native cleanup ownership')
         for name in originals:
             restore()
             (target / name).write_bytes(originals[name] + b'\n# drift\n')

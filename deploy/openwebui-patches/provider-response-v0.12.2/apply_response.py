@@ -6,9 +6,10 @@ from pathlib import Path
 
 BASELINE = 'd0c6eb1d111db4f977da98d14f2f0f668b828729f304469cebb9d11d8cf35201'
 PREVIOUS_CANDIDATE = '9fc3dcd88fd41205ac89d2da7b2a43861e27a87c49669a98fcdcc969238f3639'
-CANDIDATE = '3afa47c8f4c436421a9764f2b044068e352e9e3be380f0f64a0e7c2d37cb5fbe'
+CANDIDATE = '2fde282ed365fd0aacd4bf1159f8282377a5435738eb7faa1ba42fadd7153675'
 ROUTER_BASELINE = '0039f04db833b705f2e64b9ed168efdcd93bb07b699a96e5ebb898f75960a829'
-ROUTER_CANDIDATE = '7b6278d472896100bfabae81221842e219058c329d33bc68ff0927586a2ded5d'
+ROUTER_PREVIOUS_CANDIDATE = '7b6278d472896100bfabae81221842e219058c329d33bc68ff0927586a2ded5d'
+ROUTER_CANDIDATE = '3f9b13e30d36156e232e63b2ac35ea2a5450f70e57c1138472d2dc05912ba6c0'
 ROUTER_REPLACEMENTS = ((
     "        'usage': response.get('usage', {}),\n    }\n\n\n@router.post('/chat/completions')\nasync def generate_chat_completion(",
     "        'usage': response.get('usage', {}),\n"
@@ -440,6 +441,64 @@ REFINEMENTS = (('async def get_provider_response_filters(response, request, filt
   '                                    res.background = None\n'
   '                                    if background:\n'
   '                                        await background()\n'))
+REFINEMENTS += (('from starlette.responses import JSONResponse, Response, StreamingResponse\n',
+  'from starlette.background import BackgroundTask\n'
+  'from starlette.responses import JSONResponse, Response, StreamingResponse\n'),
+ ('        if isinstance(exc, HTTPException):\n'
+  '            raise ProviderResponseFilterError(status_code=exc.status_code, detail=exc.detail) from None\n',
+  "        background = getattr(response, 'background', None)\n"
+  '        if background is not None:\n'
+  '            response.background = None\n'
+  '            try:\n'
+  '                await background()\n'
+  '            except Exception:\n'
+  "                log.warning('Provider response filter: upstream response cleanup failed')\n"
+  '        if isinstance(exc, HTTPException):\n'
+  '            raise ProviderResponseFilterError(status_code=exc.status_code, detail=exc.detail) from '
+  'None\n'),
+ ('        # Fallback to the original response\n'
+  '        async def stream_wrapper(original_generator, events):\n',
+  '        # Fallback to the original response\n'
+  '        async def run_response_background():\n'
+  '            # The same response callback is owned by both stream finally and\n'
+  "            # ASGI's background path, including an unstarted outer iterator.\n"
+  '            background = response.background\n'
+  '            response.background = None\n'
+  '            if background is not None:\n'
+  '                await background()\n'
+  '\n'
+  '        async def stream_wrapper(original_generator, events):\n'),
+ ("                yield 'data: [DONE]\\n\\n'\n"
+  '\n'
+  '        return StreamingResponse(\n'
+  '            stream_wrapper(response.body_iterator, events),\n'
+  '            headers=dict(response.headers),\n'
+  '            background=response.background,\n'
+  '        )\n',
+  "                yield 'data: [DONE]\\n\\n'\n"
+  '            finally:\n'
+  '                try:\n'
+  "                    if hasattr(original_generator, 'aclose'):\n"
+  '                        await original_generator.aclose()\n'
+  '                finally:\n'
+  '                    await run_response_background()\n'
+  '\n'
+  '        return StreamingResponse(\n'
+  '            stream_wrapper(response.body_iterator, events),\n'
+  '            headers=dict(response.headers),\n'
+  '            background=BackgroundTask(run_response_background),\n'
+  '        )\n'))
+ROUTER_REFINEMENTS = (('from pydantic import BaseModel, ConfigDict\n',
+  'from pydantic import BaseModel, ConfigDict\nfrom starlette.background import BackgroundTask\n'),
+ ('                stream_wrapper(r),\n'
+  '                status_code=r.status,\n'
+  '                headers=_clean_proxy_headers(r.headers),\n'
+  '            )\n',
+  '                stream_wrapper(r),\n'
+  '                status_code=r.status,\n'
+  '                headers=_clean_proxy_headers(r.headers),\n'
+  '                background=BackgroundTask(cleanup_response, r),\n'
+  '            )\n'))
 MAIN_REPLACEMENTS = (('    async def process_chat(request, form_data, user, metadata, model, tasks=None):',
   '    async def process_chat(request, form_data, user, metadata, model, tasks=None,\n'
   '                           *, response_errors_via_events=False):'),
@@ -464,10 +523,13 @@ def apply(root, *, check=False):
         source = path.read_bytes()
         digest = hashlib.sha256(source).hexdigest()
         if digest != candidate:
-            previous = relative == 'utils/middleware.py' and digest == PREVIOUS_CANDIDATE
+            previous = ((relative == 'utils/middleware.py' and digest == PREVIOUS_CANDIDATE)
+                        or (relative == 'routers/openai.py' and digest == ROUTER_PREVIOUS_CANDIDATE))
             if digest != baseline and not previous:
                 raise RuntimeError(f'Unsupported provider-response {relative} sha256={digest}')
-            steps = (() if previous else replacements) + (REFINEMENTS if relative == 'utils/middleware.py' else ())
+            refinements = (REFINEMENTS if relative == 'utils/middleware.py' else
+                           ROUTER_REFINEMENTS if relative == 'routers/openai.py' else ())
+            steps = (() if previous else replacements) + refinements
             for old, new in steps:
                 old, new = old.encode(), new.encode()
                 if source.count(old) != 1:
