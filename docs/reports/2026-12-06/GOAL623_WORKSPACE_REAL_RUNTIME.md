@@ -658,6 +658,69 @@ stage/container отсутствуют, SSH закрыт. Run receipt SHA256
 Core pins2fde/3f9b/551 не менялись; текущий guard c1f9/native helper8a85.
 Обязательный CI нового опубликованного кандидата остаётся отдельным gate.
 
+## Совместный bb22: первый реальный контекст с текущими Skills
+
+Active CI310 на bb22 SUCCESS, Portal help52 SUCCESS. Совместный NoNN
+`a30f92b9d48d4a49b149a787245b683b` применил штатный installer к a621 COW до
+импорта приложения; post-apply pins2fde/3f9b/551 подтверждены. В fixture
+сохранены полные текущие Function owners и две действующие Skills с native
+description/meta/is_active. Опубликованный workflow c3ab/3c00 и repo867
+различаются только CRLF/LF, семантической замены Skill не требовалось.
+
+Служебный Deepseek warmup получил 44 tools/41 public roles вместо прежних
+40/37: native get_tools добавил grep_skill_files, read_skill_file,
+update_skill_files и view_skill. Удалений нет. Число инструментов будущего
+измеряемого Luna ещё не наблюдалось; прежние42/39 не являются потолком.
+
+Прогон завершился до измеряемого кейса:17 setup checks,0 measurement cases.
+Первый my_budget выполнен и подписанный checkpoint принят; второй provider
+round содержит paired assistant/tool в фактическом input. Затем gateway
+вернул `Provider data after native response end`, Cost отразил502.
+SQL-состояние A после ошибки B не сохранено: наличие A в запросе R2 не доказывает
+его долговечность после ошибки. Новая приёмка NoNN/real3 не объявляется.
+
+Managed330 завершился timeout. Адресная уборка затем установила отсутствие
+обоих контейнеров, собрала16 evidence SHA и удалила network/stage/auth; SSH
+закрыт. Report SHA256 `851b6d53d1386f9a761a17d47d972a5fb27463a3d28e251a3b7b97af56cb407e`,
+run receipt `43334871a104e1ce019bd12a131d581be01d1df7971db3a7691a63087bf30344`.
+Исходный первый FAIL и timeout сохранены отдельно. Offending SDK chunk не был
+flushed до warmup assert. Повторный docker logs после исчезновения контейнеров
+затёр terminal-log target; этот пробел не выдан за полный capture. В следующем
+private owner исправлены flush в finally, тот же native Chats getter после
+ошибки, replace-log-only-on-success и правдивая база native deadline;
+POST, проверки и измеряемый run_turn не изменены.
+
+Нижний adapter capture `0d607382ce5845cba397ae1036d7c973` использовал точные
+защищённые5 сообщений/44 schemas и тот же native Boundary R2 response.
+Без proxy/auth/Cost он получил4 SDK frames; post-end frame3 отвергнут текущим
+predicate из-за completion_tokens_details: text_tokens5, reasoning_tokens0,
+остальные prediction/audio/image/video поля null. Raw SHA256
+`3b8bec83850a973a027929820893640492049858304fe7f530740c3313945b72`.
+Его pricing отличается от полного proxy; это локализация класса ошибки,
+не полное воспроизведение failed route и не product PASS.10 evidence SHA
+совпали, container/stage удалены, SSH закрыт.
+
+Из exact760 без запуска entrypoint получены исходники LiteLLM1.105.1 и
+OpenAI CompletionUsage: четыре base completion fields и text/image/video
+wrapper fields объявлены Optional[int]; существующие prompt audio/cached
+тоже nullable. Следующий fix должен следовать этому конечному native-контракту,
+сохраняя запрет неизвестных полей/данных, а не расширять допуск по словам.
+Поправка e7bc3931 интегрирована в13b8db13: оба существующих predicate принимают
+ровно семь объявленных completion counters и два prompt counters как
+отсутствующие, null или неотрицательный точный int. Неизвестные ключи даже
+с null, bool, дробные/отрицательные значения и содержательные late frames
+остаются запрещены. Нового parser/state/core diff нет.
+
+Изолированный native regression `abed3c49804a4ac6bf5bb96e716d8fb5`
+на exact760: lower R2 adapter + шесть paired producer/consumer cases,
+7 PASS за7,11s. Четыре SDK frames сохранены, прежний offending frame3 теперь
+принят. Это не полный proxy/WebUI и не измерение задержки.10 evidence SHA
+совпали, container PID0, container/stage удалены, SSH закрыт; receipt SHA256
+`c05bbebcd0f76f0943574c3cb1a1b8757ed207ddec5857e4b0b9cd2b00e13fc5`.
+Первый combined FAIL, original capture3b8bec83 и CI309 сохранены.
+Обязательный следующий шаг — один combined NoNN на полном текущем контексте;
+лишь после его PASS допустим следующий замер с настоящим NER на трёх сотрудниках.
+
 ## Что остаётся непроверенным
 
 Исторический маршрут с 18 tools и новый полный маршрут с 42 tools
