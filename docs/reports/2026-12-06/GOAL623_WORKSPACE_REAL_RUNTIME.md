@@ -816,6 +816,24 @@ Root прочитал неизменный полный Skill; native assembly/s
 
 ## Приватная привязка результатов
 
+07.12, source-кандидат после current combined real3: 292 семантические проверки
+для трёх сотрудников прошли, wall 20,402 s нарушил порог 15 s; прежний current
+NoNN дал 109 PASS. Эти результаты не переписываются. Из 126243 дополнительных
+NER text chars относительно исторического c7b8 ровно 9×13640 относятся к полному
+`artifact-workflow` body c3ab, ещё 9×387 — wrapper/overview. Root отдельно
+разрешил раскрытие именно проверенного generic body. Новый issuer сверяет
+native Skills read ACL/active/current version/snapshot, existing signed context
+связывает whole prepared system/developer text, guard исключает только body
+из NER/Session. Полный workflow и model input сохраняются; wrapper/metadata,
+profile/history/dynamic values остаются NER. Gateway получает существующий
+canonical Skill artifact через объявленный RO bind, без копии текста в коде.
+Changed body даже с caller rehash, stale/foreign/duplicate/untrusted position
+не дают разрешения. Native CC advisory append-only сохраняет исходный slot;
+current Responses добавляет отдельные instructions. Existing instructions,
+изменённые advisory, сохраняют NER fallback; whole API не квалифицирован.
+Source/targeted native NoNN и новый real3 ещё предстоят по отдельному допуску.
+Production privacy OFF, весь продукт не принят.
+
 Тексты запросов, полные detector responses, source trace и операционные сведения остаются в `local/goal623-stage1/route-cost-real-workspace/`.
 
 | Артефакт | SHA256 |

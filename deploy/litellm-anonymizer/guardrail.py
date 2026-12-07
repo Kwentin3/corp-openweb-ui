@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import os
+from pathlib import Path
 import re
 from urllib.parse import unquote
 
@@ -235,7 +236,7 @@ class CorporateAnonymizer(CustomGuardrail):
 
     def __init__(self, detector_url=None, server_secret=None, detector_token=None, detector_ca_file=None,
                  allow_http_loopback=False, context_ttl=1800, context_max_bytes=33554432,
-                 context_max_items=128, **kwargs):
+                 context_max_items=128, public_skill_file="/app/public-artifact-workflow.md", **kwargs):
         detector_url = detector_url or os.environ.get("ANONYMIZER_API_URL")
         server_secret = server_secret or os.environ.get("ANONYMIZER_MAPPING_SECRET")
         detector_token = detector_token or os.environ.get("ANONYMIZER_API_TOKEN")
@@ -243,6 +244,7 @@ class CorporateAnonymizer(CustomGuardrail):
         if not isinstance(server_secret, str) or len(server_secret.encode("utf-8")) < 32:
             raise ValueError("Anonymizer requires a server secret of at least 32 bytes")
         self.server_secret = server_secret.encode("utf-8")
+        self.public_skill_file = public_skill_file
         if not isinstance(detector_token, str) or len(detector_token) < 32:
             raise ValueError("Anonymizer requires the detector transport bearer")
         self.detector_token = detector_token
@@ -836,15 +838,8 @@ class CorporateAnonymizer(CustomGuardrail):
                                              schema_roles=schema_roles)
 
     @staticmethod
-    def _native_result_text_permissions(inputs, data, state):
-        """Use the pinned native extraction mappings, never a global text hash.
-
-        The same bytes in a foreign tool/user slot remain untrusted. Re-running
-        the native extractor is representation-only and performs no NER/network.
-        """
-        permissions = state.scope.get("trusted_inputs") or {}
-        if not permissions:
-            return {}
+    def _native_text_mapping(inputs, data, state):
+        """Representation-only reuse of the native input extractor."""
         raw = data.get("input")
         if state.api == "responses":
             extracted = ResponsesInputHandler()._extract_guardrail_inputs(data, raw, ())
@@ -861,6 +856,15 @@ class CorporateAnonymizer(CustomGuardrail):
             offset = 0
         if texts != inputs.get("texts", []):
             raise ContextUnavailable("Штатное соответствие входных полей изменилось; доверенные результаты не отправлены.")
+        return messages, mappings, offset
+
+    @staticmethod
+    def _native_result_text_permissions(inputs, data, state):
+        """Bind file results to native tool slots, never a global text hash."""
+        permissions = state.scope.get("trusted_inputs") or {}
+        if not permissions:
+            return {}
+        messages, mappings, offset = CorporateAnonymizer._native_text_mapping(inputs, data, state)
         trusted, used = {}, set()
         for index, (message_index, content_index) in enumerate(mappings, offset):
             message = messages[message_index]
@@ -882,6 +886,48 @@ class CorporateAnonymizer(CustomGuardrail):
         if used != set(permissions):
             raise ContextUnavailable("Не найдено точное поле проверенного результата файла.")
         return trusted
+
+    def _public_skill_parts(self, inputs, data, state, texts, slots):
+        """Split one qualified instruction for NER only; preserve model input.
+
+        The body comes from the declared canonical read-only artifact. The
+        authenticated issuer supplies its ACL/current-version source binding.
+        No user/tool/history copy, JSON decoy or duplicate can inherit it.
+        """
+        piece = state.scope.get("public_skill")
+        release = getattr(state.auth_owner, "anonymizer_public_skill_release", None)
+        if not piece or not callable(release) or not release(piece):
+            return None
+        try:
+            body = Path(self.public_skill_file).read_text(encoding="utf-8")
+        except (OSError, TypeError, UnicodeError):
+            return None
+        if not body or hashlib.sha256(body.encode("utf-8")).hexdigest() != piece["content_sha256"]:
+            return None
+        try:
+            messages, mappings, offset = self._native_text_mapping(inputs, data, state)
+        except ContextUnavailable:
+            return None
+        eligible = ([0] if offset else [])
+        eligible.extend(index for index, (message_index, _) in enumerate(mappings, offset)
+            if _get(messages[message_index], "role") in {"system", "developer"})
+        matches = [index for index in eligible if texts[index].count(body) == 1
+            and hashlib.sha256(texts[index].encode("utf-8")).hexdigest() == piece["message_sha256"]]
+        if len(matches) != 1 or sum(text.count(body) for text in texts) != 1:
+            return None
+        index = matches[0]
+        # The existing JSON extractor may decode nested user copies. Count its
+        # actual NER slots too, and only split an intact native instruction.
+        matching = [n for n, slot in enumerate(slots)
+                    if slot[0] is texts and slot[1] == index and slot[2] == texts[index]]
+        if len(matching) != 1 or sum(slot[2].count(body) for slot in slots) != 1:
+            return None
+        position = matching[0]
+        original = slots[position]
+        before, _, after = original[2].partition(body)
+        parts = [before, body, after]
+        slots[position:position + 1] = [(parts, n, parts[n], *original[3:]) for n in (0, 2)]
+        return index, parts
 
     @staticmethod
     def _response_key_roles(value, descriptor):
@@ -1244,6 +1290,7 @@ class CorporateAnonymizer(CustomGuardrail):
                 _set(function, "arguments", self._arguments(raw, state, name=_get(function, "name")))
         if masking:
             self._extra_strings(request_data, slots)
+            public_piece = self._public_skill_parts(inputs, request_data, state, result["texts"], slots)
             originals = [slot[2] for slot in slots]
             numeric_types = []
             for container, key, *_ in slots:
@@ -1264,6 +1311,9 @@ class CorporateAnonymizer(CustomGuardrail):
                     container[key] = changed
                 else:
                     _set(container, key, changed)
+            if public_piece is not None:
+                index, parts = public_piece
+                result["texts"][index] = "".join(parts)
             for container, key, holder in arguments:
                 changed = json.dumps(holder[0], ensure_ascii=False, separators=(",", ":"))
                 if isinstance(container, list):

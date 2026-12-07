@@ -1220,6 +1220,69 @@ async def native_api_return_permissions(body, metadata, request, user, event_emi
     return validate_anonymizer_context({"operations": operations, "url_hashes": []})
 
 
+async def _native_public_skill(body, metadata, user):
+    """Qualify the current ACL-checked native snapshot, never a caller's hash.
+
+    The native middleware already assembled the full Skill into a system text.
+    Only that unchanged reviewed body is public; its wrapper remains NER input.
+    A missing/stale/ambiguous source simply keeps ordinary protection.
+    """
+    from employee_budget_provenance import PUBLIC_SKILL_ID, public_skill_release
+
+    context = metadata.get("chat_context") or {}
+    if not isinstance(context, dict) or not isinstance(context.get("skill_versions"), dict):
+        return None
+    version = (context.get("skill_versions") or {}).get(PUBLIC_SKILL_ID)
+    if user is None or not version or PUBLIC_SKILL_ID not in (context.get("mentioned_skill_ids") or []):
+        return None
+    from open_webui.models.skills import Skills, get_skill_snapshot
+    rows = await Skills.get_skills(user_id=user.id, ids=[PUBLIC_SKILL_ID])
+    if len(rows) != 1:
+        return None
+    skill = rows[0]
+    if skill.id != PUBLIC_SKILL_ID or not skill.is_active or skill.version_id != version:
+        return None
+    try:
+        snapshot = await get_skill_snapshot(skill, version)
+    except Exception:
+        return None
+    content = snapshot.get("content")
+    if not isinstance(content, str) or not content:
+        return None
+    piece = {"id": skill.id, "version_id": version,
+             "content_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest()}
+    if not public_skill_release(piece):
+        return None
+    candidates = []
+    occurrences = 0
+    def strings(value):
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, list):
+            for item in value:
+                yield from strings(item)
+        elif isinstance(value, dict):
+            for item in value.values():
+                yield from strings(item)
+    for key in ("messages", "input", "instructions"):
+        occurrences += sum(text.count(content) for text in strings(body.get(key)))
+    if isinstance(body.get("instructions"), str):
+        candidates.append(body["instructions"])
+    for message in body.get("messages", body.get("input", [])) or []:
+        if not isinstance(message, dict) or message.get("role") not in {"system", "developer"}:
+            continue
+        value = message.get("content")
+        if isinstance(value, str):
+            candidates.append(value)
+        elif isinstance(value, list):
+            candidates.extend(item["text"] for item in value if isinstance(item, dict)
+                and item.get("type") in {"text", "input_text"} and isinstance(item.get("text"), str))
+    matches = [text for text in candidates if text.count(content) == 1]
+    if occurrences != 1 or len(matches) != 1:
+        return None
+    return {**piece, "message_sha256": hashlib.sha256(matches[0].encode("utf-8")).hexdigest()}
+
+
 async def native_anonymizer_permissions(body, metadata, request, user, root_chat_id, event_emitter=None,
                                         *, secret=None, office_workflow=False, saved_checkpoint=False, wire_model=None):
     """Adapt the actual resolved executor registry, not client tool names.
@@ -1271,6 +1334,7 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
         advertised[name] = schema
 
     schema_roles = _native_schema_roles(resolved, advertised, request, user, metadata)
+    public_skill = await _native_public_skill(body, metadata, user)
     approved = getattr(request.state, "_corp_anonymizer_urls", None)
     if approved is None:
         approved = set()
@@ -1367,6 +1431,7 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
     trusted_inputs = history["trusted_inputs"] if history is not None and office_workflow else {}
     return validate_anonymizer_context({"operations": operations, "url_hashes": sorted(approved),
         **({"schema_roles": schema_roles} if schema_roles else {}),
+        **({"public_skill": public_skill} if public_skill else {}),
         **({"trusted_inputs": trusted_inputs} if trusted_inputs else {}),
         **({"inventory": sorted(history["inventory"]), "protocol_calls": history["protocol_calls"],
              "continuity": history["continuity"],

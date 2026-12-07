@@ -29,6 +29,11 @@ services:
         source: ${ANONYMIZER_GATEWAY_MODULES_DIR:?Reviewed guardrail directory}/guardrail.py
         target: /app/corporate_anonymizer.py
       - <<: *anonymizer-bind
+        # Same reviewed canonical body as the native Skill publication. Missing
+        # or changed bytes keep ordinary NER; no text is baked into the image.
+        source: ../deploy/openwebui-skills/artifact-workflow.md
+        target: /app/public-artifact-workflow.md
+      - <<: *anonymizer-bind
         source: ${ANONYMIZER_GATEWAY_MODULES_DIR:?Reviewed guardrail directory}/anonymizer_detector.py
         target: /app/anonymizer_detector.py
       - <<: *anonymizer-bind

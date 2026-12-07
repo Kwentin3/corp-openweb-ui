@@ -39,6 +39,18 @@ ANONYMIZER_CHECKPOINT_MAX_BYTES = 6 * 1024 * 1024
 ANONYMIZER_CHECKPOINT_FIELD = "corporate_anonymizer_checkpoint"
 ANONYMIZER_CHECKPOINT_INPUT = "owui_anonymizer_checkpoints"
 
+# Explicit disclosure approval, GOAL623 / 7 Dec 2026: this reviewed operational
+# Skill body only. ACL, server origin and a caller's recalculated hash are not
+# disclosure permission. Retire/requalify when its content changes. Wrapper
+# metadata, resource hints and surrounding instructions always remain data.
+PUBLIC_SKILL_ID = "artifact-workflow"
+PUBLIC_SKILL_CONTENT_SHA256 = "c3abf17750e03a943e1b98c6ae0efd24e0d8b297e5b3b1bb6953181723c6a14d"
+
+
+def public_skill_release(descriptor: dict) -> bool:
+    return (descriptor.get("id") == PUBLIC_SKILL_ID
+        and descriptor.get("content_sha256") == PUBLIC_SKILL_CONTENT_SHA256)
+
 
 def anonymizer_checkpoint_digest(checkpoint: str) -> str:
     """Bind an opaque native Fernet token without giving the portal its key."""
@@ -384,7 +396,7 @@ def tool_schema_digest(schema: dict) -> str:
 def validate_anonymizer_context(value: dict) -> dict:
     """Bound signed operation permissions; this does not establish their origin."""
     _check(isinstance(value, dict) and {"operations", "url_hashes"} <= set(value)
-           and set(value) <= {"operations", "url_hashes", "images", "trusted_inputs", "inventory", "protocol_calls", "continuity", "checkpoint_sha256", "saved_checkpoint", "schema_roles"})
+           and set(value) <= {"operations", "url_hashes", "images", "trusted_inputs", "inventory", "protocol_calls", "continuity", "checkpoint_sha256", "saved_checkpoint", "schema_roles", "public_skill"})
     operations, urls = value["operations"], value["url_hashes"]
     _check(isinstance(operations, dict) and len(operations) <= 32)
     for name, descriptor in operations.items():
@@ -407,6 +419,15 @@ def validate_anonymizer_context(value: dict) -> dict:
     _check(len(set(urls)) == len(urls))
     result = {"operations": {name: {**item, **({"files": item["files"].copy()} if "files" in item else {})}
                              for name, item in operations.items()}, "url_hashes": list(urls)}
+    if "public_skill" in value:
+        piece = value["public_skill"]
+        _check(isinstance(piece, dict) and set(piece) == {
+            "id", "version_id", "content_sha256", "message_sha256"})
+        _model(piece["id"])
+        _uuid(piece["version_id"])
+        for key in ("content_sha256", "message_sha256"):
+            _sha256(piece[key])
+        result["public_skill"] = dict(piece)
     if "schema_roles" in value:
         roles = value["schema_roles"]
         _check(isinstance(roles, dict))

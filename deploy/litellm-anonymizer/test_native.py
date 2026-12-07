@@ -3,6 +3,9 @@
 import asyncio
 import copy
 import json
+import hashlib
+import importlib.util
+from pathlib import Path
 from datetime import datetime
 
 import pytest
@@ -42,6 +45,79 @@ def request_owner(stream=False):
     owner = Logging(model="test", messages=[], stream=stream, call_type="acompletion",
                    start_time=datetime.now(), litellm_call_id="test", function_id="test")
     return owner
+
+
+@pytest.mark.parametrize("representation", ["chat", "responses", "instructions"])
+@pytest.mark.parametrize("failure", [None, "changed_artifact", "changed_body", "user", "duplicate", "system_copy", "user_copy", "tool_copy", "json_copy"])
+def test_public_skill_native_position_and_session_boundary(tmp_path, monkeypatch, representation, failure):
+    async def run():
+        path = Path(__file__).parents[1] / "openwebui-skills/artifact-workflow.md"
+        body = path.read_text(encoding="utf-8")
+        protocol_path = Path(__file__).parents[1] / "openwebui-budgets/provenance.py"
+        spec = importlib.util.spec_from_file_location("native_public_skill_contract", protocol_path)
+        protocol = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(protocol)
+        monkeypatch.setattr(fixture_auth, "anonymizer_public_skill_release", protocol.public_skill_release, raising=False)
+        artifact = tmp_path / "artifact-workflow.md"
+        artifact.write_text(body + ("changed" if failure == "changed_artifact" else ""), encoding="utf-8")
+        actual_body = body + ("changed" if failure == "changed_body" else "")
+        text = PERSON + "\n" + actual_body + "\n" + COMPANY
+        if failure == "duplicate":
+            text += body
+        role = "user" if failure == "user" else "developer"
+        messages = [{"role": role, "content": text}]
+        if failure in {"system_copy", "user_copy", "tool_copy"}:
+            messages.append({"role": failure.removesuffix("_copy"), "content": text})
+        if failure == "json_copy":
+            messages.append({"role": "user", "content": json.dumps({"decoy": body})})
+        owner = request_owner()
+        data = {"litellm_logging_obj": owner}
+        api = "chat" if representation == "chat" else "responses"
+        if representation == "instructions":
+            data.update(instructions=text, input=messages[1:])
+            if failure == "user":
+                data.pop("instructions")
+                data["input"] = messages
+        else:
+            data["messages" if api == "chat" else "input"] = messages
+        guardrail = FixedDetector("http://127.0.0.1:1",
+            server_secret="test-server-secret-at-least-32-bytes", public_skill_file=str(artifact))
+        observed = []
+        original = guardrail.detect_many
+        async def detect(texts, **kwargs):
+            observed.extend(texts)
+            return await original(texts, **kwargs)
+        guardrail.detect_many = detect
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        scope = fixture_auth.anonymizer_context(auth)
+        scope["public_skill"] = {"id": "artifact-workflow",
+            "version_id": "3c00e6d8-de84-40b9-9c24-6288c43d44a1",
+            "content_sha256": hashlib.sha256(actual_body.encode()).hexdigest(),
+            "message_sha256": hashlib.sha256(text.encode()).hexdigest()}
+        session, _ = guardrail.contexts.acquire(scope["actor_id"], scope["context_id"])
+        state = _RequestState(session, scope, guardrail.contexts, owner, auth_owner=fixture_auth, auth=auth)
+        state.api = api
+        owner._corp_anonymizer_request = state
+        if api == "chat":
+            from litellm.llms.openai.chat.guardrail_translation.handler import OpenAIChatCompletionsHandler
+            texts, mapping = [], []
+            for index, message in enumerate(messages):
+                OpenAIChatCompletionsHandler()._extract_inputs(message, index, texts, [], [], mapping, [])
+            inputs = {"texts": texts}
+        else:
+            from guardrail import ResponsesInputHandler
+            inputs = ResponsesInputHandler()._extract_guardrail_inputs(data, data["input"], ()).inputs
+        output = await guardrail.apply_guardrail(inputs, data, "request")
+        assert PERSON not in output["texts"][0] and COMPANY not in output["texts"][0]
+        assert session.restore(output["texts"][0]) == text
+        if failure is None:
+            assert body in output["texts"][0]
+            assert all(body not in value for value in observed)
+            assert len(session.inventory()) == 2
+        else:
+            assert any(body in value for value in observed)
+        guardrail.contexts.release(scope["actor_id"], scope["context_id"], session)
+    asyncio.run(run())
 
 
 def bind_component_context(guardrail, request):

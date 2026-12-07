@@ -78,6 +78,11 @@ def anonymizer_tool_digest(schema: dict) -> str:
     return get_instance_fn("provenance.tool_schema_digest", config_file_path=__file__)(schema)
 
 
+def anonymizer_public_skill_release(descriptor: dict) -> bool:
+    from litellm.proxy.types_utils.utils import get_instance_fn
+    return get_instance_fn("provenance.public_skill_release", config_file_path=__file__)(descriptor)
+
+
 def anonymizer_arguments_digest(arguments: dict) -> str:
     """Reuse the neutral codec for finalized raw provider argument bindings."""
     from litellm.proxy.types_utils.utils import get_instance_fn
@@ -678,6 +683,7 @@ async def gateway_auth(request: Request, api_key: str) -> UserAPIKeyAuth:
 # create multiple module instances; private marker identity stays with this one.
 gateway_auth.anonymizer_context = verified_anonymizer_context
 gateway_auth.anonymizer_tool_digest = anonymizer_tool_digest
+gateway_auth.anonymizer_public_skill_release = anonymizer_public_skill_release
 gateway_auth.anonymizer_arguments_digest = anonymizer_arguments_digest
 gateway_auth.anonymizer_opaque_bindings = anonymizer_opaque_bindings
 gateway_auth.anonymizer_require_guardrails = _require_managed_guardrails
