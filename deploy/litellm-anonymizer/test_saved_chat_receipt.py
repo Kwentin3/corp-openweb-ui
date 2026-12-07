@@ -742,13 +742,13 @@ class SavedChatProof:
                         self.check("native Task results expose no protected markers",
                             not MARKER.search(json.dumps([title, names, followups, socket_results], ensure_ascii=False)))
                         emitted = (socket_results["chat:message:follow_ups"][-1], socket_results["chat:title"][-1], socket_results["chat:tags"][-1])
-                        for source, raw, output in zip(observations[1:], record["raw_sdk"][1:], emitted):
+                        for task_source, raw, output in zip(observations[1:], record["raw_sdk"][1:], emitted):
                             # Compare only values actually emitted as protected
                             # markers from this Session; summaries/tags need no
                             # arbitrary FIO or added business category.
-                            for marker, value in source["session_values"].items():
+                            for marker, value in task_source["session_values"].items():
                                 if (isinstance(value, str) and marker in json.dumps(raw["before"], ensure_ascii=False)
-                                        and value in json.dumps(source["reconstructed_before"], ensure_ascii=False)):
+                                        and value in json.dumps(task_source["reconstructed_before"], ensure_ascii=False)):
                                     self.check("native Task restores source value present in its actual protected result",
                                         value in json.dumps(output, ensure_ascii=False))
                         calls, observations = calls[:1], observations[:1]
