@@ -97,12 +97,16 @@ def catalog_wire_schemas(body, wire):
                   "parameters": item["input_schema"]} for item in body.get("tools", [])]
     else:
         tools = list(catalog_function_schemas(body.get("tools")).values())
-    def normalize(value, schema=False):
+    def normalize(value, schema=False, id_is_annotation=False):
         if not isinstance(value, dict):
             return value
         result = {}
         object_schema = schema and str(value.get("type", "")).lower() == "object"
         for key, child in value.items():
+            # A fully expanded parameter schema has no URI resolution left.
+            # Keep IDs whenever references/anchors remain anywhere in it.
+            if schema and key == "$id" and id_is_annotation:
+                continue
             # These absent object-schema fields have the same JSON Schema
             # meaning. Never remove constraints such as const/enum or false.
             if object_schema and ((key == "additionalProperties" and child is True)
@@ -111,13 +115,24 @@ def catalog_wire_schemas(body, wire):
             if schema and key == "type" and isinstance(child, str):
                 result[key] = child.lower()
             elif schema and key in ("properties", "$defs", "definitions", "patternProperties") and isinstance(child, dict):
-                result[key] = {name: normalize(item, True) for name, item in child.items()}
+                result[key] = {name: normalize(item, True, id_is_annotation) for name, item in child.items()}
             elif schema and key in ("anyOf", "oneOf", "allOf", "prefixItems") and isinstance(child, list):
-                result[key] = [normalize(item, True) for item in child]
-            elif key == "parameters" or schema and key in ("items", "additionalProperties", "not"):
-                result[key] = normalize(child, True)
+                result[key] = [normalize(item, True, id_is_annotation) for item in child]
+            elif key == "parameters":
+                resolved = not any({"$ref", "$dynamicRef", "$recursiveRef", "$anchor", "$dynamicAnchor", "$recursiveAnchor"}
+                    & item.keys() for item in catalog_objects(child))
+                result[key] = normalize(child, True, resolved)
+            elif schema and key in ("items", "additionalProperties", "not"):
+                result[key] = normalize(child, True, id_is_annotation)
             else:
                 result[key] = child
+        # A string const and its singleton enum impose the same constraint.
+        # Preserve conflicting enums and every other validation/annotation.
+        if schema and result.get("type") == "string" and isinstance(result.get("const"), str):
+            literal = result["const"]
+            if "enum" not in result or result["enum"] == [literal]:
+                result["enum"] = [literal]
+                del result["const"]
         # Native Gemini represents the explicit null alternative as nullable,
         # moving identical outer annotations into the non-null branch. Apply
         # this only to the observed wrapper; literal defaults are never walked.
