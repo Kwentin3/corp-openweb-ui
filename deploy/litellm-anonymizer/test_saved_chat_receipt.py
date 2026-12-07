@@ -707,6 +707,23 @@ class SavedChatProof:
                     wanted = provider if provider in ("gemini", "anthropic") else "openai"
                     self.check("real provider adapter reaches its actual HTTP wire", catalog_provider_wire(calls[0]["path"]) == wanted,
                         model=model, provider=provider)
+                    if current and backend.get("model_info", {}).get("supports_native_streaming") is False:
+                        # The current owner-declared profile buffers upstream,
+                        # even when the caller requests a served stream. Prove
+                        # the actual native post-success path; no model alias
+                        # or synthetic fixture name grants this classification.
+                        sdk = after["raw_sdk"][len(before["raw_sdk"]):]
+                        main_sdk = [item for item in sdk if isinstance(item.get("before"), dict)
+                            and item["before"].get("model") == calls[0]["body"].get("model")]
+                        record["buffered_profile"] = {"declared": copy.deepcopy(backend["model_info"]),
+                            "client_stream": stream, "upstream_stream": calls[0]["body"].get("stream", False),
+                            "main_native_sdk_kinds": [item.get("kind") for item in main_sdk]}
+                        self.check("current declared buffered profile uses canonical nonstream upstream and native post-success",
+                            calls[0]["path"] == "/v1/responses" and calls[0]["body"].get("stream", False) is False
+                            and any(item.get("kind") == "nonstream" and item["before"] == item["after"]
+                                and item.get("served_is_raw") is False for item in main_sdk), model=model)
+                        if stream and not native_ui:
+                            self.check("buffered native result still serves caller SSE", "data: " in served, model=model)
                     record["protection"] = observations
                     self.check("full provider-bound context reconstructs without loss", bool(observations)
                         and all(item["full_context_equal"] for item in observations), model=model)
