@@ -8,7 +8,7 @@
      process_filter_functions,
  )
  from open_webui.utils.json_codec import JSONCodec
-@@ -4286,6 +4287,66 @@
+@@ -4286,6 +4287,74 @@
          log.debug('Error running outlet filters: %s', e)
  
  
@@ -20,6 +20,7 @@
 +async def get_provider_response_filters(response, request, filter_functions, filter_context, extra_params):
 +    # Select before format restrictions or checkpoints. Predicates use the same
 +    # native admin valves/signature injection as response handlers, per round.
++    extra_params['__provider_response_streaming__'] = isinstance(response, StreamingResponse)
 +    barrier_functions = []
 +    try:
 +        for function in filter_functions:
@@ -36,6 +37,11 @@
 +                if type(enabled) is not bool:
 +                    raise ValueError('Provider response selection must return bool')
 +            if enabled:
++                if (callable(getattr(module, 'provider_response_enabled', None))
++                        and extra_params['__provider_response_streaming__'] is True):
++                    if (extra_params.get('__provider_response_completion__') != 'server-tools-v1'
++                            or not callable(getattr(module, 'provider_response_complete', None))):
++                        raise ValueError('Protected stream completion is unavailable')
 +                barrier_functions.append(function)
 +        return barrier_functions
 +    except Exception:
@@ -43,7 +49,7 @@
 +
 +
 +async def provider_response_filter_handler(response, response_data, request, barrier_functions,
-+                                           filter_context, filter_extra_params):
++                                           filter_context, filter_extra_params, filter_type='provider_response'):
 +    try:
 +        if not isinstance(response_data, dict):
 +            raise ValueError('Unsupported provider response representation')
@@ -51,14 +57,14 @@
 +            request=request,
 +            filter_context=filter_context,
 +            filter_functions=barrier_functions,
-+            filter_type='provider_response',
++            filter_type=filter_type,
 +            form_data=response_data,
 +            extra_params=filter_extra_params,
 +        )
 +        if not isinstance(response_data, dict):
 +            raise ValueError('Provider response filters must return a response object')
 +        return response_data
-+    except Exception:
++    except Exception as exc:
 +        # Closing this round's iterator does not close the shared session.
 +        # Closure through nested wrappers still requires runtime qualification.
 +        iterator = getattr(response, 'body_iterator', None)
@@ -67,6 +73,8 @@
 +                await iterator.aclose()
 +            except Exception:
 +                log.warning('Provider response filter: upstream iterator cleanup failed')
++        if isinstance(exc, HTTPException):
++            raise ProviderResponseFilterError(status_code=exc.status_code, detail=exc.detail) from None
 +        raise ProviderResponseFilterError(
 +            status_code=503, detail='Provider response rejected by a response filter.'
 +        ) from None
@@ -75,7 +83,7 @@
  async def non_streaming_chat_response_handler(response, ctx):
      request = ctx['request']
  
-@@ -4296,9 +4357,40 @@
+@@ -4296,9 +4365,40 @@
      event_emitter = ctx['event_emitter']
  
      response, response_data = get_response_data(response)
@@ -117,7 +125,7 @@
      chat_id = metadata.get('chat_id') or ''
      save_to_chat = is_saved_chat_id(chat_id)
      continuing = bool(metadata.get('assistant_message_id'))
-@@ -4537,6 +4629,7 @@
+@@ -4537,6 +4637,7 @@
          # Handle as a background task
          async def response_handler(response, events):
              filter_context = FilterContext()
@@ -125,7 +133,42 @@
              tag_scan_positions = {}
              tag_boundary_positions = {}
              response_stream_task_id = metadata.get('task_id') or metadata.get('message_id')
-@@ -4987,6 +5080,7 @@
+@@ -4922,6 +5023,34 @@
+ 
+                 return error if isinstance(error, (str, dict)) else str(error)
+ 
++            async def save_partial_state(error_content=None):
++                partial_output = full_output()
++                result_call_ids = {
++                    item.get('call_id')
++                    for item in partial_output
++                    if item.get('type') == 'function_call_output' and item.get('call_id')
++                }
++                for item in partial_output:
++                    # A tool call is stamped completed when its arguments finish, before the tool runs
++                    is_running_tool_call = (
++                        item.get('type') == 'function_call'
++                        and item.get('status') == 'completed'
++                        and (item.get('call_id') or item.get('id')) not in result_call_ids
++                    )
++                    if item.get('status') == 'in_progress' or is_running_tool_call:
++                        item['status'] = 'incomplete'
++
++                saved = {'done': True, 'output': partial_output}
++                if error_content is not None:
++                    saved['error'] = {'content': error_content}
++                if save_to_chat:
++                    saved_chat = await Chats.upsert_message_to_chat_by_id_and_message_id(
++                        metadata['chat_id'], metadata['message_id'], saved,
++                    )
++                    if saved_chat is None:
++                        return None
++                return saved
++
+             async def emit_message_error(error_content):
+                 if save_to_chat:
+                     await Chats.upsert_message_to_chat_by_id_and_message_id(
+@@ -4987,6 +5116,7 @@
                          )
  
                  async def stream_body_handler(response, form_data):
@@ -133,7 +176,7 @@
                      nonlocal usage
                      nonlocal finish_reason
                      nonlocal output
-@@ -5129,7 +5223,19 @@
+@@ -5129,7 +5259,20 @@
                          )
                          await save_current_response_stream(stream_output)
  
@@ -142,6 +185,7 @@
 +                        '__body__': form_data,
 +                        '__response_status__': response.status_code,
 +                        **extra_params,
++                        '__provider_response_completion__': None if DETECT_CODE_INTERPRETER else 'server-tools-v1',
 +                    }
 +                    barrier_functions = await get_provider_response_filters(
 +                        response, request, filter_functions, filter_context, filter_extra_params
@@ -154,7 +198,7 @@
  
                      async for line in response.body_iterator:
                          line = line.decode('utf-8', 'replace') if isinstance(line, bytes) else line
-@@ -5138,6 +5244,18 @@
+@@ -5138,6 +5281,18 @@
                          # Skip empty lines
                          if not data or data.isspace():
                              continue
@@ -173,7 +217,7 @@
  
                          # "data:" is the prefix for each event
                          if not data.startswith('data:'):
-@@ -5168,7 +5286,19 @@
+@@ -5168,7 +5323,19 @@
                          data = data[5:].strip()
  
                          try:
@@ -194,7 +238,7 @@
  
                              if filter_functions:
                                  data, _ = await process_filter_functions(
-@@ -5839,7 +5969,7 @@
+@@ -5839,7 +6006,7 @@
                                              'data': data,
                                          }
                                      )
@@ -203,7 +247,157 @@
                              raise
                          except Exception as e:
                              done = 'data: [DONE]' in line
-@@ -5967,6 +6097,21 @@
+@@ -5850,63 +6017,8 @@
+                                 continue
+                     await flush_pending_delta_data()
+ 
+-                    if output:
+-                        # Clean up the last message item
+-                        if output[-1].get('type') == 'message' and not continuing:
+-                            parts = output[-1].get('content', [])
+-                            if parts and parts[-1].get('type') == 'output_text':
+-                                parts[-1]['text'] = parts[-1]['text'].strip()
+-
+-                                if not parts[-1]['text']:
+-                                    output.pop()
+-
+-                                    if not output:
+-                                        output.append(
+-                                            {
+-                                                'type': 'message',
+-                                                'id': output_id('msg'),
+-                                                'status': 'in_progress',
+-                                                'role': 'assistant',
+-                                                'content': [{'type': 'output_text', 'text': ''}],
+-                                            }
+-                                        )
+-
+-                        if output[-1].get('type') == 'reasoning':
+-                            reasoning_item = output[-1]
+-                            if reasoning_item.get('ended_at') is None:
+-                                reasoning_item['ended_at'] = time.time()
+-                                if reasoning_item.get('started_at') is not None:
+-                                    reasoning_item['duration'] = int(
+-                                        reasoning_item['ended_at'] - reasoning_item['started_at']
+-                                    )
+-                                reasoning_item['status'] = 'completed'
+-
+                     if response_tool_calls:
+-                        for tc in response_tool_calls:
+-                            call_id = tc.get('id', '')
+-                            arguments = tc.get('function', {}).get('arguments', '{}')
+-                            for output_index, item in enumerate(output):
+-                                if item.get('type') == 'function_call' and item.get('call_id') == call_id:
+-                                    item['arguments'] = arguments
+-                                    item['status'] = 'completed'
+-                                    await emit_response_completion_event(
+-                                        {
+-                                            'type': 'response.function_call_arguments.done',
+-                                            'item_id': item.get('id'),
+-                                            'output_index': output_index,
+-                                            'arguments': arguments,
+-                                        }
+-                                    )
+-                                    await emit_response_completion_event(
+-                                        {
+-                                            'type': 'response.output_item.done',
+-                                            'output_index': output_index,
+-                                            'item': item.copy(),
+-                                        }
+-                                    )
+-                                    break
+                         tool_calls.append(_split_tool_calls(response_tool_calls))
+-
+                     # Responses API path: extract function_call items from output
+                     if not response_tool_calls and output:
+                         # Collect call_ids that already have results,
+@@ -5937,14 +6049,83 @@
+                         if responses_api_tool_calls:
+                             tool_calls.append(_split_tool_calls(responses_api_tool_calls))
+ 
++                    if barrier_functions:
++                        filter_extra_params['__provider_response_pending_effects__'] = (
++                            bool(tool_calls)
++                            or bool(DETECT_CODE_INTERPRETER and output
++                                    and output[-1].get('type') == 'open_webui:code_interpreter')
++                        )
++                        await provider_response_filter_handler(
++                            response, {}, request, barrier_functions, filter_context,
++                            filter_extra_params, filter_type='provider_response_complete',
++                        )
++
++                    if output:
++                        # Clean up the last message item
++                        if output[-1].get('type') == 'message' and not continuing:
++                            parts = output[-1].get('content', [])
++                            if parts and parts[-1].get('type') == 'output_text':
++                                parts[-1]['text'] = parts[-1]['text'].strip()
++
++                                if not parts[-1]['text']:
++                                    output.pop()
++
++                                    if not output:
++                                        output.append(
++                                            {
++                                                'type': 'message',
++                                                'id': output_id('msg'),
++                                                'status': 'in_progress',
++                                                'role': 'assistant',
++                                                'content': [{'type': 'output_text', 'text': ''}],
++                                            }
++                                        )
++
++                        if output[-1].get('type') == 'reasoning':
++                            reasoning_item = output[-1]
++                            if reasoning_item.get('ended_at') is None:
++                                reasoning_item['ended_at'] = time.time()
++                                if reasoning_item.get('started_at') is not None:
++                                    reasoning_item['duration'] = int(
++                                        reasoning_item['ended_at'] - reasoning_item['started_at']
++                                    )
++                                reasoning_item['status'] = 'completed'
++
++                    if response_tool_calls:
++                        for tc in response_tool_calls:
++                            call_id = tc.get('id', '')
++                            arguments = tc.get('function', {}).get('arguments', '{}')
++                            for output_index, item in enumerate(output):
++                                if item.get('type') == 'function_call' and item.get('call_id') == call_id:
++                                    item['arguments'] = arguments
++                                    item['status'] = 'completed'
++                                    await emit_response_completion_event(
++                                        {
++                                            'type': 'response.function_call_arguments.done',
++                                            'item_id': item.get('id'),
++                                            'output_index': output_index,
++                                            'arguments': arguments,
++                                        }
++                                    )
++                                    await emit_response_completion_event(
++                                        {
++                                            'type': 'response.output_item.done',
++                                            'output_index': output_index,
++                                            'item': item.copy(),
++                                        }
++                                    )
++                                    break
++
+                     return normalize_usage(response_usage)
+ 
+                 output_start = len(prior_output)
+                 try:
+                     response_usage = await stream_body_handler(response, form_data)
+                 finally:
+-                    if response.background:
+-                        await response.background()
++                    background = response.background
++                    response.background = None
++                    if background:
++                        await background()
+ 
+                 tool_call_iterations = 0
+                 max_tool_call_iterations = getattr(
+@@ -5967,6 +6148,21 @@
                  if base_system_prompt is None:
                      system_message = get_system_message(form_data['messages'])
                      base_system_prompt = get_content_from_message(system_message) if system_message else None
@@ -225,7 +419,7 @@
  
                  async def emit_output():
                      # Channels publish whole messages; Continue can merge into the preceding item.
-@@ -6101,6 +6246,10 @@
+@@ -6101,6 +6297,10 @@
                          for tool_call in response_tool_calls
                          if tool_call.get('function', {}).get('name') == 'delegate_task'
                      ]
@@ -236,7 +430,7 @@
                      tool_results = {}
                      for tool_call in response_tool_calls:
                          if tool_call.get('function', {}).get('name') != 'delegate_task':
-@@ -6224,6 +6373,8 @@
+@@ -6224,6 +6424,8 @@
                                  item['status'] = result_status_by_call_id.get(call_id, 'completed')
                                  item['arguments'] = tc.get('function', {}).get('arguments', '{}')
                                  break
@@ -245,20 +439,28 @@
  
                      # Emit citation sources to the frontend for display
                      if citations_enabled:
-@@ -6438,12 +6589,22 @@
+@@ -6438,12 +6640,30 @@
                                      prior_output.pop()
                              output = []
                              output_start = len(prior_output)
 -                            response_usage = await stream_body_handler(res, new_form_data)
++                            response = res
 +                            try:
 +                                response_usage = await stream_body_handler(res, new_form_data)
 +                            except ProviderResponseFilterError:
-+                                if res.background:
++                                background = res.background
++                                res.background = None
++                                if background:
 +                                    try:
-+                                        await res.background()
++                                        await background()
 +                                    except Exception:
 +                                        log.warning('Provider response filter: continuation cleanup failed')
 +                                raise
++                            else:
++                                background = res.background
++                                res.background = None
++                                if background:
++                                    await background()
                          elif getattr(res, 'status_code', 200) >= 400:
                              await emit_message_error(get_message_error_content(get_response_error_detail(res)))
                              break
@@ -269,7 +471,7 @@
                      except Exception as e:
                          error_content = get_message_error_content(e)
                          log.exception('Tool-call continuation failed: %s', error_content)
-@@ -6464,6 +6625,10 @@
+@@ -6464,6 +6684,10 @@
                      retries = 0
  
                      while output and output[-1].get('type') == 'open_webui:code_interpreter' and retries < MAX_RETRIES:
@@ -280,7 +482,7 @@
                          await event_emitter(
                              {
                                  'type': 'chat:completion',
-@@ -6580,6 +6745,7 @@
+@@ -6580,6 +6804,7 @@
  
                          ci_item['output'] = ci_output
                          ci_item['status'] = 'completed'
@@ -288,20 +490,28 @@
  
                          output.append(
                              {
-@@ -6636,12 +6802,22 @@
+@@ -6636,12 +6861,30 @@
                              )
  
                              if isinstance(res, StreamingResponse):
 -                                await stream_body_handler(res, new_form_data)
++                                response = res
 +                                try:
 +                                    await stream_body_handler(res, new_form_data)
 +                                except ProviderResponseFilterError:
-+                                    if res.background:
++                                    background = res.background
++                                    res.background = None
++                                    if background:
 +                                        try:
-+                                            await res.background()
++                                            await background()
 +                                        except Exception:
 +                                            log.warning('Provider response filter: continuation cleanup failed')
 +                                    raise
++                                else:
++                                    background = res.background
++                                    res.background = None
++                                    if background:
++                                        await background()
                              elif getattr(res, 'status_code', 200) >= 400:
                                  await emit_message_error(get_message_error_content(get_response_error_detail(res)))
                                  break
@@ -312,20 +522,122 @@
                          except Exception as e:
                              error_content = get_message_error_content(e)
                              log.exception('Code interpreter continuation failed: %s', error_content)
-@@ -6702,6 +6878,12 @@
+@@ -6665,7 +6908,7 @@
+                 if save_to_chat:
+                     # Save final output once. The delta path keeps in-progress
+                     # state in response_streams instead of writing tokens to DB.
+-                    await Chats.upsert_message_to_chat_by_id_and_message_id(
++                    saved_chat = await Chats.upsert_message_to_chat_by_id_and_message_id(
+                         metadata['chat_id'],
+                         metadata['message_id'],
+                         {
+@@ -6674,6 +6917,19 @@
+                             **({'usage': usage} if usage else {}),
+                         },
+                     )
++                    if provider_response_barrier_selected and saved_chat is None:
++                        if ctx.get('response_errors_via_events') is True:
++                            try:
++                                emit_only = await get_event_emitter(metadata, update_db=False)
++                                if emit_only:
++                                    await emit_only({'type': 'chat:completion', 'data': {
++                                        'done': True, 'output': current_output,
++                                        'error': {'content': 'Response could not be saved; its unsaved output may be lost.'},
++                                    }})
++                            except Exception:
++                                log.exception('Failed to emit unsaved final response error')
++                            return
++                        raise HTTPException(status_code=503, detail='Final response was not saved')
+ 
+                 await clear_response_stream(request.app.state.redis, response_stream_task_id)
+                 await publish_chat_finished_event(
+@@ -6702,6 +6958,32 @@
                  }
                  await outlet_filter_handler(ctx)
                  await background_tasks_handler(ctx)
-+            except ProviderResponseFilterError:
++            except ProviderResponseFilterError as exc:
++                if not (ctx.get('response_errors_via_events') is True and save_to_chat and event_emitter):
++                    try:
++                        await clear_response_stream(request.app.state.redis, response_stream_task_id)
++                    except Exception:
++                        log.warning('Provider response filter: response stream cleanup failed')
++                    raise
++                error_content = get_message_error_content(exc)
++                saved = await asyncio.shield(save_partial_state(error_content))
 +                try:
-+                    await clear_response_stream(request.app.state.redis, response_stream_task_id)
++                    emit_only = await get_event_emitter(metadata, update_db=False)
++                    if emit_only:
++                        await emit_only({'type': 'chat:completion', 'data': saved if saved is not None else {
++                            'done': True, 'output': full_output(), 'error': {'content':
++                                'Response could not be saved; its unsaved output may be lost. ' + str(error_content)},
++                        }})
 +                except Exception:
-+                    log.warning('Provider response filter: response stream cleanup failed')
-+                raise
++                    log.exception('Failed to emit partial response error')
++                if saved is not None:
++                    try:
++                        await clear_response_stream(request.app.state.redis, response_stream_task_id)
++                    except Exception:
++                        log.warning('Committed partial response stream could not be cleared')
++                else:
++                    log.error('Admitted partial output was not saved')
++                return
              except asyncio.CancelledError:
                  log.warning('Task was cancelled!')
  
-@@ -6765,6 +6947,18 @@
+@@ -6715,43 +6997,20 @@
+                     except (asyncio.CancelledError, Exception):
+                         pass
+ 
+-                async def save_cancelled_state():
+-                    cancelled_output = full_output()
+-                    result_call_ids = {
+-                        item.get('call_id')
+-                        for item in cancelled_output
+-                        if item.get('type') == 'function_call_output' and item.get('call_id')
+-                    }
+-                    for item in cancelled_output:
+-                        # A tool call is stamped completed when its arguments finish, before the tool runs
+-                        is_running_tool_call = (
+-                            item.get('type') == 'function_call'
+-                            and item.get('status') == 'completed'
+-                            and (item.get('call_id') or item.get('id')) not in result_call_ids
+-                        )
+-                        if item.get('status') == 'in_progress' or is_running_tool_call:
+-                            item['status'] = 'incomplete'
+-
+-                    await event_emitter({'type': 'chat:tasks:cancel', 'data': {'output': cancelled_output}})
+-                    if save_to_chat:
+-                        await Chats.upsert_message_to_chat_by_id_and_message_id(
+-                            metadata['chat_id'],
+-                            metadata['message_id'],
+-                            {
+-                                'done': True,
+-                                'output': cancelled_output,
+-                            },
+-                        )
+-                    await clear_response_stream(request.app.state.redis, response_stream_task_id)
+-
+                 try:
+-                    await asyncio.shield(save_cancelled_state())
++                    saved = await asyncio.shield(save_partial_state())
++                    if saved is not None:
++                        await event_emitter({'type': 'chat:tasks:cancel', 'data': {'output': saved['output']}})
++                        await clear_response_stream(request.app.state.redis, response_stream_task_id)
+                 except (asyncio.CancelledError, Exception):
+                     pass
+                 raise  # re-raise CancelledError for proper propagation
+ 
+-            if response.background is not None:
+-                await response.background()
++            finally:
++                background = response.background
++                response.background = None
++                if background is not None:
++                    await background()
+ 
+         return await response_handler(response, events)
+ 
+@@ -6765,6 +7024,18 @@
                  message = {}
                  outlet_task = None
                  filter_context = FilterContext()
@@ -344,7 +656,7 @@
                  outlet_enabled = ENABLE_API_OUTLET_FILTERS and bool(filter_functions)
                  if ENABLE_API_OUTLET_FILTERS and not outlet_enabled:
                      try:
-@@ -6790,6 +6984,15 @@
+@@ -6790,6 +7061,15 @@
                          yield wrap_item(JSONCodec.dumps(event))
  
                  async for data in original_generator:
@@ -360,7 +672,7 @@
                      if filter_functions:
                          line = data.decode('utf-8', 'replace') if isinstance(data, bytes) else data
                          if isinstance(line, str) and line.startswith('data:'):
-@@ -6800,6 +7003,10 @@
+@@ -6800,6 +7080,10 @@
                                  except JSONCodec.JSONDecodeError:
                                      event = None
  
@@ -371,7 +683,7 @@
                                  if isinstance(event, dict):
                                      event, _ = await process_filter_functions(
                                          request=request,
-@@ -6848,6 +7055,13 @@
+@@ -6848,6 +7132,13 @@
          content_type in response.headers['Content-Type']
          for content_type in ['text/event-stream', 'application/x-ndjson']
      ):

@@ -58,9 +58,15 @@ class Filter:
             context = __request__.state._corp_anonymizer_native_producers[id(__metadata__)]
             __request__.state.fixture_receipt = sign_anonymizer_receipt(secret, context["receipt"])
         return body
-    async def provider_response_enabled(self, body: dict, __request__=None):
-        return bool(self.valves.enabled and getattr(__request__.state, "fixture_protected", False))
-    async def provider_response(self, body: dict, __body__=None, __request__=None, __metadata__=None):
+    async def provider_response_enabled(self, body: dict, __request__=None,
+            __provider_response_streaming__=None, __provider_response_completion__=None):
+        enabled = bool(self.valves.enabled and getattr(__request__.state, "fixture_protected", False))
+        if enabled and (type(__provider_response_streaming__) is not bool
+                or __provider_response_streaming__ and __provider_response_completion__ != 'server-tools-v1'):
+            raise ValueError('Synthetic response requires actual mode and native completion')
+        return enabled
+    async def provider_response(self, body: dict, __body__=None, __request__=None, __metadata__=None,
+            __provider_response_streaming__=None):
         __request__.state.fixture_seen.append({"body": dict(body), "round": len([m for m in __body__.get("messages", []) if m.get("role") == "tool"])})
         if body.get("fixture_reject") or "error" in body and (body.get("choices") or body.get("output")):
             raise ValueError("Synthetic protected response rejected")
@@ -70,8 +76,25 @@ class Filter:
             return body
         from employee_budget_anonymizer_native import accept_native_anonymizer_receipt, pure_native_provider_error
         if pure_native_provider_error(body):
+            context = __request__.state._corp_anonymizer_native_producers[id(__metadata__)]
+            context['provider_error'] = body['response']['error'] if body.get('type') == 'response.failed' else body['error']
+            context['terminal_accepted'] = False
             return body
-        return await accept_native_anonymizer_receipt(body, __metadata__, __request__, required=True)
+        return await accept_native_anonymizer_receipt(body, __metadata__, __request__, required=True,
+                                                      streaming=__provider_response_streaming__)
+    async def provider_response_complete(self, body: dict, __request__=None, __metadata__=None,
+            __provider_response_streaming__=None, __provider_response_pending_effects__=None):
+        if __provider_response_streaming__ is not True or type(__provider_response_pending_effects__) is not bool:
+            raise ValueError('Synthetic completion context missing')
+        if not getattr(__request__.state, 'fixture_adapter_enabled', True):
+            return body
+        context = __request__.state._corp_anonymizer_native_producers[id(__metadata__)]
+        if context.get('provider_error') is not None:
+            from fastapi import HTTPException
+            raise HTTPException(status_code=502, detail=context['provider_error'])
+        if not context.get('terminal_accepted'):
+            raise ValueError('Synthetic stream has no admitted native terminal')
+        return body
 '''
 
 
@@ -173,9 +196,20 @@ class NativeProof:
                 'messages': [{'role': 'user', 'content': 'Make a harmless synthetic artifact.'}],
                 'params': {'function_calling': 'native', 'tool_approval_mode': 'full'}, **extra}
 
-    async def response(self, objects, label, *, media_type='text/event-stream'):
+    async def response(self, objects, label, *, media_type='text/event-stream', receipt=None, finish_reason='stop'):
         from starlette.responses import StreamingResponse
         from starlette.background import BackgroundTask
+        if receipt is not None:
+            from employee_budget_provenance import sign_anonymizer_receipt
+            objects = list(objects)
+            terminal = chunk({})
+            terminal['choices'][0]['finish_reason'] = finish_reason
+            value = {key: item for key, item in receipt.items() if key != 'signature'}
+            value['response_terminal'] = {'native_api': 'acompletion', 'id': terminal['id'],
+                'index': 0, 'finish_reason': finish_reason}
+            terminal['provider_specific_fields'] = {
+                'corporate_anonymizer_receipt': sign_anonymizer_receipt(SECRET, value)}
+            objects.insert(len(objects) - (objects[-1:] == ['data: [DONE]\n\n']), terminal)
         closed = []
         self.report['closed_iterators'].append({'label': label, 'closed': closed})
         async def background():
@@ -192,7 +226,8 @@ class NativeProof:
         async def first(_request, body, user):
             wire['provider_specific_fields'] = {'corporate_anonymizer_receipt': _request.state.fixture_receipt}
             self.report['provider_payloads'].append({'label': 'round1', 'payload': copy.deepcopy(body)})
-            return await self.response([wire, 'data: [DONE]\n\n'], 'round1')
+            return await self.response([wire, 'data: [DONE]\n\n'], 'round1',
+                                       receipt=_request.state.fixture_receipt, finish_reason='tool_calls')
 
         async def second(_request, body, user, **kwargs):
             message = await self.Chats.get_message_by_id_and_message_id(self.chat, self.answer)
@@ -300,7 +335,7 @@ class NativeProof:
                 return await self.response([chunk({'tool_calls': [{'index': 0, 'id': identifier(), 'type': 'function',
                     'function': {'name': 'synthetic_artifact', 'arguments': '{}'}}]},
                     provider_specific_fields={'corporate_anonymizer_receipt': _request.state.fixture_receipt}),
-                    'data: [DONE]\n\n'], label + '-round1')
+                    'data: [DONE]\n\n'], label + '-round1', receipt=_request.state.fixture_receipt, finish_reason='tool_calls')
             async def second(_request, body, user, **kwargs):
                 rounds.append('round2')
                 stored = await self.Chats.get_message_by_id_and_message_id(self.chat, self.answer)
@@ -309,7 +344,8 @@ class NativeProof:
                 self.check('fresh producer did not inherit first response acceptance',
                     not _request.state._corp_anonymizer_native_producers[id(_request.state.metadata)].get('response_accepted', False))
                 return await self.response([chunk({'content': 'ROUND2_ACCEPTED_SAFE'}, provider_specific_fields={
-                    'corporate_anonymizer_receipt': _request.state.fixture_receipt}), 'data: [DONE]\n\n'], label + '-round2')
+                    'corporate_anonymizer_receipt': _request.state.fixture_receipt}), 'data: [DONE]\n\n'], label + '-round2',
+                    receipt=_request.state.fixture_receipt)
             native_upsert = self.Chats.upsert_message_to_chat_by_id_and_message_id
             async def upsert(chat_id, message_id, message, **kwargs):
                 if label == 'checkpoint None' and message.get('done') is False and any(
@@ -360,7 +396,7 @@ class NativeProof:
         for phase in self.phases:
             await {'scope': self.scope_and_representation, 'history': self.main_history,
                    'guarded': self.guarded_tool_cases, 'transport': self.transport_cleanup,
-                   'legacy': self.legacy_checkpoint, 'scope_remaining': self.remaining_scope,
+                   'legacy': self.legacy_checkpoint, 'legacy_refusal': self.legacy_refusal, 'scope_remaining': self.remaining_scope,
                    'nonstream': self.nonstream_receipt_storage_failure}[phase]()
         import employee_budget_anonymizer_native as adapter
         import employee_budget_provenance as provenance
@@ -433,6 +469,31 @@ class NativeProof:
         self.check('nonstream tool was not executed or retried', len(self.effects) == effects_before and len(calls) == 1)
         self.check('nonstream native route representation is dictionary', len(request.state.fixture_seen) == 1)
         self.report['provider_payloads'].append({'label': 'nonstream receipt storage failure', 'payload': calls[0]})
+
+    async def legacy_refusal(self):
+        """First slice refuses protected legacy CI before its external executor."""
+        from open_webui.models.config import Config
+        await Config.upsert({'code_interpreter.enable': True, 'code_interpreter.engine': 'pyodide'})
+        request = self.request()
+        metadata = {'user_id': self.user.id, 'chat_id': self.chat, 'message_id': self.answer,
+                    'features': {'code_interpreter': True}, 'params': {'function_calling': 'legacy'}}
+        request.state.metadata = metadata
+        form = {'model': MODEL_ID, 'stream': True, 'messages': [{'role': 'user', 'content': 'Legacy CI unsupported first slice'}]}
+        from open_webui.utils.filter import get_filter_context, process_filter_functions
+        functions = await self.mw.get_filter_functions(request, self.model, [])
+        form, _ = await process_filter_functions(request=request, filter_context=get_filter_context(request),
+            filter_functions=functions, filter_type='request', form_data=form,
+            extra_params={'__request__': request, '__metadata__': metadata, '__user__': self.user.model_dump()})
+        source = await self.response([chunk({'content': '<code_interpreter>not executed</code_interpreter>'})], 'legacy-refusal')
+        before = len(self.effects)
+        try:
+            await self.mw.process_chat_response(source, {'request': request, 'form_data': form, 'metadata': metadata,
+                'model': self.model, 'user': self.user, 'events': [], 'tasks': None,
+                'event_emitter': await self.mw.get_event_emitter(metadata), 'event_caller': None})
+        except self.mw.ProviderResponseFilterError:
+            self.check('protected legacy CI refuses before effects; support remains product remainder', len(self.effects) == before)
+        else:
+            raise AssertionError('Protected legacy CI acquired completion capability')
 
     async def legacy_checkpoint(self):
         """Actual legacy reducer/CI checkpoint; only browser execution IO is fixed."""
@@ -661,7 +722,7 @@ async def execute(output, phases):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--phases', default='history,guarded,transport,scope,legacy')
+    parser.add_argument('--phases', default='history,guarded,transport,scope,legacy_refusal')
     args = parser.parse_args()
     # Keep native module imports separate from the image's /app/backend/data.
     with tempfile.TemporaryDirectory(prefix='response-barrier-native-') as data:

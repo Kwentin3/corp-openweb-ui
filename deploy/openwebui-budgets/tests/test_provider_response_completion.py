@@ -1,0 +1,309 @@
+"""Finite response-contract units; native SQL/HTTP acceptance runs separately.
+
+The receipt functions below are the actual source with only the unused JWT
+import omitted. These cases exercise real receipt HMAC, not token/JWT admission.
+No WebUI application, gateway, detector, model or network is started.
+"""
+import ast
+import asyncio
+from contextlib import asynccontextmanager
+import copy
+import hashlib
+import importlib.util
+import json
+import re
+from pathlib import Path
+import sys
+import types
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+SOURCE = Path(__file__).resolve().parents[1]
+
+
+def load_source(name, path, *, without_jwt=False):
+    module = types.ModuleType(name)
+    module.__file__ = str(path)
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    if without_jwt:
+        tree.body = [node for node in tree.body if not (
+            isinstance(node, ast.Import) and any(alias.name == "jwt" for alias in node.names))]
+        module.jwt = None  # Any unexpected token path fails; no fake token verifier.
+    exec(compile(tree, str(path), "exec"), module.__dict__)
+    return module
+
+
+provenance = load_source("receipt_contract_source", SOURCE / "provenance.py", without_jwt=True)
+native = load_source("native_contract_source", SOURCE / "anonymizer_native.py")
+cost = load_source("cost_contract_source", SOURCE / "cost_filter.py")
+
+
+class CompletionContract(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.secret = "receipt-unit-secret-" + "x" * 32
+        self.metadata = {}
+        self.user = types.SimpleNamespace(id=str(uuid4()))
+        self.claims = {key: str(uuid4()) for key in ("jti", "root_chat_id", "root_answer_id", "chat_id", "answer_id")}
+        self.claims.update(sub=self.user.id, model="gpt-6-luna")
+        self.request = types.SimpleNamespace(state=types.SimpleNamespace())
+        native.bind_native_anonymizer_producer(self.request, self.metadata, self.claims, self.secret, self.user)
+        self.context = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]
+        self.value = copy.deepcopy(self.context["receipt"])
+        self.terminal = {"native_api": "aresponses", "id": "resp_contract", "status": "completed"}
+        self.event = {"type": "response.completed", "response": {
+            "object": "response", "id": "resp_contract", "status": "completed", "error": None, "output": []}}
+        owner = self
+        class Chats:
+            calls = []
+            message = {"role": "assistant", "meta": {}, "user_id": owner.user.id}
+            @staticmethod
+            async def get_chat_by_id_and_user_id(*args):
+                Chats.calls.append("owner")
+                return object()
+            @staticmethod
+            @asynccontextmanager
+            async def edit_message_output(*args):
+                Chats.calls.append("edit")
+                yield Chats.message
+            @staticmethod
+            async def get_message_by_id_and_message_id(*args):
+                Chats.calls.append("readback")
+                return Chats.message
+        self.Chats = Chats
+        self.fake_chats = types.ModuleType("open_webui.models.chats")
+        self.fake_chats.Chats = Chats
+        self.modules = patch.dict(sys.modules, {"employee_budget_provenance": provenance,
+            "employee_budget_anonymizer_native": native, "open_webui.models.chats": self.fake_chats})
+        self.modules.start()
+        self.addCleanup(self.modules.stop)
+
+    def signed(self, **updates):
+        return provenance.sign_anonymizer_receipt(self.secret, {**self.value, **updates})
+
+    def frame(self, **terminal_changes):
+        return {**copy.deepcopy(self.event), "provider_specific_fields": {
+            "corporate_anonymizer_receipt": self.signed(response_terminal={**self.terminal, **terminal_changes})}}
+
+    def selected_filter(self):
+        module = cost.Filter()
+        module.valves.anonymizer_response_barrier = True
+        scope = {"call_id": self.claims["jti"]}
+        self.metadata[cost.ISSUED_SCOPE] = scope
+        setattr(self.request.state, cost.RESPONSE_SCOPES, {id(self.metadata): {
+            "metadata": self.metadata, "protected": True, "scope": scope, "token": "native-scope-token"}})
+        return module, {"litellm_metadata": {"owui_budget_provenance": "native-scope-token"}}
+
+    def args(self, body):
+        return {"__body__": body, "__metadata__": self.metadata, "__request__": self.request,
+                "__provider_response_streaming__": True, "__provider_response_completion__": "server-tools-v1"}
+
+    async def test_verified_terminal_bound_before_store_and_repeat_is_not_admitted(self):
+        with self.assertRaises(ValueError):
+            await native.accept_native_anonymizer_receipt(self.frame(id="resp_other"), self.metadata,
+                                                         self.request, required=True, streaming=True)
+        self.assertEqual(self.Chats.calls, [])
+        frame = self.frame()
+        await native.accept_native_anonymizer_receipt(frame, self.metadata, self.request,
+                                                     required=True, streaming=True)
+        self.assertTrue(self.context["terminal_accepted"])
+        self.assertEqual(self.Chats.calls, ["owner", "edit", "readback"])
+        with self.assertRaises(ValueError):
+            await native.accept_native_anonymizer_receipt(self.frame(), self.metadata, self.request,
+                                                         required=True, streaming=True)
+        self.assertEqual(self.Chats.calls, ["owner", "edit", "readback"])
+
+    async def test_merged_history_terminal_is_data_and_new_producer_cannot_reuse_it(self):
+        terminal = self.signed(response_terminal=self.terminal)
+        progress = self.signed(executions={str(uuid4()): {"name": "search_web", "kind": "research_search",
+            "arguments_sha256": "1" * 64, "text_sha256": "2" * 64, "url_hashes": []}})
+        merged = provenance.merge_anonymizer_receipts(self.secret, terminal, progress)
+        self.assertEqual(merged["response_terminal"], self.terminal)
+        self.assertTrue(merged["executions"])
+        await native.persist_native_anonymizer_receipt(self.request, self.metadata, merged)
+        self.assertFalse(self.context["terminal_accepted"])
+        self.assertFalse(self.context["terminal_seen"])
+        self.claims["jti"] = str(uuid4())
+        native.bind_native_anonymizer_producer(self.request, self.metadata, self.claims, self.secret, self.user)
+        before = list(self.Chats.calls)
+        with self.assertRaises(ValueError):
+            await native.persist_native_anonymizer_receipt(self.request, self.metadata, merged)
+        self.assertEqual(self.Chats.calls, before)
+
+    def test_signed_terminal_shape_conflicts_and_tampering(self):
+        for terminal in ({**self.terminal, "status": "incomplete"}, {**self.terminal, "extra": True},
+                         {"native_api": "acompletion", "id": "chat_contract", "index": True, "finish_reason": "stop"}):
+            with self.assertRaises(ValueError):
+                self.signed(response_terminal=terminal)
+        first = self.signed(response_terminal=self.terminal)
+        with self.assertRaises(ValueError):
+            provenance.merge_anonymizer_receipts(self.secret, first,
+                self.signed(response_terminal={**self.terminal, "id": "resp_other"}))
+        first["response_terminal"]["id"] = "resp_tampered"
+        with self.assertRaises(ValueError):
+            provenance.verify_anonymizer_receipt(self.secret, first, actor_id=self.user.id,
+                                                 root_chat_id=self.claims["root_chat_id"])
+
+    async def test_actual_mode_missing_refuses_both_modes_and_known_false_remains_nonstream(self):
+        module, body = self.selected_filter()
+        for request_stream in (None, False, True):
+            body["stream"] = request_stream
+            with self.assertRaises(ValueError):
+                await module.provider_response_enabled(body, self.metadata, self.request)
+        self.assertTrue(await module.provider_response_enabled(body, self.metadata, self.request,
+                                                               __provider_response_streaming__=False))
+        with self.assertRaises(ValueError):
+            await module.provider_response_enabled(body, self.metadata, self.request,
+                                                    __provider_response_streaming__=True)
+
+    async def test_explicit_partial_only_without_pending_effects(self):
+        module, body = self.selected_filter()
+        self.context["native_incomplete"] = "length"
+        self.assertEqual(await module.provider_response_complete({}, **self.args(body),
+                            __provider_response_pending_effects__=False), {})
+        with self.assertRaises(cost.HTTPException):
+            await module.provider_response_complete({}, **self.args(body), __provider_response_pending_effects__=True)
+        self.context["native_incomplete"] = None
+        with self.assertRaises(cost.HTTPException):
+            await module.provider_response_complete({}, **self.args(body), __provider_response_pending_effects__=False)
+
+    async def test_after_incomplete_unknown_data_rejected_before_accept(self):
+        module, body = self.selected_filter()
+        first = {"type": "response.incomplete", "response": {"object": "response", "id": "resp_contract",
+            "status": "incomplete", "output": []}, "provider_specific_fields": {
+                "corporate_anonymizer_receipt": self.signed()}}
+        await module.provider_response(first, **self.args(body))
+        before = list(self.Chats.calls)
+        with self.assertRaises(ValueError):
+            await module.provider_response({"object": "chat.completion.chunk", "choices": [],
+                "usage": {"total_tokens": 5}, "annotations": [{"text": "late data"}]}, **self.args(body))
+        self.assertEqual(self.Chats.calls, before)
+        self.assertTrue(self.context["round_rejected"])
+        with self.assertRaises(ValueError):
+            await module.provider_response_complete({}, **self.args(body), __provider_response_pending_effects__=False)
+
+    async def test_late_error_preserves_original_object_and_cannot_reopen_terminal(self):
+        module, body = self.selected_filter()
+        await module.provider_response(self.frame(), **self.args(body))
+        error = {"error": {"message": "native provider failure", "code": "native_error"}}
+        self.assertIs(await module.provider_response(error, **self.args(body)), error)
+        with self.assertRaises(cost.HTTPException) as caught:
+            await module.provider_response_complete({}, **self.args(body), __provider_response_pending_effects__=False)
+        self.assertIs(caught.exception.detail, error["error"])
+        self.assertFalse(self.context["terminal_accepted"])
+        with self.assertRaises(ValueError):
+            await module.provider_response(self.frame(), **self.args(body))
+
+    def test_numeric_usage_only_not_empty_choices_or_unknown_fields(self):
+        value = {"object": "chat.completion.chunk", "choices": [], "usage": {"total_tokens": 5}}
+        self.assertTrue(native.native_usage_only_tail(value))
+        for changed in ({**value, "annotations": []}, {**value, "usage": {"total_tokens": True}},
+                        {**value, "usage": {"vendor_text": "late"}},
+                        {**value, "provider_specific_fields": {"opaque": "late"}}, {"choices": []}):
+            self.assertFalse(native.native_usage_only_tail(changed))
+
+    def test_full_responses_conversion_requires_known_nonstream_shape(self):
+        frame = {"id": "resp_contract", "object": "chat.completion", "choices": [
+            {"index": 0, "finish_reason": "stop", "message": {"content": "admitted native text"}}]}
+        self.assertEqual(native._native_response_terminal(frame, "aresponses", streaming=False), self.terminal)
+        self.assertIsNone(native._native_response_terminal(frame, "aresponses", streaming=True))
+        frame["choices"][0]["message"]["refusal"] = "native refusal"
+        self.assertIsNone(native._native_response_terminal(frame, "aresponses", streaming=False))
+
+    def guardrail(self, api="chat"):
+        """Use actual callback/state code; plain-text fixture makes no NER claim."""
+        path = SOURCE.parent / "litellm-anonymizer/guardrail.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        context_tree = ast.parse((SOURCE.parent / "litellm-anonymizer/anonymizer_context.py").read_text(encoding="utf-8"))
+        kinds = next(node for node in context_tree.body if isinstance(node, ast.Assign)
+                     and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "KINDS")
+        unavailable = next(node for node in context_tree.body if isinstance(node, ast.ClassDef)
+                           and node.name == "ContextUnavailable")
+        selected = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.ClassDef))
+                    and node.name in ("_get", "_set", "_RequestState", "_PendingToken")]
+        owner = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "CorporateAnonymizer")
+        methods = [node for node in owner.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                   and node.name in ("_attach_receipt", "_response_terminal", "async_post_call_streaming_iterator_hook", "_restore_item")]
+        sliced = ast.ClassDef(name="ActualGuardrail", bases=[], keywords=[], body=methods, decorator_list=[])
+        released = []
+        namespace = dict(copy=copy, hashlib=hashlib, json=json, re=re,
+                         _state=lambda data: data["state"], _release=lambda data: released.append(data))
+        module = ast.Module(body=[ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
+                                  kinds, unavailable, *selected, sliced], type_ignores=[])
+        exec(compile(ast.fix_missing_locations(module), str(path), "exec"), namespace)
+        session = types.SimpleNamespace(inventory=lambda: [], revision=0, values={},
+                                        restore=lambda text, **kwargs: text)
+        auth_owner = types.SimpleNamespace(anonymizer_receipt_signer=lambda auth, **options: self.signed(**options))
+        scope = dict(category="personal", root_chat_id=self.claims["root_chat_id"], chat_id=self.claims["chat_id"],
+                     message_id=self.claims["answer_id"], call_id=self.claims["jti"], model=self.claims["model"])
+        state = namespace["_RequestState"](session, scope, {}, object(), auth_owner=auth_owner)
+        state.api = api
+        guard = namespace["ActualGuardrail"]()
+        guard._record_opaque = lambda event, state: None  # No opaque payloads in these finite control-flow cases.
+        return guard, state, namespace, released
+
+    def test_actual_guardrail_full_cc_refusal_and_unchanged_snapshot_terminal(self):
+        guard, state, _, _ = self.guardrail()
+        full = {"id": "chat_contract", "choices": [{"index": 0, "finish_reason": "stop",
+                                                   "message": {"refusal": "native refusal"}}]}
+        self.assertIsNone(guard._response_terminal(full, state))
+        self.assertTrue(state.refusal_seen)
+        guard, state, _, _ = self.guardrail()
+        intermediate = {"id": "chat_contract", "choices": [{"index": 0, "delta": {"content": "admitted"}, "finish_reason": None}]}
+        first = guard._attach_receipt(intermediate, state)
+        self.assertIn("corporate_anonymizer_receipt", first["provider_specific_fields"])
+        self.assertIs(guard._attach_receipt(intermediate, state), intermediate)
+        full["choices"][0]["message"] = {"content": "admitted"}
+        terminal = guard._response_terminal(full, state)
+        final = guard._attach_receipt(full, state, response_terminal=terminal)
+        receipt = final["provider_specific_fields"]["corporate_anonymizer_receipt"]
+        self.assertEqual(receipt["response_terminal"], terminal)
+        provenance.verify_anonymizer_receipt(self.secret, receipt, actor_id=self.user.id,
+                                             root_chat_id=self.claims["root_chat_id"])
+
+    async def test_actual_guardrail_cc_refusal_sticky_through_empty_terminal_delta(self):
+        guard, state, _, released = self.guardrail()
+        def cc(refusal=None, reason=None):
+            return types.SimpleNamespace(id="chat_contract", choices=[types.SimpleNamespace(index=0,
+                finish_reason=reason, delta=types.SimpleNamespace(content=None, refusal=refusal, tool_calls=[]))])
+        async def source():
+            yield cc("native refusal")
+            yield cc(reason="stop")
+        result = [event async for event in guard.async_post_call_streaming_iterator_hook(None, source(), {"state": state})]
+        self.assertTrue(state.refusal_seen and state.native_end_seen)
+        self.assertEqual(len(released), 1)
+        self.assertTrue(all("response_terminal" not in getattr(event, "provider_specific_fields", {}).get(
+            "corporate_anonymizer_receipt", {}) for event in result))
+
+    async def test_actual_guardrail_refusal_done_is_not_response_end(self):
+        guard, state, _, released = self.guardrail("responses")
+        async def source():
+            yield {"type": "response.refusal.delta", "output_index": 0, "content_index": 0, "delta": "native refusal"}
+            yield {"type": "response.refusal.done", "output_index": 0, "content_index": 0, "refusal": "native refusal"}
+            yield {"type": "response.completed", "response": {"object": "response", "id": "resp_contract",
+                                                               "status": "completed", "output": []}}
+        result = [event async for event in guard.async_post_call_streaming_iterator_hook(None, source(), {"state": state})]
+        self.assertEqual([event["type"] for event in result if event["type"] != "response.refusal.delta"],
+                         ["response.refusal.done", "response.completed"])
+        self.assertEqual("".join(event["delta"] for event in result if event["type"] == "response.refusal.delta"),
+                         "native refusal")
+        self.assertTrue(state.native_end_seen and state.refusal_seen)
+        self.assertEqual(len(released), 1)
+        self.assertTrue(all("response_terminal" not in event.get("provider_specific_fields", {}).get(
+            "corporate_anonymizer_receipt", {}) for event in result))
+
+    async def test_actual_guardrail_incomplete_rejects_late_content(self):
+        guard, state, namespace, released = self.guardrail("responses")
+        async def source():
+            yield {"type": "response.incomplete", "response": {"object": "response", "id": "resp_contract",
+                                                                "status": "incomplete", "output": []}}
+            yield {"type": "response.output_text.delta", "output_index": 0, "content_index": 0, "delta": "late content"}
+        with self.assertRaises(namespace["ContextUnavailable"]):
+            async for event in guard.async_post_call_streaming_iterator_hook(None, source(), {"state": state}):
+                pass
+        self.assertTrue(state.round_rejected)
+        self.assertEqual(len(released), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

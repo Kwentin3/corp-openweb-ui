@@ -6,6 +6,13 @@ working portal. The existing four production overlays remain the production
 baseline. The anonymizer and its new response barrier are disabled by default.
 Full GOAL #623 acceptance remains open.
 
+The 2026-12-07 refinement stays in this existing package. It changes middleware
+and main, and retains the router's existing two-line carrier projection. Current
+source candidates are middleware `3afa47c8…`, main `551ddf47…`, router `7b6278d4…`.
+The owner authorized refining this existing patch; this is not a new standalone
+overlay or production activation. No image/native-app/NN qualification of this
+refinement has run yet.
+
 On 2026-12-04 the owner separately approved implementing and qualifying the
 nonstream Responses carrier projection in isolation. `apply_response.py` now owns
 both `open_webui/utils/middleware.py` and `open_webui/routers/openai.py` in this
@@ -13,7 +20,7 @@ same package. Middleware remains exactly `9fc3dcd8…`; the router's only new ch
 is the approved two-line `provider_specific_fields` projection, `0039f04d…` to
 `7b6278d4…`. Public diffs are `middleware.patch` and `router.patch`.
 
-The installer validates both native baselines/candidates before writing either,
+The installer validates all three native baselines/candidates before writing any,
 checks exact seams and final pins, rejects drift and accepts its own results
 without another modification. `manifest.json.files` carries the separate pins
 and retirement conditions; legacy top-level pins continue to describe middleware.
@@ -47,6 +54,34 @@ context. It must return exactly `True` or `False`; an exception or another type
 terminates the response. Without this predicate a handler opts in unconditionally.
 No shared handler methods are added, removed or changed at request time.
 
+The selector injects `__provider_response_streaming__` from the actual
+`StreamingResponse`, after assembling private parameters. Request `stream` is
+not its authority. A selected callable predicate now requires
+`provider_response_complete` and the private `server-tools-v1` capability for a
+stream. A generic Filter without that predicate keeps optional completion.
+Cost requires an actual bool; missing mode refuses protected ON for stream and
+nonstream, while known False preserves the nonstream contract. This changes the
+predicate opt-in contract; other predicate Filters must upgrade. No Filter-ID
+registry, new user Valve, core import of Cost or attestation framework is added.
+
+The main tool loop flushes admitted deltas and harvests its existing queue before
+one EOF completion call. EOF-only reasoning/function completed mutations/emits
+follow that assertion. Tools require a current-producer signed successful native
+terminal and committed receipt; a placeholder/arguments.done/DONE does not grant
+effects. Explicit native length/content-filter/incomplete/refusal with no pending
+effects can finalize admitted output without an invented502. Legacy CI, fallback
+and multi-choice support remain mandatory, unqualified product routes.
+
+`response_terminal` is a finite new signed receipt field, not a new phase/store.
+Both existing gateway callback owners force it onto a successful native terminal
+despite an unchanged receipt snapshot. Signature, current producer and incoming
+native projection are checked before merge/persistence. A historical terminal
+carried through execution/SQL receipts is data, not another native frame or a
+new producer's admission. Refusal is sticky across CC deltas/full messages;
+real native end rejects later data before receipt acceptance. The only initial
+tail exception is the documented strict numeric CC usage shape; unknown
+annotations/vendor/timing fields have no blanket empty-choices exemption.
+
 Selection precedes strict representation checks and tool checkpoints. A selected
 handler receives each decoded provider dictionary before native stream filters,
 output reduction, emission, saving or tool dispatch. It must return a dictionary.
@@ -70,12 +105,38 @@ server tool execution by this guard. Tool effects and the following checkpoint
 remain non-atomic: a failed write can follow an external effect. There is no
 automatic retry, rollback or exactly-once promise.
 
-A barrier rejection closes the current native iterator. Rejected tool and legacy
+The earlier package made a barrier rejection close the current native iterator. Rejected tool and legacy
 interpreter continuations also run that continuation's native response background
 once, preserving the terminal rejection if cleanup itself raises. This addresses
 an observed isolated-runtime gap: the native first-round finally handled only the
-initial response background. Ordinary continuation success/OFF behavior retains
-its existing path; no global background or cancellation policy is added.
+initial response background. The addressed refinement below completes cleanup
+within that same owner; it adds no global background or cancellation policy.
+
+The current refinement keeps the same native response reference on each streaming
+continuation, consumes/clears each background before awaiting it, and leaves only
+pending cleanup to the common finally. Initial cleanup timing stays before tools;
+continuation success/denial and cancellation now own the current response rather
+than an obsolete first-round reference. Normal cleanup errors propagate; denial
+cleanup preserves the original rejection. There is no lifecycle registry/retry.
+
+The existing cancelled-state owner is reused for admitted partial output/error,
+SQL first, then fallible UI emit. Main passes a server-private per-call marker
+from its actual fan-out owner; only saved asynchronous event routes handle a
+security refusal by normal return, avoiding a second main error write/event.
+Internal, automation and direct/API routes retain explicit errors and remain
+recovery gaps. A quiet None save on the selected barrier path sends existing
+`chat:completion` output + object-error through update_db=False, without a retry,
+success finalization, outlet or helper clear. UI done means error processing
+finished; it does not assert SQL persistence or absence of other client writes.
+Normal-save OFF behavior remains unchanged. Stop keeps its native cancellation
+shape/re-raise while the reused partial owner saves before emitting.
+
+No refusal-to-text reducer, reason mapping, extra notice protocol or task-retention
+subsystem is introduced. Native task cleanup can delete an unsaved stream copy;
+local retention has no proven bound and Redis expiry is best-effort. SQL-success
+preserves admitted output/committed A, while storage failure recovery remains an
+explicit unmet requirement. Buffered non-success/refusal still fails earlier in
+the gateway and its ordinary display/usefulness is not solved by this EOF gate.
 
 ## Existing budget/anonymizer adapter
 
@@ -114,6 +175,24 @@ native other-connection skip. Outer Pipe/non-OpenAI composition remains native;
 its actual inner LLM calls need their own qualification in the remaining GOAL.
 
 ## Qualification and retirement
+
+Refinement source checks: the existing installer passed exact three-file baseline,
+previous-package upgrade, dry run/idempotence, atomic drift rejection and actual
+converter behavior. Its actual native AST seam units passed EOF/OPEN queue order,
+partial catch composed with main finalizer, quiet None feedback, ON-only normal
+save guard, optional Filter compatibility and current A/B cleanup success/denial/
+cancel/error. Thirteen extension contract units passed actual receipt HMAC,
+incoming projection-before-store, merged history/new-producer rejection, actual
+mode, native end/usage guard, full/stream refusal and forced terminal snapshot.
+These are local offline units with explicit external-boundary doubles; they do
+not establish live SQL, Socket, gateway transport, NN or browser acceptance.
+
+The embedded native fixture now supplies real native terminal frames with signed
+terminal receipts for its positive tool/history cases. Default legacy qualification
+is explicit protected refusal; the prior execution/checkpoint method remains
+available as historical evidence, not a first-slice legacy support claim. The
+native image/app cases below are prior results and must not be relabelled as
+qualification of the new candidate.
 
 Isolated qualification on 2026-12-03 passed:
 

@@ -135,7 +135,7 @@ class RuntimeContextPackaging(unittest.TestCase):
             '--frontend', str(self.frontend), '--output', str(self.output)],
             capture_output=True, text=True, timeout=30, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
-        for name in ('apply_response.py', 'verify_installer.py', 'manifest.json'):
+        for name in ('apply_response.py', 'verify_installer.py', 'manifest.json', 'main.patch'):
             self.assertEqual((self.output / 'provider-response' / name).read_bytes(),
                 (exported / 'deploy/openwebui-patches/provider-response-v0.12.2' / name).read_bytes())
 

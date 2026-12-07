@@ -31,7 +31,7 @@ class ResponseAdmissionTests(unittest.IsolatedAsyncioTestCase):
         return claims
 
     async def enabled(self):
-        return await self.filter.provider_response_enabled(self.body, self.metadata, self.request)
+        return await self.filter.provider_response_enabled(self.body, self.metadata, self.request, __provider_response_streaming__=False, __provider_response_completion__=None)
 
     async def test_default_off_does_not_require_or_create_a_binding(self):
         self.assertFalse(await self.enabled())
@@ -61,7 +61,7 @@ class ResponseAdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.enabled())
         forged = dict(self.metadata)
         with self.assertRaisesRegex(ValueError, "scope_missing"):
-            await self.filter.provider_response_enabled(self.body, forged, self.request)
+            await self.filter.provider_response_enabled(self.body, forged, self.request, __provider_response_streaming__=False, __provider_response_completion__=None)
 
     async def test_missing_late_or_failed_receipt_stops_output_and_does_not_accept_round(self):
         self.bind()
@@ -81,7 +81,7 @@ class ResponseAdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.bind()
         carrier = {"provider_specific_fields": {"corporate_anonymizer_receipt": {"synthetic": True}},
                    "choices": [{"delta": {"content": "safe"}}]}
-        with patch.object(issuer, "persist_native_anonymizer_receipt", AsyncMock()):
+        with patch.object(issuer, "persist_native_anonymizer_receipt", AsyncMock(return_value={})):
             accepted = await issuer.accept_native_anonymizer_receipt(carrier, self.metadata, self.request, required=True)
         self.assertEqual(accepted["provider_specific_fields"], {})
         output = {"choices": [{"delta": {"content": "next"}}]}

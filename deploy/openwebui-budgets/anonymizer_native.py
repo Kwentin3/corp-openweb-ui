@@ -41,21 +41,25 @@ def bind_native_anonymizer_producer(request, metadata, claims, secret, user):
     if producers is None:
         producers = {}
         request.state._corp_anonymizer_native_producers = producers
+    outcome = {"refusal_seen": False, "native_end_seen": False, "native_incomplete": None,
+               "provider_error": None, "terminal_seen": False, "terminal_accepted": False,
+               "round_rejected": False}
     if "operation_id" in claims:
-        producers[id(metadata)] = {"secret": secret, "user": user,
+        producers[id(metadata)] = {"secret": secret, "user": user, **outcome,
             "receipt": {"schema": 1, "actor_id": claims["sub"], "root_chat_id": None,
                 "context_id": claims["operation_id"], "producer": {"call_id": claims["jti"], "model": claims["model"],
                     "operation_id": claims["operation_id"]},
                 "inventory": [], "url_hashes": [], "protocol_calls": {}, "executions": {}}}
         return
-    producers[id(metadata)] = {"secret": secret, "user": user, "root_message_id": claims["root_answer_id"],
+    producers[id(metadata)] = {"secret": secret, "user": user, **outcome, "root_message_id": claims["root_answer_id"],
         "receipt": {"schema": 1, "actor_id": claims["sub"], "root_chat_id": claims["root_chat_id"],
             "context_id": claims["root_chat_id"], "producer": {"call_id": claims["jti"], "model": claims["model"],
                 "chat_id": claims["chat_id"], "message_id": claims["answer_id"]},
             "inventory": [], "url_hashes": [], "protocol_calls": {}, "executions": {}}}
 
 
-async def persist_native_anonymizer_receipt(request, metadata, receipt, checkpoint=None):
+async def persist_native_anonymizer_receipt(request, metadata, receipt, checkpoint=None, *,
+                                            response_event=None, streaming=None):
     """Retain API acceptance locally or merge under the native Chats owner."""
     from employee_budget_provenance import verify_anonymizer_receipt, merge_anonymizer_receipts, anonymizer_checkpoint_digest
     context = getattr(request.state, "_corp_anonymizer_native_producers", {}).get(id(metadata))
@@ -65,6 +69,18 @@ async def persist_native_anonymizer_receipt(request, metadata, receipt, checkpoi
     verified = verify_anonymizer_receipt(secret, receipt, actor_id=user.id, root_chat_id=own["root_chat_id"])
     require(verified["producer"] == own["producer"] and verified["context_id"] == own["context_id"],
             "anonymizer_receipt_producer")
+    incoming = verified
+    if response_event is not None and "response_terminal" in verified:
+        require(type(streaming) is bool, "anonymizer_response_actual_mode")
+        require(not context["terminal_seen"] and not context["round_rejected"]
+                and context["provider_error"] is None, "anonymizer_response_terminal_repeated")
+        terminal = verified["response_terminal"]
+        require(terminal == _native_response_terminal(response_event, terminal["native_api"], streaming=streaming),
+                "anonymizer_response_terminal_binding")
+        # Mark the incoming event before any merge. SQL failure never permits
+        # a hidden retry or a historical merged terminal to reopen this round.
+        context["terminal_seen"] = True
+        context["terminal_accepted"] = False
     if "operation_id" in own["producer"]:
         require(checkpoint is None, "anonymizer_api_checkpoint_forbidden")
         # The API consumer owns this HTTP request only; no chat/history is invented.
@@ -74,7 +90,7 @@ async def persist_native_anonymizer_receipt(request, metadata, receipt, checkpoi
                 "anonymizer_api_return_context")
         previous = context.get("accepted_receipt")
         context["accepted_receipt"] = merge_anonymizer_receipts(secret, previous, verified) if previous else verified
-        return
+        return incoming
     from open_webui.models.chats import Chats
 
     require(await Chats.get_chat_by_id_and_user_id(own["root_chat_id"], user.id) is not None,
@@ -114,6 +130,81 @@ async def persist_native_anonymizer_receipt(request, metadata, receipt, checkpoi
     if "checkpoint_sha256" in verified:
         require((readback.get("meta") or {}).get(CHECKPOINT_META_KEY, {}).get(verified["producer"]["call_id"]) == stored,
                 "anonymizer_checkpoint_not_saved")
+    return incoming
+
+
+def _native_response_terminal(event, native_api, *, streaming):
+    """Match the finite signed terminal against this native frame, before merge."""
+    if not isinstance(event, dict):
+        return None
+    response = event.get("response") if event.get("type") == "response.completed" else event
+    if native_api == "aresponses" and isinstance(response, dict) and response.get("object") == "response":
+        if (response.get("status") == "completed" and response.get("error") is None
+                and not any(part.get("type") == "refusal" for item in response.get("output") or []
+                            if isinstance(item, dict) for part in item.get("content") or [] if isinstance(part, dict))):
+            return {"native_api": "aresponses", "id": response.get("id"), "status": "completed"}
+        return None
+    choices = event.get("choices")
+    if (not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict)
+            or type(choices[0].get("index")) is not int or choices[0]["index"] != 0
+            or event.get("error") is not None):
+        return None
+    choice = choices[0]
+    if (choice.get("finish_reason") not in ("stop", "tool_calls")
+            or (choice.get("message") or {}).get("refusal") or (choice.get("delta") or {}).get("refusal")):
+        return None
+    if native_api == "acompletion":
+        return {"native_api": native_api, "id": event.get("id"), "index": 0,
+                "finish_reason": choice["finish_reason"]}
+    # Existing routers.openai.convert_responses_result drops status while
+    # preserving id and the signed extension. Only its known nonstream shape
+    # can project the upstream signed aresponses completed terminal.
+    if native_api == "aresponses" and streaming is False and event.get("object") == "chat.completion":
+        return {"native_api": native_api, "id": event.get("id"), "status": "completed"}
+    return None
+
+
+def native_response_incomplete(event):
+    """Read native outcome fields; human response text is never a classifier."""
+    kind = event.get("type")
+    if kind in ("response.refusal.delta", "response.refusal.done"):
+        return "refusal"
+    response = event.get("response") if kind in ("response.completed", "response.incomplete") else event
+    if isinstance(response, dict):
+        if any(part.get("type") == "refusal" for item in response.get("output") or [] if isinstance(item, dict)
+               for part in item.get("content") or [] if isinstance(part, dict)):
+            return "refusal"
+        if kind == "response.incomplete" or response.get("object") == "response" and response.get("status") == "incomplete":
+            return "response.incomplete"
+    for choice in event.get("choices") or []:
+        if (choice.get("delta") or {}).get("refusal") or (choice.get("message") or {}).get("refusal"):
+            return "refusal"
+        if choice.get("finish_reason") in ("length", "content_filter"):
+            return choice["finish_reason"]
+    return None
+
+
+def native_usage_only_tail(event):
+    """Finite CC usage frame allowed after a native end; no unknown-field bypass."""
+    usage = event.get("usage")
+    if (set(event) - {"id", "object", "created", "model", "system_fingerprint", "service_tier",
+                      "choices", "usage", "provider_specific_fields"}
+            or event.get("object") != "chat.completion.chunk" or event.get("choices") != []
+            or event.get("provider_specific_fields") not in (None, {}) or not isinstance(usage, dict)
+            or set(usage) - {"prompt_tokens", "completion_tokens", "total_tokens", "prompt_tokens_details", "completion_tokens_details"}
+            or not any(key in usage for key in ("prompt_tokens", "completion_tokens", "total_tokens"))
+            or any(type(usage[key]) is not int or usage[key] < 0
+                   for key in ("prompt_tokens", "completion_tokens", "total_tokens") if key in usage)):
+        return False
+    for key, allowed in (("prompt_tokens_details", {"cached_tokens", "audio_tokens"}),
+                         ("completion_tokens_details", {"reasoning_tokens", "audio_tokens", "accepted_prediction_tokens", "rejected_prediction_tokens"})):
+        details = usage.get(key)
+        if details is not None and (not isinstance(details, dict) or set(details) - allowed
+                                    or any(type(value) is not int or value < 0 for value in details.values())):
+            return False
+    return (all(event.get(key) is None or isinstance(event[key], str)
+                for key in ("id", "model", "system_fingerprint", "service_tier"))
+            and (event.get("created") is None or type(event["created"]) is int))
 
 
 def pure_native_provider_error(event):
@@ -134,7 +225,7 @@ def pure_native_provider_error(event):
     return False
 
 
-async def accept_native_anonymizer_receipt(event, metadata, request, *, required=False):
+async def accept_native_anonymizer_receipt(event, metadata, request, *, required=False, streaming=None):
     """Consume the signed native response extension before tool dispatch."""
     from employee_budget_provenance import ANONYMIZER_CHECKPOINT_FIELD
     fields = event.get("provider_specific_fields") if isinstance(event, dict) else None
@@ -142,12 +233,15 @@ async def accept_native_anonymizer_receipt(event, metadata, request, *, required
     checkpoint = fields.get(ANONYMIZER_CHECKPOINT_FIELD) if isinstance(fields, dict) else None
     require(checkpoint is None or receipt is not None, "anonymizer_checkpoint_without_receipt")
     if receipt is not None:
-        await persist_native_anonymizer_receipt(request, metadata, receipt, checkpoint)
+        incoming = await persist_native_anonymizer_receipt(request, metadata, receipt, checkpoint,
+            response_event=event, streaming=streaming)
         fields.pop("corporate_anonymizer_receipt", None)
         fields.pop(ANONYMIZER_CHECKPOINT_FIELD, None)
         context = getattr(request.state, "_corp_anonymizer_native_producers", {}).get(id(metadata))
         require(context is not None, "anonymizer_receipt_producer")
         context["response_accepted"] = True
+        if "response_terminal" in incoming:
+            context["terminal_accepted"] = True
     if required:
         context = getattr(request.state, "_corp_anonymizer_native_producers", {}).get(id(metadata))
         require(context is not None and context.get("response_accepted") is True,

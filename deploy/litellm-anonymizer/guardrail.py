@@ -77,6 +77,9 @@ class _RequestState:
         self.protocol_calls = {}
         self.tool_schemas = {}
         self.receipt_snapshot = None
+        self.refusal_seen = False
+        self.native_end_seen = False
+        self.round_rejected = False
         self.replay_sources = set()
         self.input_sha256 = None
 
@@ -466,7 +469,7 @@ class CorporateAnonymizer(CustomGuardrail):
             )
             state = _state(data)
             self._visible_response(result, state)
-            return self._attach_receipt(result, state)
+            return self._attach_receipt(result, state, response_terminal=self._response_terminal(result, state))
         finally:
             _release(data)
 
@@ -526,7 +529,7 @@ class CorporateAnonymizer(CustomGuardrail):
         state.protocol_calls[call_id] = descriptor
 
     @staticmethod
-    def _attach_receipt(event, state):
+    def _attach_receipt(event, state, *, response_terminal=None):
         if not state.saved_receipt or event is None:
             return event
         fields = _get(event, "provider_specific_fields")
@@ -536,13 +539,15 @@ class CorporateAnonymizer(CustomGuardrail):
         inventory = state.session.inventory()
         snapshot = (tuple(inventory), tuple(sorted((key, item["name"], item["arguments_sha256"])
                     for key, item in state.protocol_calls.items())), state.session.revision)
-        if snapshot == state.receipt_snapshot:
+        if snapshot == state.receipt_snapshot and response_terminal is None:
             return event
         signer = getattr(state.auth_owner, "anonymizer_receipt_signer", None)
         if not callable(signer):
             raise ContextUnavailable("Подпись квитанции обезличивания недоступна.")
         checkpoint = state.session.checkpoint(state.checkpoint_producer) if state.checkpoint_producer is not None else None
         options = {"checkpoint_sha256": hashlib.sha256(checkpoint.encode("ascii")).hexdigest()} if checkpoint is not None else {}
+        if response_terminal is not None:
+            options["response_terminal"] = response_terminal
         if checkpoint is not None:
             if state.input_sha256 is None:
                 raise ContextUnavailable("Нет подтверждения обезличенного входа для checkpoint.")
@@ -560,6 +565,34 @@ class CorporateAnonymizer(CustomGuardrail):
             **({"corporate_anonymizer_checkpoint": checkpoint} if checkpoint is not None else {})})
         state.receipt_snapshot = snapshot
         return served
+
+    @staticmethod
+    def _response_terminal(event, state):
+        """Project only successful native terminals after the existing admission."""
+        if state.refusal_seen or state.round_rejected:
+            return None
+        if state.api == "responses":
+            kind = _get(event, "type")
+            if kind not in (None, "response.completed"):
+                return None
+            response = _get(event, "response") if kind is not None else event
+            if (_get(response, "status") != "completed" or _get(response, "error") is not None
+                    or any(_get(part, "type") == "refusal"
+                           for item in _get(response, "output", []) or []
+                           for part in _get(item, "content", []) or [])):
+                return None
+            return {"native_api": "aresponses", "id": _get(response, "id"), "status": "completed"}
+        if state.api == "chat":
+            choices = _get(event, "choices", []) or []
+            state.refusal_seen |= any(bool(_get(_get(row, "message"), "refusal")) for row in choices)
+            if state.refusal_seen or len(choices) != 1 or _get(choices[0], "index") != 0:
+                return None
+            reason = _get(choices[0], "finish_reason")
+            if ((reason == "stop" and not state.protocol_calls)
+                    or (reason == "tool_calls" and state.protocol_calls)):
+                return {"native_api": "acompletion", "id": _get(event, "id"),
+                        "index": 0, "finish_reason": reason}
+        return None
 
     async def detect_many(self, texts, *, ad_hoc_recognizers=(), context=(), source_kind="text"):
         return await self.detector.analyze(texts, ad_hoc_recognizers=ad_hoc_recognizers, context=context,
@@ -1199,6 +1232,18 @@ class CorporateAnonymizer(CustomGuardrail):
                 self._record_opaque(event, state)
                 event = copy.deepcopy(event)
                 kind = _get(event, "type")
+                envelope = _get(event, "response")
+                native_error = _get(envelope, "error") if kind == "response.failed" else _get(event, "error")
+                output_free_error = (native_error is not None
+                    and not _get(envelope, "output") and not _get(event, "choices"))
+                if output_free_error:
+                    state.round_rejected = True
+                if state.native_end_seen and not output_free_error:
+                    # The native consumer qualifies the serialized usage shape
+                    # before accepting a receipt; empty choices alone is no proof.
+                    if not (kind is None and _get(event, "choices") == []):
+                        state.round_rejected = True
+                        raise ContextUnavailable("Provider data after native response end")
                 if kind is not None and _get(event, "sequence_number") is not None:
                     _set(event, "sequence_number", _get(event, "sequence_number") + sequence_offset)
                 if kind in ("response.output_text.done", "response.reasoning_summary_text.done", "response.reasoning_text.done", "response.refusal.done", "response.completed", "response.incomplete", "response.failed"):
@@ -1222,6 +1267,7 @@ class CorporateAnonymizer(CustomGuardrail):
                 if kind is None and _get(event, "choices") is not None:
                     for choice in event.choices:
                         choice_delta = choice.delta
+                        state.refusal_seen |= bool(_get(choice_delta, "refusal"))
                         text = choice_delta.content
                         key = ("chat", choice.index, "text")
                         if isinstance(text, str):
@@ -1274,11 +1320,13 @@ class CorporateAnonymizer(CustomGuardrail):
                     tool_events[key] = event
                     _set(event, "delta", "")
                 elif kind in ("response.output_text.delta", "response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.refusal.delta"):
+                    state.refusal_seen |= kind == "response.refusal.delta"
                     is_arguments = kind == "response.function_call_arguments.delta"
                     key = ("responses", _get(event, "output_index"), _get(event, "content_index", _get(event, "summary_index")), kind)
                     last_deltas[key] = event
                     _set(event, "delta", delta(key, _get(event, "delta", ""), json_fragment=is_arguments))
                 elif kind in ("response.output_text.done", "response.reasoning_summary_text.done", "response.reasoning_text.done", "response.refusal.done"):
+                    state.refusal_seen |= kind == "response.refusal.done"
                     field = "refusal" if kind == "response.refusal.done" else "text"
                     text = _get(event, field, "")
                     _set(event, field, self._restore_text(text, state) if kind == "response.output_text.done" else state.restore(text))
@@ -1324,7 +1372,12 @@ class CorporateAnonymizer(CustomGuardrail):
                         await self._restore_item(item, state)
                     if kind in ("response.completed", "response.incomplete", "response.failed") and any(p.pending for p in channels.values()):
                         raise ValueError("Incomplete anonymizer marker at stream end")
-                yield self._attach_receipt(event, state)
+                if (output_free_error or kind in ("response.completed", "response.incomplete", "response.failed")
+                        or kind is None and any(_get(choice, "finish_reason") is not None
+                                                for choice in _get(event, "choices", []) or [])):
+                    state.native_end_seen = True
+                terminal = self._response_terminal(event, state) if not tool_buffers else None
+                yield self._attach_receipt(event, state, response_terminal=terminal)
             if any(p.pending for p in channels.values()):
                 raise ValueError("Incomplete anonymizer marker at stream end")
             if tool_buffers:
@@ -1341,6 +1394,7 @@ class CorporateAnonymizer(CustomGuardrail):
             if _get(part, "type") == "output_text":
                 _set(part, "text", self._restore_text(_get(part, "text", ""), state))
             elif _get(part, "type") == "refusal":
+                state.refusal_seen = True
                 _set(part, "refusal", state.restore(_get(part, "refusal", "")))
         for part in _get(item, "summary", []) or []:
             if _get(part, "type") == "summary_text":

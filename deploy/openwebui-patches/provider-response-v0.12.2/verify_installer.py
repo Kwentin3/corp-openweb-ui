@@ -6,14 +6,231 @@ import hashlib
 from pathlib import Path
 import tempfile
 
-from apply_response import apply, BASELINE, CANDIDATE, ROUTER_BASELINE, ROUTER_CANDIDATE
+
+def verify_completion(source, main_source):
+    """Execute the changed native AST seams without importing or starting WebUI.
+
+    External Filter/Chats/transport boundaries are finite unit fixtures. These
+    cases establish ordering and control flow, not live SQL/Socket acceptance.
+    """
+    import asyncio
+    import json
+    import logging
+    import time
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from starlette.responses import StreamingResponse
+
+    tree = ast.parse(source)
+    main_tree = ast.parse(main_source)
+    def find(name, root=tree):
+        return next(node for node in ast.walk(root)
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == name)
+    def execute(nodes, namespace):
+        module = ast.Module(body=[ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0),
+                                  *copy.deepcopy(nodes)], type_ignores=[])
+        exec(compile(ast.fix_missing_locations(module), '<actual-native-response-seam>', 'exec'), namespace)
+    def wrapped(nodes, namespace, name='actual'):
+        function = ast.AsyncFunctionDef(name=name,
+            args=ast.arguments(posonlyargs=[], args=[], kwonlyargs=[], kw_defaults=[], defaults=[]),
+            body=copy.deepcopy(nodes), decorator_list=[])
+        execute([function], namespace)
+        return namespace[name]
+
+    events = []
+    class Iterator:
+        closed = 0
+        async def aclose(self):
+            self.closed += 1
+    response = SimpleNamespace(body_iterator=Iterator(), background=None)
+    async def dispatch(**kwargs):
+        pending = kwargs['extra_params'].get('__provider_response_pending_effects__')
+        events.append(('assert', pending))
+        if reject[0]:
+            raise HTTPException(status_code=503, detail='native completion refusal')
+        return kwargs['form_data'], {}
+    async def flush():
+        events.append(('flush',))
+    async def emit(value):
+        events.append(('emit', value))
+    namespace = dict(HTTPException=HTTPException, StreamingResponse=StreamingResponse,
+        process_filter_functions=dispatch, log=logging.getLogger('native-completion-unit'),
+        json=json, JSONCodec=json, time=time, normalize_usage=lambda value: value,
+        flush_pending_delta_data=flush, emit_response_completion_event=emit,
+        request=None, filter_context=None, response=response, barrier_functions=[object()],
+        filter_extra_params={}, DETECT_CODE_INTERPRETER=False, continuing=False, response_usage={})
+    execute([find('ProviderResponseFilterError'), find('provider_response_filter_handler'), find('_split_tool_calls')], namespace)
+    reject = [True]
+    body = find('stream_body_handler').body
+    last_loop = max(index for index, node in enumerate(body) if isinstance(node, ast.AsyncFor))
+    eof = wrapped(body[last_loop+1:], namespace, 'actual_eof')
+    output = [{'type': 'message', 'id': 'msg_B', 'content': [{'type': 'output_text', 'text': 'admitted text'}]},
+              {'type': 'function_call', 'id': 'fc_B', 'call_id': 'B', 'name': 'search_web',
+               'arguments': '', 'status': 'in_progress'},
+              {'type': 'reasoning', 'id': 'rs_B', 'status': 'in_progress', 'started_at': 1}]
+    namespace.update(output=output, prior_output=[], tool_calls=[], response_tool_calls=[])
+    try:
+        asyncio.run(eof())
+    except namespace['ProviderResponseFilterError'] as exc:
+        assert exc.detail == 'native completion refusal'
+    else:
+        raise AssertionError('Silent EOF with an OPEN call reached native completion')
+    assert events == [('flush',), ('assert', True)]
+    assert output[1]['status'] == 'in_progress' and output[2]['status'] == 'in_progress'
+    assert 'ended_at' not in output[2] and response.body_iterator.closed == 1
+    assert namespace['tool_calls']
+    events.clear(); reject[0] = False
+    asyncio.run(eof())
+    assert events[:2] == [('flush',), ('assert', True)] and output[2]['status'] == 'completed'
+    print('PASS: actual EOF harvest includes OPEN calls before assertion; refusal precedes completed/emits/reasoning')
+
+    # Optional generic Filters stay optional; explicit streaming predicates need completion.
+    selected = [SimpleNamespace(provider_response=lambda value: value)]
+    async def get_module(*args, **kwargs):
+        return selected[0]
+    async def select_dispatch(**kwargs):
+        return True, {}
+    namespace.update(get_function_module=get_module, process_filter_functions=select_dispatch)
+    execute([find('get_provider_response_filters')], namespace)
+    async def select():
+        params = {'__body__': {}}
+        result = await namespace['get_provider_response_filters'](
+            StreamingResponse(iter(())), None, [SimpleNamespace(id='native-filter')], None, params)
+        return result, params
+    result, params = asyncio.run(select())
+    assert result and params['__provider_response_streaming__'] is True
+    selected[0].provider_response_enabled = lambda value: True
+    try:
+        asyncio.run(select())
+    except namespace['ProviderResponseFilterError']:
+        pass
+    else:
+        raise AssertionError('Explicit predicate without streaming completion accepted')
+    print('PASS: actual response type is injected; generic Filter remains optional, incompatible predicate refuses')
+
+    # The actual response handler catch returns normally after one partial save;
+    # compose it with the native main error finalizer to detect a second write/event.
+    handler = find('response_handler')
+    owner_try = next(node for node in handler.body if isinstance(node, ast.Try)
+                     and any(isinstance(h.type, ast.Name) and h.type.id == 'ProviderResponseFilterError' for h in node.handlers))
+    rejection = next(h for h in owner_try.handlers if isinstance(h.type, ast.Name) and h.type.id == 'ProviderResponseFilterError')
+    cancelled = next(h for h in owner_try.handlers if isinstance(h.type, ast.Attribute) and h.type.attr == 'CancelledError')
+    calls, frames = [], []
+    class Chats:
+        succeed = True
+        @staticmethod
+        async def upsert_message_to_chat_by_id_and_message_id(*args):
+            calls.append(('save', copy.deepcopy(args[-1])))
+            return object() if Chats.succeed else None
+    async def emitter(value):
+        calls.append(('emit',)); frames.append(copy.deepcopy(value))
+    async def emitter_owner(*args, **kwargs):
+        assert kwargs == {'update_db': False}
+        return emitter
+    async def clear(*args):
+        calls.append(('clear',))
+    async def failed(*args):
+        calls.append(('main-failed',))
+    namespace.update(asyncio=asyncio, Chats=Chats, save_to_chat=True,
+        ctx={'response_errors_via_events': True}, event_emitter=emitter,
+        get_event_emitter=emitter_owner, clear_response_stream=clear,
+        response_stream_task_id='native-task', metadata={'chat_id': 'chat', 'message_id': 'answer', 'session_id': 'sid'},
+        request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(redis=None))),
+        get_message_error_content=lambda value: value.detail, user=None, is_saved_chat_id=lambda value: True,
+        publish_chat_failed_event=failed, error_detail=None)
+    partial = [{'type': 'function_call', 'call_id': 'A', 'status': 'completed'},
+               {'type': 'function_call_output', 'call_id': 'A', 'output': 'admitted A'},
+               {'type': 'message', 'status': 'in_progress', 'content': [{'type': 'output_text', 'text': 'admitted text'}]},
+               {'type': 'function_call', 'call_id': 'B', 'status': 'completed', 'arguments': ''}]
+    namespace['full_output'] = lambda: partial
+    execute([find('save_partial_state')], namespace)
+    failure = namespace['ProviderResponseFilterError'](status_code=503, detail='native completion refusal')
+    namespace['failure'] = failure
+    handled = wrapped([ast.Try(body=[ast.Raise(exc=ast.Name(id='failure', ctx=ast.Load()))],
+        handlers=[rejection], orelse=[], finalbody=[])], namespace, 'handled_refusal')
+    main_process = find('process_chat', main_tree)
+    finalizer = next(node for node in ast.walk(main_process) if isinstance(node, ast.Try)
+                     and node.finalbody and any(isinstance(n, ast.Name) and n.id == 'error_detail'
+                                               for n in ast.walk(node.finalbody[0])))
+    finalizer = copy.deepcopy(finalizer)
+    finalizer.body = [ast.Return(value=ast.Await(value=ast.Call(func=ast.Name(id='handled_refusal', ctx=ast.Load()), args=[], keywords=[])))]
+    through_main = wrapped([ast.Assign(targets=[ast.Name(id='error_detail', ctx=ast.Store())], value=ast.Constant(None)),
+                            finalizer], namespace, 'through_main')
+    for succeeds in (True, False):
+        calls.clear(); frames.clear(); Chats.succeed = succeeds
+        asyncio.run(through_main())
+        assert [row[0] for row in calls] == (['save', 'emit', 'clear'] if succeeds else ['save', 'emit'])
+        assert partial[0]['status'] == 'completed' and partial[3]['status'] == 'incomplete'
+        assert frames[0]['data']['output'] == partial and frames[0]['data']['error']
+        if not succeeds:
+            assert 'could not be saved' in frames[0]['data']['error']['content']
+    print('PASS: actual partial catch + main finalizer writes once; quiet None sends unsaved output/error, no retry/clear')
+    normal_none = next(node for node in ast.walk(handler) if isinstance(node, ast.If)
+                       and isinstance(node.test, ast.BoolOp)
+                       and any(isinstance(item, ast.Name) and item.id == 'provider_response_barrier_selected'
+                               for item in ast.walk(node.test))
+                       and any(isinstance(item, ast.Name) and item.id == 'saved_chat' for item in ast.walk(node.test)))
+    namespace.update(saved_chat=None, current_output=partial, provider_response_barrier_selected=False)
+    calls.clear(); frames.clear()
+    normal_guard = wrapped([normal_none], namespace)
+    asyncio.run(normal_guard())
+    assert not calls and not frames
+    namespace['provider_response_barrier_selected'] = True
+    asyncio.run(normal_guard())
+    assert [row[0] for row in calls] == ['emit'] and frames[0]['data']['error']
+    print('PASS: actual normal-save None guard is selected-barrier only; OFF does not acquire its error path')
+
+    # Execute each real native cleanup owner, including current B on cancellation.
+    first = next(node for node in ast.walk(handler) if isinstance(node, ast.Try) and node.finalbody
+                 and any(isinstance(item, ast.Assign) and isinstance(item.value, ast.Await)
+                         and isinstance(item.value.value, ast.Call)
+                         and isinstance(item.value.value.func, ast.Name) and item.value.value.func.id == 'stream_body_handler'
+                         for item in node.body))
+    continuations = [node for node in ast.walk(handler) if isinstance(node, ast.Try) and node.orelse
+                     and any(isinstance(h.type, ast.Name) and h.type.id == 'ProviderResponseFilterError' for h in node.handlers)]
+    assert len(continuations) == 2
+    async def noop(*args):
+        return {}
+    for continuation in continuations:
+        for mode in ('success', 'denial', 'cancel', 'background_error', 'denial_background_error'):
+            backgrounds = []
+            async def background_a(): backgrounds.append('A')
+            async def background_b():
+                backgrounds.append('B')
+                if mode in ('background_error', 'denial_background_error'):
+                    raise RuntimeError('native cleanup failure')
+            a = SimpleNamespace(background=background_a, body_iterator=Iterator())
+            b = SimpleNamespace(background=background_b, body_iterator=Iterator())
+            async def stream(value, *args):
+                if value is b:
+                    if mode in ('denial', 'denial_background_error'): raise failure
+                    if mode == 'cancel': raise asyncio.CancelledError()
+                return {}
+            namespace.update(initial_response=a, res=b, stream_body_handler=stream, form_data={}, new_form_data={},
+                             prior_output=[], output=[], output_start=0)
+            body = [ast.Assign(targets=[ast.Name(id='response', ctx=ast.Store())], value=ast.Name(id='initial_response', ctx=ast.Load())),
+                    first, ast.Assign(targets=[ast.Name(id='response', ctx=ast.Store())], value=ast.Name(id='res', ctx=ast.Load())),
+                    continuation]
+            run = wrapped([ast.Try(body=body, handlers=[cancelled], orelse=[], finalbody=owner_try.finalbody)], namespace)
+            try:
+                asyncio.run(run())
+            except (namespace['ProviderResponseFilterError'], asyncio.CancelledError):
+                assert mode in ('denial', 'denial_background_error', 'cancel')
+            except RuntimeError as exc:
+                assert mode == 'background_error' and str(exc) == 'native cleanup failure'
+            assert backgrounds == ['A', 'B']
+            if mode == 'cancel': assert b.body_iterator.closed == 1 and a.body_iterator.closed == 0
+    print('PASS: actual A/B success, denial and cancellation cleanup owners run each background once and close current B')
+
+from apply_response import (apply, BASELINE, CANDIDATE, ROUTER_BASELINE, ROUTER_CANDIDATE,
+                            MAIN_BASELINE, MAIN_CANDIDATE, PREVIOUS_CANDIDATE, REPLACEMENTS)
 
 
 def verify(root):
-    originals = {name: (root / name).read_bytes() for name in ('utils/middleware.py', 'routers/openai.py')}
-    expected = {'utils/middleware.py': CANDIDATE, 'routers/openai.py': ROUTER_CANDIDATE}
+    originals = {name: (root / name).read_bytes() for name in ('utils/middleware.py', 'routers/openai.py', 'main.py')}
+    expected = {'utils/middleware.py': CANDIDATE, 'routers/openai.py': ROUTER_CANDIDATE, 'main.py': MAIN_CANDIDATE}
     assert {name: hashlib.sha256(source).hexdigest() for name, source in originals.items()} == {
-        'utils/middleware.py': BASELINE, 'routers/openai.py': ROUTER_BASELINE}
+        'utils/middleware.py': BASELINE, 'routers/openai.py': ROUTER_BASELINE, 'main.py': MAIN_BASELINE}
     with tempfile.TemporaryDirectory(prefix='provider-response-installer-') as temp:
         target = Path(temp)
         def restore():
@@ -29,7 +246,18 @@ def verify(root):
         installed = snapshot()
         assert {name: hashlib.sha256(source).hexdigest() for name, source in installed.items()} == expected
         assert apply(target) == expected and apply(target, check=True) == expected and snapshot() == installed
-        print('PASS: exact native baseline, dry run, both pins and idempotence')
+        print('PASS: exact native baselines, dry run, three pins and idempotence')
+        restore()
+        previous = originals['utils/middleware.py']
+        for old, new in REPLACEMENTS:
+            previous = previous.replace(old.encode(), new.encode(), 1)
+        assert hashlib.sha256(previous).hexdigest() == PREVIOUS_CANDIDATE
+        (target / 'utils/middleware.py').write_bytes(previous)
+        (target / 'routers/openai.py').write_bytes(installed['routers/openai.py'])
+        upgrade = snapshot()
+        assert apply(target, check=True) == expected and snapshot() == upgrade
+        assert apply(target) == expected and snapshot() == installed
+        print('PASS: existing exact package upgrades without replacing its unchanged router')
         for name in originals:
             restore()
             (target / name).write_bytes(originals[name] + b'\n# drift\n')
@@ -42,7 +270,7 @@ def verify(root):
                 else:
                     raise AssertionError('Source drift accepted: ' + name)
                 assert snapshot() == drifted
-        print('PASS: either-file drift fails before changing the other file')
+        print('PASS: middleware/router/main drift fails before changing any package file')
         # Execute only the actual native converter function, before/after, on
         # representative native-shaped data; no substitute transport/converter.
         def converter(source):
@@ -68,6 +296,7 @@ def verify(root):
                 assert 'provider_specific_fields' not in new
             assert old == new
         print('PASS: actual native converter preserves only the present extension; text/tools/usage unchanged')
+        verify_completion(installed['utils/middleware.py'], installed['main.py'])
 
 
 if __name__ == '__main__':

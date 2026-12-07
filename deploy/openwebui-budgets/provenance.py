@@ -152,7 +152,21 @@ def _anonymizer_receipt_payload(value: dict) -> dict:
     required = {"schema", "actor_id", "root_chat_id", "context_id", "producer", "inventory",
                 "url_hashes", "protocol_calls", "executions"}
     _check(isinstance(value, dict) and required <= set(value)
-           and set(value) <= required | {"request_sha256", "native_api", "checkpoint_sha256", "opaque_protocol"})
+           and set(value) <= required | {"request_sha256", "native_api", "checkpoint_sha256", "opaque_protocol", "response_terminal"})
+    if "response_terminal" in value:
+        terminal = value["response_terminal"]
+        _check(isinstance(terminal, dict))
+        api = terminal.get("native_api")
+        _check(api in ("acompletion", "aresponses"))
+        _check(isinstance(terminal.get("id"), str) and 0 < len(terminal["id"]) <= 1024
+               and not any(char.isspace() or ord(char) < 32 for char in terminal["id"]))
+        if api == "aresponses":
+            _check(set(terminal) == {"native_api", "id", "status"} and terminal["status"] == "completed")
+        else:
+            _check(set(terminal) == {"native_api", "id", "index", "finish_reason"}
+                   and type(terminal["index"]) is int and terminal["index"] == 0
+                   and terminal["finish_reason"] in ("stop", "tool_calls"))
+        _check("native_api" not in value or value["native_api"] == api)
     if "checkpoint_sha256" in value:
         _sha256(value["checkpoint_sha256"])
     if "opaque_protocol" in value:
@@ -271,6 +285,9 @@ def merge_anonymizer_receipts(secret: str, left: dict, right: dict) -> dict:
     second = verify_anonymizer_receipt(secret, right, actor_id=actor, root_chat_id=root)
     _check(first["producer"] == second["producer"] and first["context_id"] == second["context_id"])
     result = {key: item for key, item in second.items() if key != "signature"}
+    if "response_terminal" in first:
+        _check("response_terminal" not in second or first["response_terminal"] == second["response_terminal"])
+        result["response_terminal"] = first["response_terminal"]
     if "request_sha256" in first:
         _check("request_sha256" not in second or (first["request_sha256"], first["native_api"])
                == (second["request_sha256"], second["native_api"]))

@@ -92,7 +92,8 @@ def anonymizer_opaque_bindings(value: dict) -> list:
 
 def anonymizer_receipt_signer(auth, *, inventory: list, protocol_calls: dict | None = None,
                               request_sha256: str | None = None, native_api: str | None = None,
-                              checkpoint_sha256: str | None = None, opaque_protocol: list | None = None) -> dict | None:
+                              checkpoint_sha256: str | None = None, opaque_protocol: list | None = None,
+                              response_terminal: dict | None = None) -> dict | None:
     """Sign model evidence only from this callback's verified native principal.
 
     File/executor evidence is issued by the portal's actual native executor, not
@@ -137,6 +138,8 @@ def anonymizer_receipt_signer(auth, *, inventory: list, protocol_calls: dict | N
         value["checkpoint_sha256"] = checkpoint_sha256
     if opaque_protocol:
         value["opaque_protocol"] = opaque_protocol
+    if response_terminal is not None:
+        value["response_terminal"] = response_terminal
     secret = os.environ.get("OWUI_BUDGET_GATEWAY_SECRET", "")
     _require(bool(secret), 503, "Anonymizer receipt signing secret unavailable")
     return get_instance_fn("provenance.sign_anonymizer_receipt", config_file_path=__file__)(secret, value)

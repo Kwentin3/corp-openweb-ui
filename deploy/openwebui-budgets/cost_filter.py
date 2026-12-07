@@ -20,6 +20,7 @@ import logging
 import uuid
 
 from pydantic import BaseModel, Field
+from fastapi import HTTPException
 
 
 ROOT_CAPSULE = "owui_budget_root"
@@ -378,7 +379,9 @@ class Filter:
             "scope": metadata[ISSUED_SCOPE], "token": token}
         return body
 
-    async def provider_response_enabled(self, body: dict, __metadata__: dict = None, __request__=None) -> bool:
+    async def provider_response_enabled(self, body: dict, __metadata__: dict = None, __request__=None,
+                                        __provider_response_streaming__=None,
+                                        __provider_response_completion__=None) -> bool:
         if not self.valves.anonymizer_response_barrier:
             return False
         metadata = __metadata__
@@ -388,6 +391,9 @@ class Filter:
                 "anonymizer_response_scope_missing")
         if decision.get("protected") is False:
             return False
+        require(type(__provider_response_streaming__) is bool, "anonymizer_response_actual_mode_missing")
+        if __provider_response_streaming__:
+            require(__provider_response_completion__ == "server-tools-v1", "anonymizer_response_completion_unavailable")
         require(decision.get("protected") is True
                 and metadata.get(ISSUED_SCOPE) is decision.get("scope")
                 and isinstance(body, dict)
@@ -400,12 +406,27 @@ class Filter:
         return True
 
     async def provider_response(self, body: dict, __body__: dict = None, __metadata__: dict = None,
-                                __request__=None) -> dict:
-        require(await self.provider_response_enabled(__body__, __metadata__, __request__),
+                                __request__=None, __provider_response_streaming__=None,
+                                __provider_response_completion__=None) -> dict:
+        require(await self.provider_response_enabled(__body__, __metadata__, __request__,
+                    __provider_response_streaming__=__provider_response_streaming__,
+                    __provider_response_completion__=__provider_response_completion__),
                 "anonymizer_response_not_selected")
-        from employee_budget_anonymizer_native import accept_native_anonymizer_receipt, pure_native_provider_error
+        from employee_budget_anonymizer_native import (
+            accept_native_anonymizer_receipt, pure_native_provider_error,
+            native_response_incomplete, native_usage_only_tail,
+        )
+        producer = __request__.state._corp_anonymizer_native_producers[id(__metadata__)]
         if pure_native_provider_error(body):
+            producer["provider_error"] = body["response"]["error"] if body.get("type") == "response.failed" else body["error"]
+            producer["round_rejected"] = True
+            producer["terminal_accepted"] = False
+            producer["native_end_seen"] = True
             return body
+        if producer.get("native_end_seen") and not native_usage_only_tail(body):
+            producer["round_rejected"] = True
+            producer["terminal_accepted"] = False
+            require(False, "anonymizer_response_data_after_native_end")
         if isinstance(body, dict) and set(body) == {"selected_model_id"}:
             # Native utils.chat prefixes this public selection before reading
             # the provider stream. It carries no answer/tool content and must
@@ -434,7 +455,49 @@ class Filter:
                     and scope["root_answer_id"] == __metadata__.get("message_id") == producer.get("root_message_id"),
                     "anonymizer_response_arena_control")
             return body
-        return await accept_native_anonymizer_receipt(body, __metadata__, __request__, required=True)
+        try:
+            body = await accept_native_anonymizer_receipt(body, __metadata__, __request__, required=True,
+                                                         streaming=__provider_response_streaming__)
+        except Exception:
+            producer["round_rejected"] = True
+            producer["terminal_accepted"] = False
+            raise
+        outcome = native_response_incomplete(body)
+        if outcome is not None:
+            producer["native_incomplete"] = outcome
+        if outcome == "refusal":
+            producer["refusal_seen"] = True
+        if producer.get("refusal_seen"):
+            producer["native_incomplete"] = "refusal"
+            producer["terminal_accepted"] = False
+        if (body.get("type") in ("response.completed", "response.incomplete", "response.failed")
+                or any(choice.get("finish_reason") is not None for choice in body.get("choices") or [])):
+            producer["native_end_seen"] = True
+        return body
+
+    async def provider_response_complete(self, body: dict, __body__=None, __metadata__=None, __request__=None,
+                                         __provider_response_streaming__=None,
+                                         __provider_response_completion__=None,
+                                         __provider_response_pending_effects__=None) -> dict:
+        require(await self.provider_response_enabled(__body__, __metadata__, __request__,
+                    __provider_response_streaming__=__provider_response_streaming__,
+                    __provider_response_completion__=__provider_response_completion__),
+                "anonymizer_response_not_selected")
+        require(__provider_response_streaming__ is True and type(__provider_response_pending_effects__) is bool,
+                "anonymizer_response_completion_context")
+        producer = __request__.state._corp_anonymizer_native_producers[id(__metadata__)]
+        if producer.get("provider_error") is not None:
+            raise HTTPException(status_code=502, detail=producer["provider_error"])
+        require(not producer.get("round_rejected"), "anonymizer_response_round_rejected")
+        if producer.get("terminal_accepted"):
+            return body
+        if (__provider_response_pending_effects__ is False
+                and producer.get("native_incomplete") in ("length", "content_filter", "response.incomplete", "refusal")):
+            return body
+        raise HTTPException(status_code=503, detail={
+            "message": "Provider response did not complete; current-round actions were not executed.",
+            **({"reason": producer["native_incomplete"]} if producer.get("native_incomplete") else {}),
+        })
 
     async def stream(self, event: dict, __metadata__: dict = None, __request__=None) -> dict:
         metadata = __metadata__

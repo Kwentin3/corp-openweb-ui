@@ -111,7 +111,7 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
         self.filter.valves.anonymizer_response_barrier = True
         self.assertFalse(self.filter.valves.anonymizer_operations)
         prepared = await self.sign()
-        self.assertTrue(await self.filter.provider_response_enabled(prepared, self.metadata, self.request))
+        self.assertTrue(await self.filter.provider_response_enabled(prepared, self.metadata, self.request, __provider_response_streaming__=False, __provider_response_completion__=None))
         before = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]
         before["response_accepted"] = True
         await self.sign(prepared)
@@ -129,7 +129,7 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
             before = copy.deepcopy(body)
             prepared = await self.sign(body)
             self.assertEqual({key: value for key, value in prepared.items() if key != "litellm_metadata"}, before)
-            self.assertTrue(await self.filter.provider_response_enabled(prepared, self.metadata, self.request))
+            self.assertTrue(await self.filter.provider_response_enabled(prepared, self.metadata, self.request, __provider_response_streaming__=False, __provider_response_completion__=None))
             claims = protocol.decode_api_call(prepared["litellm_metadata"]["owui_budget_provenance"], SECRET,
                 user_id=USER, model=MODEL)
             self.assertEqual(claims["anonymizer"]["continuity"], "new")
@@ -142,7 +142,7 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("response_accepted", private)
             event = {"choices": [{"message": {"content": "accepted"}}], "provider_specific_fields": {
                 "corporate_anonymizer_receipt": protocol.sign_anonymizer_receipt(SECRET, private["receipt"])}}
-            admitted = await self.filter.provider_response(event, prepared, self.metadata, self.request)
+            admitted = await self.filter.provider_response(event, prepared, self.metadata, self.request, __provider_response_streaming__=False, __provider_response_completion__=None)
             self.assertEqual(admitted["choices"][0]["message"]["content"], "accepted")
             self.assertNotIn("corporate_anonymizer_receipt", admitted["provider_specific_fields"])
             self.chats.get_chat_by_id_and_user_id.assert_not_called()
@@ -155,7 +155,7 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
         prepared = await self.sign()
         with self.assertRaisesRegex(ValueError, "anonymizer_response_receipt_required"):
             await self.filter.provider_response({"choices": [{"message": {"content": "withheld"}}]},
-                prepared, self.metadata, self.request)
+                prepared, self.metadata, self.request, __provider_response_streaming__=False, __provider_response_completion__=None)
         self.metadata["tools"] = {"fixture": {"callable": lambda: None}}
         with self.assertRaisesRegex(ValueError, "anonymizer_api_return_context"):
             await self.sign()
@@ -189,7 +189,7 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
         self.filter.valves.anonymizer_response_barrier = True
         prepared = await self.sign()
         self.assertNotEqual(self.metadata[extension.ISSUED_SCOPE].get("category"), "api")
-        self.assertTrue(await self.filter.provider_response_enabled(prepared, self.metadata, self.request))
+        self.assertTrue(await self.filter.provider_response_enabled(prepared, self.metadata, self.request, __provider_response_streaming__=False, __provider_response_completion__=None))
 
     async def test_response_barrier_on_other_native_connection_refuses_instead_of_exempting(self):
         self.connection.return_value = ("https://unqualified-provider.invalid/v1", "synthetic-other-key", {})
@@ -717,17 +717,17 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
 
         self.chats.edit_message_output = edit_message
         control = {"selected_model_id": MODEL}
-        self.assertIs(await self.filter.provider_response(control, prepared, self.metadata, self.request), control)
+        self.assertIs(await self.filter.provider_response(control, prepared, self.metadata, self.request, __provider_response_streaming__=True, __provider_response_completion__='server-tools-v1'), control)
         self.assertNotIn("response_accepted", producer)
         self.assertEqual(writes, [])
         with self.assertRaisesRegex(ValueError, "anonymizer_response_receipt_required"):
             await self.filter.provider_response({"choices": [{"delta": {"content": "withheld"}}]},
-                prepared, self.metadata, self.request)
+                prepared, self.metadata, self.request, __provider_response_streaming__=True, __provider_response_completion__='server-tools-v1')
         self.assertNotIn("response_accepted", producer)
         self.assertEqual(writes, [])
         event = {"choices": [{"delta": {"content": "accepted"}}], "provider_specific_fields": {
             "corporate_anonymizer_receipt": protocol.sign_anonymizer_receipt(SECRET, producer["receipt"])}}
-        admitted = await self.filter.provider_response(event, prepared, self.metadata, self.request)
+        admitted = await self.filter.provider_response(event, prepared, self.metadata, self.request, __provider_response_streaming__=True, __provider_response_completion__='server-tools-v1')
         self.assertEqual(admitted["choices"][0]["delta"]["content"], "accepted")
         self.assertTrue(producer["response_accepted"])
         self.assertEqual(writes, [(CHAT, ANSWER)])
@@ -762,7 +762,7 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
                 elif case == "internal": self.request.state.internal = True
                 elif case == "nonstream": prepared["stream"] = False
                 with self.assertRaises(ValueError):
-                    await self.filter.provider_response(control, prepared, self.metadata, self.request)
+                    await self.filter.provider_response(control, prepared, self.metadata, self.request, __provider_response_streaming__=True, __provider_response_completion__='server-tools-v1')
                 self.assertNotIn("response_accepted", producer)
                 self.assertNotIn("meta", self.messages[(CHAT, ANSWER)])
 
@@ -770,7 +770,7 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
         self.arena_context()
         self.filter.valves.anonymizer_response_barrier = False
         prepared = await self.sign()
-        self.assertFalse(await self.filter.provider_response_enabled(prepared, self.metadata, self.request))
+        self.assertFalse(await self.filter.provider_response_enabled(prepared, self.metadata, self.request, __provider_response_streaming__=True, __provider_response_completion__='server-tools-v1'))
         self.assertFalse(hasattr(self.request.state, "_corp_anonymizer_native_producers"))
 
     async def test_native_arena_signs_selected_provider_without_rewriting_saved_wrapper(self):
