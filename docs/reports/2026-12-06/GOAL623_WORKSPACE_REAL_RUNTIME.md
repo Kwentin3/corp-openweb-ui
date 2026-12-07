@@ -503,7 +503,8 @@ OfficeCLI 1.0.152/OpenXML SDK 3.4.1 свернул шесть явных `tblLoo
 равнозначный `val` у четырёх таблиц. Исходный FAIL и оба DOCX сохранены;
 result SHA256 `9ffe29e3f4af037274f5ffd9c0784d2b247d26c21f639e84bb40fd75e32c6539`.
 Остальные Word parts совпали. В custom properties изменился только штатный
-`OfficeCLI.LastModified`; бизнес-значения сохранились.
+`OfficeCLI.LastModified`. Бизнес-реквизитов в custom properties утверждённого
+шаблона нет; их отсутствие сохранено.
 
 Source-кандидат `4de7c580` сравнивает эти два представления у того же XML owner,
 только когда все шесть известных флагов согласованы с четырёхзначной hex-маской.
@@ -523,7 +524,10 @@ Source-кандидат `4de7c580` сравнивает эти два предс
 настоящий File/CLI ABI: batch64, batch7 и заключительный fldLock вернули HTTP200,
 пройден API postcondition, query проверил все 71 значения и исходные defaults,
 скачивание и native attachment readback совпали. Итоговый DOCX сохранён,
-115909 bytes. Последняя отдельная команда отрисовки `view --grid 2` превысила
+115909 bytes, SHA256 `2ae60223bd12383892a7ba1ea7aaaf52557de21d80427cc2d41e3c8e215a92d6`.
+Во всех трёх сохранённых версиях изменился только audit `OfficeCLI.LastModified`,
+71 исходное значение defaults сохранено; validation вернул ноль ошибок.
+Последняя отдельная команда отрисовки `view --grid 2` превысила
 30 s, поэтому общий run остаётся FAIL, PNG/визуальная приёмка не достигнуты.
 Полный процесс создания файла ради рендера повторять не требуется.
 Receipt SHA256 `f1c72de52734298462e4744147672bc705361303653e7b01ff3f759bbe2f5fae`.
@@ -533,6 +537,90 @@ Receipt SHA256 `f1c72de52734298462e4744147672bc705361303653e7b01ff3f759bbe2f5fae
 на техническом входе с 71 XML-командой, без настоящей модели, Session restoration
 или дочернего чата. Свежий Word/F9, планирование настоящей LLM и обычный запрос
 с 41 фактом остаются отдельной приёмкой.
+
+Отдельный readonly render `809157c02dda4e8c97c927c109dcbf15` на том же DOCX
+с пределом 90 s завершился успешно. Grid2 PNG `60788c48` обрезал низ страниц3/4
+из-за viewport1920, поэтому его одного для визуальной приёмки недостаточно.
+Два штатных single-page view в Run `8d9641b46b5246b18dec0875a93f31a1` показали
+последние страницы полностью: реквизиты, банки, подписи, приложение, услуга,
+количество1, цена/сумма60000 и отсутствие НДС согласованы. Подсказок, наложений
+и потери текста нет. Перенос цены внутри ячейки читаем, исходную геометрию
+шаблона ради образца не меняли. Вместе с первыми двумя страницами это полная
+локальная HTML-визуальная проверка технического образца, не Word/F9 или гарантия
+точной Word-пагинации. Connected Word session отсутствовал; COM не запускался.
+
+Single-page PNG SHA256: `64b1027b706562e6cdc882539ea42375d5fdd88c253c780a9139d96a2e5cf1f6`
+и `a5909b8a4bbe15e49c3d55e3ece136a1c830d861e8e7c5b1f270c21a002b2c74`.
+В render-окнах3+5 evidence SHA совпали; собственные контейнеры/stages удалены,
+SSH закрыт. Байты финального DOCX не менялись. Копии для сотрудника сохранены
+в `local/goal623-stage1/office-template-file/goal623-complete-contract-technical-sample-20261207.docx`
+и PNG рядом; приватные файлы в Git не добавлены.
+
+Окончательный native export `99da260c305d43ada1bf19ca75b52ae4` на source4de
+подтвердил14 tools/DTO/resolved component/const+enum на прежнем b4 и конвертере7f1.
+Raw `71f577a64e9cad1e0878e2c1848c3efd492f526a71d572ae2b1083d9c6602f81`,
+UTF-8 canonical `a5f90273b7ade007173df10d506f8cbf48c160a530a972712b06082b4ff62241`,
+native tools `9796909d55e4e78c07315d617d848e46e1f7d4af1fb2ec771d329a4ccc78d737`.
+Четыре evidence SHA совпали, контейнер/stage удалены, SSH закрыт.
+Три source-unit new/old/altered прошли за1,45s: новая14 допущена, предыдущаяc3
+и изменённый raw отказаны. Это не повтор native11/39 UI qualification.
+Исходники e953/4de/b3ed интегрированы в общую ветку как5d71/c4a3/12c4;
+проверенный File ABI и schema producer не подменяют ещё не выполненный
+native parent/child + настоящий NER/Session restoration и ordinary LLM.
+
+## #630: существующий пакет, адресная native-квалификация
+
+Владелец уточнил, что доделка согласованного патча не требует нового апрува.
+Принятый первый security cut реализован в существующем provider-response,
+без нового пакета/store/БД/tasks retention. Три core-файла: middleware
+`2fde282ed365fd0aacd4bf1159f8282377a5435738eb7faa1ba42fadd7153675`,
+router `3f9b13e30d36156e232e63b2ac35ea2a5450f70e57c1138472d2dc05912ba6c0`,
+main `551ddf470927a5679c3f4367e49e5a1c97474ceacc3821ec68d3b0a7e87b3851`.
+Pure tool queue harvest идёт до EOF admission, completed emits/effects — после.
+Все наблюдавшиеся tool slots должны иметь реально допущенные аргументы;
+OPEN без arguments не получает terminal, корректный `{}` работает.
+Main задаёт private actual async UI route; прежний SQL owner сохраняет admitted
+partial, без второй записи в main. OFF failure branch не расширялась ради этого.
+
+Первый meaningful native Run `810389ea73794d96a5e65f469d86e7fe` прошёл installer9
+и30 history/checkpoint/round2/next-turn/once/None/unsaved checks, затем обнаружил
+реальную утечку HTTP при capability отказе до первого yield. Незапущенный lazy
+iterator не выполняет finally на aclose. Исправлен владелец: native router
+прикрепляет `BackgroundTask(cleanup_response, r)`, а middleware потребляет
+тот же callback один раз при ошибке и через ASGI/finally. Shared session не
+закрывается. Тест исполняет фактический constructor native router, включая
+его реальные globals, и сохраняет raw.closed/connector/reuse assertions.
+Стандартный [паттерн streaming BackgroundTask](https://www.python-httpx.org/async/)
+применён к существующему native cleanup; чтения первого chunk ради cleanup нет.
+
+Native B `95d4fa45b90f4c2fa1f2c6ff8ba1c622` прошёл installer9,42 native checks
+(2setup+40 transport/scope/legacy) и14 completion tests без skip за0,607s для
+последней группы. API/portal raw HTTP закрыт, callback ровно один, shared session
+жив и пригоден к повторному запросу. Generic optional filters, ошибки, OFF scope
+и отказ legacy CI до эффектов прошли. Generic fixture отделён от явного
+completion opt-in у того же native Function loader. Предыдущие30 history checks
+не повторялись и не прибавляются к числу42 нового кандидата.
+
+Квалификация выполнена в ограниченном временном DockerRun на exact baseline39:
+штатный installer/check/apply/check, три фактических SHA, native tests. Это
+source overlay в удалённом COW-контейнере, не новый release image и не full UI.
+Прежние build-probe FAIL сохранены: BuildKit не вошёл в requested parent;
+legacy дошёл только до metadata ARG за20s, неправильный parent этим не доказан.
+Дальнейшие build-probe повторы прекращены, source qualification выполнена
+прямым штатным контейнером. Release artifact/CI и общий контекст с новым Office
+принимаются отдельно; production не менялся.
+
+Native B pins/report/run SHA256:
+`b217a1c82148c0ca8ca9d6b9b42fcdb26c8249d978eaa2289d6ae3e188fed9f8` /
+`f482271eba9e1e56e75ed3eeaccd9a6e8f8daec3f05518afc5eb6009d81deaf0` /
+`deaca8a1848dff1b15075bc33c04f4f5c452291eba396271b7aeda9dd074f66d`.
+Все owned containers завершены, SSH закрыт. Пять собственных remote stages
+удалены после сохранения178 файлов/4 959 112B с проверенными SHA локально;
+baseline images/cache/чужие stages не затронуты. Cleanup receipt
+`f58d2450d69a270e05c6b5be3641334f9e6e1842048a548b44f3a1b58b2f6c05`.
+Первые FAIL/raw, rollback и некоммиченный SQL progress при DB failure сохраняют
+свои прежние границы: native tasks cleanup может потерять uncommitted partial;
+committed A остаётся. Новый retention subsystem не добавлен.
 
 ## Что остаётся непроверенным
 

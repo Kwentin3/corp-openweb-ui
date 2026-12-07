@@ -130,12 +130,27 @@ systemd, HTTPS и существующий Compose-владелец шлюза.
 на фиксированных внешних ответах. Для непотокового Responses 04.12 владелец
 отдельно согласовал сохранение carrier в конвертере: две строки реализованы в том
 же пакете provider-response, с pins и условием удаления для каждого файла.
-Middleware остаётся прежним `9fc3dcd8`, router — кандидат `7b6278d4`;
-квалификация нового изолированного образа прошла на пяти actual native вызовах:
+В редакции 04.12 middleware оставался `9fc3dcd8`, router — `7b6278d4`;
+квалификация того изолированного образа прошла на пяти actual native вызовах:
 текст и tool-call protocol приняты после SQL commit, storage failure и два
 terminal-случая остановлены до выдачи. Существующий guardrail
 уже останавливает nonstream incomplete/error/refusal до восстановления и receipt.
 Финансовая и пользовательская сквозная приёмка этим не подтверждены.
+07.12 владелец уточнил: доработка существующего патча не требует повторного
+апрува. Принятый review #630 реализован в том же пакете, теперь с тремя
+изменяемыми core-файлами: middleware `2fde282e`, main `551ddf47`, router `3f9b13e3`.
+Сбор native tool queue предшествует EOF admission; completed emits и эффекты
+идут после него. Подписанный terminal требует допущенных аргументов каждого
+наблюдавшегося tool slot. Main передаёт приватный признак реального async UI route,
+а прежний SQL owner сохраняет admitted partial без второго writer.
+Роутер прикрепляет штатный BackgroundTask к native HTTP cleanup; middleware
+потребляет callback один раз при раннем отказе и через ASGI/finally.
+Штатный installer на exact baseline39 прошёл девять групп, включая upgrade
+9fc/7b, idempotence и отказ до записи при drift. Адресный native B прошёл
+42 проверки и 14 completion tests без skip; реальный HTTP response закрывается,
+shared session сохраняется. Это временный bounded DockerRun с source overlay,
+не новый release image, browser или приёмка всего портала. Потеря uncommitted
+partial при штатном tasks cleanup после DB failure остаётся явным ограничением.
 Кандидаты служебных Tasks и API без сохранённого чата используют тот же codec,
 auth signer и carrier. Service Pipe проверяет actor/chat/call/model/task до
 возврата служебного результата. Для API сервер создаёт operation UUID;
@@ -216,17 +231,22 @@ executor/OpenAPI/config, а публичные dispatch names — от stock bui
 проверяет actual registry/function identity, каноническую native-схему и отдельно
 квалифицированный источник конкретной версии. Разрешены stock builtin source
 `e0902387` образа `a621` и четырёхполевые контракты OfficeCLI 1.0.152 из raw native
-Config `connection.spec`: новый export `e8a05695` / UTF-8 canonical `9eaa3e7b`.
-Прежний `5d85f39e` не даёт разрешения новому cache-only flow. Native export14
-проверен; source-unit допускает новую14 и отказывает старой/изменённой версии.
-Actual issuer/Google wire v1 подтверждены r4: 434 Office occurrences в 31 scopes,
+Config `connection.spec`: текущий export `71f577a6` / UTF-8 canonical `a5f90273`.
+Предыдущие `5d85f39e`, v1 `9eaa3e7b` и v2 `c3c025db` не дают разрешения
+текущему cache-only flow. Native export14 и три source-unit new/old/altered
+проверены на текущем producer; актуальная native UI39 qualification ещё впереди.
+Actual issuer/Google wire исторического v1 подтверждены r4: 434 Office occurrences в 31 scopes,
 пять Gemini-профилей в обоих режимах с сохранёнными singletonenum constraints.
 Неизменный v1 text-catalogue/Task union включает 36 положительных основных
 сценариев, шесть Tasks и 12 ожидаемых отказов; два API policy controls отдельно.
 Task6 проверил native history/title/Tags, SQLite/Socket, восстановление Session
 и текущий Terra buffered transport. Предыдущие 11/7/9 и 3-user окна ниже
-сохраняют собственные привязки; Office-файл, новая версия Office, #630,
-браузер, реальная LLM и весь продукт этим не квалифицированы.
+сохраняют собственные привязки. Текущий Office прошёл реальный File/CLI процесс:
+71 значения/defaults, fldLock, download/attachment и локальный HTML-просмотр.
+Уникальные XPath без [1] проверяет прежний DOM owner; полные согласованные
+tblLook flags и val сравниваются как равнозначные, прочие Word parts сохраняются.
+Audit LastModified может обновляться. Это технический вход; реальная LLM,
+native parent/child с NER/Session, Word/F9 и весь продукт ещё не приняты.
 Native loader меняет display-info загруженного OpenAPI; поэтому отдельно требуется
 совпадение digest native-converted/cleaned операции raw source, loaded owner и
 фактической advertised schema. Изменение версии требует повторной
@@ -338,7 +358,7 @@ LLM/detector/financial/Office IO leaves; реальный Office-артефак�
 3. **OpenWebUI `status-position-v0.12.2`** (1 Svelte-файл) — позиция статуса `after_content` под ответом.
 4. **OpenWebUI `provider-context-v0.12.2`** (1 router seam, выключен по умолчанию) — операторская запись финального JSON-запроса к провайдеру.
 5. **LiteLLM `positive-floor-v1.105.1`** (`floor.patch`) — защита месячного сброса счётчика от старого cached DB floor.
-6. **Изолированный кандидат OpenWebUI `provider-response-v0.12.2`** (2 backend-файла) — прежний response/checkpoint middleware и согласованная проекция carrier в nonstream Responses router; на рабочем портале не установлен.
+6. **Изолированный кандидат OpenWebUI `provider-response-v0.12.2`** (3 backend-файла) — response/checkpoint/EOF middleware, private route contract в main, carrier и native HTTP cleanup в router. Installer/native B/completion прошли в bounded source-overlay контейнере; на рабочем портале не установлен.
 
 ## Что на хосте и что заморожено
 
