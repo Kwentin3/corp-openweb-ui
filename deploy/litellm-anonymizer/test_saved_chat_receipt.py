@@ -805,7 +805,7 @@ class SavedChatProof:
                         self.check("native final tool schema survives CC or Responses conversion in full",
                             catalog_function_schemas(prepared_tools) == catalog_function_schemas(observations[0]["before"].get("tools")), model=model)
                     self.check("provider wire retains complete actual function schemas",
-                        catalog_wire_schemas(observations[0]["before"], "openai") == catalog_wire_schemas(calls[0]["body"], wanted), model=model)
+                        catalog_wire_schemas(observations[0]["after"], "openai") == catalog_wire_schemas(calls[0]["body"], wanted), model=model)
                     if wanted != "openai" or backend.get("model_info", {}).get("mode") != "responses":
                         self.check("provider-specific opaque Responses state never crosses to CC wire",
                             OPAQUE not in json.dumps(calls, ensure_ascii=False)
