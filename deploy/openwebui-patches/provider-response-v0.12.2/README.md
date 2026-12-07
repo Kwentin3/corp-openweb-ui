@@ -31,6 +31,10 @@ The ordinary image owner is
 `deploy/openwebui-upgrade-0122/runtime.Dockerfile`; its existing context packager
 and mandatory `active-ci` component selection include this bundle and its affected
 installer check. No second installer, builder or package is introduced.
+The existing context packager ships the package's Python/JSON files; public
+`.patch` diffs remain source review artifacts. Main's actual replacement code is
+in the deployed `apply_response.py`. The committed-export test checks those
+runtime bytes and the source main diff's binding to the shipped manifest.
 
 The router projection performs no receipt parsing or provider-status decision.
 The existing gateway post hook rejects nonstream Responses non-completed/error/
