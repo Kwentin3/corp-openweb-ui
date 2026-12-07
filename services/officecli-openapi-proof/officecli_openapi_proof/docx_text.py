@@ -15,6 +15,95 @@ WORD = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
 WORD_NS = WORD[1:-1]
 
 
+# Exact native operation published by the approved template guide. This grants
+# no general XML editing authority during final restoration.
+FORMTEXT_LOCK_COMMAND = {
+    'command': 'raw-set', 'part': '/document',
+    'xpath': '/w:document/w:body//w:fldChar[w:ffData]',
+    'action': 'setattr', 'xml': 'w:fldLock=true',
+}
+
+
+def _body_fields(body):
+    """Existing simple native body field binding, shared by both finalizers."""
+    fields, opened, separated = [], None, None
+    for field in body.getElementsByTagNameNS(WORD_NS, 'fldChar'):
+        paragraph = field.parentNode.parentNode
+        if paragraph.namespaceURI != WORD_NS or paragraph.localName != 'p':
+            raise ValueError('unsupported field wrapper')
+        kind = field.getAttributeNS(WORD_NS, 'fldCharType')
+        if kind == 'begin' and opened is None:
+            opened, separated = field, None
+        elif (kind == 'separate' and opened is not None
+              and opened.parentNode.parentNode is paragraph and separated is None):
+            separated = field
+        elif (kind == 'end' and opened is not None
+              and opened.parentNode.parentNode is paragraph and separated is not None):
+            fields.append((opened, separated, field))
+            opened = separated = None
+        else:
+            raise ValueError('nested or malformed field boundary')
+    if opened is not None:
+        raise ValueError('unclosed field')
+    return fields
+
+
+def require_locked_formtext(source: Path, result: Path, commands) -> None:
+    """Verify native CLI locked only the actual form fields and retained their data."""
+    def fields(package):
+        document = minidom.parseString(package.read('word/document.xml'))
+        bodies = document.getElementsByTagNameNS(WORD_NS, 'body')
+        if len(bodies) != 1:
+            raise ValueError('missing native body')
+        records = []
+        for begin, separate, end in _body_fields(bodies[0]):
+            runs = list(begin.parentNode.parentNode.childNodes)
+            first, split, last = (runs.index(node.parentNode) for node in (begin, separate, end))
+            if not first < split < last:
+                raise ValueError('ambiguous native field runs')
+            metadata = begin.getElementsByTagNameNS(WORD_NS, 'ffData')
+            span = ''.join(node.toxml() for node in runs[first:last + 1])
+            cached = ''.join(text.firstChild.data if text.firstChild else ''
+                for run in runs[split + 1:last] if run.nodeType == run.ELEMENT_NODE
+                for text in run.getElementsByTagNameNS(WORD_NS, 't'))
+            identity = begin.cloneNode(deep=True)
+            if identity.hasAttributeNS(WORD_NS, 'fldLock'):
+                identity.removeAttributeNS(WORD_NS, 'fldLock')
+            records.append((bool(metadata), identity.toxml(), cached, span,
+                            begin.getAttributeNS(WORD_NS, 'fldLock')))
+        if (sum(item[0] for item in records) != len(bodies[0].getElementsByTagNameNS(WORD_NS, 'ffData'))
+                or not any(item[0] for item in records)):
+            raise ValueError('ambiguous or absent native form fields')
+        return records
+
+    try:
+        with ZipFile(source) as before, ZipFile(result) as after:
+            old, new = fields(before), fields(after)
+            if len(old) != len(new):
+                raise ValueError('native field inventory changed')
+            for left, right in zip(old, new):
+                if left[0] != right[0]:
+                    raise ValueError('native field identity changed')
+                if not left[0]:
+                    if left[3] != right[3]:
+                        raise ValueError('PAGE or other non-form field changed')
+                    continue
+                expected = left[2]
+                for command in commands[:-1]:
+                    expected = expected.replace(command['props']['find'], command['props']['replace'])
+                if left[1] != right[1] or right[4] != 'true' or right[2] != expected:
+                    raise ValueError('form metadata, lock or cached value differs')
+            # The prescribed command targets only the body. Header/footer PAGE
+            # fields and all other Word parts remain the original bytes.
+            parts = {name for name in before.namelist() if name.startswith('word/') and name != 'word/document.xml'}
+            if parts != {name for name in after.namelist() if name.startswith('word/') and name != 'word/document.xml'}:
+                raise ValueError('Word part inventory changed')
+            if any(before.read(name) != after.read(name) for name in parts):
+                raise ValueError('non-body Word part changed')
+    except (BadZipFile, KeyError, ValueError, TypeError, AttributeError, ExpatError) as error:
+        raise OfficeCliFailure('locked FORMTEXT restoration changed native fields or preserved metadata') from error
+
+
 def require_docx_package(path: Path) -> None:
     """Confirm the actual Word main part, independently of a caller filename."""
     try:
@@ -61,23 +150,7 @@ def synchronize_formtext_defaults(path: Path, officecli) -> None:
                 if name.startswith('word/') and name.endswith('.xml') and name != 'word/document.xml':
                     if minidom.parseString(package.read(name)).getElementsByTagNameNS(WORD_NS, 'ffData'):
                         raise ValueError('form field outside the body')
-            # Confirm simple, same-paragraph field boundaries, not their results.
-            opened, separated = None, False
-            for field in body[0].getElementsByTagNameNS(WORD_NS, 'fldChar'):
-                paragraph = field.parentNode.parentNode
-                if paragraph.namespaceURI != WORD_NS or paragraph.localName != 'p':
-                    raise ValueError('unsupported field wrapper')
-                kind = field.getAttributeNS(WORD_NS, 'fldCharType')
-                if kind == 'begin' and opened is None:
-                    opened, separated = paragraph, False
-                elif kind == 'separate' and opened is paragraph and not separated:
-                    separated = True
-                elif kind == 'end' and opened is paragraph and separated:
-                    opened = None
-                else:
-                    raise ValueError('nested or malformed field boundary')
-            if opened is not None:
-                raise ValueError('unclosed field')
+            _body_fields(body[0])
 
             result = json.loads(officecli.run('query', str(path), 'formfield', '--json').text)
             rows = result.get('data', {}).get('results')

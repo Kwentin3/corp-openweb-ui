@@ -23,7 +23,8 @@ from .officecli import (
 )
 from .rendering import RenderOfficeRequest, checked_png
 from .word_text_response import OfficeCliDocumentResult, validate_word_text_result
-from .docx_text import body_paragraphs, require_preserved_text, synchronize_formtext_defaults
+from .docx_text import (FORMTEXT_LOCK_COMMAND, body_paragraphs, require_locked_formtext,
+                        require_preserved_text, synchronize_formtext_defaults)
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 from .openwebui_client import (
@@ -75,7 +76,10 @@ def _check_finalization_source(request, source_sha256: str, format: str, source=
     marker, _ = _anonymizer_markers()
     if not request.file_id or expected is None:
         raise OpenWebUiFailure("final restoration requires an explicit file_id and its source SHA256")
-    for command in request.commands:
+    for index, command in enumerate(request.commands):
+        if (format == "docx" and index == len(request.commands) - 1
+                and command == FORMTEXT_LOCK_COMMAND):
+            continue
         props = command.get("props")
         path = command.get("path")
         keys = {"command", "path", "props"} | ({"expected_masked_value"} if format != "docx" else set())
@@ -112,6 +116,10 @@ def _check_finalized_copy(request, result: Path, format: str, *, source=None, of
     if not request.anonymizer_finalize:
         return
     marker, marker_like = _anonymizer_markers()
+    if format == "docx" and request.commands[-1] == FORMTEXT_LOCK_COMMAND:
+        if source is None:
+            raise OfficeCliFailure("locked FORMTEXT restoration requires its actual source snapshot")
+        require_locked_formtext(source, result, request.commands)
     prefix = {"docx": "word/", "xlsx": "xl/", "pptx": "ppt/"}[format]
     try:
         with ZipFile(result) as archive:
@@ -127,6 +135,8 @@ def _check_finalized_copy(request, result: Path, format: str, *, source=None, of
     # than declaring every marker-looking result an unresolved sensitive value.
     allowed_literals = {}
     for command in request.commands:
+        if format == "docx" and command == FORMTEXT_LOCK_COMMAND:
+            continue
         props = command["props"]
         before = props["find"] if format == "docx" else command["expected_masked_value"]
         if not any(found.group("kind") == "LIT" for found in marker.finditer(before)):
@@ -151,6 +161,8 @@ def _check_finalized_copy(request, result: Path, format: str, *, source=None, of
     if unresolved:
         raise OfficeCliFailure("Office final restoration left unresolved markers; no final copy was published")
     for command in request.commands:
+        if format == "docx" and command == FORMTEXT_LOCK_COMMAND:
+            continue
         props = command["props"]
         value = props["replace"] if format == "docx" else props["value"] if format == "xlsx" else props["text"]
         # PPTX paragraph boundaries are not XML text nodes. Native get keeps
@@ -331,7 +343,7 @@ NativeWordBatchItem = SerializeAsAny[Annotated[
 
 
 class ApplyOfficeBatchRequest(NativeDocxReference):
-    anonymizer_finalize: bool = Field(default=False, description="Final local restoration after inspecting the masked layout. Completed legacy FORMTEXT values also become their defaults so Word keeps them on open/F9; do not render this restored copy to an external model.")
+    anonymizer_finalize: bool = Field(default=False, description="Final local restoration after inspecting the masked layout. The prescribed final FORMTEXT lock operation preserves original defaults; otherwise completed legacy FORMTEXT values also become their defaults for Word open/F9. Never send the restored preview to an external model.")
     expected_source_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$",
         description="SHA256 of the exact selected masked source; mandatory for final restoration.")
     output_name: str = Field(min_length=6, max_length=120)
@@ -1112,7 +1124,7 @@ def create_app(
                     ),
                 )
                 batch_result = _officecli_json(batch_output, "batch")
-                if request.anonymizer_finalize:
+                if request.anonymizer_finalize and request.commands[-1] != FORMTEXT_LOCK_COMMAND:
                     synchronize_formtext_defaults(result_path, officecli)
                 validation_output = officecli.run(
                     "validate", str(result_path), "--json"

@@ -329,3 +329,126 @@ def test_docx_finalize_synchronizes_before_validate_and_hash_without_bypassing_m
         assert response.json()["result_sha256"] == sha256(files.uploaded_bytes).hexdigest() != cli.before_sync_sha
         assert files.source == original
         assert response.json()["source_bytes_preserved"]
+
+LOCK = {"command": "raw-set", "part": "/document",
+        "xpath": "/w:document/w:body//w:fldChar[w:ffData]",
+        "action": "setattr", "xml": "w:fldLock=true"}
+
+
+@pytest.mark.parametrize("changed", [
+    {"xml": "w:dirty=true"}, {"xml": "w:fldLock=false"}, {"xml": "w:fldLock=1"},
+    {"part": "/header1"}, {"xpath": "/w:document//w:fldChar"},
+    {"action": "replace"}, {"extra": "forbidden"},
+])
+def test_finalization_lock_cannot_expand_xml_authority(changed):
+    cli, files = RecordingOfficeCli(), RecordingOpenWebUi(source=formtext_package())
+    response = TestClient(create_app(cli, files, settings())).post(
+        "/v1/officecli/documents/apply-batch", headers=HEADERS,
+        json={"file_id": "source", "output_name": "final.docx", "anonymizer_finalize": True,
+              "expected_source_sha256": sha256(files.source).hexdigest(), "commands": [{**LOCK, **changed}]})
+    assert response.status_code >= 400 and files.uploaded is None
+    assert cli.calls == []
+
+
+@pytest.mark.parametrize("commands", [
+    [LOCK, {"command": "set", "path": "/body", "props": {"find": MARKER, "replace": "Person A"}}],
+    [LOCK, LOCK],
+])
+def test_finalization_lock_must_be_the_only_metadata_operation_and_last(commands):
+    cli, files = RecordingOfficeCli(), RecordingOpenWebUi(source=formtext_package())
+    response = TestClient(create_app(cli, files, settings())).post(
+        "/v1/officecli/documents/apply-batch", headers=HEADERS,
+        json={"file_id": "source", "output_name": "final.docx", "anonymizer_finalize": True,
+              "expected_source_sha256": sha256(files.source).hexdigest(), "commands": commands})
+    assert response.status_code >= 400 and files.uploaded is None and cli.calls == []
+
+
+@pytest.mark.parametrize("kind,extension", [("spreadsheets", "xlsx"), ("presentations", "pptx")])
+def test_formtext_lock_is_not_foreign_format_authority(kind, extension):
+    cli, files = RecordingOfficeCli(), RecordingOpenWebUi()
+    response = TestClient(create_app(cli, files, settings())).post(
+        f"/v1/officecli/{kind}/apply-batch", headers=HEADERS,
+        json={"file_id": "source", "output_name": "final." + extension, "anonymizer_finalize": True,
+              "expected_source_sha256": sha256(files.source).hexdigest(), "commands": [LOCK]})
+    assert response.status_code >= 400 and files.uploaded is None and cli.calls == []
+
+
+def locked_formtext_source(count=1, value=MARKER):
+    page = ('<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+            '<w:r><w:instrText> PAGE </w:instrText></w:r>'
+            '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>7</w:t></w:r>'
+            '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>')
+    output = BytesIO()
+    with ZipFile(BytesIO(formtext_package(value))) as source, ZipFile(output, "w") as target:
+        for item in source.infolist():
+            data = source.read(item.filename)
+            if item.filename == "word/document.xml":
+                text = data.decode()
+                field = text[text.index('<w:p '):text.index('</w:p>') + len('</w:p>')]
+                data = text.replace(field, field * count).replace('</w:body>', page + '</w:body>').encode()
+            target.writestr(item, data)
+        target.writestr("word/footer1.xml", f'<w:ftr xmlns:w="{W}">{page}</w:ftr>')
+    return output.getvalue()
+
+
+@pytest.mark.parametrize("count,mutation", [
+    (1, None), (3, None), (1, "missing_lock"), (3, "partial_lock"),
+    (1, "default"), (1, "name"), (1, "cached"), (1, "PAGE"), (1, "footer"),
+])
+def test_locked_finalization_checks_actual_fields_cache_and_metadata_before_publish(count, mutation):
+    from xml.dom import minidom
+    class LockingNativeCli(RecordingOfficeCli):
+        def run(self, *args, input_text=None):
+            if args[0] == "query":
+                pytest.fail("locked native path must preserve defaults without synchronization/query")
+            if args[0] == "batch":
+                self.calls.append(args)
+                self.inputs.append(input_text)
+                commands = json.loads(input_text)
+                assert commands[-1] == LOCK and len(commands) == 2
+                path, output = Path(args[1]), BytesIO()
+                with ZipFile(path) as source, ZipFile(output, "w") as target:
+                    for item in source.infolist():
+                        data = source.read(item.filename)
+                        if item.filename == "word/document.xml":
+                            data = data.replace(MARKER.encode(), b"Person A")
+                            if mutation != "missing_lock":
+                                data = data.replace(b'w:fldCharType="begin"><w:ffData>',
+                                    b'w:fldCharType="begin" w:fldLock="true"><w:ffData>',
+                                    1 if mutation == "partial_lock" else -1)
+                            if mutation == "default":
+                                data = data.replace(b"Original role", b"Overwritten default")
+                            elif mutation == "name":
+                                data = data.replace(b'w:val="party"', b'w:val="foreign"')
+                            elif mutation == "cached":
+                                data = data.replace(b"Person A", b"Wrong participant")
+                            elif mutation == "PAGE":
+                                data = data.replace(b'<w:t>7</w:t>', b'<w:t>8</w:t>')
+                        elif item.filename == "word/footer1.xml" and mutation == "footer":
+                            data = data.replace(b'<w:t>7</w:t>', b'<w:t>8</w:t>')
+                        target.writestr(item, data)
+                path.write_bytes(output.getvalue())
+                return office_output(*args, payload={"success": True})
+            return super().run(*args, input_text=input_text)
+    cli, files = LockingNativeCli(), RecordingOpenWebUi(source=locked_formtext_source(count))
+    original = files.source
+    response = TestClient(create_app(cli, files, settings())).post(
+        "/v1/officecli/documents/apply-batch", headers=HEADERS,
+        json={"file_id": "source", "output_name": "locked-final.docx", "anonymizer_finalize": True,
+              "expected_source_sha256": sha256(original).hexdigest(), "commands": [
+                  {"command": "set", "path": "/body", "props": {"find": MARKER, "replace": "Person A"}}, LOCK]})
+    assert files.source == original
+    if mutation:
+        assert response.status_code >= 400 and files.uploaded is None
+        return
+    assert response.status_code == 200, response.text
+    assert response.json()["source_bytes_preserved"]
+    with ZipFile(BytesIO(files.uploaded_bytes)) as result, ZipFile(BytesIO(original)) as source:
+        document = minidom.parseString(result.read("word/document.xml"))
+        fields = document.getElementsByTagNameNS(W, "ffData")
+        assert len(fields) == count
+        assert all(field.parentNode.getAttributeNS(W, "fldLock") == "true" for field in fields)
+        assert all(item.getAttributeNS(W, "val") == "Original role"
+                   for item in document.getElementsByTagNameNS(W, "default"))
+        assert result.read("word/footer1.xml") == source.read("word/footer1.xml")
+    assert not any(call[0] == "query" for call in cli.calls)
