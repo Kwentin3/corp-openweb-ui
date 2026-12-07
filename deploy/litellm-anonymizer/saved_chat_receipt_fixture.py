@@ -216,6 +216,15 @@ class Boundary(BaseHTTPRequestHandler):
                     if "my_budget" not in advertised:
                         return self.send_json({"error": "Actual configured warmup Tool schema absent"}, 400)
                     tool = "my_budget"
+            # This catalogue phase is sequential; native middleware awaits
+            # follow-up/title/tags in order. The verified service scope, never
+            # prompt wording or a caller flag, selects the fixed response shape.
+            scope = self.server.protection_observations[-1].get("scope", {}) if self.server.protection_observations else {}
+            task = scope.get("service_task")
+            result_field = {"title_generation": "title", "tags_generation": "tags",
+                            "follow_up_generation": "follow_ups", "query_generation": "queries"}.get(task)
+            if result_field:
+                text = json.dumps({result_field: text if task == "title_generation" else [text]}, ensure_ascii=False)
             if contains_native_fixture_original(value):
                 return self.send_json({"error": "Catalog input contains an original fixture entity"}, 400)
             if catalog_wire == "anthropic":
@@ -478,6 +487,7 @@ def load_catalog_fixture(path):
     value = json.loads(path.read_text(encoding="utf-8"))
     assert value["version"] == 1 and value["scope"] == "engineering-fixed-http-leaves"
     assert 0 < value["provider_call_cap"] <= 128
+    assert value.get("catalog_mode", "legacy") in {"legacy", "current"}
     for kind in ("models", "functions", "tools", "skills"):
         rows = value[kind]
         assert len(rows) <= 64 and len({row["id"] for row in rows}) == len(rows), kind

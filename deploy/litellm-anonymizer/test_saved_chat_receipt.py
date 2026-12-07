@@ -334,6 +334,118 @@ class SavedChatProof:
         self.check("catalog startup has no NN models", self.main.app.state.ef is None
                    and self.main.app.state.RERANKING_FUNCTION is None)
 
+    async def catalog_ui_request(self, client, base, endpoint, authorization, body):
+        """Accepted native Socket owner plus saved-task completion, not a fake SID."""
+        import aiohttp
+        import socketio
+        from open_webui.socket import main as socket_owner
+
+        ui = {"events": [], "event_counts": {}, "terminal_event": None}
+        terminal = asyncio.Event()
+        event_bytes = 0
+        chat, answer, actor_id = self.chat, self.answer, self.user.id
+        ui.update(chat=chat, answer=answer, actor=actor_id, endpoint=endpoint)
+        self.report.setdefault("catalog_ui_attempts", []).append(ui)
+        socket_http = aiohttp.ClientSession(trust_env=False,
+            timeout=aiohttp.ClientTimeout(total=None, sock_connect=10))
+        native_socket = socketio.AsyncClient(http_session=socket_http, reconnection=False,
+            logger=False, engineio_logger=False, request_timeout=10, handle_sigint=False)
+        complete = False
+
+        async def received(event):
+            nonlocal event_bytes
+            if not isinstance(event, dict) or event.get("chat_id") != chat or event.get("message_id") != answer:
+                return
+            data = event.get("data")
+            if not isinstance(data, dict):
+                return
+            size = len(json.dumps(event, ensure_ascii=False).encode())
+            if len(ui["events"]) >= 128 or event_bytes + size > 512 * 1024:
+                ui["observer_error"] = "Bounded native catalog Socket capture exceeded"
+                terminal.set()
+                return
+            event_bytes += size
+            ui["events"].append(copy.deepcopy(event))
+            kind, payload = data.get("type", ""), data.get("data")
+            ui["event_counts"][kind] = ui["event_counts"].get(kind, 0) + 1
+            if isinstance(payload, dict) and payload.get("done") is True:
+                saved = await self.Chats.get_message_by_id_and_message_id(chat, answer)
+                ui["terminal_event"] = {"type": kind, "event_sha256": hashlib.sha256(json.dumps(event, ensure_ascii=False, sort_keys=True).encode()).hexdigest(),
+                    "committed_done": saved.get("done") is True,
+                    "committed_receipt_present": bool((saved.get("meta") or {}).get("owui_anonymizer"))}
+                terminal.set()
+
+        native_socket.on("events", handler=received)
+        try:
+            await native_socket.connect(base, socketio_path="ws/socket.io", transports=["websocket"],
+                auth={"token": authorization.removeprefix("Bearer ")}, wait_timeout=15)
+            sid = native_socket.get_sid("/")
+            deadline = asyncio.get_running_loop().time() + 15
+            while sid not in socket_owner.LOCAL_AUTHENTICATED_SIDS:
+                if not native_socket.connected or asyncio.get_running_loop().time() >= deadline:
+                    raise TimeoutError("Native catalog Socket namespace authentication")
+                await asyncio.sleep(.05)
+            actor = await socket_owner.get_socket_session_user(sid, wait_for_disconnect=False)
+            self.check("native catalog Socket belongs to actual signed-in actor",
+                native_socket.connected and actor is not None and actor["id"] == actor_id
+                and actor["role"] == self.user.role
+                and socket_owner.sio.handlers["/"]["connect"] is socket_owner.connect)
+            ui["socket"] = {"sid_sha256": hashlib.sha256(sid.encode()).hexdigest(), "actor_sha256": hashlib.sha256(actor_id.encode()).hexdigest(),
+                "transport": native_socket.transport(),
+                "source": {"module": socket_owner.__name__, "source_sha256": hashlib.sha256(Path(socket_owner.__file__).read_bytes()).hexdigest()},
+                "browser_UX_qualified": False}
+            body["session_id"] = sid
+            begun = asyncio.get_running_loop().time()
+            async with client.post(base + endpoint, headers={"Authorization": authorization}, json=body,
+                                   timeout=aiohttp.ClientTimeout(total=90)) as response:
+                status, served = response.status, await response.text()
+            if status == 200:
+                dispatch = json.loads(served)
+                ui["dispatch"] = dispatch
+                self.check("native catalog UI uses plural saved-task dispatch",
+                    isinstance(dispatch, dict) and dispatch.get("status") is True
+                    and dispatch.get("chat_id") == chat and isinstance(dispatch.get("task_ids"), list)
+                    and len(dispatch["task_ids"]) == 1
+                    and all(isinstance(task, str) and task for task in dispatch["task_ids"]))
+                while True:
+                    if ui.get("observer_error"):
+                        raise AssertionError(ui["observer_error"])
+                    saved = await self.Chats.get_message_by_id_and_message_id(chat, answer)
+                    # Same native task owner called by /api/tasks/chat/{chat_id}.
+                    # Chat.done precedes background Tasks and is insufficient alone.
+                    pending = await self.main.list_task_ids_by_item_id(self.main.app.state.redis, chat)
+                    if (saved.get("done") or saved.get("error")) and not pending:
+                        break
+                    if asyncio.get_running_loop().time() - begun >= 90:
+                        raise TimeoutError("Native catalog task terminal deadline")
+                    await asyncio.sleep(.05)
+                ui["pending_task_ids_at_terminal"] = pending
+                if not saved.get("error"):
+                    remaining = 90 - (asyncio.get_running_loop().time() - begun)
+                    await asyncio.wait_for(terminal.wait(), max(.01, min(5, remaining)))
+                    self.check("native catalog final event follows committed receipt and Chat",
+                        ui["terminal_event"] is not None
+                        and ui["terminal_event"]["committed_done"]
+                        and ui["terminal_event"]["committed_receipt_present"])
+                complete = True
+            return status, served, ui
+        finally:
+            try:
+                if not complete:
+                    # This proof owns the unique native Chat root and all its tasks.
+                    pending = await self.main.list_task_ids_by_item_id(self.main.app.state.redis, chat)
+                    for task_id in pending:
+                        await self.main.stop_task(self.main.app.state.redis, task_id)
+                    self.check("failed native catalog UI leaves no owned task",
+                        not await self.main.list_task_ids_by_item_id(self.main.app.state.redis, chat))
+            finally:
+                try:
+                    await asyncio.wait_for(native_socket.disconnect(), 10)
+                finally:
+                    await socket_http.close()
+                    ui["cleanup"] = {"disconnected": not native_socket.connected,
+                                     "owned_http_closed": socket_http.closed}
+
     async def catalog_all(self):
         """One bounded phase; native HTTP/auth and resolver, no injected caches."""
         import aiohttp
@@ -346,7 +458,10 @@ class SavedChatProof:
         from open_webui.utils import filter as native_filter
         from open_webui.utils.models import get_all_models
         from anonymizer_context import MARKER
-        records, filter_inputs, pipelines = [], [], []
+        current = self.catalog.get("catalog_mode", "legacy") == "current"
+        records, filter_inputs, pipelines, service_inputs = [], [], [], []
+        self.report["catalog_mode"] = "current" if current else "legacy"
+        self.report["catalog_scope"] = "Current served catalogue and native Tasks; fixed detector/provider, no real inference" if current else "Legacy frozen matrix"
         api_key = None
         self.report["catalog_cases"] = records
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -420,10 +535,25 @@ class SavedChatProof:
                     item["after"] = copy.deepcopy(result)
                     return result
 
-                native_pipeline = native_filter.resolve_filter_pipeline
-                async def observed_pipeline(request, model, enabled_filter_ids=None):
-                    result = await native_pipeline(request, model, enabled_filter_ids)
-                    pipelines.append({"model": model.get("id"), "ids": list(result[0])})
+                service = await native_filter.get_function_module(self.request(), "employee_budget_service")
+                original_service = service.pipe
+                async def observed_service(body: dict, __user__: dict = None, __metadata__: dict = None,
+                                           __request__=None, __task__=None, __task_body__=None):
+                    service_inputs.append({"actor": copy.deepcopy(__user__), "task": __task__,
+                        "task_body": copy.deepcopy(__task_body__), "metadata": copy.deepcopy(__metadata__),
+                        "path": __request__.scope.get("path") if __request__ is not None else None})
+                    return await original_service(body, __user__, __metadata__, __request__, __task__, __task_body__)
+
+                # Actual per-model inlet owner; resolve_filter_pipeline is not
+                # the callsite used by saved native UI fanout (first501 evidence).
+                native_pipeline = self.mw.process_filter_functions
+                async def observed_pipeline(request, filter_context, filter_functions, filter_type, form_data, extra_params):
+                    metadata = (extra_params or {}).get("__metadata__") or form_data.get("metadata") or {}
+                    row = {"model": ((extra_params or {}).get("__model__") or {}).get("id"),
+                        "ids": [function.id for function in filter_functions if function], "phase": filter_type,
+                        "actor": metadata.get("user_id"), "chat": metadata.get("chat_id"), "answer": metadata.get("message_id")}
+                    result = await native_pipeline(request, filter_context, filter_functions, filter_type, form_data, extra_params)
+                    pipelines.append(row)
                     return result
 
                 warmups = self.report["catalog_warmups"] = {}
@@ -455,7 +585,8 @@ class SavedChatProof:
                         and (saved.get("meta") or {}).get("owui_anonymizer")
                         and (saved.get("meta") or {}).get("owui_anonymizer_checkpoints"), actor=actor)
 
-                async def run_turn(model, endpoint, stream, actor="employee", expected="PASS", *, reuse=False, arena=None):
+                async def run_turn(model, endpoint, stream, actor="employee", expected="PASS", *, reuse=False, arena=None,
+                                   native_ui=False, background_tasks=None):
                     self.user = self.actors[actor]
                     source = warmups[actor]
                     prompt = PERSON + " CATALOG_CONTEXT_623 " + ("Complete source fact. " * 256) + " CATALOG_TAIL_623"
@@ -493,8 +624,15 @@ class SavedChatProof:
                     before = await self.observation()
                     start = len(filter_inputs)
                     pipeline_start = len(pipelines)
-                    async with client.post(base + endpoint, headers={"Authorization": tokens[actor]}, json=body) as response:
-                        status, served = response.status, await response.text()
+                    service_start = len(service_inputs)
+                    if background_tasks is not None:
+                        body["background_tasks"] = background_tasks
+                    ui = None
+                    if native_ui:
+                        status, served, ui = await self.catalog_ui_request(client, base, endpoint, tokens[actor], body)
+                    else:
+                        async with client.post(base + endpoint, headers={"Authorization": tokens[actor]}, json=body) as response:
+                            status, served = response.status, await response.text()
                     after = await self.observation()
                     calls = after["requests"][len(before["requests"]):]
                     record = {"model": model, "endpoint": endpoint, "stream": stream, "actor": actor,
@@ -502,6 +640,7 @@ class SavedChatProof:
                         "filter_inputs": copy.deepcopy(filter_inputs[start:]), "chat": self.chat,
                         "answer": self.answer, "user_message": self.user_message,
                         "pipelines": copy.deepcopy(pipelines[pipeline_start:]),
+                        "service_inputs": copy.deepcopy(service_inputs[service_start:]), "native_ui": ui,
                         "saved_before": copy.deepcopy(saved_before),
                         "saved": copy.deepcopy(await self.Chats.get_message_by_id_and_message_id(self.chat, self.answer))}
                     records.append(record)
@@ -529,7 +668,36 @@ class SavedChatProof:
                     self.check("catalog atomic native Chat is restored and terminal", saved.get("done") is True
                         and not saved.get("error") and PERSON in saved.get("content", "")
                         and "CATALOG_TAIL_623" in saved.get("content", "") and not MARKER.search(saved.get("content", "")), model=model)
-                    self.check("catalog provider has exactly one protected call", len(calls) == 1
+                    observations = after["protection_observations"][len(before["protection_observations"]):]
+                    if background_tasks:
+                        wanted_tasks = ["follow_up_generation", "title_generation", "tags_generation"]
+                        delegated = record["service_inputs"]
+                        self.check("actual configured background Tasks reach guarded Pipe with native source context",
+                            [item["task"] for item in delegated] == wanted_tasks
+                            and all(item["actor"]["id"] == self.user.id and item["task_body"]["model"] == model
+                                and item["task_body"]["chat_id"] == self.chat and item["path"] == endpoint for item in delegated))
+                        self.check("background Task target payer context and full protection remain native",
+                            len(calls) == 4 and len(observations) == 4
+                            and [item["scope"].get("service_task") for item in observations[1:]] == wanted_tasks
+                            and all(item["full_context_equal"] and item["scope"]["actor_id"] == self.user.id
+                                and item["scope"]["root_chat_id"] == self.chat for item in observations)
+                            and all(item["path"] == "/v1/responses" and item["body"]["model"] == "gpt-6-luna" for item in calls[1:])
+                            and PERSON not in json.dumps(calls, ensure_ascii=False)
+                            and sum(item.get("payer") == SERVICE_PAYER for item in after["auth_reads"][len(before["auth_reads"]):]) >= 3)
+                        title = await self.Chats.get_chat_title_by_id(self.chat)
+                        tags = await self.Chats.get_chat_tags_by_id_and_user_id(self.chat, self.user.id)
+                        names = [item.name for item in tags]
+                        followups = saved.get("followUps")
+                        self.check("native Task results are restored parsed committed and emitted",
+                            isinstance(title, str) and PERSON in title and any(PERSON.casefold() in value.casefold() for value in names)
+                            and isinstance(followups, list) and followups and all(PERSON in value for value in followups)
+                            and ui is not None and all(ui["event_counts"].get(kind) for kind in
+                                ("chat:title", "chat:tags", "chat:message:follow_ups"))
+                            and not MARKER.search(json.dumps([title, names, followups], ensure_ascii=False)))
+                        record["background_results"] = {"title": title, "tags": names, "follow_ups": followups}
+                        record["background_protection"] = observations[1:]
+                        calls, observations = calls[:1], observations[:1]
+                    self.check("catalog provider has exactly one protected main call", len(calls) == 1
                         and PERSON not in json.dumps(calls, ensure_ascii=False) and "CATALOG_TAIL_623" in json.dumps(calls), model=model)
                     selected = arena or model
                     row = next((row for row in self.catalog["models"] if row["id"] == selected), {})
@@ -539,7 +707,6 @@ class SavedChatProof:
                     wanted = provider if provider in ("gemini", "anthropic") else "openai"
                     self.check("real provider adapter reaches its actual HTTP wire", catalog_provider_wire(calls[0]["path"]) == wanted,
                         model=model, provider=provider)
-                    observations = after["protection_observations"][len(before["protection_observations"]):]
                     record["protection"] = observations
                     self.check("full provider-bound context reconstructs without loss", bool(observations)
                         and all(item["full_context_equal"] for item in observations), model=model)
@@ -567,8 +734,9 @@ class SavedChatProof:
                             bool(texts) and all(catalog_contains_tool_text(calls[0]["body"], text)
                                 for text in texts), model=model)
                     self.check("all actual global Filters remain selected without client filter IDs",
-                        bool(record["pipelines"]) and all({FILTER_ID, "officecli_auto_attach_filter", "stage2_audio_context_filter"}
-                            <= set(item["ids"]) for item in record["pipelines"]), model=model)
+                        bool([item for item in record["pipelines"] if item["phase"] == "inlet"])
+                        and all({FILTER_ID, "officecli_auto_attach_filter", "stage2_audio_context_filter"}
+                            <= set(item["ids"]) for item in record["pipelines"] if item["phase"] == "inlet"), model=model)
                     self.check("native actor root and parent references survive", saved.get("parentId") == self.user_message
                         and bool(record["filter_inputs"]) and all(item["actor"] == self.user.id for item in record["filter_inputs"])
                         and all(item["scope"]["actor_id"] == self.user.id and item["scope"]["root_chat_id"] == self.chat
@@ -626,18 +794,21 @@ class SavedChatProof:
                             records.append({"model": model, "endpoint": endpoint, "stream": stream,
                                 "actor": actor, "expected": expected})
                         records[-1].update(verdict="FAIL", failure={"type": type(exc).__name__, "message": str(exc)})
+                        if current:
+                            raise  # Preserve the first unexpected failure; no cascade/retry.
 
                 endpoints = ("/api/chat/completions", "/api/v1/chat/completions")
                 expected_admin = {row["id"] for row in self.catalog["catalog"]["admin"]}
                 expected_employee = {row["id"] for row in self.catalog["catalog"]["employee"]}
                 with patch.object(installed, "request", observed_request), \
-                     patch.object(native_filter, "resolve_filter_pipeline", observed_pipeline):
+                     patch.object(self.mw, "process_filter_functions", observed_pipeline), \
+                     patch.object(service, "pipe", observed_service):
                     for actor in ("employee", "admin"):
                         await warmup(actor)
                     self.report["catalog_warmup_calls"] = sum(len(item["provider"]) for item in warmups.values())
                     self.check("four actual warmup provider rounds stay separate from matrix", self.report["catalog_warmup_calls"] == 4)
                     for model in sorted(expected_admin):
-                        for endpoint in endpoints:
+                        for endpoint in (endpoints[:1] if current else endpoints):
                             for stream in (False, True):
                                 actor = "employee" if model in expected_employee else "admin"
                                 if model == "employee_budget_service":
@@ -649,54 +820,68 @@ class SavedChatProof:
                                             await turn(model, endpoint, stream, actor, arena=submodel)
                                 else:
                                     await turn(model, endpoint, stream, actor)
-                                if model not in expected_employee:
+                                if model not in expected_employee and (not current or endpoint == endpoints[0] and stream is False):
                                     await turn(model, endpoint, stream, "employee", "native_model_acl")
                     absent = {row["id"] for row in self.catalog["models"] if row["is_active"]} - expected_admin
                     hidden = {row["model_name"] for row in self.catalog["gateway_models"]} - expected_admin
                     for model in sorted(absent | hidden):
-                        for endpoint in endpoints:
-                            for stream in (False, True):
+                        for endpoint in (endpoints[:1] if current else endpoints):
+                            for stream in ((False,) if current else (False, True)):
                                 await turn(model, endpoint, stream, "admin", "native_absent_or_inactive")
-                    # Native registration on existing connections, never cache injection.
-                    for model in sorted(hidden):
-                        row = next(row for row in self.catalog["models"] if row["id"] == model)
-                        form = {key: row[key] for key in ("id", "base_model_id", "name", "params", "meta", "access_grants")}
-                        await Models.update_model_by_id(model, ModelForm(**form, is_active=True))
-                    await get_all_models(self.request(), refresh=True, user=self.actors["admin"])
-                    for model in sorted(hidden):
-                        for endpoint in endpoints:
-                            for stream in (False, True):
-                                await turn(model, endpoint, stream, "admin")
-                    fresh = "goal623-catalog-workspace"
-                    await Models.insert_new_model(ModelForm(id=fresh, name=fresh, base_model_id="gpt-6.1-terra",
-                        params={"system": "CATALOG_NEW_WORKSPACE_SYSTEM_623"}, meta={"filterIds": []},
-                        access_grants=[{"principal_type": "user", "principal_id": USER, "permission": "read"}]), CATALOG_ADMIN)
-                    # Keep the new native row as the expected input, not a cache.
-                    native = await Models.get_model_by_id(fresh)
-                    self.catalog["models"].append(native.model_dump())
-                    fresh_row = self.catalog["models"][-1]
-                    for base_model in ("gpt-6.1-terra", "gpt-6.1-sol", "deepseek-flash", "gpt-6.1-terra"):
-                        form = {key: fresh_row[key] for key in ("id", "name", "params", "meta", "access_grants")}
-                        native = await Models.update_model_by_id(fresh, ModelForm(**form, base_model_id=base_model))
-                        fresh_row.update(native.model_dump())
+                    if not current:
+                        # Native registration on existing connections, never cache injection.
+                        for model in sorted(hidden):
+                            row = next(row for row in self.catalog["models"] if row["id"] == model)
+                            form = {key: row[key] for key in ("id", "base_model_id", "name", "params", "meta", "access_grants")}
+                            await Models.update_model_by_id(model, ModelForm(**form, is_active=True))
                         await get_all_models(self.request(), refresh=True, user=self.actors["admin"])
+                        for model in sorted(hidden):
+                            for endpoint in endpoints:
+                                for stream in (False, True):
+                                    await turn(model, endpoint, stream, "admin")
+                        fresh = "goal623-catalog-workspace"
+                        await Models.insert_new_model(ModelForm(id=fresh, name=fresh, base_model_id="gpt-6.1-terra",
+                            params={"system": "CATALOG_NEW_WORKSPACE_SYSTEM_623"}, meta={"filterIds": []},
+                            access_grants=[{"principal_type": "user", "principal_id": USER, "permission": "read"}]), CATALOG_ADMIN)
+                        # Keep the new native row as the expected input, not a cache.
+                        native = await Models.get_model_by_id(fresh)
+                        self.catalog["models"].append(native.model_dump())
+                        fresh_row = self.catalog["models"][-1]
+                        for base_model in ("gpt-6.1-terra", "gpt-6.1-sol", "deepseek-flash", "gpt-6.1-terra"):
+                            form = {key: fresh_row[key] for key in ("id", "name", "params", "meta", "access_grants")}
+                            native = await Models.update_model_by_id(fresh, ModelForm(**form, base_model_id=base_model))
+                            fresh_row.update(native.model_dump())
+                            await get_all_models(self.request(), refresh=True, user=self.actors["admin"])
+                            for endpoint in endpoints:
+                                for stream in (False, True):
+                                    await turn(fresh, endpoint, stream)
                         for endpoint in endpoints:
+                            for index, model in enumerate(("gpt-5.4-mini", "models/gemini-3.5-flash", "deepseek-flash", fresh, "gpt-5.4-mini")):
+                                await turn(model, endpoint, True, reuse=index > 0)
+                        urls = await Config.get("openai.api_base_urls")
+                        try:
+                            await Config.upsert({"openai.api_base_urls": ["http://unsupported.invalid/v1", *urls[1:]]})
+                            for endpoint in endpoints:
+                                for stream in (False, True):
+                                    await turn(fresh, endpoint, stream, expected="unsupported_gateway")
+                        finally:
+                            await Config.upsert({"openai.api_base_urls": urls})
+                        # The actual guarded Pipe's supported entry, not an invented
+                        # direct-chat bypass or a repeat of old malformed-policy cases.
+                        self.user = self.actors["employee"]
+                    else:
+                        # Both public chat URLs share a native owner. Exercise
+                        # alias parity once per API family and streaming mode;
+                        # every currently served model is covered above.
+                        for model in ("deepseek-flash", "gpt-6-luna"):
                             for stream in (False, True):
-                                await turn(fresh, endpoint, stream)
-                    for endpoint in endpoints:
-                        for index, model in enumerate(("gpt-5.4-mini", "models/gemini-3.5-flash", "deepseek-flash", fresh, "gpt-5.4-mini")):
-                            await turn(model, endpoint, True, reuse=index > 0)
-                    urls = await Config.get("openai.api_base_urls")
-                    try:
-                        await Config.upsert({"openai.api_base_urls": ["http://unsupported.invalid/v1", *urls[1:]]})
-                        for endpoint in endpoints:
-                            for stream in (False, True):
-                                await turn(fresh, endpoint, stream, expected="unsupported_gateway")
-                    finally:
-                        await Config.upsert({"openai.api_base_urls": urls})
-                    # The actual guarded Pipe's supported entry, not an invented
-                    # direct-chat bypass or a repeat of old malformed-policy cases.
-                    self.user = self.actors["employee"]
+                                await turn(model, endpoints[1], stream)
+                        enabled_background = {"title_generation": self.catalog["config"]["task.title.enable"],
+                            "tags_generation": self.catalog["config"]["task.tags.enable"],
+                            "follow_up_generation": self.catalog["config"]["task.follow_up.enable"]}
+                        self.check("actual configured text background Tasks remain enabled", all(enabled_background.values()))
+                        for model in ("deepseek-flash", "corporate-documents"):
+                            await turn(model, endpoints[0], True, native_ui=True, background_tasks=enabled_background)
                     async def service_turn(source_model):
                         await self.create_chat(source_model, PERSON + " CATALOG_TASK_SOURCE_623 CATALOG_TAIL_623")
                         before = await self.observation()
@@ -731,11 +916,70 @@ class SavedChatProof:
                                 records.append({"model": "employee_budget_service", "source_model": source_model,
                                     "endpoint": "/api/v1/tasks/title/completions", "actor": "employee"})
                             records[-1].update(verdict="FAIL", failure={"type": type(exc).__name__, "message": str(exc)})
+                            if current:
+                                raise
+                    if current:
+                        async def query_turn(source_model, query_type):
+                            self.user = self.actors["employee"]
+                            prompt = PERSON + " CATALOG_TASK_SOURCE_623 CATALOG_TAIL_623"
+                            await self.create_chat(source_model, prompt)
+                            task_body = {"model": source_model, "chat_id": self.chat,
+                                         "messages": [{"role": "user", "content": prompt}], "type": query_type}
+                            before = await self.observation()
+                            service_start = len(service_inputs)
+                            async with client.post(base + "/api/v1/tasks/queries/completions",
+                                    headers={"Authorization": tokens["employee"]}, json=task_body) as response:
+                                status, served = response.status, await response.text()
+                            after = await self.observation()
+                            calls = after["requests"][len(before["requests"]):]
+                            protected = after["protection_observations"][len(before["protection_observations"]):]
+                            delegated = copy.deepcopy(service_inputs[service_start:])
+                            record = {"model": "employee_budget_service", "source_model": source_model,
+                                "endpoint": "/api/v1/tasks/queries/completions", "query_type": query_type,
+                                "actor": "employee", "status": status, "served": served, "provider": calls,
+                                "protection": protected, "service_inputs": delegated, "verdict": "PENDING"}
+                            records.append(record)
+                            decoded = json.loads(served)
+                            result = json.loads(decoded["choices"][0]["message"]["content"])
+                            queries = result.get("queries")
+                            self.check("native configured query Task parses and restores its protected result",
+                                status == 200 and isinstance(queries, list) and queries
+                                and all(isinstance(value, str) and PERSON in value for value in queries)
+                                and not MARKER.search(served), query_type=query_type)
+                            self.check("native query source context is retained by the actual Pipe",
+                                len(delegated) == 1 and delegated[0]["task"] == "query_generation"
+                                and delegated[0]["task_body"] == task_body
+                                and delegated[0]["actor"]["id"] == USER
+                                and delegated[0]["path"] == "/api/v1/tasks/queries/completions")
+                            self.check("native query target caller root and service payer are protected",
+                                len(calls) == 1 and calls[0]["path"] == "/v1/responses"
+                                and calls[0]["body"]["model"] == "gpt-6-luna"
+                                and PERSON not in json.dumps(calls, ensure_ascii=False)
+                                and len(protected) == 1 and protected[0]["full_context_equal"]
+                                and protected[0]["scope"]["actor_id"] == USER
+                                and protected[0]["scope"]["root_chat_id"] == self.chat
+                                and protected[0]["scope"]["service_task"] == "query_generation"
+                                and any(item.get("payer") == SERVICE_PAYER
+                                        for item in after["auth_reads"][len(before["auth_reads"]):]))
+                            record["verdict"] = "PASS_SERVICE_TASK"
+                        for source_model, query_type in (("deepseek-flash", "web_search"), ("gpt-5.4-mini", "retrieval")):
+                            enabled = "task.query.search.enable" if query_type == "web_search" else "task.query.retrieval.enable"
+                            self.check("actual native query branch remains enabled", self.catalog["config"][enabled] is True)
+                            first = len(records)
+                            try:
+                                await query_turn(source_model, query_type)
+                            except Exception as exc:
+                                if len(records) == first:
+                                    records.append({"model": "employee_budget_service", "source_model": source_model,
+                                        "endpoint": "/api/v1/tasks/queries/completions", "query_type": query_type})
+                                records[-1].update(verdict="FAIL", failure={"type": type(exc).__name__, "message": str(exc)})
+                                raise
                 covered = {item["model"] for item in records}
                 self.check("no current active served Workspace orphan or hidden alias is omitted",
                     expected_admin | absent | hidden <= covered)
                 self.report["catalog_filter_inputs"] = filter_inputs
                 self.report["catalog_pipelines"] = pipelines
+                self.report["catalog_service_inputs"] = service_inputs
                 for actor, source in warmups.items():
                     saved = await self.Chats.get_message_by_id_and_message_id(source["chat"], source["answer"])
                     self.check("real warmup source and signed checkpoint remain unchanged in their original root",
@@ -744,11 +988,18 @@ class SavedChatProof:
                 self.report["catalog_total_provider_calls"] = len((await self.observation())["requests"])
                 self.report["catalog_runtime_calls"] = self.report["catalog_total_provider_calls"] - self.report["catalog_warmup_calls"]
                 self.check("catalog provider budget retained", self.report["catalog_total_provider_calls"] <= self.catalog["provider_call_cap"])
-                self.check("every frozen matrix case reached a terminal verdict", len(records) == 164
+                # Current scope does not activate hidden aliases or create a
+                # future Workspace. Both stream modes cover every served row;
+                # endpoint alias parity and native Task paths are representative.
+                expected_cases = (2 * len(expected_admin) + (2 if "arena-model" in expected_admin else 0)
+                    + len(expected_admin - expected_employee) + len(absent | hidden) + 4 + 2 + 2 + 2) if current else 164
+                self.check("every frozen matrix case reached a terminal verdict", len(records) == expected_cases
                     and all(item.get("verdict") not in (None, "PENDING") for item in records))
                 self.check("all frozen catalog expectations pass", not any(item.get("verdict") == "FAIL" for item in records),
                     failed=sum(item.get("verdict") == "FAIL" for item in records))
-                self.check("all expected protected calls reached provider", self.report["catalog_runtime_calls"] == 116)
+                expected_calls = (2 * (len(expected_admin) - ("employee_budget_service" in expected_admin))
+                    + (2 if "arena-model" in expected_admin else 0) + 4 + 8 + 2 + 2) if current else 116
+                self.check("all expected protected calls reached provider", self.report["catalog_runtime_calls"] == expected_calls)
         finally:
             server.should_exit = True
             try:
