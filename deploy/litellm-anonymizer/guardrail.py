@@ -567,6 +567,60 @@ class CorporateAnonymizer(CustomGuardrail):
         return served
 
     @staticmethod
+    def _usage_only_tail(event):
+        """Qualify the native SDK footer before its normal SSE serialization.
+
+        Keep None fields so unknown annotations/keys cannot disappear in a dump.
+        Cost validates the same finite contract on the served JSON representation.
+        """
+        if not isinstance(event, dict):
+            dump = getattr(event, "model_dump", None)
+            if not callable(dump):
+                return False
+            try:
+                event = dump(mode="json", exclude_none=False)
+            except (TypeError, ValueError):
+                return False
+        if not isinstance(event, dict):
+            return False
+        usage = event.get("usage")
+        if (set(event) - {"id", "object", "created", "model", "system_fingerprint", "service_tier",
+                          "choices", "usage", "provider_specific_fields"}
+                or event.get("object") != "chat.completion.chunk"
+                or event.get("provider_specific_fields") not in (None, {}) or not isinstance(usage, dict)
+                or set(usage) - {"prompt_tokens", "completion_tokens", "total_tokens", "prompt_tokens_details", "completion_tokens_details", "cost"}
+                or not any(key in usage for key in ("prompt_tokens", "completion_tokens", "total_tokens"))
+                or any(type(usage[key]) is not int or usage[key] < 0
+                       for key in ("prompt_tokens", "completion_tokens", "total_tokens") if key in usage)):
+            return False
+        choices = event.get("choices")
+        if choices != []:
+            if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+                return False
+            choice = choices[0]
+            delta = choice.get("delta")
+            if (set(choice) - {"index", "delta", "finish_reason", "logprobs"}
+                    or type(choice.get("index")) is not int or choice["index"] != 0
+                    or choice.get("finish_reason") is not None or choice.get("logprobs") is not None
+                    or not isinstance(delta, dict)
+                    or set(delta) - {"provider_specific_fields", "content", "role", "function_call", "tool_calls", "audio"}
+                    or any(value is not None for value in delta.values())):
+                return False
+        if "cost" in usage:
+            cost = usage["cost"]
+            if type(cost) not in (int, float) or cost < 0 or (type(cost) is float and not math.isfinite(cost)):
+                return False
+        for key, allowed in (("prompt_tokens_details", {"cached_tokens", "audio_tokens"}),
+                             ("completion_tokens_details", {"reasoning_tokens", "audio_tokens", "accepted_prediction_tokens", "rejected_prediction_tokens"})):
+            details = usage.get(key)
+            if details is not None and (not isinstance(details, dict) or set(details) - allowed
+                                        or any(type(value) is not int or value < 0 for value in details.values())):
+                return False
+        return (all(event.get(key) is None or isinstance(event[key], str)
+                    for key in ("id", "model", "system_fingerprint", "service_tier"))
+                and (event.get("created") is None or type(event["created"]) is int))
+
+    @staticmethod
     def _response_terminal(event, state):
         """Project only successful native terminals after the existing admission."""
         if state.refusal_seen or state.round_rejected:
@@ -1239,9 +1293,9 @@ class CorporateAnonymizer(CustomGuardrail):
                 if output_free_error:
                     state.round_rejected = True
                 if state.native_end_seen and not output_free_error:
-                    # The native consumer qualifies the serialized usage shape
-                    # before accepting a receipt; empty choices alone is no proof.
-                    if not (kind is None and _get(event, "choices") == []):
+                    # The SDK emits a numeric usage footer with [] or one
+                    # index0/null-delta choice; no content/unknown fields pass.
+                    if not self._usage_only_tail(event):
                         state.round_rejected = True
                         raise ContextUnavailable("Provider data after native response end")
                 if kind is not None and _get(event, "sequence_number") is not None:

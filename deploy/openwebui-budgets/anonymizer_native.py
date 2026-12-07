@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import inspect
 import json
+import math
 from pathlib import Path
 import re
 from urllib.parse import urljoin, urlsplit
@@ -185,17 +186,36 @@ def native_response_incomplete(event):
 
 
 def native_usage_only_tail(event):
-    """Finite CC usage frame allowed after a native end; no unknown-field bypass."""
+    """Finite native CC usage footer; a nonempty choice carries only null/absent fields."""
+    if not isinstance(event, dict):
+        return False
     usage = event.get("usage")
     if (set(event) - {"id", "object", "created", "model", "system_fingerprint", "service_tier",
                       "choices", "usage", "provider_specific_fields"}
-            or event.get("object") != "chat.completion.chunk" or event.get("choices") != []
+            or event.get("object") != "chat.completion.chunk"
             or event.get("provider_specific_fields") not in (None, {}) or not isinstance(usage, dict)
-            or set(usage) - {"prompt_tokens", "completion_tokens", "total_tokens", "prompt_tokens_details", "completion_tokens_details"}
+            or set(usage) - {"prompt_tokens", "completion_tokens", "total_tokens", "prompt_tokens_details", "completion_tokens_details", "cost"}
             or not any(key in usage for key in ("prompt_tokens", "completion_tokens", "total_tokens"))
             or any(type(usage[key]) is not int or usage[key] < 0
                    for key in ("prompt_tokens", "completion_tokens", "total_tokens") if key in usage)):
         return False
+    choices = event.get("choices")
+    if choices != []:
+        if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+            return False
+        choice = choices[0]
+        delta = choice.get("delta")
+        if (set(choice) - {"index", "delta", "finish_reason", "logprobs"}
+                or type(choice.get("index")) is not int or choice["index"] != 0
+                or choice.get("finish_reason") is not None or choice.get("logprobs") is not None
+                or not isinstance(delta, dict)
+                or set(delta) - {"provider_specific_fields", "content", "role", "function_call", "tool_calls", "audio"}
+                or any(value is not None for value in delta.values())):
+            return False
+    if "cost" in usage:
+        cost = usage["cost"]
+        if type(cost) not in (int, float) or cost < 0 or (type(cost) is float and not math.isfinite(cost)):
+            return False
     for key, allowed in (("prompt_tokens_details", {"cached_tokens", "audio_tokens"}),
                          ("completion_tokens_details", {"reasoning_tokens", "audio_tokens", "accepted_prediction_tokens", "rejected_prediction_tokens"})):
         details = usage.get(key)

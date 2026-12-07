@@ -12,6 +12,7 @@ import hashlib
 import importlib.util
 import json
 import logging
+import math
 import os
 import time
 import re
@@ -228,11 +229,11 @@ class CompletionContract(unittest.IsolatedAsyncioTestCase):
                     and node.name in ("_get", "_set", "_RequestState", "_PendingToken")]
         owner = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "CorporateAnonymizer")
         methods = [node for node in owner.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                   and node.name in ("_attach_receipt", "_response_terminal", "_record_protocol", "_arguments",
+                   and node.name in ("_attach_receipt", "_response_terminal", "_record_protocol", "_arguments", "_usage_only_tail",
                                     "async_post_call_streaming_iterator_hook", "_restore_item")]
         sliced = ast.ClassDef(name="ActualGuardrail", bases=[], keywords=[], body=methods, decorator_list=[])
         released = []
-        namespace = dict(copy=copy, hashlib=hashlib, json=json, re=re,
+        namespace = dict(copy=copy, hashlib=hashlib, json=json, math=math, re=re,
                          _state=lambda data: data["state"], _release=lambda data: released.append(data))
         module = ast.Module(body=[ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
                                   kinds, marker, unavailable, *selected, sliced], type_ignores=[])
@@ -248,6 +249,71 @@ class CompletionContract(unittest.IsolatedAsyncioTestCase):
         guard = namespace["ActualGuardrail"]()
         guard._record_opaque = lambda event, state: None  # No opaque payloads in these finite control-flow cases.
         return guard, state, namespace, released
+
+    def sdk_usage_footer(self):
+        # Captured native ModelResponseStream after finish_reason=tool_calls,
+        # before the former guard rejection (760 SDK2.33; CI SDK2.54 separate).
+        return {"id": "chat_contract", "object": "chat.completion.chunk", "created": 1796652895,
+                "model": self.claims["model"], "choices": [{"index": 0, "delta": {}}],
+                "usage": {"completion_tokens": 10, "prompt_tokens": 10, "total_tokens": 20, "cost": 7.5e-6}}
+
+    def test_observed_sdk_usage_footer_is_finite_in_guard_and_consumer(self):
+        guard, _, _, _ = self.guardrail()
+        footer = self.sdk_usage_footer()
+        nullable = copy.deepcopy(footer)
+        nullable.update(system_fingerprint=None, provider_specific_fields=None)
+        nullable["choices"][0].update(finish_reason=None, logprobs=None)
+        nullable["choices"][0]["delta"] = dict.fromkeys(
+            ("provider_specific_fields", "content", "role", "function_call", "tool_calls", "audio"))
+        nullable["usage"].update(completion_tokens_details=None, prompt_tokens_details=None)
+        for value in (footer, nullable, {**footer, "choices": []}):
+            self.assertTrue(native.native_usage_only_tail(value))
+            self.assertTrue(guard._usage_only_tail(value))
+        rejected = []
+        for cost_value in (True, False, float("nan"), float("inf"), -float("inf"), -1):
+            value = copy.deepcopy(footer)
+            value["usage"]["cost"] = cost_value
+            rejected.append(value)
+        for delta in ({"content": ""}, {"tool_calls": []}, {"function_call": {}}, {"annotations": None}):
+            value = copy.deepcopy(footer)
+            value["choices"][0]["delta"] = delta
+            rejected.append(value)
+        for index in (True, 1):
+            value = copy.deepcopy(footer)
+            value["choices"][0]["index"] = index
+            rejected.append(value)
+        for changes in ({"finish_reason": "stop"}, {"annotations": []}):
+            value = copy.deepcopy(footer)
+            value["choices"][0].update(changes)
+            rejected.append(value)
+        rejected.extend(({**footer, "choices": footer["choices"] * 2}, {**footer, "annotations": []},
+                         {**footer, "usage": {**footer["usage"], "vendor_number": 1}}, {**footer, "usage": {}}))
+        for value in rejected:
+            with self.subTest(value=value):
+                self.assertFalse(native.native_usage_only_tail(value))
+                self.assertFalse(guard._usage_only_tail(value))
+
+    async def test_cost_accepts_observed_usage_footer_without_new_terminal_or_write(self):
+        module, body = self.selected_filter()
+        terminal = {"native_api": "acompletion", "id": "chat_contract", "index": 0, "finish_reason": "stop"}
+        frame = {"id": "chat_contract", "object": "chat.completion.chunk",
+                 "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                 "provider_specific_fields": {"corporate_anonymizer_receipt": self.signed(response_terminal=terminal)}}
+        await module.provider_response(frame, **self.args(body))
+        before = list(self.Chats.calls)
+        footer = self.sdk_usage_footer()
+        self.assertIs(await module.provider_response(footer, **self.args(body)), footer)
+        self.assertEqual(self.Chats.calls, before)
+        self.assertTrue(self.context["terminal_accepted"])
+        self.assertEqual(await module.provider_response_complete({}, **self.args(body),
+            __provider_response_pending_effects__=False), {})
+        with self.assertRaises(ValueError):
+            await module.provider_response({**footer, "annotations": []}, **self.args(body))
+        self.assertTrue(self.context["round_rejected"])
+        self.assertFalse(self.context["terminal_accepted"])
+        self.assertEqual(self.Chats.calls, before)
+        with self.assertRaises(ValueError):
+            await module.provider_response_complete({}, **self.args(body), __provider_response_pending_effects__=False)
 
     def test_actual_guardrail_full_cc_refusal_and_unchanged_snapshot_terminal(self):
         guard, state, _, _ = self.guardrail()
