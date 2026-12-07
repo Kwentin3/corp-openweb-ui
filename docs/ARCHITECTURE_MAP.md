@@ -231,6 +231,10 @@ ACL/active/current version и snapshot → issuer `public_skill` → configured 
 → Guardrail/Session. Разрешён только вручную проверенный `artifact-workflow`
 body `c3abf177`; gateway читает тот же canonical artifact через read-only bind.
 Whole-message SHA связывает ровно один native system/developer text slot;
+issuer получает финальную проекцию profile через тот же native
+Models.params.system / apply_system_prompt_to_body на копии messages с родными
+metadata/user/bypass; actual body не меняется. Ошибка или последующий drift
+профиля/шаблона оставляет NER, receiver ничего не strip/нормализует.
 неизменный body исключается только из NER и пополнения Session. Wrapper,
 метаданные, профиль, история и динамические вставки остаются NER, полный вход
 модели и его порядок сохраняются. Missing/stale/foreign/changed/duplicate или

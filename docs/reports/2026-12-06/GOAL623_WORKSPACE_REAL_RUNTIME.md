@@ -842,6 +842,20 @@ container/stage удалены. Это не native UI/DB ACL интеграци�
 ещё предстоят по отдельному допуску.
 Production privacy OFF, весь продукт не принят.
 
+Первый actual UI NoNN `4030702e6c4f4ae89a02dc24882e6d1a` остановился в первом
+warmup: 17 setup checks, ноль provider/measured leaves. Новая private capture
+ошибочно создавала context_observation только для real_detector; оба режима
+теперь читают настоящую verified scope. Retained input выявил ещё безопасный
+NER fallback: issuer wholeSHA4bb1 покрывал 14778 chars до профиля, current native
+router3f9b добавил профиль636 chars+LF и отправил15415 chars/hash6fe70. Bodyc3ab
+и полный context сохранились, body всё ещё был в NER. Это не PASS исключения.
+15 evidence SHAexact, owned stage/auth/containers/network удалены, SSH закрыт.
+Адресный source-кандидат делегирует финальную whole-field проекцию тому же
+native Models/apply_system_prompt_to_body на копии messages с actual
+metadata/user/bypass. Actual model input не переписывается, drift/exception
+сохраняет NER; consumer не нормализует текст. Unit-проверка проекции и новый
+actual UI NoNN ещё предстоят; исходный403070 и прежние результаты сохранены.
+
 Тексты запросов, полные detector responses, source trace и операционные сведения остаются в `local/goal623-stage1/route-cost-real-workspace/`.
 
 | Артефакт | SHA256 |
