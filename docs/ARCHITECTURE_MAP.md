@@ -219,8 +219,14 @@ executor/OpenAPI/config, а публичные dispatch names — от stock bui
 Config `connection.spec`: новый export `e8a05695` / UTF-8 canonical `9eaa3e7b`.
 Прежний `5d85f39e` не даёт разрешения новому cache-only flow. Native export14
 проверен; source-unit допускает новую14 и отказывает старой/изменённой версии.
-Повторная actual issuer/каталог qualification нового кандидата ещё не завершена;
-предыдущие11/7/9 и3-user окна ниже сохраняют привязку к базе68c.
+Actual issuer/Google wire v1 подтверждены r4: 434 Office occurrences в 31 scopes,
+пять Gemini-профилей в обоих режимах с сохранёнными singletonenum constraints.
+Неизменный v1 text-catalogue/Task union включает 36 положительных основных
+сценариев, шесть Tasks и 12 ожидаемых отказов; два API policy controls отдельно.
+Task6 проверил native history/title/Tags, SQLite/Socket, восстановление Session
+и текущий Terra buffered transport. Предыдущие 11/7/9 и 3-user окна ниже
+сохраняют собственные привязки; Office-файл, новая версия Office, #630,
+браузер, реальная LLM и весь продукт этим не квалифицированы.
 Native loader меняет display-info загруженного OpenAPI; поэтому отдельно требуется
 совпадение digest native-converted/cleaned операции raw source, loaded owner и
 фактической advertised schema. Изменение версии требует повторной

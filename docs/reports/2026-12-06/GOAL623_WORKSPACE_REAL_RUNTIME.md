@@ -425,13 +425,123 @@ input содержит41факт и просьбу заполнить догов
 применить published guide9c/actual inspect ещё требует проверки. Native File/CLI,
 готовый полный договор/рендер и ordinary UI/LLM этим этапом не приняты.
 
+## Каталог v1: фактическая схема Google и оставшиеся Tasks
+
+После native export Office v1 выполнен r4 `9befe8482c0943f289ad24968cf4c707`
+на прежних exact 760/a621, guardrail `ee34f0f1`, issuer `9e7a2bf3`,
+fixture `1ac6f276`. Это fixed-detector/fixed-provider окно, без настоящей NER
+и платной LLM. Пройдены 36 положительных основных/alias сценариев и 12 ожидаемых
+отказов native ACL/policy. Все пять доступных Gemini-профилей в обоих режимах
+сохранили ограничения `enum:["set"]` и `enum:["/body"]` на фактическом Google
+wire. Это устраняет конкретный пробел r3; исходный r3 остаётся FAIL.
+
+В 31 request scopes 434 Office-definition occurrences имели `public_schema=True`
+и digest фактической схемы того же native процесса. Шесть scopes штатно не
+получают Office tools. Полный контекст сравнивался с protected AFTER и
+восстановлением Session, без требования раскрыть исходные чувствительные данные
+в provider wire. Межпроцессный порядок массива `required` не нормализуется
+в runtime ради счётчиков наблюдателя.
+
+r4 завершился первым отказом readback служебных Tasks: нормализованный message
+getter не возвращает произвольное поле `Chat.history.followUps`. Три Socket
+результата уже были восстановлены; SQL-проверка этого места ещё не была достигнута.
+Run/report SHA256: `f9b7ab0cdb0c9669835a4c2c8e371753e5b33ee8d05de9083aa2c686b89f9b64` /
+`abc6da7c57b99fe36c991aa85c810f90d76e8522ed59898ff5909b4a26e8f5ce`.
+
+Отдельный Task6 `5dfcb8f051b547478d849926cb3424f0` проверил первый Deepseek SID
+ход и восстановленные результаты трёх Tasks: whole-history followUps, Chat.title,
+native Tags, независимый SQLite и Socket совпали; маркеров нет, три проверки
+восстановления конкретных значений Session прошли. Затем локальный цикл harness
+перезаписал переменную исходного warmup, вызвав `KeyError` до финальных проверок.
+Поэтому 37 проверок не объявляются успешным целым кейсом: 0 whole-case PASS,
+пять следующих случаев не запускались. Трёхстрочное исправление `e44010c4`
+проверено на сохранённых данных, без изменения runtime, запросов или assertions.
+Run/report SHA256: `e6568626fa8cc15e7831e6c09c6afc04cfb06427a7f9f4eccdcefece1dfb9469` /
+`994a6a1dc549d34442b3b197e25cf5d437cbcc7fdbdb6af4449db03c3292d480`.
+
+Оба окна завершены; каждый набор из девяти evidence-файлов совпал remote/local
+SHA256, собственные container/network/stage/auth отсутствуют. Оставшиеся шесть
+Tasks не требуют повторения принятых 36+12 основных случаев.
+
+Исправленный Task6 Run `039f832b15514ca999aa545e2d46fae8` завершён успешно:
+107 проверок, шесть целых случаев PASS, незавершённых нет. Оба SID-чата
+прошли main response и все три Tasks с actual SQL/native getters/Socket,
+восстановлением значений и отсутствием маркеров. Два direct-title и два
+query-generation случая также прошли. Для Terra подтверждены actual deployment
+`06a99…`, `supports_native_streaming=False`, upstream completed Responses и
+native stream для вызывающего клиента. Всего 16 fixed leaves с warmup;
+57 прочих source/fixture полей и exact760/a621 совпали с r4. Повторения
+основных 36+12 случаев не было.
+
+Run/report SHA256: `314eebc88436228322ce1ac6c22b21fe08c1a7d65b5b494c204d66199379b108` /
+`e5deeb80c22bf72b79aa05816b1186999df61f74898634ec94b6a2f7fbfcca36`.
+Девять evidence SHA совпали; managed exit0, collection error отсутствует,
+собственные container/network/stage/auth удалены, SSH закрыт. Сводка сохранена
+у прежнего владельца `catalog-route-current-preparation-v2/prepared-catalog-source.safe.json`
+(SHA256 `517fe728d3e3d8114f5b61adce588fafa8ded1e505872715472e08b9634948c3`).
+
+В пределах неизменного v1 принимается объединение: 36 положительных основных
+сценариев + шесть Tasks + 12 ожидаемых отказов = 54. Два API policy controls
+учтены отдельно. Это text-catalogue/Task результат с fixed detector/provider;
+он не квалифицирует Office v2/v3, #630, API SSE/1С, изображения, браузер,
+настоящую LLM или весь продукт.
+
+## Office: первый настоящий File/CLI и причина остановки
+
+Guide 9c содержит восемь однозначных XPath с опущенным `[1]`. Source-кандидат
+`e953164a` поддерживает их у прежнего DOM owner только для существующего
+уникального элемента; неоднозначные и посторонние пути отказывают. Guide,
+исходный template 48b и 71 техническая команда не переписаны. Шесть новых
+адресных проверок прошли. Native export `9df889d9642f4864b744f86b8a216fed`
+подтвердил 14 DTO/converted tools на том же b4: raw `96ebbb33`, canonical
+`c3c025db`, tools `bc8e68cd`; предыдущий pin9eaa нового допуска не получает.
+Это source/schema результат, отдельно от v1 catalogue выше.
+
+Первый настоящий File/CLI Run `cfef65f3b5294c87b7097999aa109382` дошёл до
+успешного batch 64, но API остановил результат на сравнении XML. Фактический
+OfficeCLI 1.0.152/OpenXML SDK 3.4.1 свернул шесть явных `tblLook` флагов в
+равнозначный `val` у четырёх таблиц. Исходный FAIL и оба DOCX сохранены;
+result SHA256 `9ffe29e3f4af037274f5ffd9c0784d2b247d26c21f639e84bb40fd75e32c6539`.
+Остальные Word parts совпали. В custom properties изменился только штатный
+`OfficeCLI.LastModified`; бизнес-значения сохранились.
+
+Source-кандидат `4de7c580` сравнивает эти два представления у того же XML owner,
+только когда все шесть известных флагов согласованы с четырёхзначной hex-маской.
+Неизвестные биты/атрибуты сохраняются; противоречие отклоняется до CLI, неполные
+представления не получают такого допуска. Основания —
+[TableLook SDK3.4.1](https://github.com/dotnet/Open-XML-SDK/blob/v3.4.1/src/DocumentFormat.OpenXml/Schema/Wordprocessing/TableLook.cs)
+и [правило чтения Word](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/90f075ce-b16d-422a-b1b0-39c9777a594e).
+Девять адресных случаев прошли за 1,11 s. Контракт обещает сохранение Word-текста,
+оформления, field metadata и Word parts; штатные audit properties OfficeCLI могут
+обновляться. Это не обещание побайтной неизменности всего ZIP-пакета.
+
+Первый File run создал только собственные QA File и Chat, оба удалены сHTTP200;
+семь evidence SHA совпали, контейнер/stage/auth убраны, SSH закрыт. Production
+шаблон/Skill/исходный File не изменялись.
+
+Следующий Run `4dfa0440b2e347c09177c0380ddd1a79` на source `4de7c580` подтвердил
+настоящий File/CLI ABI: batch64, batch7 и заключительный fldLock вернули HTTP200,
+пройден API postcondition, query проверил все 71 значения и исходные defaults,
+скачивание и native attachment readback совпали. Итоговый DOCX сохранён,
+115909 bytes. Последняя отдельная команда отрисовки `view --grid 2` превысила
+30 s, поэтому общий run остаётся FAIL, PNG/визуальная приёмка не достигнуты.
+Полный процесс создания файла ради рендера повторять не требуется.
+Receipt SHA256 `f1c72de52734298462e4744147672bc705361303653e7b01ff3f759bbe2f5fae`.
+
+Все четыре собственных QA Files и Chat удалены с HTTP200; 19 evidence SHA
+совпали, контейнер/stage/auth отсутствуют, SSH закрыт. Это проверка механики
+на техническом входе с 71 XML-командой, без настоящей модели, Session restoration
+или дочернего чата. Свежий Word/F9, планирование настоящей LLM и обычный запрос
+с 41 фактом остаются отдельной приёмкой.
+
 ## Что остаётся непроверенным
 
 Исторический маршрут с 18 tools и новый полный маршрут с 42 tools
 через API/SID приняты в своих границах. Новый замер трёх plain-text чатов
 с настоящим NER выполнил порог 15 s; пороги отдельного анализа 2/10 s сохраняются.
 Браузер обычного сотрудника, реальные LLM/Research, безопасные Tool/error/EOF
-эффекты, Office-файлы, полный каталог/Tasks/API и весь продукт ещё не приняты.
+эффекты, Office-файлы, оставшиеся мультимодальные/API пути и весь продукт ещё
+не приняты. Text-catalogue/Tasks v1 принят только в описанных выше границах.
 
 Ограниченная доработка прошла seen-регрессию, но новый независимый итогFAIL. Причинные исправления не подменяют независимую приёмку. История, Research/Office/дочерние/API, полный каталог, изоляция, восстановление, выпуск и пользовательская приёмка остаются обязательными по #623. Инженерная готовность срезов не заменяет PRODUCT PASS.
 
