@@ -108,7 +108,7 @@ def _cached_text_nodes(document):
 
 
 def _xml_signature(node):
-    """Ignore only a redundant inherited namespace declaration, never its binding."""
+    """Compare namespace bindings and equivalent native table-style flag representations."""
     if node.nodeType == node.ELEMENT_NODE:
         attrs = []
         for item in node.attributes.values():
@@ -122,6 +122,27 @@ def _xml_signature(node):
                 if inherited == item.value:
                     continue
             attrs.append((item.namespaceURI or '', item.name, item.value))
+        if (node.namespaceURI == WORD_NS and node.localName == 'tblLook'
+                and node.parentNode is not None and node.parentNode.nodeType == node.ELEMENT_NODE
+                and node.parentNode.namespaceURI == WORD_NS and node.parentNode.localName in ('tblPr', 'tblPrEx')):
+            # SDK3.4.1 TableLook.StrictTranslateAttribute (ISO29500-4§14.4.11)
+            # folds complete, consistent flags into val. Word reads val only
+            # without explicit flags (MS-OI29500§2.1.160c). Keep every unknown
+            # bit/attribute; partial or contradictory flags are not equivalent.
+            value = node.getAttributeNS(WORD_NS, 'val')
+            if re.fullmatch(r'[0-9a-fA-F]{4}', value):
+                bits = {'firstRow': 0x20, 'lastRow': 0x40, 'firstColumn': 0x80,
+                        'lastColumn': 0x100, 'noHBand': 0x200, 'noVBand': 0x400}
+                present = {name: node.getAttributeNS(WORD_NS, name) for name in bits
+                           if node.hasAttributeNS(WORD_NS, name)}
+                mask = int(value, 16)
+                for name, flag in present.items():
+                    if flag not in ('0', '1', 'true', 'false', 'on', 'off') or (
+                            flag in ('1', 'true', 'on')) != bool(mask & bits[name]):
+                        raise ValueError('native table style flags contradict their bitmask')
+                attrs = [(namespace, name, val.upper() if namespace == WORD_NS and name.split(':')[-1] == 'val' else val)
+                         for namespace, name, val in attrs
+                         if not (len(present) == len(bits) and namespace == WORD_NS and name.split(':')[-1] in bits)]
         return (node.namespaceURI, node.tagName, tuple(sorted(attrs)),
                 tuple(_xml_signature(child) for child in node.childNodes))
     return (node.nodeType, node.nodeValue)
@@ -144,6 +165,8 @@ def require_cached_text_replacements(source: Path, commands, result: Path | None
                     if target is old:
                         targets[alias] = expected
             if result is None:
+                # Reject contradictory native metadata before the CLI effect.
+                _xml_signature(document.documentElement)
                 return
             with ZipFile(result) as after:
                 actual = minidom.parseString(after.read('word/document.xml'))

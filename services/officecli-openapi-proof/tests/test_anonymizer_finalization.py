@@ -670,3 +670,53 @@ def test_cached_omission_keeps_namespace_part_and_simple_grammar_boundaries(chan
     assert not is_cached_text_replacement(command)
     with pytest.raises(OfficeCliFailure):
         require_cached_text_replacements(source, [command])
+
+
+
+@pytest.mark.parametrize('mutation', [None, 'contradiction', 'known_bit', 'unknown_bit', 'unknown_attr', 'partial', 'invalid'])
+def test_cached_tablelook_native_representation_preserves_style_meaning(mutation, tmp_path):
+    from xml.dom import minidom
+    from officecli_openapi_proof.docx_text import require_cached_text_replacements
+    from officecli_openapi_proof.officecli import OfficeCliFailure
+    bits = {'firstRow': '1', 'lastRow': '0', 'firstColumn': '1',
+            'lastColumn': '0', 'noHBand': '0', 'noVBand': '1'}
+    def package(data, native):
+        output = BytesIO()
+        with ZipFile(BytesIO(data)) as source, ZipFile(output, 'w') as target:
+            for item in source.infolist():
+                raw = source.read(item.filename)
+                if item.filename == 'word/document.xml':
+                    doc = minidom.parseString(raw)
+                    table = doc.getElementsByTagNameNS(W, 'tbl')[0]
+                    props = doc.createElementNS(W, 'w:tblPr')
+                    table.insertBefore(props, table.firstChild)
+                    look = doc.createElementNS(W, 'w:tblLook'); props.appendChild(look)
+                    look.setAttributeNS(W, 'w:val', '84a0' if native else ('bad' if mutation == 'invalid' else '84A0'))
+                    look.setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns:meta', 'urn:preserved-custom')
+                    look.setAttributeNS('urn:preserved-custom', 'meta:stamp', 'changed' if native and mutation == 'unknown_attr' else 'unchanged')
+                    if not native:
+                        for name, value in bits.items():
+                            if mutation == 'partial' and name != 'firstRow':
+                                continue
+                            look.setAttributeNS(W, 'w:' + name, '0' if mutation == 'contradiction' and name == 'firstRow' else value)
+                    else:
+                        if mutation == 'known_bit': look.setAttributeNS(W, 'w:val', '80a0')
+                        if mutation == 'unknown_bit': look.setAttributeNS(W, 'w:val', '04a0')
+                        text = doc.getElementsByTagNameNS(W, 't')[0]
+                        text.firstChild.data = 'completed cache'
+                        text.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:space', 'preserve')
+                    raw = doc.toxml(encoding='utf-8')
+                target.writestr(item, raw)
+        return output.getvalue()
+    original = cached_table_source()
+    before, after = tmp_path / 'source.docx', tmp_path / 'result.docx'
+    before.write_bytes(package(original, False)); after.write_bytes(package(original, True))
+    commands = [cached_replacement('/w:document/w:body/w:tbl/w:tr/w:tc/w:p/w:r[4]/w:t', 'completed cache')]
+    if mutation == 'contradiction':
+        with pytest.raises(OfficeCliFailure):
+            require_cached_text_replacements(before, commands)  # Before any CLI effect.
+    elif mutation:
+        with pytest.raises(OfficeCliFailure):
+            require_cached_text_replacements(before, commands, after)
+    else:
+        require_cached_text_replacements(before, commands, after)
