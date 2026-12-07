@@ -1,5 +1,7 @@
 """Compare the native DOCX text before and after requested formatting."""
 from collections import Counter
+from itertools import product
+import re
 import json
 import os
 from pathlib import Path
@@ -24,16 +26,21 @@ FORMTEXT_LOCK_COMMAND = {
 }
 
 
-CACHED_TEXT_PATH = (
+CANONICAL_CACHED_TEXT_PATH = (
     r"/w:document/w:body/(?:w:p\[[1-9][0-9]*\]|"
     r"w:tbl\[[1-9][0-9]*\]/w:tr\[[1-9][0-9]*\]/w:tc\[[1-9][0-9]*\]/w:p\[[1-9][0-9]*\])"
     r"/w:r\[[1-9][0-9]*\]/w:t"
 )
+# Omitted ordinals are admitted only when the actual source owner binds them
+# to one same-name child below the known simple body/table grammar.
+_INDEX = r"(?:\[[1-9][0-9]*\])?"
+CACHED_TEXT_PATH = (rf"/w:document/w:body/(?:w:p{_INDEX}|"
+                    rf"w:tbl{_INDEX}/w:tr{_INDEX}/w:tc{_INDEX}/w:p{_INDEX})/w:r{_INDEX}/w:t")
+
 
 
 def is_cached_text_replacement(command) -> bool:
     """The existing generic API reserves only this exact plain-text shape for caches."""
-    import re
     if (not isinstance(command, dict)
             or set(command) != {'command', 'part', 'xpath', 'action', 'xml'}
             or command['command'] != 'raw-set' or command['part'] != '/document'
@@ -74,23 +81,29 @@ def _cached_text_nodes(document):
                      and node.namespaceURI == WORD_NS and node.localName == 't']
             if len(texts) != 1:
                 continue
-            node, steps = texts[0], ['w:t']
+            node, steps = texts[0], [('w:t',)]
             parent = node.parentNode
             while parent.nodeType == parent.ELEMENT_NODE:
                 if parent.namespaceURI != WORD_NS:
                     raise ValueError('foreign native target namespace')
                 if parent.localName in ('document', 'body'):
-                    steps.append('w:' + parent.localName)
+                    steps.append(('w:' + parent.localName,))
                 else:
                     siblings = [child for child in parent.parentNode.childNodes
                                 if child.nodeType == child.ELEMENT_NODE
                                 and child.namespaceURI == WORD_NS and child.localName == parent.localName]
-                    steps.append('w:' + parent.localName + '[' + str(siblings.index(parent) + 1) + ']')
+                    explicit = 'w:' + parent.localName + '[' + str(siblings.index(parent) + 1) + ']'
+                    steps.append((explicit, 'w:' + parent.localName) if len(siblings) == 1 else (explicit,))
                 parent = parent.parentNode
-            path = '/' + '/'.join(reversed(steps))
-            if path in targets:
-                raise ValueError('ambiguous native cached target')
-            targets[path] = node
+            path = '/' + '/'.join(step[0] for step in reversed(steps))
+            # Reject deep/nested/foreign layouts before generating the bounded aliases.
+            if re.fullmatch(CANONICAL_CACHED_TEXT_PATH, path) is None:
+                continue
+            for alias in product(*reversed(steps)):
+                selected = '/' + '/'.join(alias)
+                if selected in targets and targets[selected] is not node:
+                    raise ValueError('ambiguous native cached target')
+                targets[selected] = node
     return targets
 
 
@@ -126,7 +139,10 @@ def require_cached_text_replacements(source: Path, commands, result: Path | None
                 old = targets[command['xpath']]
                 expected = document.importNode(minidom.parseString(command['xml']).documentElement, deep=True)
                 old.parentNode.replaceChild(expected, old)
-                targets[command['xpath']] = expected
+                # Canonical and omitted-index aliases must follow the replacement node.
+                for alias, target in list(targets.items()):
+                    if target is old:
+                        targets[alias] = expected
             if result is None:
                 return
             with ZipFile(result) as after:

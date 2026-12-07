@@ -360,7 +360,8 @@ class ApplyOfficeBatchRequest(NativeDocxReference):
             "DOCX draft batches made entirely of exact raw-set /document action=replace items, with "
             "command/part/xpath/action/xml only, absolute body paragraph or table-cell paragraph/run/w:t "
             "selectors and one plain w:t with xmlns:w and xml:space=preserve, are cache-only: every target "
-            "must be an existing FORMTEXT cached node, and other text/metadata/parts remain unchanged. "
+            "must be an existing FORMTEXT cached node; an ordinal may be omitted only when its actual "
+            "parent has exactly one same-name Word child. Other text/metadata/parts remain unchanged. "
             "This exact shape on ordinary non-cached text is refused. Other native raw-set shapes keep "
             "their existing behavior and do not grant masked-preview permission."
         ),

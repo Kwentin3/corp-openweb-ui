@@ -32,7 +32,7 @@ PUBLIC_BUILTIN_SOURCE_SHA256 = "e090238724bb955847f7d14dfa0c27b4d91a413dc0987ae8
 # its converted operation must separately match the approved raw operation.
 # Requalify on producer/schema updates or retain NER.
 # OpenAPI info/servers and execution args/results receive no disclosure grant.
-PUBLIC_OFFICE_OPENAPI_SHA256 = "9eaa3e7b4df0ce91da2a146ba38d5d93a85ded8c38312dfecddb29badb28956d"
+PUBLIC_OFFICE_OPENAPI_SHA256 = 'c3c025db4eeda001f7a1a43e406d4989811e5d21e8b4eda22e90d5560e1c98e1'
 
 
 def bind_native_anonymizer_producer(request, metadata, claims, secret, user):
@@ -679,7 +679,7 @@ def _native_schema_roles(resolved, advertised, request, user, metadata):
                         sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
                 except (ValueError, TypeError):
                     approved_digest = None
-                if approved_digest == PUBLIC_OFFICE_OPENAPI_SHA256:
+                if approved_digest and approved_digest == PUBLIC_OFFICE_OPENAPI_SHA256:
                     approved_matches = [native.clean_openai_tool_schema(item)
                         for item in native.convert_openapi_to_tool_payload(approved)
                         if item.get("name") == operation_id]
@@ -919,9 +919,9 @@ def _cached_word_replacements(params):
     commands = params.get("commands")
     if not isinstance(commands, list) or not commands:
         return False
-    path = (r"/w:document/w:body/(?:w:p\[[1-9][0-9]*\]|"
-            r"w:tbl\[[1-9][0-9]*\]/w:tr\[[1-9][0-9]*\]/w:tc\[[1-9][0-9]*\]/w:p\[[1-9][0-9]*\])"
-            r"/w:r\[[1-9][0-9]*\]/w:t")
+    index = r"(?:\[[1-9][0-9]*\])?"
+    path = (rf"/w:document/w:body/(?:w:p{index}|"
+            rf"w:tbl{index}/w:tr{index}/w:tc{index}/w:p{index})/w:r{index}/w:t")
     namespace = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
     for command in commands:
         if (not isinstance(command, dict)

@@ -456,6 +456,17 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
                 await execute(file_id=CHAT, anonymizer_finalize=True, expected_source_sha256="a" * 64,
                     commands=[{"command": "set", "path": "/body", "props": {"find": "A", "replace": "A"}}])
 
+    def test_cached_omission_shape_does_not_reuse_the_old_office_contract(self):
+        command = {"command": "raw-set", "part": "/document",
+            "xpath": "/w:document/w:body/w:tbl[1]/w:tr/w:tc[2]/w:p/w:r[5]/w:t",
+            "action": "replace", "xml": '<w:t xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xml:space="preserve">masked text</w:t>'}
+        self.assertTrue(issuer._cached_word_replacements({"commands": [command]}))
+        self.assertNotEqual(issuer.PUBLIC_OFFICE_OPENAPI_SHA256,
+            "9eaa3e7b4df0ce91da2a146ba38d5d93a85ded8c38312dfecddb29badb28956d")
+        for change in ({"part": "/header1"}, {"xpath": "//w:t"},
+                       {"xml": '<w:t xmlns:w="urn:foreign" xml:space="preserve">masked text</w:t>'}):
+            self.assertFalse(issuer._cached_word_replacements({"commands": [command | change]}))
+
     async def test_cached_raw_apply_requires_qualified_contract_and_exact_source_snapshot(self):
         spec = {"name": "apply_office_batch", "parameters": {"type": "object"}}
         async def native_apply(**kwargs):

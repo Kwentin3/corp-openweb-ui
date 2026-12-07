@@ -589,3 +589,84 @@ def test_gateway_final_lock_is_literal_last_and_snapshot_bound():
         gate(copy.deepcopy(request), {'files': {'owned-source': 'b' * 64}}, 'office_finalize_docx', state)
     with pytest.raises(ContextUnavailable):
         gate(copy.deepcopy(request), capability, 'office_finalize_xlsx', state)
+
+
+
+def cached_table_source(ambiguous=False):
+    from xml.dom import minidom
+    output = BytesIO()
+    with ZipFile(BytesIO(locked_formtext_source(1))) as source, ZipFile(output, 'w') as target:
+        for item in source.infolist():
+            data = source.read(item.filename)
+            if item.filename == 'word/document.xml':
+                document = minidom.parseString(data)
+                paragraph = document.getElementsByTagNameNS(W, 'p')[0]
+                table, row, cell = [document.createElementNS(W, 'w:' + name) for name in ('tbl', 'tr', 'tc')]
+                paragraph.parentNode.insertBefore(table, paragraph)
+                table.appendChild(row); row.appendChild(cell); cell.appendChild(paragraph)
+                if ambiguous:
+                    cell.appendChild(paragraph.cloneNode(deep=True))
+                data = document.toxml(encoding='utf-8')
+            target.writestr(item, data)
+    return output.getvalue()
+
+
+def test_cached_unique_omissions_and_alias_duplicates_share_the_live_node():
+    from xml.dom import minidom
+    canonical = '/w:document/w:body/w:tbl[1]/w:tr[1]/w:tc[1]/w:p[1]/w:r[4]/w:t'
+    omitted = '/w:document/w:body/w:tbl/w:tr/w:tc/w:p/w:r[4]/w:t'
+    class ActualBatchBytes(RecordingOfficeCli):
+        def run(self, *args, input_text=None):
+            if args[0] == 'batch':
+                self.calls.append(args)
+                commands = json.loads(input_text)
+                assert [item['xpath'] for item in commands] == [canonical, omitted]
+                output, path = BytesIO(), Path(args[1])
+                with ZipFile(path) as source, ZipFile(output, 'w') as target:
+                    for item in source.infolist():
+                        data = source.read(item.filename)
+                        if item.filename == 'word/document.xml':
+                            doc = minidom.parseString(data)
+                            for command in commands:
+                                node = doc.getElementsByTagNameNS(W, 't')[0]
+                                node.parentNode.replaceChild(doc.importNode(minidom.parseString(command['xml']).documentElement, deep=True), node)
+                            data = doc.toxml(encoding='utf-8')
+                        target.writestr(item, data)
+                path.write_bytes(output.getvalue())
+                return office_output(*args, payload={'success': True})
+            return super().run(*args, input_text=input_text)
+    cli, files = ActualBatchBytes(), RecordingOpenWebUi(source=cached_table_source())
+    response = TestClient(create_app(cli, files, settings())).post('/v1/officecli/documents/apply-batch',
+        headers=HEADERS, json={'file_id': 'source', 'output_name': 'masked.docx',
+            'expected_source_sha256': sha256(files.source).hexdigest(),
+            'commands': [cached_replacement(canonical, 'first'), cached_replacement(omitted, 'last')]})
+    assert response.status_code == 200, response.text
+    with ZipFile(BytesIO(files.uploaded_bytes)) as archive:
+        doc = minidom.parseString(archive.read('word/document.xml'))
+    assert doc.getElementsByTagNameNS(W, 't')[0].firstChild.data == 'last'
+    assert doc.getElementsByTagNameNS(W, 'default')[0].getAttributeNS(W, 'val') == 'Original role'
+    assert doc.getElementsByTagNameNS(W, 't')[1].firstChild.data == '7'  # PAGE stays unchanged.
+
+
+def test_cached_ambiguous_omission_is_refused_before_native_batch():
+    cli, files = RecordingOfficeCli(), RecordingOpenWebUi(source=cached_table_source(ambiguous=True))
+    response = TestClient(create_app(cli, files, settings())).post('/v1/officecli/documents/apply-batch',
+        headers=HEADERS, json={'file_id': 'source', 'output_name': 'masked.docx',
+            'expected_source_sha256': sha256(files.source).hexdigest(),
+            'commands': [cached_replacement('/w:document/w:body/w:tbl[1]/w:tr/w:tc/w:p/w:r[4]/w:t')]})
+    assert response.status_code >= 400 and cli.calls == [] and files.uploaded is None
+
+
+@pytest.mark.parametrize('change', [
+    {'part': '/header1'},
+    {'xml': '<w:t xmlns:w="urn:foreign" xml:space="preserve">text</w:t>'},
+    {'xpath': '/w:document/w:body/w:tbl/w:tr/w:tc/w:tbl/w:tr/w:tc/w:p/w:r/w:t'},
+])
+def test_cached_omission_keeps_namespace_part_and_simple_grammar_boundaries(change, tmp_path):
+    from officecli_openapi_proof.docx_text import is_cached_text_replacement, require_cached_text_replacements
+    from officecli_openapi_proof.officecli import OfficeCliFailure
+    command = cached_replacement('/w:document/w:body/w:tbl/w:tr/w:tc/w:p/w:r[4]/w:t') | change
+    source = tmp_path / 'source.docx'; source.write_bytes(cached_table_source())
+    assert not is_cached_text_replacement(command)
+    with pytest.raises(OfficeCliFailure):
+        require_cached_text_replacements(source, [command])
