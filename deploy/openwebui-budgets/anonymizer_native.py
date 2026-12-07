@@ -9,6 +9,7 @@ No provider client, financial policy, PII map, or second receipt registry lives 
 """
 
 import asyncio
+import copy
 import hashlib
 import inspect
 import json
@@ -661,6 +662,10 @@ def _native_schema_roles(resolved, advertised, request, user, metadata):
         code = pending.pop()
         codes.add(id(code))
         pending.extend(item for item in code.co_consts if isinstance(item, CodeType))
+    # Pure native conversion results live only for this synchronous scope call.
+    # Bind reuse to the actual loaded owner, Config connection and exact source;
+    # a changed loaded document must take the ordinary converter path again.
+    converted_sources, approved_sources = {}, {}
     roles = {}
     for name, tool in resolved.items():
         if not isinstance(tool, dict) or tool.get("direct") or name not in advertised:
@@ -697,8 +702,27 @@ def _native_schema_roles(resolved, advertised, request, user, metadata):
             openapi = server.get("openapi")
             if not isinstance(openapi, dict):
                 continue
+            connection = bound.get("connection")
+            source_raw = connection.get("spec") if isinstance(connection, dict) else None
+            source_key = ((id(server), id(connection), id(openapi), source_raw)
+                if isinstance(source_raw, str) and connection.get("spec_type") == "json" else None)
+            cached = converted_sources.get(source_key) if source_key is not None else None
+            try:
+                unchanged = cached is not None and cached[0] == openapi
+            except Exception:
+                unchanged = False  # Unsupported snapshot comparison is not a grant.
+            if not unchanged:
+                try:
+                    snapshot = copy.deepcopy(openapi)
+                except Exception:
+                    snapshot = None  # Unsupported source retains the uncached path.
+                converted = native.convert_openapi_to_tool_payload(openapi)
+                if source_key is not None and snapshot is not None:
+                    converted_sources[source_key] = (snapshot, converted)
+            else:
+                converted = cached[1]
             matches = [native.clean_openai_tool_schema(item)
-                       for item in native.convert_openapi_to_tool_payload(openapi)
+                       for item in converted
                        if item.get("name") == operation_id]
             if len(matches) != 1:
                 continue
@@ -716,18 +740,20 @@ def _native_schema_roles(resolved, advertised, request, user, metadata):
             raw = connection.get("spec") if isinstance(connection, dict) else None
             if (public_name and isinstance(connection, dict)
                     and connection.get("spec_type") == "json" and isinstance(raw, str)):
-                try:
-                    approved = json.loads(raw)
-                    approved_digest = hashlib.sha256(json.dumps(approved, ensure_ascii=False,
-                        sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
-                except (ValueError, TypeError):
-                    approved_digest = None
-                if approved_digest and approved_digest == PUBLIC_OFFICE_OPENAPI_SHA256:
-                    approved_matches = [native.clean_openai_tool_schema(item)
-                        for item in native.convert_openapi_to_tool_payload(approved)
-                        if item.get("name") == operation_id]
-                    public_schema = (len(approved_matches) == 1
-                        and tool_schema_digest(approved_matches[0]) == tool_schema_digest(spec))
+                approved_key = (id(connection), raw)
+                if approved_key not in approved_sources:
+                    try:
+                        approved = json.loads(raw)
+                        approved_digest = hashlib.sha256(json.dumps(approved, ensure_ascii=False,
+                            sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
+                    except (ValueError, TypeError):
+                        approved_digest = None
+                    approved_sources[approved_key] = (native.convert_openapi_to_tool_payload(approved)
+                        if approved_digest and approved_digest == PUBLIC_OFFICE_OPENAPI_SHA256 else [])
+                approved_matches = [native.clean_openai_tool_schema(item)
+                    for item in approved_sources[approved_key] if item.get("name") == operation_id]
+                public_schema = (len(approved_matches) == 1
+                    and tool_schema_digest(approved_matches[0]) == tool_schema_digest(spec))
         else:
             continue
         # Recomputed caller hashes cannot turn an arbitrary alias into the

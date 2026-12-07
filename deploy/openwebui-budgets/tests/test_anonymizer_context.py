@@ -1,9 +1,11 @@
 """Behavior at the native executor -> signed context -> gateway boundary."""
 
+import ast
 import copy
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 from types import ModuleType, SimpleNamespace
@@ -211,6 +213,121 @@ class NativeSchemaRoleTests(unittest.TestCase):
         self.connection["spec"] = json.dumps(changed, ensure_ascii=False)
         with patch.object(issuer, "PUBLIC_OFFICE_OPENAPI_SHA256", digest):
             self.assertNotIn("public_schema", self.roles()["native_tool"])
+
+    def native_office_scope(self, variant=None):
+        source = Path(os.environ.get("GOAL623_NATIVE_TOOLS_SOURCE", ""))
+        document = Path(os.environ.get("GOAL623_OFFICE_OPENAPI_SOURCE", ""))
+        before = Path(os.environ.get("GOAL623_SCHEMA_ROLE_BASELINE", ""))
+        if not all(path.is_file() for path in (source, document, before)):
+            self.skipTest("Pinned native converter, actual Office OpenAPI and prior issuer sources required")
+        self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(),
+            "7f1ab18422adbd1443bbb47bcc9f25433503cd0e91d7f0ee7d212bf1e4022f1b")
+        self.assertEqual(hashlib.sha256(before.read_bytes()).hexdigest(),
+            "d46ecf587ce0678fdae795ea4b552901c3354ec700a535288c21109bbbc4e935")
+        tree = ast.parse(source.read_bytes())
+        names = {"clean_properties", "clean_openai_tool_schema", "resolve_schema", "convert_openapi_to_tool_payload"}
+        nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names]
+        nodes += [node for node in tree.body if isinstance(node, ast.Assign)
+                  and any(isinstance(target, ast.Name) and target.id == "OPENAPI_HTTP_METHODS" for target in node.targets)]
+        namespace = {"copy": copy}
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), namespace)
+        for name in (*names, "OPENAPI_HTTP_METHODS"):
+            setattr(self.native, name, namespace[name])
+        raw = document.read_text(encoding="utf-8")
+        original = json.loads(raw)
+        self.assertEqual(hashlib.sha256(json.dumps(original, ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"), allow_nan=False).encode()).hexdigest(), issuer.PUBLIC_OFFICE_OPENAPI_SHA256)
+        server = {"id": "officecli", "openapi": copy.deepcopy(original)}
+        connection = {"spec_type": "json", "spec": raw}
+        specs = namespace["convert_openapi_to_tool_payload"](server["openapi"])
+        specs = [namespace["clean_openai_tool_schema"](spec) for spec in specs]
+        self.assertEqual(len(specs), 14)
+        self.native.FORWARD_SESSION_INFO_HEADER_CHAT_ID = "X-OpenWebUI-Chat-Id"
+        self.native.FORWARD_SESSION_INFO_HEADER_MESSAGE_ID = "X-OpenWebUI-Message-Id"
+        resolved, advertised = {}, {}
+        for index, spec in enumerate(specs):
+            owner, config = server, connection
+            if variant == "distinct_owners":
+                owner, config = copy.deepcopy(server), copy.deepcopy(connection)
+            elif variant == "two_owners" and index >= 7:
+                if index == 7:
+                    other_server, other_connection = copy.deepcopy(server), copy.deepcopy(connection)
+                owner, config = other_server, other_connection
+            name = spec["name"]
+            resolved[name] = {"type": "external", "tool_id": "server:officecli", "spec": copy.deepcopy(spec),
+                "callable": self.native.get_tools(self.request, self.user, self.metadata, owner, name, "officecli", config)}
+            advertised[name] = {"type": "function", "function": copy.deepcopy(spec)}
+        if variant == "unsupported_raw":
+            connection["spec"] = None
+        if variant == "unsupported_snapshot":
+            class UnsupportedSnapshot:
+                def __deepcopy__(self, memo):
+                    raise TypeError("Not a reusable JSON snapshot")
+            server["openapi"]["info"] = UnsupportedSnapshot()
+        if variant in ("loaded_mutation", "raw_mutation", "advertised_mutation"):
+            second = specs[1]["name"]
+            class ChangedSources(dict):
+                def items(inner):
+                    for index, item in enumerate(super(ChangedSources, inner).items()):
+                        if index == 1:
+                            if variant == "raw_mutation":
+                                connection["spec"] = "{broken"
+                            elif variant == "advertised_mutation":
+                                advertised[second]["function"]["description"] = "Changed caller schema"
+                            else:
+                                for path in server["openapi"]["paths"].values():
+                                    for operation in path.values():
+                                        if isinstance(operation, dict) and operation.get("operationId") == second:
+                                            operation["description"] = "Changed actual loaded source"
+                        yield item
+            resolved = ChangedSources(resolved)
+        return resolved, advertised, namespace["convert_openapi_to_tool_payload"], load("prior_schema_issuer", before)
+
+    def test_actual_office_scope_reuses_native_conversion_with_identical_roles(self):
+        counts, results = [], []
+        for prior in (True, False):
+            resolved, advertised, convert, baseline = self.native_office_scope()
+            calls = []
+            def observed(source):
+                calls.append(id(source))
+                return convert(source)
+            self.native.convert_openapi_to_tool_payload = observed
+            with patch.dict(sys.modules, self.modules):
+                results.append((baseline if prior else issuer)._native_schema_roles(
+                    resolved, advertised, self.request, self.user, self.metadata))
+            counts.append(len(calls))
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(len(results[1]), 14)
+        self.assertTrue(all(role.get("public_schema") is True for role in results[1].values()))
+        self.assertEqual(counts, [28, 2])
+
+    def test_actual_office_scope_preserves_source_mutations_and_uncached_fallback(self):
+        for variant, expected in (("two_owners", 4), ("distinct_owners", 28),
+                                  ("loaded_mutation", 3), ("raw_mutation", 3),
+                                  ("advertised_mutation", 2), ("unsupported_raw", 14),
+                                  ("unsupported_snapshot", 15)):
+            with self.subTest(variant=variant):
+                results, counts = [], []
+                for prior in (True, False):
+                    resolved, advertised, convert, baseline = self.native_office_scope(variant)
+                    calls = []
+                    def observed(source):
+                        calls.append(id(source))
+                        return convert(source)
+                    self.native.convert_openapi_to_tool_payload = observed
+                    with patch.dict(sys.modules, self.modules):
+                        results.append((baseline if prior else issuer)._native_schema_roles(
+                            resolved, advertised, self.request, self.user, self.metadata))
+                    counts.append(len(calls))
+                self.assertEqual(results[0], results[1])
+                self.assertEqual(counts[1], expected)
+                if variant in ("loaded_mutation", "advertised_mutation"):
+                    self.assertEqual(len(results[1]), 13)
+                else:
+                    self.assertEqual(len(results[1]), 14)
+                if variant in ("unsupported_raw", "raw_mutation"):
+                    self.assertEqual(sum(bool(role.get("public_schema")) for role in results[1].values()),
+                                     1 if variant == "raw_mutation" else 0)
 
     def test_signed_roles_bind_full_schema_and_tampered_roles_fail_signature(self):
         import base64
