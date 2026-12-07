@@ -276,6 +276,34 @@ class SourceFieldTest(unittest.TestCase):
                 self.assertFalse(any(r.start < first + len(value) and first < r.end for r in self.analyze(text)))
                 self.assert_span(text, entity, value)
 
+    def test_declared_card_number_bank_qualifier_keeps_invalid_valid_and_ocr_values(self):
+        # The invalid PAN is a now-seen regression from the preserved first FAIL.
+        values = ('4276 3805 7219 6048', '4532015112830366', '4276 38O5 7219 6048')
+        for label in ('Номер карты', 'Номер банковской карты'):
+            for value in values:
+                with self.subTest(label=label, value=value):
+                    text = f'{label}: {value}'
+                    self.assert_span(text, 'CREDIT_CARD', value)
+
+    def test_card_number_bank_qualifier_does_not_claim_unsigned_or_business_numbers(self):
+        invalid = '4276380572196048'
+        valid = '4532015112830366'
+        for text in (invalid, f'Номер заказа: {invalid}', f'Код комплекта: {invalid}',
+                     f'Номер заказа: {valid}', f'Код комплекта: {valid}',
+                     'Номер партии: 84000321098765432109'):
+            with self.subTest(text=text):
+                self.assertFalse(any(r.entity_type == 'CREDIT_CARD' for r in self.analyze(text)))
+
+    def test_card_number_bank_qualifier_stops_before_next_signed_field(self):
+        value, ordinary = '4276 3805 7219 6048', '84000321098765432109'
+        for separator in ('; ', '\n'):
+            with self.subTest(separator=separator):
+                text = f'Номер банковской карты: {value}{separator}Номер заказа: {ordinary}'
+                cards = [r for r in self.analyze(text) if r.entity_type == 'CREDIT_CARD']
+                self.assertEqual([(r.start, r.end) for r in cards],
+                                 [(text.index(value), text.index(value) + len(value))])
+                self.assert_span(text, 'CREDIT_CARD', value)
+
     def test_full_sensitive_account_header_wins_over_inner_document_word(self):
         value = "40817810212345678904"
         self.assert_span(f"Лицевой счёт: {value}", "BANK_ACCOUNT_RF", value)
