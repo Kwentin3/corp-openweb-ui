@@ -32,7 +32,7 @@ PUBLIC_BUILTIN_SOURCE_SHA256 = "e090238724bb955847f7d14dfa0c27b4d91a413dc0987ae8
 # its converted operation must separately match the approved raw operation.
 # Requalify on producer/schema updates or retain NER.
 # OpenAPI info/servers and execution args/results receive no disclosure grant.
-PUBLIC_OFFICE_OPENAPI_SHA256 = 'c3c025db4eeda001f7a1a43e406d4989811e5d21e8b4eda22e90d5560e1c98e1'
+PUBLIC_OFFICE_OPENAPI_SHA256 = 'a5f90273b7ade007173df10d506f8cbf48c160a530a972712b06082b4ff62241'
 
 
 def bind_native_anonymizer_producer(request, metadata, claims, secret, user):
