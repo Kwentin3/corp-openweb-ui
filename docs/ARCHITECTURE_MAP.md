@@ -258,9 +258,13 @@ fixture Workspace/continuation прошли за5,88/5,25 s, три незави
 не качество реальной LLM, не приёмка полного UI с 42 tools и не whole-turn p95/SLA.
 Кандидат 07.12 прошёл 7 новых native consumer-проверок; после исправления
 Office source binding — 11 issuer/claims. Прежние 9 history/saved-origin PASS
-сохранены. Затем native rehearsal04f прошёл 105 проверок: 42 tools / 39 public roles.
-Real HTTPS494/SM838 окноa002 прошло 287 проверок трёх ordinary Auth/SID/roots:
-полный контекст с 42 tools, native completion 9,69–10,10 s (wall 10,1019 s),
+сохранены. Native rehearsal04f/real3-user a002 относятся к synthetic-native-stream
+fixture: текущий supports_native_streaming=False там отсутствовал.
+После сохранения actual-mode полей native rehearsal3ee прошёл 105 проверок:
+42 tools / 39 public roles, Responses upstream без stream (effective False),
+полный JSON → штатный native SSE. Real HTTPS494/SM838 окноc7b8 прошло 287 проверок
+трёх ordinary Auth/SID/roots: полный контекст с 42 tools,
+native completion 10,66–11,29 s (wall 11,290690 s),
 30 Detector HTTP / 29343 символа, все 200. Утверждённые описания не уходят в NER.
 Это plain-text route/latency PASS; браузер, Office effects, реальная LLM,
 p95/SLA и весь продукт ещё не приняты. Собственные временные ресурсы убраны.

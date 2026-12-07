@@ -277,6 +277,11 @@ genuine warmup/tool history, composite system ровно один раз,
 и ack 0,0434 s относятся только к fixedDetector.
 Первый FAIL501 и отменённый r2 сохранены.
 
+**Уточнение транспортной границы:** в fixture04f/a002 отсутствовал текущий
+`supports_native_streaming=False`; upstream запросы фактически шли со
+`stream=True`. Это synthetic-native-stream результат. Контекст, SQL, NER и
+измерения ниже сохранены, но текущий buffered маршрут они не квалифицируют.
+
 Окно `a002bb54c637450eb8d010d18b701ecd` с настоящим HTTPS Detector
 прошло 287 проверок: 3 ordinary Auth/signin/SID/owned roots,
 42 tools / 39 public roles у каждого, полный исходный контекст,
@@ -310,6 +315,57 @@ Rehearsal report SHA256:
 `861d0382c86ad91f1e8007698999a5a8bb1a0f10da520deb22203e368e1b52f7`.
 3-user native report:
 `5241885e11c633fbb1850a2646f1abdd9d38c6cca10bd93a639926edac445e54`.
+
+## Продолжение 07.12: текущий buffered Responses → native SSE
+
+У существующего gateway owner адресно считаны фактические mode/id и
+`supports_native_streaming=False`; только соответствующие поля Luna дополнены
+в прежней fixture. Runtime68c, caller, fixed leaf, полный вход и API494 не
+изменялись. Read-only источник:
+`catalog-route-current-preparation-v2/gateway-stream-admission.private.json`,
+SHA256 `891617081728112a0444e980179b68d23e8d1c8836d5daccfc4f3e8404458782`.
+
+NoNN rehearsal `3ee16f2dd929437082d3ab73256d9fe9` прошёл **105 проверок**.
+Во внешнем Responses запросе поле stream отсутствует (effective False), SDK
+принимает полный completed JSON; OpenWebUI выдаёт native SSE. Сохранены
+42 tools / 39 public roles, полный контекст, динамическое маскирование,
+4 actual global inlet IDs, 12 completion events и SQL checkpoint/receipt.
+Четыре fixedDetector HTTP / 4248 символов; native completion 2,083331 s.
+
+Один real-NER прогон `c7b8a77189444ae6bd0e0ae8c8e446bb` прошёл **287 проверок**.
+Три ordinary Auth/SID/owned-root чата использовали именно этот buffered маршрут,
+каждый получил native completion и committed output/receipt.
+
+| Сотрудник | Native task completion, s | Dispatch ack, s |
+| --- | --- | --- |
+| 1 | 10,659930 | 0,137760 |
+| 2 | 11,290398 | 0,184046 |
+| 3 | 10,854472 | 0,151380 |
+
+Общий wall **11,290690 s ≤ 15 s**, spread 0,543358 ms,
+общий overlap 10,659930 s. Ack не подменяет completion.
+42 tools / 39 public roles и 70 исключённых из NER фрагментов описаний на
+сотрудника; full-context/Session/dynamic/SQL проверки пройдены.
+Всего 30 реальных Detector HTTP / 29343 символа, все200,
+max client HTTP 5,804854 s; 9 fixed provider leaves, платных LLM,
+retrieval и measurement Tool effects0. Все17 evidence-файлов SHAexact;
+собственные containers/network/stage/auth удалены, API не менялся.
+После итогового PASS при закрытии pool записан asyncio.CancelledError:
+журнал сохранён; native/managed exit0, committed SQL и cleanup подтверждены.
+Он не скрыт и не вызвал повтор принятого прогона.
+
+Приватная привязка относительно `local/goal623-stage1/`:
+
+| Артефакт | SHA256 |
+| --- | --- |
+| `full-ui-buffered-source-preparation/outcome.safe.json` | `4841a7f75565ee550e626e2f2bcaa801e1f64a6862e8ca3864656c7695aea896` |
+| NoNN native report | `5852523ab10a940a3df25ab69a61f11e29fd8f99fe14777514826a2ea4099a4c` |
+| `full-ui-buffered-three-preparation/outcome.safe.json` | `502b03c62d53b43fd24ee7fe317c1e9c69534d9f71afaf71bea34c09476d8168` |
+| Real3 native report | `5aa33c780eb532c9e05f87e09812071a85f78ffb15a1ae4e2c0f5b2a91c99087` |
+
+Это первая ограниченная приёмка текущего plain-text маршрута/задержки через
+API/SID, не браузерная приёмка, качество реальной LLM, p95/SLA или весь продукт.
+Старые A002/первые FAIL и их raw/evidence остаются неизменными.
 
 ## Что остаётся непроверенным
 
