@@ -187,9 +187,60 @@ Office `f5579b06b5ef45999f960f2893fefc79` на760/a621/b4 подтвердил t
 
 Service494 подготовлен как immutable6-file release3aee20db с отдельным точным rollback к35d/838. API/env/unit/timer в подготовке не переключались; исходные assets сохраняются. Следующий явно ограниченный cutover и20+20/4+4 performance window проверяют изменённый service source, не повторяют прежний35d результат. Local `e2652d46` устраняет лишний response_roles=None в прежнем helper call; единственный старый CI assertion не ослаблен. Required CI399 был FAIL на этом сравнении, Office production artifact/native package/file contracts и detector/lifecycle прошли; новый CI выполняется после публикации связного изменения.
 
+## Дополнение 07.12: разрешённая статика отдельно от данных
+
+По рефайну #623 подготовлен локальный кандидат `05c40804` и исправление только
+тестовой очистки `0cc7ce47`, поверх `8ffff991`. Production-защита остаётся OFF;
+это исходники расширений и адресные доказательства, не приёмка всего продукта.
+
+Existing native issuer проверяет registry/function identity и исходную схему.
+Отдельное разрешение `public_schema` выдаётся только для квалифицированной версии:
+stock builtin source `e0902387` образа `a621` либо принятого OfficeCLI 1.0.152
+OpenAPI export `d44b8d73` (UTF-8 canonical `5d85f39e`). `name=True` подтверждает
+dispatch identity, но не разрешает всю документацию. Изменённый owner artifact
+с пересчитанным caller hash нового разрешения не получает.
+
+В существующем signed context передаётся разрешение на `name`, `description`,
+`parameters`, `strict`; это ровно четыре поля, покрытые `tool_schema_digest`.
+Consumer повторно связывает их с фактическим translator input. Разрешённая
+неизменная статика остаётся в контексте модели, не проходит повторный NER и не
+пополняет Session. Wrapper/function extras, изменённые и неизвестные схемы,
+пользовательский JSON, история, инструкции, аргументы и результаты остаются под
+защитой. Generic schema walker больше не пропускает extra-значение лишь по
+самопровозглашённому `type=reasoning`; native opaque surfaces сохраняют отдельные
+существующие пути. Новый реестр слов, процесс, сервис, БД или core diff не создан.
+
+| Адресная проверка | Результат и границы |
+| --- | --- |
+| Native issuer → signed claims/auth | 9 PASS: source/version binding, изменение owner artifact и caller copies, отдельное disclosure permission, существующий wire-byte bound на 39 ролях |
+| Первый exact760 NoNN, RunId `22086452ad6a4662961232a5345e9185` | 9 прежних history/saved-origin PASS; 7 новых случаев завершились fixture FAIL на ошибочном await синхронного `ContextCache.release`. Первый FAIL и evidence сохранены |
+| Адресный повтор только 7 новых случаев, RunId `84c0a1c38484485584f350b79f1284b3` | 7 PASS за17,37 s на LiteLLM1.105.1/Python3.13.16; runtime не менялся, исправлены два вызова очистки. Проверены неизменность статики, отсутствие её в NER/Session, динамические ФИО/компания, query/Set homonyms, JSON decoy, extras/changed/unknown/caller flag |
+
+Оба native окна использовали exact image `760609a0`, network none и fixed detector;
+реальных NER/LLM/HTTP-вызовов не было. Собственные контейнеры и staging удалены,
+evidence SHA exact, OOM0. Прежние 9 PASS повторно не запускались. Эти проверки не
+объявляются новой общей квалификацией opaque state или качеством настоящего NER.
+
+Сохранённый фактический UI payload содержит 42 tools / 39 native roles. Для новой
+репетиции выбран текущий native Office export с 14 контрактами; все 14 отличаются
+от старого snapshot. Подтверждены источники и объём, но source-owned переиздание
+ролей и полный provider-boundary replay ещё не выполнены. Следующий шаг — короткий
+существующий WUI/gateway rehearsal с fixed detector/ответом без effects, затем
+полный чат трёх отдельных сотрудников с настоящим HTTPS DetectorClient. Старые
+18-tool времена 13,13–13,32 s не подтверждают актуальный 42-tool UI и предел 15 s.
+Research, готовый Office-файл, completion admission и прочий остаток #623 остаются
+обязательными.
+
+Приватная привязка этого дополнения: `local/goal623-stage1/static-tool-boundary-preparation/candidate.safe.json`;
+первое окно — `response-barrier-isolated/goal623-static-boundary-nonn-063910`,
+адресный повтор — `response-barrier-isolated/goal623-static-boundary-nonn-r2-064315`.
+Receipt повтора SHA256 `de43240efdddfe04eeff9242f3d2a285ca2a3385c4a2b6ee32c4823e098223c5`.
+
+Опорные upstream-источники имеют более узкие границы: [Presidio Structured](https://github.com/data-privacy-stack/presidio/blob/main/docs/structured/index.md) описывает отображение путей полей в PII-типы; штатный [allow_list](https://presidio.dataprivacystack.org/tutorial/13_allow_list/) не подходит как общее исключение слова, когда реальная компания «Set» совпадает с командой. В merged [LiteLLM PR #50301](https://github.com/BerriAI/litellm/pull/50301) сканирование `scan_tool_descriptions_as_text` включается явно и выключено по умолчанию из-за добавленной задержки; это относится к descriptions, не доказывает безопасность неизвестных схем или наличие опции в нашем 1.105.1. Текущая [документация OpenWebUI Filter](https://docs.openwebui.com/features/extensibility/plugin/functions/filter/) описывает обработку каждого вызова и пропуск Filters для Tasks; для нашего пути источником истины остаётся pinned source 0.12.2. Эти сведения поддерживают разделение разрешённой статики и данных, но не заменяют фактическую квалификацию кандидата; обновление зависимостей здесь не выполнялось.
+
 ## Что остаётся непроверенным
 
-Описанные single/continuation и три независимых сотрудника прошли в ограниченных границах fixed provider и согласованных15 s дополнительного ожидания. Последовательные пороги анализа 2/10 s сохраняются. Реальная внешняя LLM добавит своё время; готовность маршрута не доказывает пригодность всего продукта.
+Описанные single/continuation и три независимых сотрудника прошли с 18 tools в ограниченных границах fixed provider и согласованных 15 s дополнительного ожидания. Полный актуальный 42-tool UI этим не принят. Последовательные пороги анализа 2/10 s сохраняются. Реальная внешняя LLM добавит своё время; готовность маршрута не доказывает пригодность всего продукта.
 
 Ограниченная доработка прошла seen-регрессию, но новый независимый итогFAIL. Причинные исправления не подменяют независимую приёмку. История, Research/Office/дочерние/API, полный каталог, изоляция, восстановление, выпуск и пользовательская приёмка остаются обязательными по #623. Инженерная готовность срезов не заменяет PRODUCT PASS.
 

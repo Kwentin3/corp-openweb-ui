@@ -181,11 +181,12 @@ Native child и конечная приёмка портала ещё не пр�
 
 ```mermaid
 flowchart LR
-  G["CustomGuardrail LiteLLM\nкандидат, чаты ещё не переключены"] -->|"проверенный HTTPS /analyze + bearer"| A["Отдельный VPS · systemd активен\nPresidio + готовый NER"]
+  I["Native tool owners\nподтверждённые источник, версия и раскрытие"] -.->|"signed public_schema · только 4 поля"| G
+  G["CustomGuardrail LiteLLM\nкандидат, защита портала OFF"] -->|"динамика / неизвестное → HTTPS /analyze + bearer"| A["Отдельный VPS · systemd активен\nPresidio + готовый NER"]
   G -.->|"inventory + Fernet checkpoint → signer/carrier"| R
   R["provider-response-v0.12.2\nизолированный кандидат"] -.->|"квитанция + opaque packet · атомарно"| H["OpenWebUI Chats\nштатная история и инструменты"]
   H -.->|"ACL + signed digest / native schema roles → internal metadata"| G
-  O["Existing Office API\nкандидат typed Word/text response"] -.->|"public schema + actual result"| H
+  O["Existing Office API\nкандидат typed Word/text response"] -.->|"typed response schema + динамические данные результата"| H
   R -.->|"кандидат Tasks / unsaved API"| Q["Service Pipe / request state\nприём без фиктивной истории"]
 ```
 
@@ -210,11 +211,26 @@ Schema определяет служебные keyword-позиции и доп�
 OpenWebUI issuer получает родные forwarded-session header aliases из actual
 executor/OpenAPI/config, а публичные dispatch names — от stock builtin либо
 зарегистрированного Office owner; произвольные external names не освобождаются.
-Минимальный `schema_roles` добавляется в уже подписанный контекст. Existing custom auth
-связывает разрешение с полным digest фактической схемы; Guardrail лишь применяет
-классификацию к этим ключам. Пользовательские имена свойств, значения, defaults,
-examples и descriptions продолжают проверяться. Это кандидат расширений, без
-нового сервиса/БД/core patch и без общего обхода по имени tool/header prefix.
+Минимальный `schema_roles` передаётся в уже подписанном контексте. В кандидате
+07.12 разрешение `public_schema` отделено от публичного dispatch name: issuer
+проверяет actual registry/function identity, каноническую native-схему и отдельно
+квалифицированный источник конкретной версии. Разрешены stock builtin source
+`e0902387` образа `a621` и четырёхполевые контракты OfficeCLI 1.0.152 из OpenAPI
+export `d44b8d73` / UTF-8 canonical `5d85f39e`. Изменение версии требует повторной
+квалификации; клиентский флаг или пересчитанный caller hash разрешения не дают.
+
+Existing custom auth связывает подписанное разрешение с digest полей `name`,
+`description`, `parameters`, `strict` фактического payload. Guardrail повторно
+сверяет digest фактической схемы в native translator и исключает из NER только эти четыре
+поля разрешённой неизменной статики; соответствия из неё не создаются в Session.
+Весь контекст модели сохраняется. Дополнительные поля wrapper/function, неизвестные,
+изменённые или смешанные схемы, пользовательский JSON, инструкции, история,
+аргументы и результаты инструментов остаются под защитной обработкой. Origin и
+`name=True` сами по себе не разрешают раскрытие документации. Новый реестр слов,
+сервис, БД или core patch не добавлен; защита портала OFF, весь продукт не принят.
+Владельцы границы: [native issuer](../deploy/openwebui-budgets/anonymizer_native.py)
+→ [подписанный контракт](../deploy/openwebui-budgets/provenance.py)
+→ [guardrail consumer](../deploy/litellm-anonymizer/guardrail.py).
 Тот же Office HTTP owner описывает pinned Word1.0.152/view/text response
 типами Pydantic, сохраняя исходные значения и дополнительные ключи. Native issuer
 получает структурные позиции только из actual registered executor/OpenAPI;
@@ -236,7 +252,11 @@ Existing Word batch API дополнительно описывает уже п�
 служебных schema keys; после адресного исправления и включения issuer в qualification
 fixture Workspace/continuation прошли за5,88/5,25 s, три независимых сотрудника —
 за13,13–13,32 s без ошибок. Это bounded semantic PASS с fixed внешним provider,
-не качество реальной LLM и не whole-turn p95/SLA. Последовательный HTTPS baseline отдельного текста 1,398/4,992 s
+не качество реальной LLM, не приёмка полного UI с 42 tools и не whole-turn p95/SLA.
+Кандидат 07.12 прошёл 9 issuer/claims и 7 новых native consumer-проверок; прежние
+9 history/saved-origin PASS сохранены при неизменном runtime. Source-owned
+репетиция актуального 42-tool payload и новый тройной UI-замер ещё обязательны.
+Последовательный HTTPS baseline отдельного текста 1,398/4,992 s
 не является p95 всего чата. Подробности и границы — в
 [отчёте связного маршрута](reports/2026-12-06/GOAL623_WORKSPACE_REAL_RUNTIME.md).
 Целевой охват — весь чатовый каталог; OCR и Research имеют согласованные
