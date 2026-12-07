@@ -27,6 +27,7 @@ from uuid import uuid4
 sys.path.insert(0, '/app/backend')
 
 FUNCTION_ID = 'synthetic_provider_response_barrier'
+GENERIC_FUNCTION_ID = 'synthetic_optional_provider_response'
 MODEL_ID = 'synthetic-response-model'
 SECRET = 'synthetic-isolated-receipt-secret-at-least-32-bytes'
 
@@ -97,6 +98,8 @@ class Filter:
             raise ValueError('Synthetic stream has no admitted native terminal')
         return body
 '''
+GENERIC_FILTER_SOURCE = FILTER_SOURCE.replace(
+    'async def provider_response_enabled(', 'async def fixture_selection_context(')
 
 
 def digest(value):
@@ -159,6 +162,8 @@ class NativeProof:
         await Functions.insert_new_function(self.user.id, 'filter', FunctionForm(id=FUNCTION_ID,
             name='Synthetic provider response barrier', content=FILTER_SOURCE, meta=FunctionMeta()))
         await Functions.update_function_by_id(FUNCTION_ID, {'is_active': True, 'is_global': True, 'valves': {'enabled': True}})
+        await Functions.insert_new_function(self.user.id, 'filter', FunctionForm(id=GENERIC_FUNCTION_ID,
+            name='Synthetic optional generic response Filter', content=GENERIC_FILTER_SOURCE, meta=FunctionMeta()))
         self.model = {'id': MODEL_ID, 'owned_by': 'openai', 'name': 'Synthetic response model',
                       'info': {'meta': {'capabilities': {'builtin_tools': False, 'file_context': False, 'citations': False}}}}
         main.app.state.MODELS = {MODEL_ID: self.model}
@@ -685,7 +690,12 @@ class NativeProof:
             result = await consume(actual)
             self.check(label + ' NDJSON scope', 'Chat completion stream failed' in result if enabled and protected else 'ndjson' in result)
 
-        await Functions.update_function_by_id(FUNCTION_ID, {'valves': {'enabled': True}})
+        # Generic Filters without the predicate keep optional completion. Use
+        # the actual native Function loader rather than modifying a shared
+        # module's methods to bypass the explicit predicate capability contract.
+        await Functions.update_function_by_id(FUNCTION_ID, {'is_active': False, 'is_global': False})
+        await Functions.update_function_by_id(GENERIC_FUNCTION_ID,
+            {'is_active': True, 'is_global': True, 'valves': {'enabled': True}})
         for label, frame in ([] if resume else [('malformed', 'data: {broken}\n\n'), ('array', 'data: []\n\n'),
                              ('scalar', 'data: 1\n\n'), ('raw', 'PRIVATE_RAW_OUTPUT\n')]):
             request = self.request()
@@ -725,6 +735,9 @@ class NativeProof:
             and actual.status_code == 218 and actual.body == b'{"answer":"safe","qualified":true}'
             and [(k,v) for k,v in actual.raw_headers if k == b'x-duplicate'] == [(b'x-duplicate',b'one'),(b'x-duplicate',b'two')]
             and actual.headers['content-length'] == str(len(actual.body)))
+        await Functions.update_function_by_id(GENERIC_FUNCTION_ID, {'is_active': False, 'is_global': False})
+        await Functions.update_function_by_id(FUNCTION_ID,
+            {'is_active': True, 'is_global': True, 'valves': {'enabled': True}})
 
 
 async def execute(output, phases):
