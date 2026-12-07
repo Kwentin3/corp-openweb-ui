@@ -635,8 +635,11 @@ class SavedChatProof:
                             status, served = response.status, await response.text()
                     after = await self.observation()
                     calls = after["requests"][len(before["requests"]):]
+                    observations = after["protection_observations"][len(before["protection_observations"]):]
                     record = {"model": model, "endpoint": endpoint, "stream": stream, "actor": actor,
                         "expected": expected, "status": status, "served": served, "provider": calls,
+                        "protection": copy.deepcopy(observations),
+                        "raw_sdk": copy.deepcopy(after["raw_sdk"][len(before["raw_sdk"]):]),
                         "filter_inputs": copy.deepcopy(filter_inputs[start:]), "chat": self.chat,
                         "answer": self.answer, "user_message": self.user_message,
                         "pipelines": copy.deepcopy(pipelines[pipeline_start:]),
@@ -668,7 +671,6 @@ class SavedChatProof:
                     self.check("catalog atomic native Chat is restored and terminal", saved.get("done") is True
                         and not saved.get("error") and PERSON in saved.get("content", "")
                         and "CATALOG_TAIL_623" in saved.get("content", "") and not MARKER.search(saved.get("content", "")), model=model)
-                    observations = after["protection_observations"][len(before["protection_observations"]):]
                     if background_tasks:
                         wanted_tasks = ["follow_up_generation", "title_generation", "tags_generation"]
                         delegated = record["service_inputs"]
@@ -709,22 +711,46 @@ class SavedChatProof:
                         model=model, provider=provider)
                     if current and backend.get("model_info", {}).get("supports_native_streaming") is False:
                         # The current owner-declared profile buffers upstream,
-                        # even when the caller requests a served stream. Prove
-                        # the actual native post-success path; no model alias
-                        # or synthetic fixture name grants this classification.
-                        sdk = after["raw_sdk"][len(before["raw_sdk"]):]
+                        # even when the caller requests a served stream. The
+                        # native proxy chooses its lifecycle by caller stream;
+                        # completed upstream JSON does not imply only the
+                        # nonstream success hook runs. Bind its actual SDK log
+                        # to this Chat, deployment and payer, not an Arena name.
+                        sdk = record["raw_sdk"]
                         main_sdk = [item for item in sdk if isinstance(item.get("before"), dict)
                             and item["before"].get("model") == calls[0]["body"].get("model")]
+                        native_logs = [item for item in after["native_logging"][len(before["native_logging"]):]
+                            if (item.get("standard_logging_object") or {}).get("trace_id") == self.chat
+                            and (item.get("standard_logging_object") or {}).get("model_id") == backend["model_info"]["id"]
+                            and ((item.get("standard_logging_object") or {}).get("metadata") or {}).get("user_api_key_user_id") == self.user.id]
                         record["buffered_profile"] = {"declared": copy.deepcopy(backend["model_info"]),
                             "client_stream": stream, "upstream_stream": calls[0]["body"].get("stream", False),
-                            "main_native_sdk_kinds": [item.get("kind") for item in main_sdk]}
-                        self.check("current declared buffered profile uses canonical nonstream upstream and native post-success",
-                            calls[0]["path"] == "/v1/responses" and calls[0]["body"].get("stream", False) is False
-                            and any(item.get("kind") == "nonstream" and item["before"] == item["after"]
-                                and item.get("served_is_raw") is False for item in main_sdk), model=model)
-                        if stream and not native_ui:
-                            self.check("buffered native result still serves caller SSE", "data: " in served, model=model)
-                    record["protection"] = observations
+                            "native_sdk_kinds": [item.get("kind") for item in sdk],
+                            "native_logging": copy.deepcopy(native_logs)}
+                        self.check("current declared buffered profile uses canonical nonstream upstream",
+                            calls[0]["path"] == "/v1/responses" and calls[0]["body"].get("stream", False) is False, model=model)
+                        if stream:
+                            self.check("buffered caller stream has a complete native response from its current deployment",
+                                len(native_logs) == 1 and all(
+                                    item["standard_logging_object"].get("call_type") == "aresponses"
+                                    and item["standard_logging_object"].get("stream") is True
+                                    and item["standard_logging_object"].get("status") == "success"
+                                    and item["raw_sdk"].get("object") == "response"
+                                    and item["raw_sdk"].get("status") == "completed"
+                                    and item["raw_sdk"].get("model") == calls[0]["body"].get("model")
+                                    and bool(item["raw_sdk"].get("output"))
+                                    and (item["raw_sdk"].get("usage") or {}).get("total_tokens", 0) > 0
+                                    for item in native_logs), model=model)
+                            if not native_ui:
+                                # This saved-Chat frontdoor consumes the proxy
+                                # stream inline and returns null after commit.
+                                self.check("buffered inline saved Chat completes through its native transport",
+                                    json.loads(served) is None and saved.get("done") is True
+                                    and bool((saved.get("meta") or {}).get("owui_anonymizer")), model=model)
+                        else:
+                            self.check("buffered nonstream native post-success preserves raw SDK and serves a copy",
+                                any(item.get("kind") == "nonstream" and item["before"] == item["after"]
+                                    and item.get("served_is_raw") is False for item in main_sdk), model=model)
                     self.check("full provider-bound context reconstructs without loss", bool(observations)
                         and all(item["full_context_equal"] for item in observations), model=model)
                     self.check("complete prior user assistant and tool source reach protected provider input",
