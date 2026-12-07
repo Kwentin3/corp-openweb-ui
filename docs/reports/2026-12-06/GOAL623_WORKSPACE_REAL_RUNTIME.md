@@ -896,7 +896,44 @@ Root снял whole-system SHA и проекцию как избыточные �
 raw/decoded копий. Изменённый профиль с PII остаётся NER, body остаётся public;
 новый core, нормализация и угадывание bypass не нужны. Изменённый body даже с
 caller rehash, foreign/stale source, чужие роли и дубликаты остаются NER.
-Новая body-only qualification и actual UI NoNN/real3 ещё не выполнены.
+Body-only exact760 qualification:34 PASS/18,20s, четыре issuer/HMAC/source cases
+и30 native consumer cases, включая изменённый PII profile, foreign/duplicate
+slots и изменённый artifact с пересчитанным caller hash. Run c3dcdcfb terminal0,
+шесть evidence SHAexact, owned container/stage удалены.
+
+Полный current UI NoNN e4a048:109 PASS/3fixed leaves/realNN0. Все три genuine
+body claims (CCsystem дважды и Responsesdeveloper) сохранили c3ab body вне NER
+и полный before↔Session↔protected-wire context. Cold44/41 и Luna46/43, семь
+human messages, native component25258B, profile1062B, schema/SQL/Auth/SID
+сохранились. На measured leaf fakeNER4HTTP/4635chars вместо18275.
+Это source proof, не реальный SLA.19SHAexact/stage-auth/container-network absent.
+Report938f41dd2fafcc877621fc5d59ae5acc84ac6aa537c45e194c9e90f8cccabeb4,
+run d9930fcd1c605a2a84df72033e02e64e67496d19fd878477e9e780fa391c0de7.
+
+Один real3 Run4516ff395f144f19b133f77c3bb188e3: три semantic cases PASS,
+293 checks; все девять native calls подтвердили public body3fields/current
+version/unique eligible slot/intact/absentNER/fullcontext. Whole HTTP→native
+completion wall13,189445722s≤15; actors13,18888/12,67492/12,94720s. Genuine
+Auth/SID/owned roots, full46/43 context/schema/Session и measured SQL сохранены;
+API494/3aee/SM838/bindingd8e8, fixed provider9leaves/paid0.30NN HTTP завершены:
+32826text+66context+834adHoc=33726chars в128HTTP/512000 hard cap. Ровно9×13640
+reviewed body chars исключены относительно прежних155586textchars; wrapper,
+profile/history/dynamic data не освобождены. Sum HTTP24,8428s/max5,9526s
+перекрываются и не являются wall.21SHAexact/stage-auth/container-network absent.
+
+Исходный real3 exit1 НЕ переписан: после положительного SLA сработал старый
+literal42 в private summary, хотя все три wire/filter/native-prepared counts
+равны46. Единственный constraint заменён равенством actual native prepared/wire,
+без46literal и без изменения requests/runtime. На immutable evidence это
+comparison, source schema hashes(set1) и9provider leaves положительны.
+Один факт неизвестен: warmup native Chats getter ПОСЛЕ measured turns для
+сравнения content/output/meta/usage/parentId/done сbaseline. Этот tail-loop
+после упавшего macro не выполнился; сохранён только baseline, COW DB удалена
+штатно. All-tail/whole-run PASS не присвоен, нового NN не было. Report
+31a352acb27766c0b5a74e1182380d423dae58c320bd50d56873366f0487d6fc,
+run c9a4f33487f61c748a52e32fcd66bfd2945353d461c321026ecd16c802dff754.
+Private artifacts: `full-ui-buffered-three-preparation/current-combined-preparation/`.
+Production privacy OFF; браузер, качество realLLM и весь продукт не приняты.
 
 Тексты запросов, полные detector responses, source trace и операционные сведения остаются в `local/goal623-stage1/route-cost-real-workspace/`.
 

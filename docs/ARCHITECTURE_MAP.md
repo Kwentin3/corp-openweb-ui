@@ -196,7 +196,8 @@ Native child и конечная приёмка портала ещё не пр�
 
 ```mermaid
 flowchart LR
-  I["Native tool owners\nподтверждённые источник, версия и раскрытие"] -.->|"signed public_schema · только 4 поля"| G
+  I["Native tool / Skill owners\nподтверждённые источник, версия и раскрытие"] -.->|"signed public_schema · только 4 поля"| G
+  I -.->|"signed public_skill · только reviewed body"| G
   G["CustomGuardrail LiteLLM\nкандидат, защита портала OFF"] -->|"динамика / неизвестное → HTTPS /analyze + bearer"| A["Отдельный VPS · systemd активен\nPresidio + готовый NER"]
   G -.->|"inventory + Fernet checkpoint → signer/carrier"| R
   R["provider-response-v0.12.2\nизолированный кандидат"] -.->|"квитанция + opaque packet · атомарно"| H["OpenWebUI Chats\nштатная история и инструменты"]
@@ -239,8 +240,12 @@ body и отсутствие raw/decoded копий в любых иных сл�
 модели и его порядок сохраняются. Missing/stale/foreign/changed/duplicate или
 untrusted-role binding возвращает обычный NER. Native rendering профиля/advisory
 остаётся со своими владельцами; изменение окружения не разрешает раскрывать
-новые байты. Новый core не нужен. Это source-кандидат, body-only native/real-NER
-приёмка ещё не выполнена;
+новые байты. Новый core не нужен. Body-only native34 и полный UI NoNN109/3calls
+прошли. Real3 подтвердил body exclusion на9calls, полные context/schema/SQL и
+whole-turn13,189s≤15. Исходный run exit1 сохранён: stale42 в private summary
+исправлен на равенство actual native prepared/wire; после него не выполнен
+warmup-after-measure getter, его факт остаётся неизвестным. Это ограниченные
+положительные факты, не полный PRODUCT PASS;
 production privacy OFF. Предыдущие 109/292 checks и SLA FAIL 20,402 s сохраняются.
 Минимальный `schema_roles` передаётся в уже подписанном контексте. В кандидате
 07.12 разрешение `public_schema` отделено от публичного dispatch name: issuer
