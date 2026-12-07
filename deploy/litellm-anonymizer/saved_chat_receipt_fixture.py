@@ -446,11 +446,12 @@ class Boundary(BaseHTTPRequestHandler):
             events.insert(1, {"type": "response.output_item.added", "output_index": 0, "item": reasoning})
             events.append({"type": "response.output_item.done", "output_index": 0, "item": reasoning})
         if tool:
-            call = output[1]
-            events += [{"type": "response.output_item.added", "output_index": 1, "item": {**call, "status": "in_progress", "arguments": ""}},
-                       {"type": "response.function_call_arguments.delta", "output_index": 1, "item_id": call["id"], "delta": call["arguments"]},
-                       {"type": "response.function_call_arguments.done", "output_index": 1, "item_id": call["id"], "arguments": call["arguments"]},
-                       {"type": "response.output_item.done", "output_index": 1, "item": call}]
+            call_index, call = next((index, item) for index, item in enumerate(output)
+                                    if item.get("type") == "function_call")
+            events += [{"type": "response.output_item.added", "output_index": call_index, "item": {**call, "status": "in_progress", "arguments": ""}},
+                       {"type": "response.function_call_arguments.delta", "output_index": call_index, "item_id": call["id"], "delta": call["arguments"]},
+                       {"type": "response.function_call_arguments.done", "output_index": call_index, "item_id": call["id"], "arguments": call["arguments"]},
+                       {"type": "response.output_item.done", "output_index": call_index, "item": call}]
         events.append({"type": "response.completed", "response": result})
         for number, event in enumerate(events):
             event["sequence_number"] = number

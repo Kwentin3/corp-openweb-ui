@@ -166,6 +166,31 @@ def test_catalog_nullable_schema_comparison():
     assert normalized(literal_source) != normalized(literal_native)
 
 
+def test_responses_fixture_function_events_use_completed_output_index():
+    from types import SimpleNamespace
+    from saved_chat_receipt_fixture import Boundary
+
+    for catalog in (None, {"provider_call_cap": 1}):
+        boundary = object.__new__(Boundary)
+        boundary.server = SimpleNamespace(catalog=catalog, recovery=False, requests=[])
+        boundary.sse = lambda events: events
+        events = boundary.send_responses({"model": "fixture-responses", "stream": True},
+            "Ready", ("search_web", {"query": "public source"}))
+        output = events[-1]["response"]["output"]
+        call_index = next(index for index, item in enumerate(output) if item["type"] == "function_call")
+        call = output[call_index]
+        call_events = [event for event in events if event.get("item_id") == call["id"]
+            or event.get("item", {}).get("id") == call["id"]]
+        assert {event["type"] for event in call_events} == {
+            "response.output_item.added", "response.function_call_arguments.delta",
+            "response.function_call_arguments.done", "response.output_item.done"}
+        assert all(event["output_index"] == call_index for event in call_events)
+        assert next(event["arguments"] for event in call_events
+            if event["type"] == "response.function_call_arguments.done") == call["arguments"]
+        assert next(event["item"] for event in call_events
+            if event["type"] == "response.output_item.done") == call
+
+
 async def create_catalog_actor(*, actor_id, email, password, name, role):
     """Native Auths actor; only the fixture UUID allocation is deterministic."""
     from types import SimpleNamespace
