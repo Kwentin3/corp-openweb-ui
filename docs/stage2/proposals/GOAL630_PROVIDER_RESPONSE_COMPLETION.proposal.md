@@ -39,6 +39,10 @@ native `search_web({})`. Actual Search HTTP=0 из-за обязательног
 Retained paths относительно private `local/goal623-stage1/`, не опубликованные
 исходники. Их сверили чтением; core/app/NN не запускали. Это исходные pins,
 не новая сборка. При интеграции изменённых расширений pins необходимо обновить.
+Параллельный static candidate затрагивает guardrail/issuer/provenance: terminal
+hunks необходимо перенести на их точные принятые bytes перед реализацией. Таблица
+остаётся опорой8ffff991, а не утверждением совместимости с ещё не объединённым
+candidate. Незатронутый Cost не требует нового hash ради исправления документа.
 
 В middleware9fc L4295–4317 selector вызывает native predicate через
 `process_filter_functions`. **Исключение не проглатывается**: `except` вызывает
@@ -87,7 +91,8 @@ Proposed hunks, не применённый patch. Capability добавляет
                      }
 @@ get_provider_response_filters: after predicate, before append
              if enabled:
-+                if extra_params['__body__'].get('stream') is True:
++                if (callable(getattr(module, 'provider_response_enabled', None))
++                        and extra_params['__body__'].get('stream') is True):
 +                    if (extra_params.get('__provider_response_completion__') != 'server-tools-v1'
 +                            or not callable(getattr(module, 'provider_response_complete', None))):
 +                        raise ValueError('Protected stream completion is unavailable')
@@ -114,6 +119,19 @@ Completion получает пустой **внутренний dict**, не `Re
 provider payload. Consumer хранит terminal/error на current producer; core только
 вызывает assertion. Normal EOF обязателен даже после terminal из-за late error.
 Отказ останавливает обе execution branches; completion не вызывается из `finally`.
+
+Граница optional Filters существенна: в точном selector `enabled=True` по умолчанию,
+а callable predicate необязателен. Filter только с `provider_response` сохраняет
+прежний маршрут и optional/no-op completion; новый hunk не требует от него метода.
+Только **явный callable predicate с результатом True** объявляет для streaming
+обязательную completion. Predicate=False по-прежнему не выбирает Filter. Это
+суженное изменение контракта predicate-opt-in, не универсальная совместимость
+любых старых Filters. В production extension sources8ffff991 такой участник один —
+Cost; `verify_runtime.py` содержит ещё embedded проверочный Filter с predicate,
+который также потребуется согласованно обновить при реализации. Иные сторонние
+predicate-opt-in Filters потребуют upgrade либо отказа ON; default optional Filters
+не затрагиваются. Новых user flag, ID registry, hardcoded Cost ID или imports
+расширения в core для этой границы нет.
 
 Новый `Cost.provider_response_enabled` после прежних OFF/scope/producer проверок
 для `body.stream is True` требует capability `server-tools-v1`. Аргумент
@@ -182,15 +200,20 @@ Native id непустой и ограниченный; API/id/status/reason/ind
    execution receipt его не содержит; два разных terminal одного producer
    отказывают. Прежние producer/context equality, inventory/checkpoint merge,
    SQL commit/readback и результаты progress A не заменяются.
-3. `accept_native_anonymizer_receipt` сверяет signed terminal **этого frame**
-   с native terminal projection/current producer; только после commit/readback
-   ставит private `terminal_accepted`. Intermediate receipt не заменяет условие;
-   force-emission без signed binding также недостаточна. Прежний consumer удаляет
-   carrier до последующей выдачи. Повтор terminal после закрытия round отказывает.
+3. В existing native accept/persist validation signature, terminal-поле **входящей
+   event receipt** и native projection **этого frame** сверяются с current producer
+   **до merge и до persistence**. Только после успешного commit/readback этого
+   события ставится private `terminal_accepted`. Нельзя брать terminal из результата
+   merge/readback или накопленной SQL receipt и считать его новым terminal frame.
+   Intermediate receipt и force-emission без signed binding условие не заменяют.
+   Прежний consumer удаляет carrier до последующей выдачи.
 4. Bind нового producer оставляет terminal/error пустыми. Исторический checkpoint
-   не открывает новый round. Error или data после terminal снимают admission;
-   только trailing usage-only сохраняет её. Сохранённый terminal чужого call JTI
-   нельзя использовать даже в том же actor/chat/message.
+   или carried-forward terminal в execution/SQL receipt — только сохранённые данные;
+   они не меняют admission и не открывают другой producer. Error или data после
+   terminal снимают admission; только trailing usage-only сохраняет её. Private
+   факт уже полученного terminal и отказ текущего round не сбрасываются late error:
+   повторный terminal отказывает и после неё, не «реабилитирует» поток. Сохранённый
+   terminal чужого call JTI нельзя использовать даже в том же actor/chat/message.
 
 ## Ошибки, неполный ответ и Stop
 
@@ -247,7 +270,7 @@ Progress завершённого A сохраняется. Отмена уже 
 В fallback нет server-side tools. After-loop hook был после yield DONE и запуска
 outlet, мог не выполниться при GeneratorExit; общий except давал trailing error
 и второй DONE. Он удалён из предложения полностью. Fallback не выставляет
-`server-tools-v1`, поэтому новый selector отказывает ON до выдачи frames.
+`server-tools-v1`, поэтому новый selector отказывает Cost ON до выдачи frames.
 Это безопасная граница первого среза, **не выполнение fallback-продукта**.
 Для допуска остаётся работа у существующего owner
 `update_assistant_message_from_stream`/outlet/yield до клиентского DONE, normal EOF
@@ -259,6 +282,9 @@ outlet, мог не выполниться при GeneratorExit; общий exce
 1. Exact022c, silent EOF после placeholder, normal terminal при неизменном
    snapshot. Изменить actual terminal id/status/reason/producer и replay intermediate
    receipt: forged terminal не проходит, execute0. Проверить обе несовместимые пары.
+   Default Filter без predicate/complete сохраняет optional поведение; predicate
+   True без complete отказывает. Terminal в merged execution receipt не считается
+   frame; terminal → late error → повтор terminal остаётся отказом.
 2. Совместимая пара: normal text/valid tool-call; merge после actual execution
    сохраняет terminal/checkpoint/progress. На native carriers: исходная error без
    tools и с partial tool, late error, trailing usage, length/content_filter/
