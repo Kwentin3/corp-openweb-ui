@@ -588,7 +588,7 @@ class CorporateAnonymizer(CustomGuardrail):
                           "choices", "usage", "provider_specific_fields"}
                 or event.get("object") != "chat.completion.chunk"
                 or event.get("provider_specific_fields") not in (None, {}) or not isinstance(usage, dict)
-                or set(usage) - {"prompt_tokens", "completion_tokens", "total_tokens", "prompt_tokens_details", "completion_tokens_details", "cost"}
+                or set(usage) - {"prompt_tokens", "completion_tokens", "total_tokens", "prompt_tokens_details", "completion_tokens_details", "server_tool_use", "cost"}
                 or not any(key in usage for key in ("prompt_tokens", "completion_tokens", "total_tokens"))
                 or any(type(usage[key]) is not int or usage[key] < 0
                        for key in ("prompt_tokens", "completion_tokens", "total_tokens") if key in usage)):
@@ -606,15 +606,35 @@ class CorporateAnonymizer(CustomGuardrail):
                     or set(delta) - {"provider_specific_fields", "content", "role", "function_call", "tool_calls", "audio"}
                     or any(value is not None for value in delta.values())):
                 return False
-        if "cost" in usage:
+        if usage.get("cost") is not None:
             cost = usage["cost"]
             if type(cost) not in (int, float) or cost < 0 or (type(cost) is float and not math.isfinite(cost)):
                 return False
-        # Pinned native CompletionTokensDetails + LiteLLM wrapper declare these
-        # seven Optional[int] counters. Unknown fields, including None, stay out.
-        for key, allowed in (("prompt_tokens_details", {"cached_tokens", "audio_tokens"}),
-                             ("completion_tokens_details", {"reasoning_tokens", "audio_tokens", "accepted_prediction_tokens", "rejected_prediction_tokens", "text_tokens", "image_tokens", "video_tokens"})):
-            details = usage.get(key)
+        # Pinned LiteLLM1.105.1 Usage fields, not arbitrary SDK **params.
+        # Unknown fields remain visible and denied even when their value is None.
+        prompt = usage.get("prompt_tokens_details")
+        prompt_ints = {"cached_tokens", "audio_tokens", "text_tokens", "image_tokens", "video_tokens",
+                       "web_search_requests", "google_maps_grounding_requests", "tool_use_tokens",
+                       "character_count", "image_count", "query_count", "cache_write_tokens", "cache_creation_tokens"}
+        prompt_seconds = {"video_length_seconds", "audio_length_seconds"}
+        if prompt is not None:
+            if (not isinstance(prompt, dict)
+                    or set(prompt) - (prompt_ints | prompt_seconds | {"cache_creation_token_details", "cached_tokens_details"})
+                    or any(value is not None and (type(value) is not int or value < 0)
+                           for key, value in prompt.items() if key in prompt_ints)):
+                return False
+            for key in prompt_seconds:
+                value = prompt.get(key)
+                if value is not None and (type(value) not in (int, float) or value < 0
+                                          or (type(value) is float and not math.isfinite(value))):
+                    return False
+        for details, allowed in (
+            (usage.get("completion_tokens_details"), {"reasoning_tokens", "audio_tokens", "accepted_prediction_tokens",
+                 "rejected_prediction_tokens", "text_tokens", "image_tokens", "video_tokens"}),
+            (usage.get("server_tool_use"), {"web_search_requests", "tool_search_requests", "browser_open_requests"}),
+            ((prompt or {}).get("cache_creation_token_details"), {"ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"}),
+            ((prompt or {}).get("cached_tokens_details"), {"text_tokens", "audio_tokens", "image_tokens"}),
+        ):
             if details is not None and (not isinstance(details, dict) or set(details) - allowed
                                         or any(value is not None and (type(value) is not int or value < 0)
                                                for value in details.values())):

@@ -270,6 +270,23 @@ class CompletionContract(unittest.IsolatedAsyncioTestCase):
                 "image_tokens": None, "video_tokens": None}, "prompt_tokens_details": None, "cost": 4.5e-6}
         return value
 
+    def sdk_declared_usage_footer(self):
+        # Exact pinned Usage/PromptTokensDetailsWrapper schema, including the
+        # native cached_tokens=0 case that materializes nullable modality keys.
+        value = self.sdk_deepseek_usage_footer()
+        value["usage"]["prompt_tokens_details"] = {
+            "cached_tokens": 0, "audio_tokens": None, "text_tokens": None,
+            "image_tokens": None, "video_tokens": None, "web_search_requests": 0,
+            "google_maps_grounding_requests": 0, "tool_use_tokens": 0,
+            "character_count": 0, "image_count": 0, "query_count": 0,
+            "cache_write_tokens": 2, "cache_creation_tokens": 2,
+            "video_length_seconds": 0.5, "audio_length_seconds": 0.0,
+            "cache_creation_token_details": {"ephemeral_5m_input_tokens": 2, "ephemeral_1h_input_tokens": None},
+            "cached_tokens_details": {"text_tokens": 0, "audio_tokens": None, "image_tokens": 0}}
+        value["usage"]["server_tool_use"] = {
+            "web_search_requests": 0, "tool_search_requests": None, "browser_open_requests": 0}
+        return value
+
     def test_observed_sdk_usage_footer_is_finite_in_guard_and_consumer(self):
         guard, _, _, _ = self.guardrail()
         footer = self.sdk_usage_footer()
@@ -284,10 +301,19 @@ class CompletionContract(unittest.IsolatedAsyncioTestCase):
         nullable_details["usage"]["completion_tokens_details"] = dict.fromkeys(
             captured["usage"]["completion_tokens_details"])
         nullable_details["usage"]["prompt_tokens_details"] = {"cached_tokens": None, "audio_tokens": None}
-        for value in (footer, nullable, captured, nullable_details, {**footer, "choices": []}):
+        declared = self.sdk_declared_usage_footer()
+        null_cost = copy.deepcopy(declared)
+        null_cost["usage"]["cost"] = None  # Declared Usage.cost is Optional[float].
+        for value in (footer, nullable, captured, nullable_details, declared, null_cost, {**footer, "choices": []}):
             self.assertTrue(native.native_usage_only_tail(value))
             self.assertTrue(guard._usage_only_tail(value))
         rejected = []
+        rejected.extend(({**footer, "usage": None}, {**footer, "usage": {"cost": None}}))
+        for counter in ("prompt_tokens", "completion_tokens", "total_tokens"):
+            for bad in (None, True, False, -1, 0.5, "0", float("nan"), float("inf")):
+                value = copy.deepcopy(footer)
+                value["usage"][counter] = bad
+                rejected.append(value)
         for field, names in (("completion_tokens_details", captured["usage"]["completion_tokens_details"]),
                              ("prompt_tokens_details", ("cached_tokens", "audio_tokens"))):
             for name in names:
@@ -297,6 +323,32 @@ class CompletionContract(unittest.IsolatedAsyncioTestCase):
                     rejected.append(value)
             value = copy.deepcopy(footer)
             value["usage"][field] = {"unknown_nullable": None}
+            rejected.append(value)
+        prompt = declared["usage"]["prompt_tokens_details"]
+        for name in ("text_tokens", "image_tokens", "video_tokens", "web_search_requests",
+                     "google_maps_grounding_requests", "tool_use_tokens", "character_count",
+                     "image_count", "query_count", "cache_write_tokens", "cache_creation_tokens",
+                     "audio_length_seconds", "video_length_seconds"):
+            for bad in (True, False, -1, "0", float("nan"), float("inf"), -float("inf")):
+                value = copy.deepcopy(declared)
+                value["usage"]["prompt_tokens_details"][name] = bad
+                rejected.append(value)
+        for path, names in ((('server_tool_use',), ("web_search_requests", "tool_search_requests", "browser_open_requests")),
+                            (('prompt_tokens_details', 'cache_creation_token_details'), ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")),
+                            (('prompt_tokens_details', 'cached_tokens_details'), ("text_tokens", "audio_tokens", "image_tokens"))):
+            for name in (*names, "unknown_nullable"):
+                for bad in ((None,) if name == "unknown_nullable" else (True, False, -1, 0.5, "0", float("nan"), float("inf"))):
+                    value = copy.deepcopy(declared)
+                    container = value["usage"]
+                    for key in path:
+                        container = container[key]
+                    container[name] = bad
+                    rejected.append(value)
+            value = copy.deepcopy(declared)
+            container = value["usage"]
+            for key in path[:-1]:
+                container = container[key]
+            container[path[-1]] = "not a counter object"
             rejected.append(value)
         for cost_value in (True, False, float("nan"), float("inf"), -float("inf"), -1):
             value = copy.deepcopy(footer)
@@ -329,7 +381,7 @@ class CompletionContract(unittest.IsolatedAsyncioTestCase):
                  "provider_specific_fields": {"corporate_anonymizer_receipt": self.signed(response_terminal=terminal)}}
         await module.provider_response(frame, **self.args(body))
         before = list(self.Chats.calls)
-        footer = self.sdk_deepseek_usage_footer()
+        footer = self.sdk_declared_usage_footer()
         self.assertIs(await module.provider_response(footer, **self.args(body)), footer)
         self.assertEqual(self.Chats.calls, before)
         self.assertTrue(self.context["terminal_accepted"])
@@ -342,6 +394,23 @@ class CompletionContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.Chats.calls, before)
         with self.assertRaises(ValueError):
             await module.provider_response_complete({}, **self.args(body), __provider_response_pending_effects__=False)
+
+    def test_pinned_native_usage_constructor_matches_finite_contract(self):
+        try:
+            from litellm.types.utils import Usage
+        except ImportError:
+            self.skipTest("Actual Usage interop belongs to the pinned gateway SDK qualification")
+        from importlib.metadata import version
+        self.assertEqual(version("litellm"), "1.105.1")
+        guard, _, _, _ = self.guardrail()
+        for usage in (Usage(prompt_tokens=10, completion_tokens=5, total_tokens=15,
+                            prompt_tokens_details={"cached_tokens": 0}),
+                      Usage(**self.sdk_declared_usage_footer()["usage"])):
+            for exclude_none in (False, True):
+                footer = self.sdk_deepseek_usage_footer()
+                footer["usage"] = usage.model_dump(mode="json", exclude_none=exclude_none)
+                self.assertTrue(guard._usage_only_tail(footer), footer["usage"])
+                self.assertTrue(native.native_usage_only_tail(footer), footer["usage"])
 
     def test_actual_guardrail_full_cc_refusal_and_unchanged_snapshot_terminal(self):
         guard, state, _, _ = self.guardrail()
