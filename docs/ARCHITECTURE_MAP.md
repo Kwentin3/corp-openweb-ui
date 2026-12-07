@@ -216,7 +216,11 @@ executor/OpenAPI/config, а публичные dispatch names — от stock bui
 проверяет actual registry/function identity, каноническую native-схему и отдельно
 квалифицированный источник конкретной версии. Разрешены stock builtin source
 `e0902387` образа `a621` и четырёхполевые контракты OfficeCLI 1.0.152 из raw native
-Config `connection.spec`: export `d44b8d73` / UTF-8 canonical `5d85f39e`.
+Config `connection.spec`: новый export `e8a05695` / UTF-8 canonical `9eaa3e7b`.
+Прежний `5d85f39e` не даёт разрешения новому cache-only flow. Native export14
+проверен; source-unit допускает новую14 и отказывает старой/изменённой версии.
+Повторная actual issuer/каталог qualification нового кандидата ещё не завершена;
+предыдущие11/7/9 и3-user окна ниже сохраняют привязку к базе68c.
 Native loader меняет display-info загруженного OpenAPI; поэтому отдельно требуется
 совпадение digest native-converted/cleaned операции raw source, loaded owner и
 фактической advertised schema. Изменение версии требует повторной
@@ -249,8 +253,19 @@ digest подтверждает только объявленные корнев
 прежний encrypted raw call; вложенные/неизвестные ключи и все значения проверяются
 как раньше. Protocol descriptor публикуется после успешного приёма raw call.
 Existing Word batch API дополнительно описывает уже поддерживаемый body find/replace
-типизированным вариантом с public `$id` и const; legacy JSON сохраняется. Это ещё
+типизированным вариантом с public `$id`, const и эквивалентным singleton enum;
+Literal validation/legacy JSON сохраняются. Google Schema теряет const, но
+сохраняет enum; новый producer не требует патча provider adapter. Это ещё
 не разрешение обхода для command/path values и не новый исполнитель.
+Новый Office-кандидат резервирует только точную DOCX batch-форму raw-set/plain-w:t
+для существующих FORMTEXT cached nodes. Actual source targets и сохранение
+метаданных/других Word parts проверяет прежний docx_text owner до публикации File.
+Native issuer выдаёт masked-preview authority только свежему qualified producer
+с прежними actor/root/File SHA и masked/approved baseline; generic raw-set её
+не получает. Точный последний fldLock оставляет исходные defaults; legacy
+finalization сохраняет прежнюю синхронизацию defaults.34 локальные behavior checks
+и native schema export14 пройдены; новый issuer/Google wire, CLI-файл и
+ordinary model/user acceptance остаются непроверенными.
 Первое настоящее SM+Slovnet-окно с 18 tools остановилось до провайдера на
 служебных schema keys; после адресного исправления и включения issuer в qualification
 fixture Workspace/continuation прошли за5,88/5,25 s, три независимых сотрудника —

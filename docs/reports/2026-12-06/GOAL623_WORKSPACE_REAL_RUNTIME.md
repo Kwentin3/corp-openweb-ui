@@ -367,6 +367,64 @@ retrieval и measurement Tool effects0. Все17 evidence-файлов SHAexact;
 API/SID, не браузерная приёмка, качество реальной LLM, p95/SLA или весь продукт.
 Старые A002/первые FAIL и их raw/evidence остаются неизменными.
 
+## Продолжение 07.12: cache-only Word и схема для Gemini
+
+Локальные source commits Office `5727f8d5`/`c08ccaef` интегрированы в
+кандидат как `800e26a4`/`bc53bcde`. Это доработка существующих OfficeAPI,
+native issuer и guardrail owners, без нового сервиса, DTO или протокола.
+
+Только точный DOCX raw-set/plain-w:t batch теперь предназначен для существующих
+FORMTEXT cached targets. Прежний docx_text owner выводит пути из actual source,
+проверяет target до CLI и сохраняемую структуру/метаданные/Word parts после.
+Generic raw-set других форм остаётся native, но preview authority не получает.
+Issuer дополнительно требует квалифицированный producer, actor/root/File SHA
+и masked/approved baseline. Последняя точная fldLock-команда не раскрывает данные;
+locked path сохраняет исходные defaults, прежний unlocked path синхронизирует их.
+
+34 адресные локальные проверки прошли за2,08s на фактических ZIP/XML mutations
+и changed operation/issuer boundaries. Первый collection FAIL из-за отсутствия
+PyJWT в выбранной среде сохранён; повтор использовал существующий dependency env
+без установки пакетов. Это не actual CLI/Word/полный portal PASS.
+
+Native schema export `4240d311677a4f208a91611359e93b25` использовал exact b4,
+OfficeCLI1.0.152 и source-mounted API. В network-none контейнере с512MiB/1CPU/96PID
+не было HTTP listener, document File jobs, NN или моделей. Подтверждены14 tools,
+actual DTO/resolved component/native a621 conversion equality. Фактические версии:
+Pydantic2.13.5/FastAPI0.142.2; локальная test-среда не выдаётся за этот runtime.
+Четыре evidence-файла SHAexact, собственный container/stage удалены, SSH закрыт.
+
+| Native export | SHA256 |
+| --- | --- |
+| Raw OpenAPI,85483 bytes | `e8a056953588256d5b96cfc1b905e75c3250e316221c39b84516d4499024709f` |
+| UTF-8 canonical | `9eaa3e7b4df0ce91da2a146ba38d5d93a85ded8c38312dfecddb29badb28956d` |
+| Native14 converted tools | `8d074055912b8bfbde0a69ddf26f707cad7cc5b0f7e17d6bc46183761a4479c6` |
+| Native receipt | `ce781a6406136bbc50e2dbd798fc8dbb6aae13b59d62553ec6489fcfa8a59e42` |
+
+Артефакты остаются приватными в
+`local/goal623-stage1/office-schema-producer/cached-current-preparation/`.
+Новый pin заменяет5d85: source-unit допускает новую14 и отказывает старой/изменённой
+версии. Это ещё не actual native issuer/full-catalogue qualification.
+
+На сохранённом catalogue r3 получено22positivePASS/5expecteddenials,26casesUNRUN.
+Первый Gemini case сохранил полные protected context/SDK, но его schema comparison
+выявил потерю двух const и$id typed Office branch. Pinned Google adapter отбрасывает
+эти unsupported поля. Producer теперь сохраняет Literal/const и добавляет
+эквивалентный singleton enum — штатную [Field customization Pydantic](https://pydantic.dev/docs/validation/latest/concepts/json_schema/).
+Google [поддерживает enum в function schema](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/tools/function-calling).
+В новом native export оба const/enum совпадают;13 остальных Office definitions
+не изменились. Actual Gemini wire с новой схемой ещё не выполнен.
+
+Сравнение wire использует protected AFTER. Строковый const и singleton enum
+нормализуются только как эквивалентные ограничения; конфликтующий enum сохраняется.
+$id игнорируется только в полностью раскрытой parameters-схеме без refs/anchors,
+а literal defaults не обходятся. Старый Gemini FAIL остаётся FAIL: в старом wire
+нет ни const, ни enum. Offline-проекция не объявляется actual provider qualification.
+
+71XML user prompt сохранён только как техническая диагностика. Отдельный ordinary
+input содержит41факт и просьбу заполнить договор; способность настоящей модели
+применить published guide9c/actual inspect ещё требует проверки. Native File/CLI,
+готовый полный договор/рендер и ordinary UI/LLM этим этапом не приняты.
+
 ## Что остаётся непроверенным
 
 Исторический маршрут с 18 tools и новый полный маршрут с 42 tools
