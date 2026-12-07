@@ -26,14 +26,18 @@ native `search_web({})`. Actual Search HTTP=0 из-за обязательног
 не устраняет самостоятельный EOF-разрыв и не входит в этот proposal.
 
 Кодовая база расширений — runtime commit
-`68c7532d052fa4ef0af02771480b59b47712e770`: native04f105 PASS и a002287 PASS
-подтвердили static/input/42 tools/39 roles/actor/SQL в synthetic native-stream scope.
-В staged Luna a002 были mode/prices, но отсутствовали supports_native_streaming=False
-и deployment id; actual upstream stream=True. Его 10.10s **не квалифицируют** нынешний
-declared buffered route upstream stream=False→served stream=True и его15s budget.
-Одна адресная buffered rehearsal + three-user window остаётся у fullUI owner.
-Code pins ниже те же; transport/input qualification не подменяется этими SHA.
-Это также **не проверка proposal #630**. Последующий test/doc-only HEAD не меняет
+`68c7532d052fa4ef0af02771480b59b47712e770`, опубликованный в source3a045 без смены
+runtime bytes. Root принял текущие native NoNN3ee105 PASS и real three-user
+c7b8a771287 PASS: actual Luna сохранила supports_native_streaming=False/id/mode;
+upstream stream omitted (effective False), полный completed JSON → served SSE=True.
+На этом buffered scope подтверждены 42 tools/39 roles, полный context/actor/SQL,
+dynamic/static boundary и исключение static из NER: 30 HTTP/29343 chars, все200;
+native wall11.290690s≤15s, 17SHA cleanup и API unchanged.
+Предыдущий a002287 PASS сохраняет только synthetic native-stream scope:
+staged Luna имела mode/prices, но не supports_native_streaming=False/id;
+actual upstream stream=True, поэтому его10.10s не являются buffered qualification.
+Code pins ниже те же. Эти результаты **не проверяют proposal #630**: новый core
+не применён, его tests не запускались. Последующий test/doc-only HEAD не меняет
 runtime pins. Middleware9fc прежний; core hunks function-relative, core не изменён.
 
 | Источник | SHA-256 |
