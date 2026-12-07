@@ -422,11 +422,10 @@ def validate_anonymizer_context(value: dict) -> dict:
     if "public_skill" in value:
         piece = value["public_skill"]
         _check(isinstance(piece, dict) and set(piece) == {
-            "id", "version_id", "content_sha256", "message_sha256"})
+            "id", "version_id", "content_sha256"})
         _model(piece["id"])
         _uuid(piece["version_id"])
-        for key in ("content_sha256", "message_sha256"):
-            _sha256(piece[key])
+        _sha256(piece["content_sha256"])
         result["public_skill"] = dict(piece)
     if "schema_roles" in value:
         roles = value["schema_roles"]

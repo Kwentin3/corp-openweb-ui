@@ -230,18 +230,17 @@ executor/OpenAPI/config, а публичные dispatch names — от stock bui
 ACL/active/current version и snapshot → issuer `public_skill` → configured auth
 → Guardrail/Session. Разрешён только вручную проверенный `artifact-workflow`
 body `c3abf177`; gateway читает тот же canonical artifact через read-only bind.
-Whole-message SHA связывает ровно один native system/developer text slot;
-issuer получает финальную проекцию profile через тот же native
-Models.params.system / apply_system_prompt_to_body на копии messages с родными
-metadata/user/bypass; actual body не меняется. Ошибка или последующий drift
-профиля/шаблона оставляет NER, receiver ничего не strip/нормализует.
-неизменный body исключается только из NER и пополнения Session. Wrapper,
+Signed body SHA, current native Skill version и ACL связывают reviewed body;
+consumer требует ровно один native system/developer/instructions slot с этим
+body и отсутствие raw/decoded копий в любых иных слотах. Whole-system hash и
+проекция изменяемого профиля не нужны: квалифицирован только неизменный body,
+он исключается только из NER и пополнения Session. Wrapper,
 метаданные, профиль, история и динамические вставки остаются NER, полный вход
 модели и его порядок сохраняются. Missing/stale/foreign/changed/duplicate или
-untrusted-role binding возвращает обычный NER. Native CC advisory добавляет
-отдельное system message; current Responses — отдельное instructions поле.
-Если advisory меняет существующее instructions, exact binding не переносится:
-остаётся NER. Это source-кандидат, native/real-NER приёмка ещё не выполнена;
+untrusted-role binding возвращает обычный NER. Native rendering профиля/advisory
+остаётся со своими владельцами; изменение окружения не разрешает раскрывать
+новые байты. Новый core не нужен. Это source-кандидат, body-only native/real-NER
+приёмка ещё не выполнена;
 production privacy OFF. Предыдущие 109/292 checks и SLA FAIL 20,402 s сохраняются.
 Минимальный `schema_roles` передаётся в уже подписанном контексте. В кандидате
 07.12 разрешение `public_schema` отделено от публичного dispatch name: issuer

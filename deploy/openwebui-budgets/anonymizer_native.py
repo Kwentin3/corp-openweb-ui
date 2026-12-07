@@ -9,7 +9,6 @@ No provider client, financial policy, PII map, or second receipt registry lives 
 """
 
 import asyncio
-import copy
 import hashlib
 import inspect
 import json
@@ -1221,7 +1220,7 @@ async def native_api_return_permissions(body, metadata, request, user, event_emi
     return validate_anonymizer_context({"operations": operations, "url_hashes": []})
 
 
-async def _native_public_skill(body, metadata, user, request):
+async def _native_public_skill(body, metadata, user):
     """Qualify the current ACL-checked native snapshot, never a caller's hash.
 
     The native middleware already assembled the full Skill into a system text.
@@ -1254,28 +1253,8 @@ async def _native_public_skill(body, metadata, user, request):
              "content_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest()}
     if not public_skill_release(piece):
         return None
-    # The native OpenAI router adds Model.params.system AFTER request Filters.
-    # Delegate that same projection to its public owner on a copy solely for
-    # the final whole-field binding. Never modify/re-render the actual input.
-    # A later Model/template change cannot match and keeps ordinary NER.
-    if request is None:
-        return None
-    prepared = body
-    if not getattr(request.state, "bypass_system_prompt", False):
-        try:
-            from open_webui.models.models import Models
-            from open_webui.utils.payload import apply_system_prompt_to_body
-            model = await Models.get_model_by_id(body.get("model"))
-            if model is not None:
-                if model.id != body.get("model"):
-                    return None
-                # This native helper writes messages only. Do not deepcopy
-                # unrelated runtime metadata/callables owned by other domains.
-                prepared = {**body, "messages": copy.deepcopy(body.get("messages", []))}
-                prepared = await apply_system_prompt_to_body(
-                    model.params.model_dump().get("system"), prepared, metadata, user)
-        except Exception:
-            return None
+    # Permission covers these reviewed bytes, not the mutable profile/wrapper.
+    # Native model rendering and its per-round bypass stay with their owners.
     candidates = []
     occurrences = 0
     def strings(value):
@@ -1288,10 +1267,10 @@ async def _native_public_skill(body, metadata, user, request):
             for item in value.values():
                 yield from strings(item)
     for key in ("messages", "input", "instructions"):
-        occurrences += sum(text.count(content) for text in strings(prepared.get(key)))
-    if isinstance(prepared.get("instructions"), str):
-        candidates.append(prepared["instructions"])
-    for message in prepared.get("messages", prepared.get("input", [])) or []:
+        occurrences += sum(text.count(content) for text in strings(body.get(key)))
+    if isinstance(body.get("instructions"), str):
+        candidates.append(body["instructions"])
+    for message in body.get("messages", body.get("input", [])) or []:
         if not isinstance(message, dict) or message.get("role") not in {"system", "developer"}:
             continue
         value = message.get("content")
@@ -1303,7 +1282,7 @@ async def _native_public_skill(body, metadata, user, request):
     matches = [text for text in candidates if text.count(content) == 1]
     if occurrences != 1 or len(matches) != 1:
         return None
-    return {**piece, "message_sha256": hashlib.sha256(matches[0].encode("utf-8")).hexdigest()}
+    return piece
 
 
 async def native_anonymizer_permissions(body, metadata, request, user, root_chat_id, event_emitter=None,
@@ -1357,7 +1336,7 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
         advertised[name] = schema
 
     schema_roles = _native_schema_roles(resolved, advertised, request, user, metadata)
-    public_skill = await _native_public_skill(body, metadata, user, request)
+    public_skill = await _native_public_skill(body, metadata, user)
     approved = getattr(request.state, "_corp_anonymizer_urls", None)
     if approved is None:
         approved = set()

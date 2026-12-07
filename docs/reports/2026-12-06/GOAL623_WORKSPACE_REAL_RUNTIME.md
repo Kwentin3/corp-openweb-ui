@@ -823,15 +823,16 @@ NER text chars относительно исторического c7b8 ровн
 `artifact-workflow` body c3ab, ещё 9×387 — wrapper/overview. Root отдельно
 разрешил раскрытие именно проверенного generic body. Новый issuer сверяет
 native Skills read ACL/active/current version/snapshot, existing signed context
-связывает whole prepared system/developer text, guard исключает только body
+связывает reviewed body с native Skill snapshot; guard требует единственный
+eligible instruction slot без raw/decoded копий и исключает только body
 из NER/Session. Полный workflow и model input сохраняются; wrapper/metadata,
 profile/history/dynamic values остаются NER. Gateway получает существующий
 canonical Skill artifact через объявленный RO bind, без копии текста в коде.
 Changed body даже с caller rehash, stale/foreign/duplicate/untrusted position
-не дают разрешения. Native CC advisory append-only сохраняет исходный slot;
-current Responses добавляет отдельные instructions. Existing instructions,
-изменённые advisory, сохраняют NER fallback; whole API не квалифицирован.
-Exact760 / network-none: 32 адресных проверки прошли за 28,06 s — три
+не дают разрешения. Native rendering профиля/advisory остаётся штатным;
+изменение окружения не освобождает его от NER. Whole API не квалифицирован.
+Предыдущая whole-field версия, exact760/network-none: 32 адресных проверки
+прошли за 28,06 s — три
 source/ACL/version/HMAC unit cases, 27 native CC/Responses/instructions
 extractor/Session cases и два прежних tool-result mapping cases. Мутации
 реального canonical body/artifact с caller rehash, чужие роли и дубликаты
@@ -855,6 +856,24 @@ native Models/apply_system_prompt_to_body на копии messages с actual
 metadata/user/bypass. Actual model input не переписывается, drift/exception
 сохраняет NER; consumer не нормализует текст. Unit-проверка проекции и новый
 actual UI NoNN ещё предстоят; исходный403070 и прежние результаты сохранены.
+
+Проекция прошла адресные source/native9, но второй UI NoNN958020 выявил её
+ошибочную предпосылку на R2: первый round bodypublic/intact/absentNER/context
+положителен; R2 bound hash0cfd соответствовал двойному profile, actual hash6fe
+содержал один. Native tool loop устанавливает upcoming bypass=True после
+request Filters. 17 setup checks, один provider leaf, ноль measured;19SHAexact
+cleanup завершён. Native Chats after-error readback сохранил my_budget call
+и результат, exactarguments/callID/singleinput_text совпали с R2 BEFORE.
+Это не independentSQL assertion и не полный NoNN PASS.
+
+Root снял whole-system SHA и проекцию как избыточные технические предпосылки:
+разрешён только точный c3ab body. Existing actor/root/model signed context
+содержит native Skill ID/current version/bodySHA; consumer проверяет RO pin,
+один native eligible system/developer/instructions slot и отсутствие любых
+raw/decoded копий. Изменённый профиль с PII остаётся NER, body остаётся public;
+новый core, нормализация и угадывание bypass не нужны. Изменённый body даже с
+caller rehash, foreign/stale source, чужие роли и дубликаты остаются NER.
+Новая body-only qualification и actual UI NoNN/real3 ещё не выполнены.
 
 Тексты запросов, полные detector responses, source trace и операционные сведения остаются в `local/goal623-stage1/route-cost-real-workspace/`.
 

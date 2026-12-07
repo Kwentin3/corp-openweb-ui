@@ -48,7 +48,7 @@ def request_owner(stream=False):
 
 
 @pytest.mark.parametrize("representation", ["chat", "responses", "instructions"])
-@pytest.mark.parametrize("failure", [None, "changed_artifact", "changed_body", "user", "duplicate", "system_copy", "user_copy", "tool_copy", "json_copy", "profile_drift"])
+@pytest.mark.parametrize("failure", [None, "changed_artifact", "changed_body", "user", "duplicate", "system_copy", "user_copy", "tool_copy", "json_copy", "profile_changed"])
 def test_public_skill_native_position_and_session_boundary(tmp_path, monkeypatch, representation, failure):
     async def run():
         path = Path(__file__).parents[1] / "openwebui-skills/artifact-workflow.md"
@@ -60,8 +60,10 @@ def test_public_skill_native_position_and_session_boundary(tmp_path, monkeypatch
         monkeypatch.setattr(fixture_auth, "anonymizer_public_skill_release", protocol.public_skill_release, raising=False)
         artifact = tmp_path / "artifact-workflow.md"
         artifact.write_text(body + ("changed" if failure == "changed_artifact" else ""), encoding="utf-8")
-        actual_body = body + ("changed" if failure == "changed_body" else "")
+        actual_body = body + ("changed" if failure in ("changed_body", "changed_artifact") else "")
         text = PERSON + "\n" + actual_body + "\n" + COMPANY
+        if failure == "profile_changed":
+            text = "Изменённый профиль " + COMPANY + " / " + text
         if failure == "duplicate":
             text += body
         role = "user" if failure == "user" else "developer"
@@ -92,8 +94,7 @@ def test_public_skill_native_position_and_session_boundary(tmp_path, monkeypatch
         scope = fixture_auth.anonymizer_context(auth)
         scope["public_skill"] = {"id": "artifact-workflow",
             "version_id": "3c00e6d8-de84-40b9-9c24-6288c43d44a1",
-            "content_sha256": hashlib.sha256(actual_body.encode()).hexdigest(),
-            "message_sha256": hashlib.sha256((text if failure != "profile_drift" else text + "changed native Model profile").encode()).hexdigest()}
+            "content_sha256": hashlib.sha256(actual_body.encode()).hexdigest()}
         session, _ = guardrail.contexts.acquire(scope["actor_id"], scope["context_id"])
         state = _RequestState(session, scope, guardrail.contexts, owner, auth_owner=fixture_auth, auth=auth)
         state.api = api
@@ -110,7 +111,7 @@ def test_public_skill_native_position_and_session_boundary(tmp_path, monkeypatch
         output = await guardrail.apply_guardrail(inputs, data, "request")
         assert PERSON not in output["texts"][0] and COMPANY not in output["texts"][0]
         assert session.restore(output["texts"][0]) == text
-        if failure is None:
+        if failure in (None, "profile_changed"):
             assert body in output["texts"][0]
             assert all(body not in value for value in observed)
             assert len(session.inventory()) == 2

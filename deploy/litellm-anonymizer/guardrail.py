@@ -911,8 +911,7 @@ class CorporateAnonymizer(CustomGuardrail):
         eligible = ([0] if offset else [])
         eligible.extend(index for index, (message_index, _) in enumerate(mappings, offset)
             if _get(messages[message_index], "role") in {"system", "developer"})
-        matches = [index for index in eligible if texts[index].count(body) == 1
-            and hashlib.sha256(texts[index].encode("utf-8")).hexdigest() == piece["message_sha256"]]
+        matches = [index for index in eligible if texts[index].count(body) == 1]
         if len(matches) != 1 or sum(text.count(body) for text in texts) != 1:
             return None
         index = matches[0]
