@@ -762,11 +762,11 @@ class SavedChatProof:
                     if profile_system:
                         # The native router adds this already selected prompt
                         # after the request Filters, as a developer/system item.
-                        native_system = record["filter_inputs"][0]["metadata"].get("base_system_prompt")
+                        # base_system_prompt records the earlier composed chat
+                        # instruction (e.g. Office), not this profile template.
                         self.check("complete selected profile system survives exactly once",
-                            isinstance(native_system, str) and native_system == profile_system
-                            and sum(fragment.count(native_system) for fragment in catalog_strings(observations[0]["before"])) == 1
-                            and sum(fragment.count(native_system) for fragment in catalog_strings(calls[0]["body"])) == 1, model=model)
+                            sum(fragment.count(profile_system) for fragment in catalog_strings(observations[0]["before"])) == 1
+                            and sum(fragment.count(profile_system) for fragment in catalog_strings(calls[0]["body"])) == 1, model=model)
                     for skill_id in row.get("meta", {}).get("skillIds", []):
                         skill = next(item for item in self.catalog["skills"] if item["id"] == skill_id)
                         self.check("complete native selected Skill source reaches provider exactly once",
@@ -817,6 +817,11 @@ class SavedChatProof:
                 endpoints = ("/api/chat/completions", "/api/v1/chat/completions")
                 expected_admin = {row["id"] for row in self.catalog["catalog"]["admin"]}
                 expected_employee = {row["id"] for row in self.catalog["catalog"]["employee"]}
+                absent = {row["id"] for row in self.catalog["models"] if row["is_active"]} - expected_admin
+                hidden = {row["model_name"] for row in self.catalog["gateway_models"]} - expected_admin
+                expected_cases = (2 * len(expected_admin) + (2 if "arena-model" in expected_admin else 0)
+                    + len(expected_admin - expected_employee) + len(absent | hidden) + 4 + 2 + 2 + 2) if current else 164
+                self.report["catalog_planned_case_count"] = expected_cases
                 with patch.object(installed, "request", observed_request), \
                      patch.object(self.mw, "process_filter_functions", observed_pipeline), \
                      patch.object(service, "pipe", observed_service):
@@ -839,8 +844,6 @@ class SavedChatProof:
                                     await turn(model, endpoint, stream, actor)
                                 if model not in expected_employee and (not current or endpoint == endpoints[0] and stream is False):
                                     await turn(model, endpoint, stream, "employee", "native_model_acl")
-                    absent = {row["id"] for row in self.catalog["models"] if row["is_active"]} - expected_admin
-                    hidden = {row["model_name"] for row in self.catalog["gateway_models"]} - expected_admin
                     for model in sorted(absent | hidden):
                         for endpoint in (endpoints[:1] if current else endpoints):
                             for stream in ((False,) if current else (False, True)):
@@ -1008,8 +1011,6 @@ class SavedChatProof:
                 # Current scope does not activate hidden aliases or create a
                 # future Workspace. Both stream modes cover every served row;
                 # endpoint alias parity and native Task paths are representative.
-                expected_cases = (2 * len(expected_admin) + (2 if "arena-model" in expected_admin else 0)
-                    + len(expected_admin - expected_employee) + len(absent | hidden) + 4 + 2 + 2 + 2) if current else 164
                 self.check("every frozen matrix case reached a terminal verdict", len(records) == expected_cases
                     and all(item.get("verdict") not in (None, "PENDING") for item in records))
                 self.check("all frozen catalog expectations pass", not any(item.get("verdict") == "FAIL" for item in records),
@@ -2587,7 +2588,8 @@ async def execute(args):
                         | {row["model_name"] for row in proof.catalog["gateway_models"]})
             cases = proof.report.get("catalog_cases", [])
             proof.report["catalog_unrun_models"] = sorted(required - {row["model"] for row in cases})
-            proof.report["catalog_unfinished_case_count"] = max(0, 164 - len(cases))
+            planned = proof.report.get("catalog_planned_case_count")
+            proof.report["catalog_unfinished_case_count"] = max(0, planned - len(cases)) if planned is not None else None
         if hasattr(proof, "http_observer"):
             proof.http_observer.stop()
         from open_webui.utils import session_pool
