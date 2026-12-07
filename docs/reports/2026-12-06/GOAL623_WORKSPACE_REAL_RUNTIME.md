@@ -721,6 +721,88 @@ wrapper fields объявлены Optional[int]; существующие prompt
 Обязательный следующий шаг — один combined NoNN на полном текущем контексте;
 лишь после его PASS допустим следующий замер с настоящим NER на трёх сотрудниках.
 
+## Совместный 97899: полный текущий контекст без настоящего NER
+
+Run `95577025241242b0a8875e152d0a5f9d`,
+`goal623-combined-source-r2-20261207-154128`: завершился с exit0, без timeout.
+109 checks, один измеряемый Luna-кейс, три fixed provider leaves — PASS.
+Репетиция использовала fixed detector: 4 HTTP /18 275 символов;
+1,365233405s не является измерением настоящего NER или выполнением SLA.
+
+Текущий native состав —46 tools (29 builtin,14 Office,3 unknown),43 public
+schema roles. Старые42/39 не использованы как потолок. Полные7 human messages,
+профиль и native component25 258 байт сохранены до/после Session;
+76 разрешённых public prose fragments исключены из повторного NER. Три
+неизвестных контракта не получили автоматического доверия. Actual buffered
+Responses использует upstream effective stream=False и native SSE к UI.
+Все четыре inlet и provider-response фазы наблюдались; strict schema/wire,
+полный контекст и независимое SQL-чтение прошли. Stock check/apply/check
+подтвердил те же три core pins2fde/3f9b/551.
+
+Root прочитал actual report и receipt: report SHA256
+`094d18bca3898e3c6b4490fd4c9554b468dcc94381b88ad3034cf15ecb4035f1`,
+run SHA256 `5d8dccc6d53d852c3a2b6ef7177aab0660d4bf22318914d1a54f9d48335eed46`.
+17 evidence SHA совпали; owned container/network/stage/auth отсутствуют,
+collection errors отсутствуют, SSH закрыт. Generic report.scope содержит
+историческую строку real-detector; actual load_scope прямо помечает этот run
+как source-only, employees=1. Настоящего NER здесь нет.
+
+[CI311](https://github.com/Kwentin3/corp-openweb-ui/actions/runs/47856521860)
+и Portal help53 на97899 — SUCCESS. Следующий отдельный результат — настоящий
+NER494/SM838 и три полных native UI-чата с пределом15s.
+
+При сверке полного установленного Usage найден дополнительный source gap:
+prompt_tokens_details имеет LiteLLM wrapper поверх двух базовых полей OpenAI.
+Текущий predicate его полностью не поддерживает. Это отдельная совместимость
+SDK footer, не отмена вышеописанного результата; all-provider acceptance этим
+окном не заявлена. Доработка остаётся у прежних predicate owners.
+
+Полный declared Usage исправлен вfd023911, интегрирован в8a672daa: prompt13int,
+две finite/nonnegative duration, два typed nested cache objects, server3 и
+completion7. Неизвестные extras даже null и содержательные late frames
+отвергаются; прежний интерфейс с одним или несколькими присутствующими
+неотрицательными точными base int не ужесточён. Cost допускает native null.
+Native `1b804d9098c8456d94380f3cc40c9a55`:8 PASS/8,55s без skip, включая
+actual pinned Usage constructor с cached_tokens=0 и полным prompt/cache/server
+объектом, lowerR2 и прежние6paired. Это не новый WebUI/SLA результат.
+Receipt SHA256 `0861868d2b6fe0af298d558454590033a41d93f245953e9c5e63a90b34884d83`;
+10 evidence SHA совпали, PID0/noOOM, container/stage удалены, SSH закрыт.
+Первый local preflight ef121c остановился до SSH из-за изменившегося общего
+source_pins в fixture; remote/native запусков в нём0. Исходныйmanifest сохранён,
+адресованная привязка использует immutable exact архив153509; native inputs и
+лимиты не менялись. Новый runner/parser/module/state/core diff не добавлены.
+
+## Совместный 97899: три сотрудника с настоящим NER — первый SLA FAIL
+
+Run `64bd5d0a94b64ee283b591aac93f2343`,
+`goal623-combined-three-20261207-155717`: managed exit1, не timeout.
+292 checks и три полных семантических Workspace-кейса прошли до проверки
+времени. Full context/schema/dynamic masking/независимое SQL-чтение — PASS.
+Итог SLA — FAIL: wall20,401999230s при пределе15s; сотрудники
+19,198291316 /19,818227514 /20,401364961s. Dispatch acknowledgements
+0,135604 /0,216524 /0,125169s приведены отдельно и не заменяют полный ход.
+Внешние LLM leaves фиксированы; настоящий API494/SM838, selected3aee/d8e8.
+
+Report SHA256 `82b4279fc6666c6d8e46b04f34ec481d512928b92727a845e7a6402473d05ce0`,
+run SHA256 `edb15fc35628c19f4d20a595006e321837a0ce79dfc61b0158622cd28ff442d7`.
+21 evidence SHA совпали; owned stage/auth/container/network отсутствуют,
+collection errors отсутствуют, SSH закрыт. Первый FAIL сохранён, автоматического
+повтора нет. Старый11,29s на другом составе/source этот FAIL не отменяет.
+Причина дополнительного времени разбирается по уже сохранённым detector inputs
+и native timings, без нового inference/profiler, урезания контекста, новых
+исключений по словам или смены оборудования.
+
+Retained traces локализуют весь прирост текста:30NN HTTP в обоих runs, но
+155 586 text chars сейчас против29 343 вc7b8. Actual artifact-workflow c3ab
+включён полностью девять раз (3rounds×3users):13 640 chars в каждой копии плюс
+387 chars native wrapper/overview дают весь прирост126 243 chars. Corporate9c
+полного content в этих запросах нет. Native component вырос с751 до25 258 байт,
+selected profile1062 байт неизменен; json_key525 chars не изменились. Context66
+и adHoc1698 дают total budget157350 chars. Sum HTTP68,465176s/max14,066162s
+перекрываются по времени и не являются wall/измерением server CPU/queue.
+Root прочитал неизменный полный Skill; native assembly/source permission и
+разделение его от динамических данных разбираются до следующего NN запуска.
+
 ## Что остаётся непроверенным
 
 Исторический маршрут с 18 tools и новый полный маршрут с 42 tools

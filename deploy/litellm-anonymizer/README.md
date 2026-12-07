@@ -3,7 +3,10 @@
 This source is not production acceptance. The runtime remains LiteLLM 1.105.1:
 native `CustomGuardrail`, `default_on`, pre/post hooks, `apply_guardrail`
 extract/writeback, and the native iterator. No additional gateway, provider,
-SSE serializer, persistent PII map or core patch is introduced.
+SSE serializer or persistent PII map is introduced. Protected server-side effects
+also require the separately authorized existing
+[`provider-response-v0.12.2`](../openwebui-patches/provider-response-v0.12.2/README.md)
+package; gateway acceptance alone does not qualify that OpenWebUI boundary.
 
 The pinned Responses extractor omits `function_call.arguments` and
 `function_call_output.output`. `ResponsesInputHandler` projects exactly those
@@ -65,7 +68,13 @@ forwarded-session header properties. Auth and the native prehook bind each role
 to the full current tool-schema digest. These roles do not grant restoration of
 original arguments. Descriptions, defaults, examples, arbitrary external names,
 user properties and values retain normal detection; caller flags cannot grant
-roles. Machine keys and public identifiers keep their original bytes.
+roles. For an immutable contract whose native issuer separately establishes
+external-disclosure permission, `public_schema` plus the signed actual schema
+digest covers exactly `name`, `description`, `parameters` and `strict`. Those
+fields remain in the model context without detection or Session additions.
+Wrapper extras, changed/unrecognized contracts and dynamic values remain
+protected. Server origin alone grants no disclosure permission. Machine keys
+and public identifiers keep their original bytes.
 
 The actual configured `user_custom_auth` must expose its trusted
 `anonymizer_context(native_auth)` and `anonymizer_tool_digest(schema)` accessors.
@@ -107,11 +116,14 @@ database end-to-end acceptance.
 Nonstream Responses must be completed, have no native error and contain no
 refusal part before originals are restored or a receipt is signed. Other outcomes
 use the existing native HTTP503 branch with a fixed Russian message, without
-partial text, receipt or Tool effects. Streaming `in_progress` and CC are outside
-this narrow check. The [native follow-up](../../docs/reports/2026-12-04/GOAL623_RESPONSES_TERMINAL_FOLLOWUP.md)
-records the actual outcomes. The original converter failed receipt admission;
-the separately approved two-line addition and its five native cases are recorded
-below, without relabelling that historical failure.
+partial text, receipt or Tool effects. The current candidate also requires a
+valid signed terminal and clean EOF before OpenWebUI admits protected effects;
+incomplete, refusal and late errors cannot reopen admission. The finite native
+SDK usage-only footer is accepted without creating another terminal or write.
+Current source and qualification limits are recorded in the
+[workspace report](../../docs/reports/2026-12-06/GOAL623_WORKSPACE_REAL_RUNTIME.md).
+The [older follow-up](../../docs/reports/2026-12-04/GOAL623_RESPONSES_TERMINAL_FOLLOWUP.md)
+and converter baseline below retain their historical scope and failures.
 
 Markers have the form `[[PER:A:ABCDEFGHIJKLM]]`: type, base-36 exact source
 length and 64 HMAC proof bits scoped to verified actor/context and server key.
