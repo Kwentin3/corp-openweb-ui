@@ -257,6 +257,19 @@ class CompletionContract(unittest.IsolatedAsyncioTestCase):
                 "model": self.claims["model"], "choices": [{"index": 0, "delta": {}}],
                 "usage": {"completion_tokens": 10, "prompt_tokens": 10, "total_tokens": 20, "cost": 7.5e-6}}
 
+    def sdk_deepseek_usage_footer(self):
+        # Actual protected R2 adapter capture 3b8bec83 (760/LiteLLM1.105.1).
+        # Only id/model are rebound to this test's existing signed round.
+        value = self.sdk_usage_footer()
+        value["choices"][0].update(finish_reason=None, logprobs=None)
+        value["choices"][0]["delta"] = dict.fromkeys(
+            ("provider_specific_fields", "content", "role", "function_call", "tool_calls", "audio"))
+        value["usage"] = {"completion_tokens": 5, "prompt_tokens": 10, "total_tokens": 15,
+            "completion_tokens_details": {"accepted_prediction_tokens": None, "audio_tokens": None,
+                "reasoning_tokens": 0, "rejected_prediction_tokens": None, "text_tokens": 5,
+                "image_tokens": None, "video_tokens": None}, "prompt_tokens_details": None, "cost": 4.5e-6}
+        return value
+
     def test_observed_sdk_usage_footer_is_finite_in_guard_and_consumer(self):
         guard, _, _, _ = self.guardrail()
         footer = self.sdk_usage_footer()
@@ -266,10 +279,25 @@ class CompletionContract(unittest.IsolatedAsyncioTestCase):
         nullable["choices"][0]["delta"] = dict.fromkeys(
             ("provider_specific_fields", "content", "role", "function_call", "tool_calls", "audio"))
         nullable["usage"].update(completion_tokens_details=None, prompt_tokens_details=None)
-        for value in (footer, nullable, {**footer, "choices": []}):
+        captured = self.sdk_deepseek_usage_footer()
+        nullable_details = copy.deepcopy(captured)
+        nullable_details["usage"]["completion_tokens_details"] = dict.fromkeys(
+            captured["usage"]["completion_tokens_details"])
+        nullable_details["usage"]["prompt_tokens_details"] = {"cached_tokens": None, "audio_tokens": None}
+        for value in (footer, nullable, captured, nullable_details, {**footer, "choices": []}):
             self.assertTrue(native.native_usage_only_tail(value))
             self.assertTrue(guard._usage_only_tail(value))
         rejected = []
+        for field, names in (("completion_tokens_details", captured["usage"]["completion_tokens_details"]),
+                             ("prompt_tokens_details", ("cached_tokens", "audio_tokens"))):
+            for name in names:
+                for bad in (True, False, -1, 0.0, "0", float("nan"), float("inf")):
+                    value = copy.deepcopy(footer)
+                    value["usage"][field] = {name: bad}
+                    rejected.append(value)
+            value = copy.deepcopy(footer)
+            value["usage"][field] = {"unknown_nullable": None}
+            rejected.append(value)
         for cost_value in (True, False, float("nan"), float("inf"), -float("inf"), -1):
             value = copy.deepcopy(footer)
             value["usage"]["cost"] = cost_value
@@ -301,7 +329,7 @@ class CompletionContract(unittest.IsolatedAsyncioTestCase):
                  "provider_specific_fields": {"corporate_anonymizer_receipt": self.signed(response_terminal=terminal)}}
         await module.provider_response(frame, **self.args(body))
         before = list(self.Chats.calls)
-        footer = self.sdk_usage_footer()
+        footer = self.sdk_deepseek_usage_footer()
         self.assertIs(await module.provider_response(footer, **self.args(body)), footer)
         self.assertEqual(self.Chats.calls, before)
         self.assertTrue(self.context["terminal_accepted"])

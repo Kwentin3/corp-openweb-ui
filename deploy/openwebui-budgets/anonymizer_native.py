@@ -216,11 +216,14 @@ def native_usage_only_tail(event):
         cost = usage["cost"]
         if type(cost) not in (int, float) or cost < 0 or (type(cost) is float and not math.isfinite(cost)):
             return False
+    # Same pinned native Optional[int] counters as the producer's SDK footer.
+    # Keep unknown fields visible, even when their value is None.
     for key, allowed in (("prompt_tokens_details", {"cached_tokens", "audio_tokens"}),
-                         ("completion_tokens_details", {"reasoning_tokens", "audio_tokens", "accepted_prediction_tokens", "rejected_prediction_tokens"})):
+                         ("completion_tokens_details", {"reasoning_tokens", "audio_tokens", "accepted_prediction_tokens", "rejected_prediction_tokens", "text_tokens", "image_tokens", "video_tokens"})):
         details = usage.get(key)
         if details is not None and (not isinstance(details, dict) or set(details) - allowed
-                                    or any(type(value) is not int or value < 0 for value in details.values())):
+                                    or any(value is not None and (type(value) is not int or value < 0)
+                                           for value in details.values())):
             return False
     return (all(event.get(key) is None or isinstance(event[key], str)
                 for key in ("id", "model", "system_fingerprint", "service_tier"))
