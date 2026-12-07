@@ -57,15 +57,29 @@ three candidates and passed all nine installer groups plus 30 native checks,
 including real SQLite checkpoint/next-turn history and same-background-once.
 Its overall result FAILED at early API selection: the raw upstream connection
 remained acquired before the lazy iterator began. The callback refinement above
-addresses that observed cause; its real transport rerun is pending. The existing
+addresses that observed cause. Its targeted native rerun passed on 2026-12-07:
+installer nine groups, 42 native checks (two setup and 40 suffix checks), and all
+14 completion units with the actual patched middleware supplied; none skipped.
+The existing
 transport fixture now evaluates the actual native router constructor rather than
 constructing a response with the prior missing callback. The `raw.closed`, shared
 session reuse and rejection-before-yield assertions remain.
 
-Next phases are `transport,scope,legacy_refusal` plus the existing completion
-suite. Installer upgrade/drift/idempotence remains mandatory because its router
-candidate changed. These ephemeral source/application checks do not establish a
-built release artifact or full current UI acceptance.
+The passing phases were `transport,scope,legacy_refusal` plus the existing
+completion suite. API and portal raw responses closed, their callbacks ran once,
+and the shared session remained usable. Installer upgrade/drift/idempotence was
+rerun because its router candidate changed. The earlier history/checkpoint checks
+were retained rather than rerun or added to the suffix count.
+
+Runtime source commit is `6a9dc9f2ec882597e1e5f15594b07d8704591478`; managed run
+`95d4fa45b90f4c2fa1f2c6ff8ba1c622` exited zero, exact owned container absence was
+confirmed and SSH closed. The applied-pin artifact SHA256 is
+`b217a1c82148c0ca8ca9d6b9b42fcdb26c8249d978eaa2289d6ae3e188fed9f8`;
+native report `f482271eba9e1e56e75ed3eeaccd9a6e8f8daec3f05518afc5eb6009d81deaf0`;
+run receipt `deaca8a1848dff1b15075bc33c04f4f5c452291eba396271b7aeda9dd074f66d`.
+These ephemeral source/application checks do not establish a built release
+artifact or full current UI acceptance. Production and host DB were untouched;
+the mandatory product remainders below remain open.
 
 ## Boundary contract
 
