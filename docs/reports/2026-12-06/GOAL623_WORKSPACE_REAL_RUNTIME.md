@@ -803,6 +803,29 @@ selected profile1062 байт неизменен; json_key525 chars не изм�
 Root прочитал неизменный полный Skill; native assembly/source permission и
 разделение его от динамических данных разбираются до следующего NN запуска.
 
+## Body-only source permission: адресная проверка
+
+Source2f2628ea интегрирован после критического разбора прежнего whole-system
+ограничения. Неизменный reviewed c3ab body получает собственную source binding
+(native Skill ID/current version/content SHA) в существующем actor/root/model
+context. Нативный профиль и любое другое окружение остаются NER-данными.
+Whole-message SHA и вся проекция Model profile удалены; core не менялся.
+
+Native `c3dcdcfb90cd468bb7da7a5870794c90`:34 PASS за18,20s на exact760,
+4 issuer/HMAC/source cases и30 native consumer cases. Изменённый профиль с PII
+проверяется положительно: body public, профиль маскируется. Изменённый artifact
+с пересчитанным caller hash, чужие/неактивные/stale sources, untrusted slots и
+raw/decoded duplicates не получают разрешения. Старые2 tool-result mapping
+и9 projection cases не повторялись; их прежние outcomes сохранены отдельно.
+6 evidence SHA совпали, container/stage удалены, remaining empty, SSH закрыт.
+Run SHA256 `91189028ecb59ec99ce51bbf21fd2f866ada9def570961a9a8c2ff8cf886714d`.
+Это native source/Session qualification, не full UI/NER/SLA.
+
+Новый actual UI NoNN готов на тех же полных inputs и обновлённом existing
+observer7f8610c1: genuine verified scope/actual role/unique intact body,
+NER exclusion и полный контекст проверяются на каждом из трёх calls.
+Исходные403070 и958020 сохранены, product PASS из них не выводится.
+
 ## Что остаётся непроверенным
 
 Исторический маршрут с 18 tools и новый полный маршрут с 42 tools

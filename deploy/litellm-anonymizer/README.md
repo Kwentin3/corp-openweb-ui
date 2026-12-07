@@ -76,6 +76,23 @@ Wrapper extras, changed/unrecognized contracts and dynamic values remain
 protected. Server origin alone grants no disclosure permission. Machine keys
 and public identifiers keep their original bytes.
 
+The reviewed `artifact-workflow` body also has a narrow source permission. The
+native issuer checks the active readable Skill and its current snapshot/version
+against the reviewed content pin. Its existing signed context carries only the
+Skill ID, native version and body SHA. The gateway requires the canonical
+read-only file at `/app/public-artifact-workflow.md` (declared in the existing
+anonymizer Compose overlay), the matching body pin and exactly one eligible
+native system/developer/instructions occurrence. The same bytes in user/tool
+slots or duplicate raw/decoded copies do not inherit that permission.
+
+Only this body is excluded from NER and Session additions; its bytes remain in
+the model request. Surrounding profile, wrapper, metadata and history remain
+protected, including content appended later by native model/tool-loop handling.
+There is no prediction, removal or normalization of that dynamic content.
+Missing/changed artifacts or invalid source/position bindings keep normal NER.
+This is one reviewed immutable release, not a general Skill or server-origin
+exemption. Requalify the permission when its canonical content changes.
+
 The actual configured `user_custom_auth` must expose its trusted
 `anonymizer_context(native_auth)` and `anonymizer_tool_digest(schema)` accessors.
 For saved personal response receipts it also exposes the existing
