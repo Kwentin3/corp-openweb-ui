@@ -1376,7 +1376,13 @@ class CorporateAnonymizer(CustomGuardrail):
                         or kind is None and any(_get(choice, "finish_reason") is not None
                                                 for choice in _get(event, "choices", []) or [])):
                     state.native_end_seen = True
-                terminal = self._response_terminal(event, state) if not tool_buffers else None
+                # An OPEN slot may have no argument buffer at all. Only the
+                # existing raw-call admission can close every observed slot.
+                calls_admitted = not tool_buffers and all(
+                    tool_ids.get(key) and tool_ids[key] in state.protocol_calls
+                    for key in tool_names.keys() | tool_ids.keys()
+                )
+                terminal = self._response_terminal(event, state) if calls_admitted else None
                 yield self._attach_receipt(event, state, response_terminal=terminal)
             if any(p.pending for p in channels.values()):
                 raise ValueError("Incomplete anonymizer marker at stream end")

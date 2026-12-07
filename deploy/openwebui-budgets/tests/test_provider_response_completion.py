@@ -11,6 +11,9 @@ import copy
 import hashlib
 import importlib.util
 import json
+import logging
+import os
+import time
 import re
 from pathlib import Path
 import sys
@@ -217,23 +220,27 @@ class CompletionContract(unittest.IsolatedAsyncioTestCase):
         context_tree = ast.parse((SOURCE.parent / "litellm-anonymizer/anonymizer_context.py").read_text(encoding="utf-8"))
         kinds = next(node for node in context_tree.body if isinstance(node, ast.Assign)
                      and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "KINDS")
+        marker = next(node for node in context_tree.body if isinstance(node, ast.Assign)
+                      and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "MARKER_LIKE")
         unavailable = next(node for node in context_tree.body if isinstance(node, ast.ClassDef)
                            and node.name == "ContextUnavailable")
         selected = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.ClassDef))
                     and node.name in ("_get", "_set", "_RequestState", "_PendingToken")]
         owner = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "CorporateAnonymizer")
         methods = [node for node in owner.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                   and node.name in ("_attach_receipt", "_response_terminal", "async_post_call_streaming_iterator_hook", "_restore_item")]
+                   and node.name in ("_attach_receipt", "_response_terminal", "_record_protocol", "_arguments",
+                                    "async_post_call_streaming_iterator_hook", "_restore_item")]
         sliced = ast.ClassDef(name="ActualGuardrail", bases=[], keywords=[], body=methods, decorator_list=[])
         released = []
         namespace = dict(copy=copy, hashlib=hashlib, json=json, re=re,
                          _state=lambda data: data["state"], _release=lambda data: released.append(data))
         module = ast.Module(body=[ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
-                                  kinds, unavailable, *selected, sliced], type_ignores=[])
+                                  kinds, marker, unavailable, *selected, sliced], type_ignores=[])
         exec(compile(ast.fix_missing_locations(module), str(path), "exec"), namespace)
         session = types.SimpleNamespace(inventory=lambda: [], revision=0, values={},
-                                        restore=lambda text, **kwargs: text)
-        auth_owner = types.SimpleNamespace(anonymizer_receipt_signer=lambda auth, **options: self.signed(**options))
+                                        restore=lambda text, **kwargs: text, mask_known=lambda text, **kwargs: text)
+        auth_owner = types.SimpleNamespace(anonymizer_receipt_signer=lambda auth, **options: self.signed(**options),
+            anonymizer_arguments_digest=provenance.execution_arguments_digest)
         scope = dict(category="personal", root_chat_id=self.claims["root_chat_id"], chat_id=self.claims["chat_id"],
                      message_id=self.claims["answer_id"], call_id=self.claims["jti"], model=self.claims["model"])
         state = namespace["_RequestState"](session, scope, {}, object(), auth_owner=auth_owner)
@@ -303,6 +310,101 @@ class CompletionContract(unittest.IsolatedAsyncioTestCase):
                 pass
         self.assertTrue(state.round_rejected)
         self.assertEqual(len(released), 1)
+
+
+    @unittest.skipUnless(os.environ.get("GOAL630_NATIVE_MIDDLEWARE"), "requires pinned native middleware source; no app import")
+    async def test_actual_open_call_terminal_and_native_eof_cost_integration(self):
+        # The existing native harvest/assertion code decides pending effects;
+        # no test-supplied approved flag substitutes for signed admission.
+        path = Path(os.environ["GOAL630_NATIVE_MIDDLEWARE"])
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        def find(name):
+            return next(node for node in ast.walk(tree)
+                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == name)
+        from fastapi import HTTPException
+        from starlette.responses import StreamingResponse
+        for api, arguments, reason in (("chat", None, "stop"), ("chat", "{}", "tool_calls"),
+                                       ("responses", None, "completed")):
+            with self.subTest(api=api, arguments=arguments):
+                # Every case has its own real current producer/receipt.
+                self.setUp()
+                module, body = self.selected_filter()
+                guard, state, _, released = self.guardrail(api)
+                name, call_id = "optional_args_tool", "call_open"
+                if api == "chat":
+                    def cc(calls, finish=None):
+                        return types.SimpleNamespace(id="chat_contract", object="chat.completion.chunk",
+                            choices=[types.SimpleNamespace(index=0, finish_reason=finish,
+                                delta=types.SimpleNamespace(content=None, tool_calls=calls))])
+                    initial = cc([types.SimpleNamespace(index=0, id=call_id,
+                        function=types.SimpleNamespace(name=name, arguments=arguments))])
+                    terminal = cc([], reason)
+                else:
+                    initial = {"type": "response.output_item.added", "output_index": 0,
+                               "item": {"type": "function_call", "id": "fc_open", "call_id": call_id, "name": name,
+                                        "arguments": None, "status": "in_progress"}}
+                    terminal = {"type": "response.completed", "response": {"id": "resp_contract", "object": "response",
+                                "status": "completed", "output": []}}
+                async def source():
+                    yield initial
+                    yield terminal
+                def plain(value):
+                    if isinstance(value, types.SimpleNamespace):
+                        return {key: plain(item) for key, item in vars(value).items()}
+                    if isinstance(value, dict): return {key: plain(item) for key, item in value.items()}
+                    if isinstance(value, list): return [plain(item) for item in value]
+                    return value
+                frames = [plain(event) async for event in guard.async_post_call_streaming_iterator_hook(
+                    None, source(), {"state": state})]
+                for event in frames:
+                    await module.provider_response(event, **self.args(body))
+                valid = arguments == "{}"
+                self.assertEqual(bool(self.context["terminal_accepted"]), valid)
+                self.assertEqual(call_id in state.protocol_calls, valid)
+                self.assertEqual(len(released), 1)
+                effects, events = [], []
+                async def dispatch(**kwargs):
+                    extra = kwargs["extra_params"]
+                    events.append(("assert", extra["__provider_response_pending_effects__"]))
+                    result = await module.provider_response_complete(kwargs["form_data"], **self.args(body),
+                        __provider_response_pending_effects__=extra["__provider_response_pending_effects__"])
+                    return result, {}
+                async def flush(): events.append(("flush",))
+                async def emit(value): events.append(("emit",))
+                response = StreamingResponse(iter(()))
+                async def close(): pass
+                response.body_iterator = types.SimpleNamespace(aclose=close)
+                namespace = dict(HTTPException=HTTPException, StreamingResponse=StreamingResponse, json=json,
+                    JSONCodec=json, time=time, process_filter_functions=dispatch,
+                    log=logging.getLogger("native-open-call-unit"), flush_pending_delta_data=flush,
+                    emit_response_completion_event=emit, request=self.request, filter_context=None,
+                    response=response, barrier_functions=[module], filter_extra_params={},
+                    DETECT_CODE_INTERPRETER=False, continuing=False, response_usage={}, normalize_usage=lambda value: value,
+                    prior_output=[], tool_calls=[], response_tool_calls=[],
+                    output=[{"type": "function_call", "id": "fc_open", "call_id": call_id, "name": name,
+                             "arguments": arguments or "", "status": "in_progress"}])
+                stream = find("stream_body_handler").body
+                last_loop = max(i for i,node in enumerate(stream) if isinstance(node,ast.AsyncFor))
+                eof = ast.AsyncFunctionDef(name="actual_eof", args=ast.arguments(posonlyargs=[], args=[],
+                    kwonlyargs=[], kw_defaults=[], defaults=[]), body=copy.deepcopy(stream[last_loop+1:]), decorator_list=[])
+                nodes = [ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
+                         find("ProviderResponseFilterError"), find("provider_response_filter_handler"), find("_split_tool_calls"), eof]
+                exec(compile(ast.fix_missing_locations(ast.Module(body=copy.deepcopy(nodes), type_ignores=[])),
+                             str(path), "exec"), namespace)
+                async def through_native_eof():
+                    await namespace["actual_eof"]()
+                    # This stands for the existing outer executor, beyond the
+                    # actual native pre-effects assertion under test.
+                    effects.append(call_id)
+                if valid:
+                    await through_native_eof()
+                    self.assertEqual(effects, [call_id])
+                else:
+                    with self.assertRaises(namespace["ProviderResponseFilterError"]):
+                        await through_native_eof()
+                    self.assertEqual(effects, [])
+                    self.assertEqual(namespace["output"][0]["status"], "in_progress")
+                self.assertEqual(events[:2], [("flush",), ("assert", True)])
 
 
 if __name__ == "__main__":
