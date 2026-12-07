@@ -20,6 +20,10 @@ carrier, store, SSE-парсера, буфера, provider client или dispatc
 и [ответ7479014517](https://github.com/Kwentin3/corp-openweb-ui/issues/630#issuecomment-7479014517).
 EOF gate перед forced completed; display/reducer mappings сняты. Storage failure
 остаётся обязательной незакрытой recovery-границей полного #623.
+[Ревью7480055816](https://github.com/Kwentin3/corp-openweb-ui/issues/630#issuecomment-7480055816)
+принимает10f2d160 как достаточный первый security cut без ещё одного RFC-круга.
+Ниже учтены два уточнения для реализации: refusal из native item/final output
+и normal-save None guard только при выбранном response barrier. Это не разрешение ядра.
 
 ## Наблюдаемое расхождение и источники
 
@@ -570,6 +574,15 @@ errors остаются503. Completion принимает/возвращает �
 +        if kind in ('response.refusal.delta', 'response.refusal.done'):
 +            producer['refusal_seen'] = True
 +            producer['native_incomplete'] = 'refusal'
++        refusal_items = []
++        if kind in ('response.output_item.added', 'response.output_item.done'):
++            refusal_items = [body.get('item')]
++        elif kind in ('response.completed', 'response.incomplete'):
++            refusal_items = (body.get('response') or {}).get('output') or []
++        if any(isinstance(part, dict) and part.get('type') == 'refusal'
++               for item in refusal_items if isinstance(item, dict)
++               for part in item.get('content') or []):
++            producer['refusal_seen'] = True
 +        if kind in ('response.completed', 'response.incomplete', 'response.failed'):
 +            producer['native_end_seen'] = True
 +            if kind == 'response.incomplete':
@@ -730,7 +743,7 @@ metadata. Actual-stream bool и nonstream contract не меняются.
 +                    saved_chat = await Chats.upsert_message_to_chat_by_id_and_message_id(
                          # unchanged chat/message/output/usage payload
                      )
-+                    if saved_chat is None:
++                    if provider_response_barrier_selected and saved_chat is None:
 +                        if ctx.get('response_errors_via_events') is True:
 +                            log.error('Final admitted output was not saved')
 +                            try:
@@ -787,9 +800,11 @@ Quiet None из normal final-save также не запускает partial-sav
 routes HTTPException и последующий main finalizer остаются объявленным gap ниже,
 а не будто бы готовым исправлением всех save failures. Background cleanup error
 остаётся реальной native ошибкой; этот документ не маскирует его как refusal.
-Этот normal-save guard затрагивает quiet DB-failure branch async route и при OFF;
-это явная дополнительная цена, а не утверждение полной неизменности OFF. Здоровый
-OFF/прежний per-round/progress не пересматриваются; failure branch нужен owner review.
+Normal-save None guard действует только при выбранном response barrier: OFF
+normal-save failure branch сохраняет прежнее поведение. Перенос общего cancel-save
+и его ранее раскрытый SQL-first порядок остаются отдельной частью proposal;
+полная неизменность порядка OFF Stop этим уточнением не заявляется. Принятые
+здоровые OFF/per-round/progress повторно не пересматриваются.
 
 ### Storage None и routes: обязательные непринятые границы
 
