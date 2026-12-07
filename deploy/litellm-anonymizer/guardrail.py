@@ -988,7 +988,12 @@ class CorporateAnonymizer(CustomGuardrail):
         commands = parsed.get("commands")
         if not isinstance(commands, list) or not commands:
             raise ContextUnavailable("Нет команд окончательной подстановки.")
-        for command in commands:
+        for index, command in enumerate(commands):
+            if (operation == "office_finalize_docx" and index == len(commands) - 1
+                    and command == {"command": "raw-set", "part": "/document",
+                        "xpath": "/w:document/w:body//w:fldChar[w:ffData]",
+                        "action": "setattr", "xml": "w:fldLock=true"}):
+                continue  # Literal metadata only: never restore text inside this operation.
             keys = {"command", "path", "props"}
             if operation != "office_finalize_docx":
                 keys.add("expected_masked_value")

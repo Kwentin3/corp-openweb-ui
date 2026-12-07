@@ -456,6 +456,57 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
                 await execute(file_id=CHAT, anonymizer_finalize=True, expected_source_sha256="a" * 64,
                     commands=[{"command": "set", "path": "/body", "props": {"find": "A", "replace": "A"}}])
 
+    async def test_cached_raw_apply_requires_qualified_contract_and_exact_source_snapshot(self):
+        spec = {"name": "apply_office_batch", "parameters": {"type": "object"}}
+        async def native_apply(**kwargs):
+            return {"result_file_id": ANSWER, "result_sha256": "b" * 64}, {}
+        native_apply.__module__ = "open_webui.utils.tools"
+        metadata = {"tools": {"apply_office_batch": {"tool_id": "server:officecli", "type": "external",
+            "callable": native_apply, "spec": spec}}}
+        request = SimpleNamespace(state=SimpleNamespace())
+        chats = ModuleType("open_webui.models.chats")
+        chats.Chats = SimpleNamespace(get_chat_by_id_and_user_id=AsyncMock(
+            return_value=SimpleNamespace(chat={"history": {"messages": {}}})))
+        source = AsyncMock(return_value=(None, "a" * 64, {
+            "stage": "approved_baseline", "format": "docx", "file_id": CHAT, "sha256": "a" * 64}))
+        classification = AsyncMock()
+        command = {"command": "raw-set", "part": "/document",
+            "xpath": "/w:document/w:body/w:p[1]/w:r[4]/w:t", "action": "replace",
+            "xml": '<w:t xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xml:space="preserve">[[PER:B:AAAAAAAAAAAAA]]</w:t>'}
+        params = {"file_id": CHAT, "expected_source_sha256": "a" * 64, "commands": [command]}
+        role = {"apply_office_batch": {"public_schema": False}}
+        with patch.dict(sys.modules, {"employee_budget_provenance": protocol, "open_webui.models.chats": chats}), \
+                patch.object(issuer, "_office_file", source), patch.object(issuer, "_classify_office_file", classification), \
+                patch.object(issuer, "_native_schema_roles", return_value=role):
+            await issuer._office_permissions({}, metadata, request, SimpleNamespace(id=USER), ROOT_CHAT,
+                SECRET, {"apply_office_batch": spec})
+            execute = metadata["tools"]["apply_office_batch"]["callable"]
+            # Caller pictures cannot replace a qualified native producer.
+            unqualified = await execute(**params, public_schema=True)
+            self.assertNotIn("anonymizer_stage", unqualified[0])
+            classification.assert_not_awaited()
+            role["apply_office_batch"]["public_schema"] = True
+            for digest in (None, "c" * 64):
+                kwargs = {key: value for key, value in params.items() if key != "expected_source_sha256"}
+                if digest is not None:
+                    kwargs["expected_source_sha256"] = digest
+                wrong = await execute(**kwargs)
+                self.assertNotIn("anonymizer_stage", wrong[0])
+                classification.assert_not_awaited()
+            allowed = await execute(**params)
+            self.assertEqual(allowed[0]["anonymizer_stage"], "masked_with_approved_baseline")
+            self.assertEqual(classification.await_args.kwargs["baseline"], {"file_id": CHAT, "sha256": "a" * 64})
+            classification.reset_mock()
+            for change in ({"part": "/header1"}, {"xpath": "//w:t"},
+                           {"xml": '<w:t xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xml:space="preserve"><w:r/></w:t>'}):
+                wrong = await execute(**{**params, "commands": [{**command, **change}]})
+                self.assertNotIn("anonymizer_stage", wrong[0])
+                classification.assert_not_awaited()
+            source.return_value = (None, "a" * 64, {"stage": "final", "format": "docx", "sha256": "a" * 64})
+            wrong = await execute(**params)
+            self.assertNotIn("anonymizer_stage", wrong[0])
+            classification.assert_not_awaited()
+
     async def test_actual_masked_office_read_passes_snapshot_to_one_receipt_owner(self):
         spec = {"name": "inspect_office_document", "parameters": {"type": "object"}}
         data = {"file_id": CHAT, "source_sha256": "a" * 64, "officecli_result": {"text": "[[PER:B:AAAAAAAAAAAAA]]"}}

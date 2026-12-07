@@ -24,7 +24,8 @@ from .officecli import (
 from .rendering import RenderOfficeRequest, checked_png
 from .word_text_response import OfficeCliDocumentResult, validate_word_text_result
 from .docx_text import (FORMTEXT_LOCK_COMMAND, body_paragraphs, require_locked_formtext,
-                        require_preserved_text, synchronize_formtext_defaults)
+                        require_preserved_text, synchronize_formtext_defaults,
+                        is_cached_text_replacement, require_cached_text_replacements)
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 from .openwebui_client import (
@@ -325,8 +326,8 @@ class WordBodyFindReplaceCommand(BaseModel):
         strict=True, extra="allow",
         json_schema_extra={"$id": "urn:officecli:1.0.152:word:set:body:find-replace"},
     )
-    command: Literal["set"]
-    path: Literal["/body"]
+    command: Literal["set"] = Field(json_schema_extra={"enum": ["set"]})
+    path: Literal["/body"] = Field(json_schema_extra={"enum": ["/body"]})
     props: WordBodyFindReplaceProps
 
 
@@ -355,7 +356,13 @@ class ApplyOfficeBatchRequest(NativeDocxReference):
             "arguments as sibling fields, for example command=set with path and props. The official "
             "CLI help writes the corresponding flag as --prop; that singular JSON spelling is accepted "
             "and translated to props. "
-            "Obtain the exact command details from OfficeCLI help before calling."
+            "Obtain the exact command details from OfficeCLI help before calling. "
+            "DOCX draft batches made entirely of exact raw-set /document action=replace items, with "
+            "command/part/xpath/action/xml only, absolute body paragraph or table-cell paragraph/run/w:t "
+            "selectors and one plain w:t with xmlns:w and xml:space=preserve, are cache-only: every target "
+            "must be an existing FORMTEXT cached node, and other text/metadata/parts remain unchanged. "
+            "This exact shape on ordinary non-cached text is refused. Other native raw-set shapes keep "
+            "their existing behavior and do not grant masked-preview permission."
         ),
     )
 
@@ -1112,6 +1119,10 @@ def create_app(
                 openwebui.download(source_file_id, bearer, source_path)
                 source_sha256 = sha256(source_path.read_bytes()).hexdigest()
                 _check_finalization_source(request, source_sha256, "docx", source_path, officecli)
+                cached_draft = (not request.anonymizer_finalize
+                                and all(is_cached_text_replacement(command) for command in request.commands))
+                if cached_draft:
+                    require_cached_text_replacements(source_path, request.commands)
                 result_path.write_bytes(source_path.read_bytes())
 
                 batch_output = officecli.run(
@@ -1124,6 +1135,8 @@ def create_app(
                     ),
                 )
                 batch_result = _officecli_json(batch_output, "batch")
+                if cached_draft:
+                    require_cached_text_replacements(source_path, request.commands, result_path)
                 if request.anonymizer_finalize and request.commands[-1] != FORMTEXT_LOCK_COMMAND:
                     synchronize_formtext_defaults(result_path, officecli)
                 validation_output = officecli.run(

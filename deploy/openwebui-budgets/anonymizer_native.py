@@ -32,7 +32,7 @@ PUBLIC_BUILTIN_SOURCE_SHA256 = "e090238724bb955847f7d14dfa0c27b4d91a413dc0987ae8
 # its converted operation must separately match the approved raw operation.
 # Requalify on producer/schema updates or retain NER.
 # OpenAPI info/servers and execution args/results receive no disclosure grant.
-PUBLIC_OFFICE_OPENAPI_SHA256 = "5d85f39e845fe9516427ec6e30e93688ba473e2a8c88b636289be904b686184d"
+PUBLIC_OFFICE_OPENAPI_SHA256 = "9eaa3e7b4df0ce91da2a146ba38d5d93a85ded8c38312dfecddb29badb28956d"
 
 
 def bind_native_anonymizer_producer(request, metadata, claims, secret, user):
@@ -817,6 +817,36 @@ def _plain_office_creation(params):
     return True
 
 
+
+def _cached_word_replacements(params):
+    """Only the qualified API's canonical plain-cache batch can gain preview authority."""
+    from xml.dom import minidom
+    from xml.parsers.expat import ExpatError
+    commands = params.get("commands")
+    if not isinstance(commands, list) or not commands:
+        return False
+    path = (r"/w:document/w:body/(?:w:p\[[1-9][0-9]*\]|"
+            r"w:tbl\[[1-9][0-9]*\]/w:tr\[[1-9][0-9]*\]/w:tc\[[1-9][0-9]*\]/w:p\[[1-9][0-9]*\])"
+            r"/w:r\[[1-9][0-9]*\]/w:t")
+    namespace = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    for command in commands:
+        if (not isinstance(command, dict)
+                or set(command) != {"command", "part", "xpath", "action", "xml"}
+                or command["command"] != "raw-set" or command["part"] != "/document"
+                or command["action"] != "replace" or not isinstance(command["xpath"], str)
+                or re.fullmatch(path, command["xpath"]) is None
+                or not isinstance(command["xml"], str) or "<!" in command["xml"] or "<?" in command["xml"]):
+            return False
+        try:
+            element = minidom.parseString(command["xml"]).documentElement
+            if (element.tagName != "w:t" or element.namespaceURI != namespace
+                    or dict(element.attributes.items()) != {"xmlns:w": namespace, "xml:space": "preserve"}
+                    or any(node.nodeType != node.TEXT_NODE for node in element.childNodes)):
+                return False
+        except (ExpatError, ValueError):
+            return False
+    return True
+
 def _office_response_contract(tool, name, advertised, request, user, metadata):
     """Reuse the native resolver owner; caller schemas cannot issue result roles."""
     if not _native_schema_roles({name: tool}, {name: advertised[name]}, request, user, metadata).get(name, {}).get("name"):
@@ -925,7 +955,8 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
             continue
         contract = (_office_response_contract(tool, name, advertised, request, user, metadata)
                     if operation == "inspect_office_document" else None)
-        async def office(*args, _function=function, _operation=operation, _name=name, _contract=contract, **kwargs):
+        async def office(*args, _function=function, _operation=operation, _name=name, _contract=contract,
+                         _tool=tool, **kwargs):
             format = creates.get(_operation, applies.get(_operation))
             source = None
             if _operation in applies or _operation == "render_office_file":
@@ -970,7 +1001,16 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
                 request.state._corp_anonymizer_masked_office_images = getattr(
                     request.state, "_corp_anonymizer_masked_office_images", set()) | {hashlib.sha256(data.encode()).hexdigest()}
             elif isinstance(data, dict) and data.get("result_file_id") and data.get("result_sha256"):
-                masked = (_operation in creates or source is not None and source["stage"] in {"masked", "approved_baseline"}) and _plain_office_creation(kwargs)
+                cached = (_operation == "apply_office_batch" and source is not None
+                          and kwargs.get("expected_source_sha256") == source["sha256"]
+                          and _cached_word_replacements(kwargs))
+                if cached:
+                    # The fresh approved raw spec binds the API's actual cached-target
+                    # validation. Generic raw-set on older/unqualified APIs grants nothing.
+                    cached = _native_schema_roles({_name: _tool}, {_name: advertised[_name]},
+                        request, user, metadata).get(_name, {}).get("public_schema") is True
+                masked = (_operation in creates or source is not None and source["stage"] in {"masked", "approved_baseline"}) and (
+                    _plain_office_creation(kwargs) or cached)
                 stage = "final" if kwargs.get("anonymizer_finalize") else "masked" if masked else None
                 if stage:
                     baseline = ({"file_id": source["file_id"], "sha256": source["sha256"]} if source is not None

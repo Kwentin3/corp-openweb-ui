@@ -452,3 +452,140 @@ def test_locked_finalization_checks_actual_fields_cache_and_metadata_before_publ
                    for item in document.getElementsByTagNameNS(W, "default"))
         assert result.read("word/footer1.xml") == source.read("word/footer1.xml")
     assert not any(call[0] == "query" for call in cli.calls)
+
+
+def cached_replacement(path='/w:document/w:body/w:p[1]/w:r[4]/w:t', value='Person & Company'):
+    return {'command': 'raw-set', 'part': '/document', 'xpath': path, 'action': 'replace',
+            'xml': f'<w:t xmlns:w="{W}" xml:space="preserve">{escape(value)}</w:t>'}
+
+
+@pytest.mark.parametrize('target', [
+    '/w:document/w:body/w:p[3]/w:r[4]/w:t',  # Actual PAGE result, not FORMTEXT.
+    '/w:document/w:body/w:p[1]/w:r[2]/w:t',  # No cached text at this actual path.
+])
+def test_cached_raw_draft_refuses_noncache_source_before_cli(target):
+    cli, files = RecordingOfficeCli(), RecordingOpenWebUi(source=locked_formtext_source(2))
+    response = TestClient(create_app(cli, files, settings())).post(
+        '/v1/officecli/documents/apply-batch', headers=HEADERS,
+        json={'file_id': 'source', 'output_name': 'masked.docx',
+              'expected_source_sha256': sha256(files.source).hexdigest(),
+              'commands': [cached_replacement(target)]})
+    assert response.status_code >= 400 and cli.calls == [] and files.uploaded is None
+
+
+@pytest.mark.parametrize('mutation', [None, 'default', 'PAGE', 'style', 'other_part', 'wrong_cache'])
+def test_cached_raw_draft_checks_real_zip_and_preserves_unrequested_content(mutation):
+    from xml.etree import ElementTree as ET
+    word = '{' + W + '}'
+    class NativeRawSet(RecordingOfficeCli):
+        def run(self, *args, input_text=None):
+            if args[0] == 'batch':
+                self.calls.append(args)
+                self.inputs.append(input_text)
+                output, path = BytesIO(), Path(args[1])
+                with ZipFile(path) as source, ZipFile(output, 'w') as target:
+                    for item in source.infolist():
+                        data = source.read(item.filename)
+                        if item.filename == 'word/document.xml':
+                            from xml.dom import minidom
+                            doc = minidom.parseString(data)
+                            originals = list(doc.getElementsByTagNameNS(W, 't'))
+                            for index, command in enumerate(json.loads(input_text)):
+                                assert command['xpath'] == f'/w:document/w:body/w:p[{index + 1}]/w:r[4]/w:t'
+                                node = originals[index]
+                                replacement = doc.importNode(minidom.parseString(command['xml']).documentElement, deep=True)
+                                node.parentNode.replaceChild(replacement, node)
+                            if mutation == 'default':
+                                doc.getElementsByTagNameNS(W, 'default')[0].setAttributeNS(W, 'w:val', 'changed')
+                            elif mutation == 'PAGE':
+                                doc.getElementsByTagNameNS(W, 't')[2].firstChild.data = '8'
+                            elif mutation == 'style':
+                                doc.getElementsByTagNameNS(W, 'p')[0].setAttributeNS(W, 'w:rsidR', 'changed')
+                            elif mutation == 'wrong_cache':
+                                doc.getElementsByTagNameNS(W, 't')[1].appendChild(doc.createTextNode('foreign'))
+                            data = doc.toxml(encoding='utf-8')
+                        elif item.filename == 'word/footer1.xml' and mutation == 'other_part':
+                            data = data.replace(b'>7<', b'>8<')
+                        target.writestr(item, data)
+                path.write_bytes(output.getvalue())
+                return office_output(*args, payload={'success': True})
+            return super().run(*args, input_text=input_text)
+    cli, files = NativeRawSet(), RecordingOpenWebUi(source=locked_formtext_source(2))
+    original = files.source
+    commands = [cached_replacement(), cached_replacement(
+        '/w:document/w:body/w:p[2]/w:r[4]/w:t', '')]
+    response = TestClient(create_app(cli, files, settings())).post(
+        '/v1/officecli/documents/apply-batch', headers=HEADERS,
+        json={'file_id': 'source', 'output_name': 'masked.docx',
+              'expected_source_sha256': sha256(original).hexdigest(), 'commands': commands})
+    assert files.source == original
+    if mutation:
+        assert response.status_code >= 400 and files.uploaded is None
+    else:
+        assert response.status_code == 200, response.text
+        with ZipFile(BytesIO(files.uploaded_bytes)) as result:
+            doc = ET.fromstring(result.read('word/document.xml'))
+            assert next(doc.iter(word + 'default')).get(word + 'val') == 'Original role'
+            assert 'Person & Company' in ''.join(doc.itertext())
+            assert MARKER not in ''.join(doc.itertext())
+
+
+@pytest.mark.parametrize('change', [
+    {'part': '/header1'}, {'action': 'setattr'}, {'xpath': '//w:t'},
+    {'xml': '<!DOCTYPE t [<!ENTITY x "data">]><w:t xmlns:w="' + W + '" xml:space="preserve">&x;</w:t>'},
+    {'xml': '<w:t xmlns:w="' + W + '" xml:space="preserve" w:other="x">text</w:t>'},
+    {'xml': '<w:t xmlns:w="' + W + '" xml:space="preserve"><w:r/></w:t>'},
+    {'xml': '<w:t xmlns:w="' + W + '">text</w:t>'},
+    {'extra': 'not the cache-only shape'},
+])
+def test_foreign_raw_shapes_do_not_enter_cache_only_contract(change):
+    from officecli_openapi_proof.docx_text import is_cached_text_replacement
+    assert not is_cached_text_replacement(cached_replacement() | change)
+
+
+def test_other_generic_raw_set_still_uses_the_native_api():
+    cli, files = RecordingOfficeCli(), RecordingOpenWebUi()
+    command = {'command': 'raw-set', 'part': '/document', 'xpath': '//w:p',
+               'action': 'replace', 'xml': '<w:p/>'}
+    response = TestClient(create_app(cli, files, settings())).post(
+        '/v1/officecli/documents/apply-batch', headers=HEADERS,
+        json={'file_id': 'source', 'output_name': 'ordinary.docx', 'commands': [command]})
+    assert response.status_code == 200, response.text
+    assert json.loads(cli.inputs[0]) == [command]
+
+
+def test_gateway_final_lock_is_literal_last_and_snapshot_bound():
+    # The changed owner is a pure static method. Compile that actual method
+    # without importing the optional LiteLLM service into these local API tests.
+    import ast
+    import copy
+    import re
+    from anonymizer_context import ContextUnavailable, MARKER as marker_pattern, MARKER_LIKE
+    path = Path(__file__).parents[3] / 'deploy/litellm-anonymizer/guardrail.py'
+    cls = next(node for node in ast.parse(path.read_text(encoding='utf-8')).body
+               if isinstance(node, ast.ClassDef) and node.name == 'CorporateAnonymizer')
+    method = next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == '_office_arguments')
+    owner = ast.ClassDef(name='ActualOwner', bases=[], keywords=[], body=[method], decorator_list=[])
+    namespace = dict(re=re, json=json, ContextUnavailable=ContextUnavailable,
+                     MARKER=marker_pattern, MARKER_LIKE=MARKER_LIKE)
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[owner], type_ignores=[])), str(path), 'exec'), namespace)
+    gate = namespace['ActualOwner']._office_arguments
+    calls = []
+    state = SimpleNamespace(restore=lambda marker: calls.append(marker) or 'Person A')
+    restore = {'command': 'set', 'path': '/body', 'props': {'find': MARKER, 'replace': MARKER}}
+    request = {'file_id': 'owned-source', 'expected_source_sha256': 'a' * 64,
+               'anonymizer_finalize': True, 'commands': [restore, LOCK]}
+    capability = {'files': {'owned-source': 'a' * 64}}
+    actual = copy.deepcopy(request)
+    gate(actual, capability, 'office_finalize_docx', state)
+    assert actual['commands'][0]['props']['replace'] == 'Person A'
+    assert actual['commands'][-1] == LOCK and calls == [MARKER]
+    for commands in ([LOCK, restore], [restore, LOCK, LOCK],
+                     [restore, LOCK | {'xml': 'w:dirty=true'}],
+                     [restore, LOCK | {'part': '/header1'}]):
+        with pytest.raises(ContextUnavailable):
+            gate(request | {'commands': copy.deepcopy(commands)}, capability, 'office_finalize_docx', state)
+    with pytest.raises(ContextUnavailable):
+        gate(copy.deepcopy(request), {'files': {'owned-source': 'b' * 64}}, 'office_finalize_docx', state)
+    with pytest.raises(ContextUnavailable):
+        gate(copy.deepcopy(request), capability, 'office_finalize_xlsx', state)

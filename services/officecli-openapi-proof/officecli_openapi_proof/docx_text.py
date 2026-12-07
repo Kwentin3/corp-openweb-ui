@@ -24,6 +24,123 @@ FORMTEXT_LOCK_COMMAND = {
 }
 
 
+CACHED_TEXT_PATH = (
+    r"/w:document/w:body/(?:w:p\[[1-9][0-9]*\]|"
+    r"w:tbl\[[1-9][0-9]*\]/w:tr\[[1-9][0-9]*\]/w:tc\[[1-9][0-9]*\]/w:p\[[1-9][0-9]*\])"
+    r"/w:r\[[1-9][0-9]*\]/w:t"
+)
+
+
+def is_cached_text_replacement(command) -> bool:
+    """The existing generic API reserves only this exact plain-text shape for caches."""
+    import re
+    if (not isinstance(command, dict)
+            or set(command) != {'command', 'part', 'xpath', 'action', 'xml'}
+            or command['command'] != 'raw-set' or command['part'] != '/document'
+            or command['action'] != 'replace' or not isinstance(command['xpath'], str)
+            or re.fullmatch(CACHED_TEXT_PATH, command['xpath']) is None
+            or not isinstance(command['xml'], str) or '<!' in command['xml'] or '<?' in command['xml']):
+        return False
+    try:
+        element = minidom.parseString(command['xml']).documentElement
+        return (element.tagName == 'w:t' and element.namespaceURI == WORD_NS
+                and dict(element.attributes.items()) == {
+                    'xmlns:w': WORD_NS, 'xml:space': 'preserve'}
+                and all(node.nodeType == node.TEXT_NODE for node in element.childNodes))
+    except (ExpatError, ValueError):
+        return False
+
+
+def _cached_text_nodes(document):
+    bodies = document.getElementsByTagNameNS(WORD_NS, 'body')
+    if len(bodies) != 1:
+        raise ValueError('missing native body')
+    targets = {}
+    for begin, separate, end in _body_fields(bodies[0]):
+        metadata = begin.getElementsByTagNameNS(WORD_NS, 'ffData')
+        if len(metadata) != 1 or len(metadata[0].getElementsByTagNameNS(WORD_NS, 'textInput')) != 1:
+            continue
+        runs = list(begin.parentNode.parentNode.childNodes)
+        first, split, last = (runs.index(node.parentNode) for node in (begin, separate, end))
+        instruction = ''.join(node.firstChild.data if node.firstChild else ''
+            for run in runs[first + 1:split] if run.nodeType == run.ELEMENT_NODE
+            for node in run.getElementsByTagNameNS(WORD_NS, 'instrText'))
+        if instruction.strip() != 'FORMTEXT':
+            continue
+        for run in runs[split + 1:last]:
+            if run.nodeType != run.ELEMENT_NODE:
+                continue
+            texts = [node for node in run.childNodes if node.nodeType == node.ELEMENT_NODE
+                     and node.namespaceURI == WORD_NS and node.localName == 't']
+            if len(texts) != 1:
+                continue
+            node, steps = texts[0], ['w:t']
+            parent = node.parentNode
+            while parent.nodeType == parent.ELEMENT_NODE:
+                if parent.namespaceURI != WORD_NS:
+                    raise ValueError('foreign native target namespace')
+                if parent.localName in ('document', 'body'):
+                    steps.append('w:' + parent.localName)
+                else:
+                    siblings = [child for child in parent.parentNode.childNodes
+                                if child.nodeType == child.ELEMENT_NODE
+                                and child.namespaceURI == WORD_NS and child.localName == parent.localName]
+                    steps.append('w:' + parent.localName + '[' + str(siblings.index(parent) + 1) + ']')
+                parent = parent.parentNode
+            path = '/' + '/'.join(reversed(steps))
+            if path in targets:
+                raise ValueError('ambiguous native cached target')
+            targets[path] = node
+    return targets
+
+
+def _xml_signature(node):
+    """Ignore only a redundant inherited namespace declaration, never its binding."""
+    if node.nodeType == node.ELEMENT_NODE:
+        attrs = []
+        for item in node.attributes.values():
+            if item.namespaceURI == 'http://www.w3.org/2000/xmlns/':
+                parent, inherited = node.parentNode, None
+                while parent is not None and parent.nodeType == parent.ELEMENT_NODE:
+                    if parent.hasAttribute(item.name):
+                        inherited = parent.getAttribute(item.name)
+                        break
+                    parent = parent.parentNode
+                if inherited == item.value:
+                    continue
+            attrs.append((item.namespaceURI or '', item.name, item.value))
+        return (node.namespaceURI, node.tagName, tuple(sorted(attrs)),
+                tuple(_xml_signature(child) for child in node.childNodes))
+    return (node.nodeType, node.nodeValue)
+
+
+def require_cached_text_replacements(source: Path, commands, result: Path | None = None) -> None:
+    """Bind each actual source cache before CLI and verify only those native nodes changed."""
+    try:
+        with ZipFile(source) as before:
+            document = minidom.parseString(before.read('word/document.xml'))
+            targets = _cached_text_nodes(document)
+            for command in commands:
+                if not is_cached_text_replacement(command) or command['xpath'] not in targets:
+                    raise ValueError('replacement is not an existing native FORMTEXT cache')
+                old = targets[command['xpath']]
+                expected = document.importNode(minidom.parseString(command['xml']).documentElement, deep=True)
+                old.parentNode.replaceChild(expected, old)
+                targets[command['xpath']] = expected
+            if result is None:
+                return
+            with ZipFile(result) as after:
+                actual = minidom.parseString(after.read('word/document.xml'))
+                if _xml_signature(document.documentElement) != _xml_signature(actual.documentElement):
+                    raise ValueError('native draft changed text or metadata outside the selected cache')
+                parts = {name for name in before.namelist() if name.startswith('word/') and name != 'word/document.xml'}
+                if (parts != {name for name in after.namelist() if name.startswith('word/') and name != 'word/document.xml'}
+                        or any(before.read(name) != after.read(name) for name in parts)):
+                    raise ValueError('native draft changed another Word part')
+    except (BadZipFile, KeyError, ValueError, TypeError, AttributeError, ExpatError) as error:
+        raise OfficeCliFailure('plain cached-text draft requires actual unchanged native form-field targets') from error
+
+
 def _body_fields(body):
     """Existing simple native body field binding, shared by both finalizers."""
     fields, opened, separated = [], None, None
@@ -62,14 +179,14 @@ def require_locked_formtext(source: Path, result: Path, commands) -> None:
             if not first < split < last:
                 raise ValueError('ambiguous native field runs')
             metadata = begin.getElementsByTagNameNS(WORD_NS, 'ffData')
-            span = ''.join(node.toxml() for node in runs[first:last + 1])
+            span = tuple(_xml_signature(node) for node in runs[first:last + 1])
             cached = ''.join(text.firstChild.data if text.firstChild else ''
                 for run in runs[split + 1:last] if run.nodeType == run.ELEMENT_NODE
                 for text in run.getElementsByTagNameNS(WORD_NS, 't'))
             identity = begin.cloneNode(deep=True)
             if identity.hasAttributeNS(WORD_NS, 'fldLock'):
                 identity.removeAttributeNS(WORD_NS, 'fldLock')
-            records.append((bool(metadata), identity.toxml(), cached, span,
+            records.append((bool(metadata), _xml_signature(identity), cached, span,
                             begin.getAttributeNS(WORD_NS, 'fldLock')))
         if (sum(item[0] for item in records) != len(bodies[0].getElementsByTagNameNS(WORD_NS, 'ffData'))
                 or not any(item[0] for item in records)):

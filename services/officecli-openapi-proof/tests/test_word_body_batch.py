@@ -83,6 +83,8 @@ class WordBodyBatchTests(unittest.TestCase):
         self.assertEqual(command["$id"], "urn:officecli:1.0.152:word:set:body:find-replace")
         self.assertEqual(command["properties"]["command"]["const"], "set")
         self.assertEqual(command["properties"]["path"]["const"], "/body")
+        self.assertEqual(command["properties"]["command"]["enum"], ["set"])
+        self.assertEqual(command["properties"]["path"]["enum"], ["/body"])
         props = schema["$defs"]["WordBodyFindReplaceProps"]
         for field in ("find", "replace"):
             self.assertEqual(props["properties"][field]["type"], "string")
