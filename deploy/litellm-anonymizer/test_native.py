@@ -412,6 +412,86 @@ def test_saved_tool_public_root_key_origin_survives_cold_checkpoint(monkeypatch)
     asyncio.run(run())
 
 
+def test_public_schema_skips_only_bound_fields_and_never_teaches_session_static_text():
+    async def run():
+        class ObservedDetector(FixedDetector):
+            async def detect_many(self, texts, **kwargs):
+                self.observed.extend(texts)
+                return await super().detect_many(texts, **kwargs)
+        guardrail = ObservedDetector("http://127.0.0.1:1",
+            server_secret="test-server-secret-at-least-32-bytes")
+        guardrail.observed = []
+        schema = {"type": "function", "function": {"name": "native_public",
+            "description": COMPANY, "parameters": {"type": "object", "properties": {
+                "query": {"type": "string", "default": PERSON},
+                "command": {"type": "string", "enum": ["Set", "body"]}}}}}
+        owner = request_owner()
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        scope = fixture_auth.anonymizer_context(auth)
+        scope["schema_roles"] = {"native_public": {"name": True, "public_schema": True,
+            "schema_digest": fixture_auth.anonymizer_tool_digest(schema)}}
+        session, _ = guardrail.contexts.acquire(scope["actor_id"], scope["context_id"])
+        owner._corp_anonymizer_request = _RequestState(session, scope, guardrail.contexts, owner,
+            auth_owner=fixture_auth, auth=auth)
+        data = {"litellm_logging_obj": owner}
+        clean = await guardrail.apply_guardrail({"texts": ["ordinary"], "tools": [schema]}, data, "request")
+        assert clean["tools"] == [schema]
+        assert not session.inventory()
+        assert COMPANY not in guardrail.observed and PERSON not in guardrail.observed
+        # The same bytes in actual data still pass through NER, including a
+        # user JSON object that resembles the public schema envelope.
+        decoy = json.dumps({"parameters": {"description": COMPANY, "default": PERSON}}, ensure_ascii=False)
+        changed = await guardrail.apply_guardrail({"texts": [decoy], "tools": [schema]}, data, "request")
+        assert changed["tools"] == [schema]
+        assert COMPANY not in changed["texts"][0] and PERSON not in changed["texts"][0]
+        assert len(session.inventory()) == 2
+        # A real sensitive value may have the spelling of a public key/enum.
+        session.token("query", "ORG")
+        session.token("Set", "ORG")
+        homonyms = await guardrail.apply_guardrail({"texts": ["query Set"], "tools": [schema]}, data, "request")
+        assert homonyms["tools"] == [schema]
+        assert "query" not in homonyms["texts"][0] and "Set" not in homonyms["texts"][0]
+        await guardrail.contexts.release(scope["actor_id"], scope["context_id"], session)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("case", ["outer_extra", "function_extra", "opaque_extra", "changed", "unknown", "caller_flag"])
+def test_public_schema_extra_changed_unknown_and_caller_content_remains_ner(case):
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1",
+            server_secret="test-server-secret-at-least-32-bytes")
+        schema = {"type": "function", "function": {"name": "native_public",
+            "description": "Public documentation", "parameters": {"type": "object", "properties": {}}}}
+        owner = request_owner()
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        scope = fixture_auth.anonymizer_context(auth)
+        scope["schema_roles"] = {"native_public": {"name": True, "public_schema": True,
+            "schema_digest": fixture_auth.anonymizer_tool_digest(schema)}}
+        session, _ = guardrail.contexts.acquire(scope["actor_id"], scope["context_id"])
+        owner._corp_anonymizer_request = _RequestState(session, scope, guardrail.contexts, owner,
+            auth_owner=fixture_auth, auth=auth)
+        candidate = copy.deepcopy(schema)
+        if case == "outer_extra":
+            candidate["source"] = COMPANY
+        elif case == "function_extra":
+            candidate["function"]["source"] = {"description": COMPANY}
+        elif case == "opaque_extra":
+            candidate["function"]["source"] = {"type": "reasoning", "encrypted_content": COMPANY}
+        elif case == "changed":
+            candidate["function"]["parameters"]["default"] = COMPANY
+        elif case == "unknown":
+            candidate["function"].update(name="unknown", description=COMPANY)
+        else:
+            scope["schema_roles"] = {}
+            candidate["function"].update(public_schema=True, description=COMPANY)
+        result = await guardrail.apply_guardrail({"texts": [], "tools": [candidate]},
+            {"litellm_logging_obj": owner}, "request")
+        assert COMPANY not in json.dumps(result["tools"], ensure_ascii=False)
+        assert len(session.inventory()) == 1
+        await guardrail.contexts.release(scope["actor_id"], scope["context_id"], session)
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("case", ["caller_role", "unknown_name", "nested", "unknown_key", "raw_value", "late_schema"])
 def test_saved_tool_key_origin_never_promotes_caller_or_unknown_data(monkeypatch, case):
     async def run():

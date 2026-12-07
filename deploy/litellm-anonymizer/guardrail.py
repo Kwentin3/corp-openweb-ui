@@ -718,12 +718,12 @@ class CorporateAnonymizer(CustomGuardrail):
                     slots.append(([field], 0, field, True, None, "json_key"))
                 if field in role.get("values", ()):
                     continue
-                opaque = (schema and value.get("type") in ("reasoning", "thinking", "redacted_thinking")
-                          and field in ("encrypted_content", "signature", "thought_signature"))
-                if not opaque:
-                    CorporateAnonymizer._strings(value, field, slots, schema=schema, trusted=trusted, protocol=protocol,
-                                                 json_context=json_context, context=field if json_context and field else None,
-                                                 schema_roles=schema_roles)
+                # A schema/extra object spelling a provider protocol type is
+                # still data. Native opaque items have their own exact owner
+                # surfaces/bindings outside this generic schema traversal.
+                CorporateAnonymizer._strings(value, field, slots, schema=schema, trusted=trusted, protocol=protocol,
+                                             json_context=json_context, context=field if json_context and field else None,
+                                             schema_roles=schema_roles)
 
     @staticmethod
     def _native_result_text_permissions(inputs, data, state):
@@ -1100,7 +1100,15 @@ class CorporateAnonymizer(CustomGuardrail):
                         schema_roles.update(_json_schema_roles(parameters))
                     descriptor = state.scope.get("schema_roles", {}).get(_get(function, "name"))
                     if descriptor:
-                        if descriptor.get("name") is True and isinstance(function, dict):
+                        digest = getattr(state.auth_owner, "anonymizer_tool_digest", None)
+                        if (descriptor.get("public_schema") is True and isinstance(function, dict)
+                                and callable(digest) and digest(tool) == descriptor["schema_digest"]):
+                            # The signed digest binds exactly these four fields
+                            # in both native API representations. Extra fields
+                            # in the wrapper/function remain protected data.
+                            covered = frozenset({"name", "description", "parameters", "strict"})
+                            schema_roles[id(function)] = {"keys": covered, "values": covered}
+                        elif descriptor.get("name") is True and isinstance(function, dict):
                             schema_roles[id(function)] = {"values": frozenset({"name"})}
                         if isinstance(parameters, dict) and descriptor.get("properties"):
                             properties = parameters.get("properties")

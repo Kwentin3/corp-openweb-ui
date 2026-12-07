@@ -138,6 +138,57 @@ class NativeSchemaRoleTests(unittest.TestCase):
         changed["native_tool"]["function"]["description"] = "changed"
         self.assertEqual(self.roles(tool=tool, advertised=changed), {})
 
+    def test_builtin_public_documentation_requires_qualified_source_and_exact_native_spec(self):
+        builtin = ModuleType("open_webui.tools.builtin")
+        def native_tool(**kwargs):
+            return kwargs
+        builtin.native_tool = native_tool
+        self.modules["open_webui.tools.builtin"] = builtin
+        self.native.get_builtin_tool_spec = lambda function: copy.deepcopy(self.spec)
+        tool = {"type": "builtin", "tool_id": "builtin:native_tool",
+                "spec": copy.deepcopy(self.spec), "callable": native_tool}
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "builtin.py"
+            source.write_bytes(b"qualified public source")
+            builtin.__file__ = str(source)
+            with patch.object(issuer, "PUBLIC_BUILTIN_SOURCE_SHA256", hashlib.sha256(source.read_bytes()).hexdigest()):
+                self.assertTrue(self.roles(tool=tool)["native_tool"]["public_schema"])
+                changed = copy.deepcopy(self.advertised)
+                changed["native_tool"]["function"]["description"] = "Private Company"
+                changed_tool = tool | {"spec": copy.deepcopy(changed["native_tool"]["function"])}
+                # Real artifact and caller digest may agree; the native owner
+                # still has the original spec, so no permission is issued.
+                protocol.tool_schema_digest(changed["native_tool"])
+                self.assertEqual(self.roles(tool=changed_tool, advertised=changed), {})
+                source.write_bytes(b"changed source with Private Company")
+                self.assertNotIn("public_schema", self.roles(tool=tool)["native_tool"])
+            self.assertNotIn("public_schema", self.roles(tool=tool)["native_tool"])
+
+    def test_office_public_documentation_requires_accepted_owner_release_even_after_caller_rehash(self):
+        def canonical(source):
+            return hashlib.sha256(json.dumps(source, ensure_ascii=False, sort_keys=True,
+                separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
+        self.native.convert_openapi_to_tool_payload = lambda source: [copy.deepcopy(self.spec) | {
+            "description": source["paths"]["/run"]["post"].get("description", "")}]
+        with patch.object(issuer, "PUBLIC_OFFICE_OPENAPI_SHA256", canonical(self.openapi)):
+            self.assertTrue(self.roles()["native_tool"]["public_schema"])
+            server = {"id": "foreign", "openapi": copy.deepcopy(self.openapi)}
+            function = self.native.get_tools(self.request, self.user, self.metadata,
+                server, "native_tool", "foreign")
+            foreign = self.tool | {"tool_id": "server:foreign", "callable": function}
+            self.assertNotIn("public_schema", self.roles(tool=foreign)["native_tool"])
+            # Change the owner's real artifact and both caller copies. A new
+            # self-consistent digest does not approve a new release's content.
+            self.openapi["paths"]["/run"]["post"]["description"] = "Private Company"
+            changed = copy.deepcopy(self.advertised)
+            changed["native_tool"]["function"]["description"] = "Private Company"
+            changed_tool = self.tool | {"spec": copy.deepcopy(changed["native_tool"]["function"])}
+            self.assertEqual(protocol.tool_schema_digest(changed["native_tool"]),
+                             protocol.tool_schema_digest(changed_tool["spec"]))
+            role = self.roles(tool=changed_tool, advertised=changed)["native_tool"]
+            self.assertTrue(role["name"])
+            self.assertNotIn("public_schema", role)
+
     def test_signed_roles_bind_full_schema_and_tampered_roles_fail_signature(self):
         import base64
         permission = {"operations": {}, "url_hashes": [], "schema_roles": self.roles()}
@@ -164,6 +215,24 @@ class NativeSchemaRoleTests(unittest.TestCase):
             invalid["schema_roles"]["native_tool"]["properties"] = properties
             with self.subTest(properties=properties), self.assertRaises(protocol.ProtocolError):
                 protocol.validate_anonymizer_context(invalid)
+
+    def test_public_schema_is_a_separate_signed_permission_not_dispatch_identity(self):
+        permission = {"operations": {}, "url_hashes": [], "schema_roles": self.roles()}
+        permission["schema_roles"]["native_tool"]["public_schema"] = True
+        token = protocol.encode_call(SECRET, user_id=USER, chat_id=CHAT, answer_id=ANSWER,
+            root_chat_id=ROOT_CHAT, root_answer_id=ROOT_ANSWER, model=MODEL, anonymizer=permission)
+        claims = protocol.decode_call(token, SECRET, user_id=USER, model=MODEL)
+        context = auth._anonymizer_context(claims, {"tools": list(self.advertised.values())},
+            validate=protocol.validate_anonymizer_context, digest=protocol.tool_schema_digest)
+        self.assertEqual(context["schema_roles"], permission["schema_roles"])
+        for value in (False, "true", 1):
+            invalid = copy.deepcopy(permission)
+            invalid["schema_roles"]["native_tool"]["public_schema"] = value
+            with self.subTest(value=value), self.assertRaises(protocol.ProtocolError):
+                protocol.validate_anonymizer_context(invalid)
+        del permission["schema_roles"]["native_tool"]["name"]
+        with self.assertRaises(protocol.ProtocolError):
+            protocol.validate_anonymizer_context(permission)
 
 
 class SignedExecutorTests(unittest.TestCase):

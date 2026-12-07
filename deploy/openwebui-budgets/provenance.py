@@ -396,9 +396,13 @@ def validate_anonymizer_context(value: dict) -> dict:
         for name, descriptor in roles.items():
             _model(name)
             _check(isinstance(descriptor, dict) and "schema_digest" in descriptor
-                   and set(descriptor) <= {"schema_digest", "properties", "name"})
+                   and set(descriptor) <= {"schema_digest", "properties", "name", "public_schema"})
             _sha256(descriptor["schema_digest"])
             _check("name" not in descriptor or descriptor["name"] is True)
+            # Disclosure permission is separate from public dispatch identity.
+            # The issuer obtains it from the qualified immutable source owner.
+            _check("public_schema" not in descriptor or
+                   descriptor["public_schema"] is True and descriptor.get("name") is True)
             properties = descriptor.get("properties", [])
             _check(isinstance(properties, list) and len(properties) <= 2
                    and all(isinstance(key, str) for key in properties)

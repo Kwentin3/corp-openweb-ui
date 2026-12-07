@@ -22,6 +22,15 @@ RECEIPT_META_KEY = "owui_anonymizer"
 CHECKPOINT_META_KEY = "owui_anonymizer_checkpoints"
 OFFICE_SERVER_ID = "officecli"
 OFFICE_TOOL_ID = "server:" + OFFICE_SERVER_ID
+# Public stock docstrings/signatures qualified on the deployed a621 image.
+# A different release keeps ordinary protection until its content is qualified.
+# This pin grants no permission to runtime user values or rendered instructions.
+PUBLIC_BUILTIN_SOURCE_SHA256 = "e090238724bb955847f7d14dfa0c27b4d91a413dc0987ae81595bd46b86747f9"
+# OfficeCLI 1.0.152 / producer 3fb45cd9, approved public four-field tool
+# contracts from export d44b8d73 (canonical JSON digest below). This qualifies
+# this release only; requalify on producer/schema updates or retain NER.
+# OpenAPI info/servers and execution args/results receive no disclosure grant.
+PUBLIC_OFFICE_OPENAPI_SHA256 = "5d85f39e845fe9516427ec6e30e93688ba473e2a8c88b636289be904b686184d"
 
 
 def bind_native_anonymizer_producer(request, metadata, claims, secret, user):
@@ -482,7 +491,7 @@ def _executor_original(function):
 
 
 def _native_schema_roles(resolved, advertised, request, user, metadata):
-    """Classify public native dispatch names and forwarded-session header keys."""
+    """Bind dispatch/header roles and separately qualified public documentation."""
     from types import CodeType
     import sys
     from employee_budget_provenance import tool_schema_digest
@@ -492,6 +501,13 @@ def _native_schema_roles(resolved, advertised, request, user, metadata):
     builtin = sys.modules.get("open_webui.tools.builtin")
     if native is None or user is None:
         return {}
+    public_builtin_source = False
+    if builtin is not None:
+        try:
+            public_builtin_source = (hashlib.sha256(Path(builtin.__file__).read_bytes()).hexdigest()
+                                     == PUBLIC_BUILTIN_SOURCE_SHA256)
+        except (AttributeError, OSError, TypeError, ValueError):
+            pass  # Unknown source is protected; module/name alone is no grant.
     headers = set()
     if getattr(native, "ENABLE_FORWARD_USER_INFO_HEADERS", False):
         headers = {name for name, field in (
@@ -511,7 +527,7 @@ def _native_schema_roles(resolved, advertised, request, user, metadata):
         if not isinstance(tool, dict) or tool.get("direct") or name not in advertised:
             continue
         original = _executor_original(tool.get("callable"))
-        source, public_name = None, False
+        source, public_name, public_schema = None, False, False
         if tool.get("type") == "builtin":
             identifier = getattr(original, "__name__", "")
             if (builtin is None or getattr(builtin, identifier, None) is not original
@@ -519,6 +535,10 @@ def _native_schema_roles(resolved, advertised, request, user, metadata):
                 continue
             spec = native.get_builtin_tool_spec(original)
             public_name = True
+            # The native owner derives this fresh spec from the stock function's
+            # signature/type hints/docstring only. Injected user/files/metadata
+            # bind to the executor separately and never enter this pure spec.
+            public_schema = public_builtin_source
         elif tool.get("type") == "external":
             if id(getattr(original, "__code__", None)) not in codes:
                 continue
@@ -548,6 +568,9 @@ def _native_schema_roles(resolved, advertised, request, user, metadata):
             public_name = (tool.get("tool_id") == OFFICE_TOOL_ID
                            and bound.get("server_id") == OFFICE_SERVER_ID
                            and server.get("id") == OFFICE_SERVER_ID)
+            public_schema = (public_name and hashlib.sha256(json.dumps(openapi, ensure_ascii=False,
+                sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
+                == PUBLIC_OFFICE_OPENAPI_SHA256)
         else:
             continue
         # Recomputed caller hashes cannot turn an arbitrary alias into the
@@ -557,7 +580,8 @@ def _native_schema_roles(resolved, advertised, request, user, metadata):
                 or tool_schema_digest(spec) != tool_schema_digest(advertised[name])):
             continue
         descriptor = {"schema_digest": tool_schema_digest(advertised[name]),
-                      **({"name": True} if public_name else {})}
+                      **({"name": True} if public_name else {}),
+                      **({"public_schema": True} if public_schema else {})}
         if source and headers:
             openapi, operation_id = source
             occurrences = [(path, operation)

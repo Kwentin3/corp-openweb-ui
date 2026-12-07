@@ -19,12 +19,16 @@ ANSWER = "62100000-0000-4000-8000-000000000003"
 
 class SchemaRoleByteBoundTests(unittest.TestCase):
     def test_schema_roles_39_sign_verify_and_existing_wire_byte_bound(self):
-        roles = {f"native_tool_{index}": {"schema_digest": "a" * 64, "name": True} for index in range(39)}
+        roles = {f"native_tool_{index}": {"schema_digest": "a" * 64, "name": True, "public_schema": True}
+                 for index in range(39)}
         fixture = os.environ.get("GOAL623_RESEARCH_ROLE_FIXTURE")
         if fixture:
             rows = [json.loads(line) for line in Path(fixture).read_text(encoding="utf-8").splitlines() if line]
             roles = rows[0]["roles"]["schema_roles"]
             self.assertEqual(len(roles), 39)
+            for descriptor in roles.values():
+                if descriptor.get("name") is True:
+                    descriptor["public_schema"] = True
         def signed(values):
             return canonical.encode_call(SECRET, user_id=USER, chat_id=CHAT, answer_id=ANSWER,
                 root_chat_id=CHAT, root_answer_id=ANSWER, model="native-test",
