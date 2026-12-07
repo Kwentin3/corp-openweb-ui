@@ -259,6 +259,7 @@ jobs:
             'd0c6eb1d111db4f977da98d14f2f0f668b828729f304469cebb9d11d8cf35201  utils/middleware.py' | sha256sum --check)
           python -m unittest discover -s deploy/openwebui-budgets/tests -p test_provenance.py -v
           python -m unittest discover -s deploy/openwebui-budgets/tests -p test_anonymizer_context.py -v
+          python -m unittest discover -s deploy/openwebui-budgets/tests -p test_public_skill.py -v
           python -m unittest discover -s deploy/openwebui-budgets/tests -p test_anonymizer_receipts.py -v
           python -m unittest discover -s deploy/openwebui-budgets/tests -p test_anonymizer_response.py -v
           python -m unittest discover -s deploy/openwebui-budgets/tests -p test_service_pipe.py -v
