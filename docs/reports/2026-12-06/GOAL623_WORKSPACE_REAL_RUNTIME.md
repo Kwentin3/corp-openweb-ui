@@ -831,7 +831,15 @@ Changed body даже с caller rehash, stale/foreign/duplicate/untrusted positi
 не дают разрешения. Native CC advisory append-only сохраняет исходный slot;
 current Responses добавляет отдельные instructions. Existing instructions,
 изменённые advisory, сохраняют NER fallback; whole API не квалифицирован.
-Source/targeted native NoNN и новый real3 ещё предстоят по отдельному допуску.
+Exact760 / network-none: 32 адресных проверки прошли за 28,06 s — три
+source/ACL/version/HMAC unit cases, 27 native CC/Responses/instructions
+extractor/Session cases и два прежних tool-result mapping cases. Мутации
+реального canonical body/artifact с caller rehash, чужие роли и дубликаты
+не получили исключения; динамические значения восстановились через Session.
+Run `b01e8148b45e4a019718adc845e19ce8`, шесть evidence SHAexact, owned
+container/stage удалены. Это не native UI/DB ACL интеграция: полный UI NoNN
+с положительным claim на всех трёх fixed-provider листьях и новый real3
+ещё предстоят по отдельному допуску.
 Production privacy OFF, весь продукт не принят.
 
 Тексты запросов, полные detector responses, source trace и операционные сведения остаются в `local/goal623-stage1/route-cost-real-workspace/`.
