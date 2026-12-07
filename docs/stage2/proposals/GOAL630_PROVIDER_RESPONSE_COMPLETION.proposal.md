@@ -25,11 +25,16 @@ native `search_web({})`. Actual Search HTTP=0 из-за обязательног
 Первый отказ и private evidence сохранены. Исправление статических tools по #623
 не устраняет самостоятельный EOF-разрыв и не входит в этот proposal.
 
-База расширений — принятый runtime commit
-`68c7532d052fa4ef0af02771480b59b47712e770`. Root принял native04f (105 PASS)
-и actual three-user a002 (287 PASS, 42/39) на этих bytes; это квалификация базы,
-**не проверка proposal #630**. Последующий test/doc-only HEAD не меняет runtime pins.
-Middleware9fc остаётся прежним. Core hunks ниже function-relative: core не изменён.
+Кодовая база расширений — runtime commit
+`68c7532d052fa4ef0af02771480b59b47712e770`: native04f105 PASS и a002287 PASS
+подтвердили static/input/42 tools/39 roles/actor/SQL в synthetic native-stream scope.
+В staged Luna a002 были mode/prices, но отсутствовали supports_native_streaming=False
+и deployment id; actual upstream stream=True. Его 10.10s **не квалифицируют** нынешний
+declared buffered route upstream stream=False→served stream=True и его15s budget.
+Одна адресная buffered rehearsal + three-user window остаётся у fullUI owner.
+Code pins ниже те же; transport/input qualification не подменяется этими SHA.
+Это также **не проверка proposal #630**. Последующий test/doc-only HEAD не меняет
+runtime pins. Middleware9fc прежний; core hunks function-relative, core не изменён.
 
 | Источник | SHA-256 |
 | --- | --- |
@@ -217,7 +222,7 @@ Optional поле `response_terminal` в существующей receipt, бе�
 
 ```text
 Responses: {native_api: "aresponses", id: response.id, status: "completed"}
-CC:        {native_api: "acompletion", id: chunk.id, index: 0,
+CC:        {native_api: "acompletion", id: native_response_or_chunk.id, index: 0,
             finish_reason: "stop" | "tool_calls"}
 ```
 
@@ -242,6 +247,122 @@ Native id непустой и ограниченный; API/id/status/reason/ind
 +        if response_terminal is not None:
 +            options['response_terminal'] = response_terminal
 ```
+
+Этот optional аргумент используется **обоими существующими callback owners**,
+а не только upstream native streaming. Текущий actual catalogue owner сообщает
+четыре Responses aliases с `supports_native_streaming=False`: gpt5.4mini,
+gpt6luna, gpt6.1sol, terra. Это существующий buffered admission profile;
+названия здесь — наблюдаемые примеры, не runtime whitelist или новая маршрутизация.
+
+`litellm_auth._require_declared_buffered_profile` L303–335 уже проверяет полное
+Router deployment expansion и canonical Responses POST. Прежний
+`unknown_usage_guard.async_post_call_streaming_iterator_hook` L94–136 использует
+typed Deployment + BaseResponsesAPIStreamingIterator и держит native policy до
+полного completed response. Его buffer/logging ownership не меняется. Native
+[MockResponsesAPIStreamingIterator v1.105.1](https://github.com/BerriAI/litellm/blob/v1.105.1/litellm/responses/streaming_iterator.py)
+проецирует full HTTP response в native Responses events, заканчивая completed;
+это served stream даже при actual upstream HTTP stream=False.
+
+Function-relative caller hunks в прежнем guardrail (общий `_attach_receipt` выше):
+
+```diff
+@@ async_post_call_success_hook, AFTER existing native status/error/refusal checks,
+@@ unified restoration and _visible_response; BEFORE _release(data)
+-            return self._attach_receipt(result, state)
++            terminal = None
++            if state.api == 'responses':
++                terminal = {'native_api': 'aresponses', 'id': _get(result, 'id'), 'status': 'completed'}
++            elif state.api == 'chat':
++                rows = _get(result, 'choices', []) or []
++                if (len(rows) == 1 and _get(rows[0], 'index') == 0
++                        and ((_get(rows[0], 'finish_reason') == 'stop' and not state.protocol_calls)
++                             or (_get(rows[0], 'finish_reason') == 'tool_calls' and state.protocol_calls))):
++                    terminal = {'native_api': 'acompletion', 'id': _get(result, 'id'), 'index': 0,
++                                'finish_reason': _get(rows[0], 'finish_reason')}
++            return self._attach_receipt(result, state, response_terminal=terminal)
+@@ async_post_call_streaming_iterator_hook, final served-event yield L1322
+-                yield self._attach_receipt(event, state)
++                terminal = None
++                if state.api == 'responses' and kind == 'response.completed':
++                    native = _get(event, 'response')
++                    if (_get(native, 'status') == 'completed' and _get(native, 'error') is None
++                            and not tool_buffers
++                            and not any(_get(part, 'type') == 'refusal'
++                                for item in _get(native, 'output', []) or []
++                                for part in _get(item, 'content', []) or [])):
++                        terminal = {'native_api': 'aresponses', 'id': _get(native, 'id'), 'status': 'completed'}
++                elif state.api == 'chat':
++                    rows = _get(event, 'choices', []) or []
++                    if (len(rows) == 1 and _get(rows[0], 'index') == 0
++                            and ((_get(rows[0], 'finish_reason') == 'stop' and not state.protocol_calls)
++                                 or (_get(rows[0], 'finish_reason') == 'tool_calls' and state.protocol_calls))):
++                        terminal = {'native_api': 'acompletion', 'id': _get(event, 'id'), 'index': 0,
++                                    'finish_reason': _get(rows[0], 'finish_reason')}
++                yield self._attach_receipt(event, state, response_terminal=terminal)
+```
+
+Full Responses success projection и `response.completed.response` имеют одинаковый
+native API/id/status binding одного producer; type внешней упаковки не меняет API.
+Success hook уже проверяет full status/error/refusal до restoration/signing L444–463.
+Streaming branch дополнительно проверяет эти же native поля и завершённость своих
+argument/marker buffers до force emission. Intermediate flushed events сохраняют
+default terminal=None; на неизменившемся snapshot повторная terminal receipt всё
+равно выходит именно на served terminal, включая synthetic/converted SSE.
+Callback ownership не определяется alias name или request.stream.
+
+Consumer native projection тоже конечна: actual stream принимает binding из
+native completed event; actual nonstream — из full native Responses object либо
+прежней approved Responses→CC projection (`router.patch` +2 сохраняет carrier/id).
+Converted object `chat.completion` не переименовывает signed `native_api=aresponses`
+в acompletion и не подменяет утраченный status предположением по finish_reason:
+completed status аттестован исходным guardrail, id/producer/carrier должны совпасть.
+Unknown conversion отказывает. Это использование существующего native API projection,
+не общий DTO parser. Старые untrusted/incoming-carrier checks не ослабляются;
+историческая/скопированная receipt не создаёт terminal на промежуточном frame.
+В synthetic stream имя `response.completed` само по себе не означает native
+status=completed: `build_synthetic_response_events` оборачивает full response.
+Consumer сначала читает actual native status/error/refusal из того же envelope;
+incomplete/error wrapper идёт по прежним partial/error правилам без success proof.
+Error не получает pure-output bypass только из-за конвертированной упаковки.
+
+Нынешний success hook отвергает buffered non-success/refusal до выдачи; этот hunk
+не отменяет прежний admission и не объявляет скрытый upstream output допущенным.
+Partial guarantee ниже касается уже admitted/served текста. Передача raw отклонённого
+buffered результата ради display потребовала бы отдельного решения его owner.
+**Обязательный gateway remainder:** для всех четырёх declared buffered models
+ordinary incomplete/refusal UX этим main-loop/core срезом не выполнен. Force proof
+только на completed не исправляет ранний reject L444–463; reducer не видит данные,
+которые gateway не выдал. Смешанный buffered partial с любым tool payload остаётся
+fail-closed и не квалифицирован, даже если в нём есть полезный человеческий текст.
+
+Конкретный ограниченный owner option для последующего решения, **не часть
+предлагаемого разрешения main-loop реализации**:
+
+- В том же `async_post_call_success_hook` отличить только full text-only native
+  Responses: error=None; status=incomplete либо completed+refusal; каждый output
+  item — message; каждый part — output_text/refusal с настоящим string field.
+  Любые function_call/tool_calls/tool output, builtin action, reasoning/opaque,
+  неизвестные items/parts исключают option. Ничего не удалять из mixed result.
+- Для этой формы выполнить прежний `unified_guardrail.async_post_call_success_hook`
+  и `_visible_response` на served copy до выдачи. Existing Responses translation
+  `process_output_response` L759–876 извлекает output_text, вызывает нынешний
+  `apply_guardrail(input_type='response')` и пишет назад через task mappings;
+  `_visible_response` L475–493 восстанавливает typed refusal. Это конкретная native
+  text seam, без нового парсера и без послабления `_arguments`/protocol admission.
+  Проверка actual refusal carriers/markers обязательна: сам вызов unified API её
+  не доказывает. Неизвестная форма остаётся отказом.
+- Выдать только обычный checkpoint receipt, **не signed successful terminal**.
+  Native status/incomplete_details/refusal должны дойти через существующий served
+  Responses stream; тогда core различает display и effects по настоящим полям.
+  Для полного nonstream Responses→CC прежний converter теряет status/refusal:
+  его +2 carrier projection этого не исправляет. Такая доставка требует отдельно
+  согласованного малого изменения **того же converter owner** или доказанного
+  существующего native carrier; второй core-файл нельзя скрыть внутри этого среза.
+
+Option пока подтверждён только наличием native text seam, **не end-to-end fit**.
+Он не покрывает reasoning/mixed-tool responses этих моделей и не выполняет весь
+продукт. Нужна отдельная gateway/carrier квалификация и решение по оставшимся
+формам; ни отказ, ни исключение этих моделей не считаются закрытием #623/#630.
 
 Поле вычисляет сам guardrail из native terminal, не из request/metadata или
 подставленной provider receipt. `response.completed` требует completed/no-error,
@@ -421,9 +542,12 @@ refusal в отображаемый текст **после** receipt admission;
 +    preserve_partial: bool = False,
  ) -> tuple[list, dict | None]:
 @@ same existing reducer body
++    refusal_observed = False
 +    def display_part(part):
++        nonlocal refusal_observed
 +        if (preserve_partial and isinstance(part, dict) and part.get('type') == 'refusal'
 +                and isinstance(part.get('refusal'), str)):
++            refusal_observed = True
 +            return {**part, 'type': 'output_text', 'text': part['refusal']}
 +        return part
 +
@@ -445,38 +569,52 @@ refusal в отображаемый текст **после** receipt admission;
 -                part = data.get('part')
 +                part = display_part(data.get('part'))
 @@ before dispatch on event_type, ON refusal delta/done only
-+    if preserve_partial and event_type in ('response.refusal.delta', 'response.refusal.done'):
++    if (preserve_partial and event_type in ('response.refusal.delta', 'response.refusal.done')
++            and isinstance(data.get('delta' if event_type.endswith('.delta') else 'refusal'), str)):
++        refusal_observed = True
 +        data = {**data, 'type': event_type.replace('.refusal.', '.output_text.')}
 +        if event_type == 'response.refusal.done':
 +            data['text'] = data['refusal']
 +        event_type = data['type']
+@@ existing successful output_item/content_part/delta returns whose metadata was None
+-            return new_output, None
++            return new_output, {'refusal': True} if refusal_observed else None
+@@ existing successful done returns whose metadata was empty dict
+-                            return new_output, {}
++                            return new_output, {'refusal': True} if refusal_observed else {}
 @@ existing response.completed branch, extend to response.incomplete only for ON
 -    elif event_type == 'response.completed':
 +    elif event_type == 'response.completed' or (preserve_partial and event_type == 'response.incomplete'):
          response_data = data.get('response', {})
++        native_incomplete = preserve_partial and (
++            event_type == 'response.incomplete' or response_data.get('status') == 'incomplete'
++        )
 -        final_output = response_data.get('output')
 +        raw_output = response_data.get('output')
 +        final_output = ([display_item(item) for item in raw_output]
 +                        if preserve_partial and isinstance(raw_output, list) else raw_output)
 @@ only mark reasoning completed for actual completed, not incomplete
 -        if new_output:
-+        if new_output and event_type == 'response.completed':
++        if new_output and event_type == 'response.completed' and not native_incomplete:
 @@ existing returned metadata, retain native fields
++            **({'refusal': True} if refusal_observed else {}),
 +            **({'incomplete_details': response_data.get('incomplete_details'), 'status': 'incomplete'}
-+               if event_type == 'response.incomplete' else {}),
++               if native_incomplete else {}),
 ```
 
 Это две конечные dict-проекции известных native parts в уже существующей reducer,
 не SSE/parser framework. Поле `refusal` сохраняется в part; его текст не выдумывается
-и не извлекается из prompts. Delta/done идут по прежней output_text ветке, terminal
+и не извлекается из prompts. Показанные два return hunk применяются к успешным
+веткам той же reducer, которые уже вернули projected item/part/delta; skip/no-update
+return не меняется. Delta/done идут по прежней output_text ветке, terminal
 output не перезаписывает показанный отказ обратно в невидимую форму. Known-refusal
 exemption требует настоящего native string field, а не отсутствующего поля с
 выдуманным пустым default. Эта проекция не исправляет malformed provider carrier.
 
 В outer `response_handler` рядом с прежним finish_reason держать только текущие
 native `incomplete_details`, `response_incomplete`, `refusal_seen`; сбрасывать их
-на начале выбранного защищённого round. Refusal отмечается по actual native kind
-либо refusal part terminal output, не по тексту. Это display state прежнего owner,
+на начале выбранного защищённого round. Refusal берётся из display metadata той же
+reducer, а не второго вложенного scan в caller. Это display state прежнего owner,
 не копия receipt authority. В stream-body caller:
 
 ```diff
@@ -497,21 +635,9 @@ native `incomplete_details`, `response_incomplete`, `refusal_seen`; сбрасы
 +                                    output, response_metadata = handle_responses_streaming_event(
 +                                        data, output, preserve_partial=bool(barrier_functions),
 +                                    )
-@@ same native branch, before reducer projection of the original frame
-+                                    if barrier_functions:
-+                                        envelope_output = (data.get('response') or {}).get('output') or []
-+                                        refusal_fragment = (data.get('delta')
-+                                            if response_data_type == 'response.refusal.delta'
-+                                            else data.get('refusal')
-+                                            if response_data_type == 'response.refusal.done' else None)
-+                                        refusal_seen = refusal_seen or isinstance(refusal_fragment, str) or any(
-+                                            item.get('type') == 'message' and any(
-+                                                part.get('type') == 'refusal'
-+                                                and isinstance(part.get('refusal'), str)
-+                                                for part in item.get('content', [])
-+                                            ) for item in envelope_output
-+                                        )
 @@ alongside existing usage/response_id metadata handling
++                                        if response_metadata.get('refusal') is True:
++                                            refusal_seen = True
 +                                        if response_metadata.get('status') == 'incomplete':
 +                                            response_incomplete = True
 +                                            incomplete_details = response_metadata.get('incomplete_details')
@@ -532,6 +658,13 @@ native `incomplete_details`, `response_incomplete`, `refusal_seen`; сбрасы
 +                                or finish_reason in ('length', 'content_filter')) else 'completed')
 @@ BOTH existing final data event AND Chats upsert dictionary (after output/usage)
 +                            **native_reason_fields(),
+@@ existing final Chats output save, bind the existing native operation result
+-                    await Chats.upsert_message_to_chat_by_id_and_message_id(
++                    saved_chat = await Chats.upsert_message_to_chat_by_id_and_message_id(
+                         # same native chat/message/output fields, no second write
+                     )
++                    if provider_response_barrier_selected and saved_chat is None:
++                        raise HTTPException(status_code=503, detail='Не удалось сохранить допущенный ответ.')
 @@ existing ctx.assistant_message, preserve fields for native outlet as well
 +                    **native_reason_fields(),
 ```
@@ -566,17 +699,23 @@ presentation mapping из native reason, без анализа текста ил
 +                    notice = 'Модель вернула отказ; его текст сохранён в ответе.'
 +                else:
 +                    return
-+                await event_emitter({'type': 'status', 'data': {
-+                    'action': 'response_incomplete', 'description': notice, 'done': True,
-+                }})
++                try:
++                    await event_emitter({'type': 'status', 'data': {
++                        'action': 'response_incomplete', 'description': notice, 'done': True,
++                    }})
++                except Exception:
++                    log.warning('Native partial reason notice could not be emitted')
 @@ after successful normal final Chats save, before clear_response_stream
 +                await emit_native_reason_status()
 ```
 
 Notice не заменяет исходный текст отказа; raw incomplete_details остаются в
 native поле, не подставляются произвольной строкой в notice. Native
-`get_event_emitter(update_db=True)` сам сохраняет status через
-`Chats.add_message_status_to_chat_by_id_and_message_id` (retained socket L1324/1408).
+`get_event_emitter(update_db=True)` умеет сохранять status через
+`Chats.add_message_status_to_chat_by_id_and_message_id` (retained socket L1324/1408),
+но **до этого делает unguarded sio.emit** L1345/1392. Он не является durable-save
+барьером. Raw reason/output сначала пишет прежний Chats owner; status — best-effort
+display. Его transport/Redis failure не откатывает SQL и не превращает ответ в502.
 В [Chat.svelte v0.12.2](https://github.com/open-webui/open-webui/blob/v0.12.2/src/lib/components/chat/Chat.svelte)
 status поступает в statusHistory, а
 [ResponseMessage.svelte](https://github.com/open-webui/open-webui/blob/v0.12.2/src/lib/components/chat/Messages/ResponseMessage.svelte)
@@ -608,14 +747,20 @@ scope outer response_handler рядом с `full_output`; назвать `save_p
 +                saved = {'done': True, 'output': partial_output, **native_reason_fields()}
 +                if error_content is not None:
 +                    saved['error'] = {'content': error_content}
-+                # Preserve the old cancel event shape; error path emits admitted full output.
-+                await event_emitter({'type': event_type, 'data': (
++                payload = {'type': event_type, 'data': (
 +                    {'output': partial_output} if event_type == 'chat:tasks:cancel' else saved
-+                )})
++                )}
 +                if save_to_chat:
-+                    await Chats.upsert_message_to_chat_by_id_and_message_id(
++                    saved_chat = await Chats.upsert_message_to_chat_by_id_and_message_id(
 +                        metadata['chat_id'], metadata['message_id'], saved,
 +                    )
++                    if saved_chat is None:
++                        raise HTTPException(status_code=503, detail='Не удалось сохранить частичный ответ.')
++                # Same owner: SQL commit precedes fallible transport for error AND Stop.
++                try:
++                    await event_emitter(payload)
++                except Exception:
++                    log.warning('Committed partial output could not be emitted')
 +                await emit_native_reason_status()
 +                await clear_response_stream(request.app.state.redis, response_stream_task_id)
 @@ response_handler, replace former ProviderResponseFilterError clear-only catch
@@ -641,10 +786,24 @@ scope outer response_handler рядом с `full_output`; назвать `save_p
                  raise
 ```
 
-SQL update сохраняет прежние meta/receipt/result A, не заменяет их; main error
-finalizer затем дописывает error/done без удаления уже записанного output. При
-storage failure helper не достигает clear Redis; успешное сохранение не заявляется,
-исходный отказ остаётся. Это не новый fallback store/retention policy. Поля usage
+Existing `Chats.upsert_message_to_chat_by_id_and_message_id` возвращает
+`ChatModel | None`: retained `catalog-source-preparation/qualified-models-chats.py`
+выходит с model после transaction, но ловит DB exception и возвращает None.
+Поэтому await без проверки результата не означает commit. Два hunk выше
+обрабатывают **результат той же native операции**, не добавляют readback/checker
+или повторный write. На normal final-save None поднимается обычный HTTPException,
+а не ProviderResponseFilterError: не запускать partial-save как скрытый retry.
+
+Для saved-chat path этот **один** SQL update идёт первым и сохраняет
+прежние meta/receipt/result A. Лишь затем best-effort emit/status; main error
+finalizer дописывает error/done без удаления committed output. Stop ON/OFF сохраняет
+прежний cancel event shape, incomplete маркировку и re-raise CancelledError;
+меняется порядок persistence→emit того же native owner, без новых grants. OFF не
+получает ON reason notice/receipt state. При storage failure helper не достигает
+emit/status/clear Redis: единственная
+оставшаяся native copy не очищается; успешное сохранение не заявляется, исходный
+отказ остаётся. Для намеренно unsaved route SQLite не выдумывается. Это не новый
+fallback store/retention policy, retry или другой DB writer. Поля usage
 при необходимости берутся из прежней native usage, без повторного учёта расходов.
 Progress A сохраняется; отмена уже начавшегося принятого tool не обещает откат
 внешнего effects. Stop → next-turn остаётся прежним converter/history контрактом.
@@ -694,6 +853,28 @@ outlet, мог не выполниться при GeneratorExit; общий exce
    отказ/effects0, текст/reason сохранены, unexecuted call incomplete. После reload
    и следующего user turn orphan пропущен native converter; result не придуман.
    Status visibility/полный refusal text проверяются в целевом обычном UI, не JSON.
+   При доступной SQLite инъецировать transport/Redis error именно в sio.emit до
+   event/status DB-ветки: protected admitted output/reason уже committed, A остаётся,
+   B incomplete; ошибка notice не стирает SQL и не создаёт502. Отдельный SQL failure
+   (включая native quiet None) не доходит до emit/status/clear: native Redis copy не удалена, durability
+   не заявлена. Эти случаи проверяют изменённый partial owner, не отдельный writer.
+   Для buffered Responses использовать существующий `test_proxy.py`
+   `synthetic-buffered` профиль, затем его actual declared-profile carrier:
+   canonical Responses POST stream=True → upstream HTTP stream=False → full
+   ResponsesAPIResponse completed/no-error → native synthetic SSE completed.
+   Actual declared case сохраняет native mode/supports_native_streaming=False/id
+   из owner, а не только mode+fixture prices. Capture подтверждает полный HTTP
+   completion до первого served text, не один счётчик/отсутствующий request.stream.
+   При неизменном receipt snapshot served terminal всё равно содержит signed
+   response_terminal текущего producer; intermediate не считается terminal.
+   Также full post-success Responses result → approved +2 CC projection сохраняет
+   aresponses/id/carrier. Отдельно проверить отсутствие/чужой producer/id binding.
+   Callback/encoder не теряет receipt на terminal, consumer проверяет frame до
+   merge, effects только после admission. Это адресная приёмка новой правки,
+   не повтор принятой three-user/3NN базы или новый whitelist aliases.
+   Synthetic completed wrapper с native status=incomplete/error/refusal не получает
+   signed success: native fields остаются авторитетными, admitted partial/error
+   сохраняются по тем же правилам, а raw отклонённое upstream не подставляется.
 3. Тот же saved chat: completed A с tool result/receipt → B added/partial arguments
    → Stop до terminal → обычный следующий user turn. В DB остаются A/incomplete B;
    protocol_calls B0; в actual следующем provider input нет orphan B/выдуманного
@@ -740,7 +921,10 @@ cancel-save перемещаются, не получают второго write
   разрешённых моделей остаётся необходимой; база04f/a002 её за proposal не проходила.
 
 Это план, не выполненные тесты или performance PASS. Fallback — обязательный
-незавершённый остаток #630/#623, как и прочие ранее согласованные маршруты.
+незавершённый остаток #630/#623. Такими же обязательными остаются gateway buffered
+non-success/refusal (включая четыре declared models), защищённый legacy CI,
+multi-choice CC и прочие ранее согласованные маршруты. Нынешний completed-force
+и admitted-partial срез не выполняет ordinary partial/refusal UX всех моделей.
 Office `f5579b06…` успел accepted inspect A, B остановлен на raw VALUE `set`/`body`:
 completion не выдаёт этим значениям trust и не маскирует VALUE-contract gap.
 
