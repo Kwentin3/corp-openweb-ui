@@ -826,11 +826,31 @@ observer7f8610c1: genuine verified scope/actual role/unique intact body,
 NER exclusion и полный контекст проверяются на каждом из трёх calls.
 Исходные403070 и958020 сохранены, product PASS из них не выводится.
 
+## Новый независимый итоговый набор: только source freeze
+
+После фиксации body-only подхода отдельный автор подготовил9 вымышленных
+рабочих документов без чтения старого corpus/gold и NER outputs.9 552 символа,
+123 ручных gold spans (83 identity/40 labelled requisites and contacts),65
+negative spans,14 типов и один sensitive JSON numeric scalar. Accepted e964
+validate_gold/projection_preflight прошли локально без inference; авторские
+исходники, роли, ограничения, manifest и read-only freeze сохранены отдельно.
+
+Private `final-independent-body-only-20261207/corpus.json` SHA256
+`6ae54579ad677c45ce08ff2e44e8098b4a2ee88f1a4610b82823927525b942c6`,
+manifest `068a1195483b57df95645896638a9085403d666122995bdb8afddfde2487aef2`.
+Оценка ещё не запускалась. Первый result сохраняется даже при FAIL; набор,
+gold/scorer/критерии не исправляются по outputs, новая серия наборов не создаётся.
+Native source pin494 подтверждён byte-for-byte к текущему HEAD:
+field_context a0bac7a548a2e8ff734a3d4cb5fc912a946da25f19f6e5559801d42f9dd1054b;
+старые c85/fdc из prepare231 относятся к коду до causal repair.
+
 ## Что остаётся непроверенным
 
-Исторический маршрут с 18 tools и новый полный маршрут с 42 tools
-через API/SID приняты в своих границах. Новый замер трёх plain-text чатов
-с настоящим NER выполнил порог 15 s; пороги отдельного анализа 2/10 s сохраняются.
+Исторические18/42-tool срезы сохраняют свои границы. Текущий полный native UI
+имеет46tools/43publicroles; source/body/context/Session/currentSQL и after-measure
+warmup retention подтверждены. Тайминги13,189/12,487s положительны, но последний
+15,044911204s>15 — FAIL. Критерий не округляется и не снимается; новые нагрузочные
+повторы без подтверждённой причины не запускаются. Пороги API2/10s сохраняются.
 Браузер обычного сотрудника, реальные LLM/Research, безопасные Tool/error/EOF
 эффекты, Office-файлы, оставшиеся мультимодальные/API пути и весь продукт ещё
 не приняты. Text-catalogue/Tasks v1 принят только в описанных выше границах.
