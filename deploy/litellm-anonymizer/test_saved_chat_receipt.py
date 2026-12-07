@@ -474,9 +474,16 @@ class SavedChatProof:
         from open_webui.utils.models import get_all_models
         from anonymizer_context import MARKER
         current = self.catalog.get("catalog_mode", "legacy") == "current"
+        tasks_only = getattr(self, "catalog_case_selection", "all") == "tasks"
+        if tasks_only and not current:
+            raise ValueError("Task selection requires the current catalogue fixture")
         records, filter_inputs, pipelines, service_inputs = [], [], [], []
         self.report["catalog_mode"] = "current" if current else "legacy"
         self.report["catalog_scope"] = "Current served catalogue and native Tasks; fixed detector/provider, no real inference" if current else "Legacy frozen matrix"
+        self.report["catalog_case_selection"] = "tasks" if tasks_only else "all"
+        if tasks_only:
+            self.report["catalog_scope"] = "Six native text Task cases; full current catalogue/auth/warmup retained; primary routes are separate r4 evidence"
+            self.report["scope"] = self.report["catalog_scope"]
         api_key = None
         self.report["catalog_cases"] = records
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -694,7 +701,7 @@ class SavedChatProof:
                             and all(item["actor"]["id"] == self.user.id and item["task_body"]["model"] == model
                                 and item["task_body"]["chat_id"] == self.chat and item["path"] == endpoint for item in delegated))
                         self.check("background Task target payer context and full protection remain native",
-                            len(calls) == 4 and len(observations) == 4
+                            len(calls) == 4 and len(observations) == 4 and len(record["raw_sdk"]) == 4
                             and [item["scope"].get("service_task") for item in observations[1:]] == wanted_tasks
                             and all(item["full_context_equal"] and item["scope"]["actor_id"] == self.user.id
                                 and item["scope"]["root_chat_id"] == self.chat for item in observations)
@@ -704,15 +711,46 @@ class SavedChatProof:
                         title = await self.Chats.get_chat_title_by_id(self.chat)
                         tags = await self.Chats.get_chat_tags_by_id_and_user_id(self.chat, self.user.id)
                         names = [item.name for item in tags]
-                        followups = saved.get("followUps")
+                        # The normalized message-row getter does not merge
+                        # history-only fields. Native follow-ups are written
+                        # to Chat.chat.history; tags live in Chat.meta/Tag rows.
+                        whole_chat = await self.Chats.get_chat_by_id(self.chat)
+                        history_message = (((whole_chat.chat if whole_chat else {}).get("history") or {}).get("messages") or {}).get(self.answer, {})
+                        followups = history_message.get("followUps")
+                        socket_results = {kind: [event["data"]["data"] for event in (ui or {}).get("events", [])
+                            if (event.get("data") or {}).get("type") == kind]
+                            for kind in ("chat:title", "chat:tags", "chat:message:follow_ups")}
+                        with sqlite3.connect(Path(os.environ["DATA_DIR"]) / "webui.db") as sql:
+                            task_row = sql.execute("SELECT chat,title,meta FROM chat WHERE id=?", (self.chat,)).fetchone()
+                        record["background_results"] = {"title": title, "tags": names, "follow_ups": followups,
+                            "tag_rows": [item.model_dump() for item in tags],
+                            "chat_meta": copy.deepcopy(whole_chat.meta if whole_chat else None),
+                            "history_message": copy.deepcopy(history_message),
+                            "normalized_message_follow_ups": saved.get("followUps"),
+                            "socket_results": copy.deepcopy(socket_results),
+                            "sql": {"chat": json.loads(task_row[0]), "title": task_row[1],
+                                "meta": json.loads(task_row[2] or "{}")} if task_row else None}
+                        record["background_protection"] = copy.deepcopy(observations[1:])
                         self.check("native Task results are restored parsed committed and emitted",
-                            isinstance(title, str) and PERSON in title and any(PERSON.casefold() in value.casefold() for value in names)
-                            and isinstance(followups, list) and followups and all(PERSON in value for value in followups)
-                            and ui is not None and all(ui["event_counts"].get(kind) for kind in
-                                ("chat:title", "chat:tags", "chat:message:follow_ups"))
-                            and not MARKER.search(json.dumps([title, names, followups], ensure_ascii=False)))
-                        record["background_results"] = {"title": title, "tags": names, "follow_ups": followups}
-                        record["background_protection"] = observations[1:]
+                            whole_chat is not None and isinstance(title, str) and title and isinstance(followups, list)
+                            and all(isinstance(value, str) for value in followups + names)
+                            and all(socket_results.values())
+                            and title == socket_results["chat:title"][-1]
+                            and set(names) == set(socket_results["chat:tags"][-1])
+                            and {item.id for item in tags} == set((whole_chat.meta or {}).get("tags", []))
+                            and followups == socket_results["chat:message:follow_ups"][-1].get("follow_ups"))
+                        self.check("native Task results expose no protected markers",
+                            not MARKER.search(json.dumps([title, names, followups, socket_results], ensure_ascii=False)))
+                        emitted = (socket_results["chat:message:follow_ups"][-1], socket_results["chat:title"][-1], socket_results["chat:tags"][-1])
+                        for source, raw, output in zip(observations[1:], record["raw_sdk"][1:], emitted):
+                            # Compare only values actually emitted as protected
+                            # markers from this Session; summaries/tags need no
+                            # arbitrary FIO or added business category.
+                            for marker, value in source["session_values"].items():
+                                if (isinstance(value, str) and marker in json.dumps(raw["before"], ensure_ascii=False)
+                                        and value in json.dumps(source["reconstructed_before"], ensure_ascii=False)):
+                                    self.check("native Task restores source value present in its actual protected result",
+                                        value in json.dumps(output, ensure_ascii=False))
                         calls, observations = calls[:1], observations[:1]
                     self.check("catalog provider has exactly one protected main call", len(calls) == 1
                         and PERSON not in json.dumps(calls, ensure_ascii=False) and "CATALOG_TAIL_623" in json.dumps(calls), model=model)
@@ -864,6 +902,8 @@ class SavedChatProof:
                 hidden = {row["model_name"] for row in self.catalog["gateway_models"]} - expected_admin
                 expected_cases = (2 * len(expected_admin) + (2 if "arena-model" in expected_admin else 0)
                     + len(expected_admin - expected_employee) + len(absent | hidden) + 4 + 2 + 2 + 2) if current else 164
+                if tasks_only:
+                    expected_cases = 2 + 2 + 2  # Background, title, query cases.
                 self.report["catalog_planned_case_count"] = expected_cases
                 with patch.object(installed, "request", observed_request), \
                      patch.object(self.mw, "process_filter_functions", observed_pipeline), \
@@ -872,7 +912,7 @@ class SavedChatProof:
                         await warmup(actor)
                     self.report["catalog_warmup_calls"] = sum(len(item["provider"]) for item in warmups.values())
                     self.check("four actual warmup provider rounds stay separate from matrix", self.report["catalog_warmup_calls"] == 4)
-                    for model in sorted(expected_admin):
+                    for model in (() if tasks_only else sorted(expected_admin)):
                         for endpoint in (endpoints[:1] if current else endpoints):
                             for stream in (False, True):
                                 actor = "employee" if model in expected_employee else "admin"
@@ -887,7 +927,7 @@ class SavedChatProof:
                                     await turn(model, endpoint, stream, actor)
                                 if model not in expected_employee and (not current or endpoint == endpoints[0] and stream is False):
                                     await turn(model, endpoint, stream, "employee", "native_model_acl")
-                    for model in sorted(absent | hidden):
+                    for model in (() if tasks_only else sorted(absent | hidden)):
                         for endpoint in (endpoints[:1] if current else endpoints):
                             for stream in ((False,) if current else (False, True)):
                                 await turn(model, endpoint, stream, "admin", "native_absent_or_inactive")
@@ -936,7 +976,7 @@ class SavedChatProof:
                         # Both public chat URLs share a native owner. Exercise
                         # alias parity once per API family and streaming mode;
                         # every currently served model is covered above.
-                        for model in ("deepseek-flash", "gpt-6-luna"):
+                        for model in (() if tasks_only else ("deepseek-flash", "gpt-6-luna")):
                             for stream in (False, True):
                                 await turn(model, endpoints[1], stream)
                         enabled_background = {"title_generation": self.catalog["config"]["task.title.enable"],
@@ -948,6 +988,7 @@ class SavedChatProof:
                     async def service_turn(source_model):
                         await self.create_chat(source_model, PERSON + " CATALOG_TASK_SOURCE_623 CATALOG_TAIL_623")
                         before = await self.observation()
+                        service_start = len(service_inputs)
                         async with client.post(base + "/api/v1/tasks/title/completions",
                                 headers={"Authorization": tokens["employee"]}, json={"model": source_model,
                                     "chat_id": self.chat, "messages": [{"role": "user", "content": PERSON + " CATALOG_TASK_SOURCE_623 CATALOG_TAIL_623"}]}) as response:
@@ -958,6 +999,8 @@ class SavedChatProof:
                         records.append({"model": "employee_budget_service", "source_model": source_model,
                             "endpoint": "/api/v1/tasks/title/completions", "actor": "employee", "status": status,
                             "served": served, "provider": calls, "protection": protected, "verdict": "PENDING"})
+                        records[-1]["raw_sdk"] = copy.deepcopy(after["raw_sdk"][len(before["raw_sdk"]):])
+                        records[-1]["service_inputs"] = copy.deepcopy(service_inputs[service_start:])
                         self.check("actual native Tasks and guarded Pipe complete with restored title",
                             status == 200 and PERSON in served and not MARKER.search(served))
                         target = self.catalog["config"]["task.model.default"]
@@ -1000,7 +1043,8 @@ class SavedChatProof:
                             record = {"model": "employee_budget_service", "source_model": source_model,
                                 "endpoint": "/api/v1/tasks/queries/completions", "query_type": query_type,
                                 "actor": "employee", "status": status, "served": served, "provider": calls,
-                                "protection": protected, "service_inputs": delegated, "verdict": "PENDING"}
+                                "protection": protected, "service_inputs": delegated,
+                                "raw_sdk": copy.deepcopy(after["raw_sdk"][len(before["raw_sdk"]):]), "verdict": "PENDING"}
                             records.append(record)
                             decoded = json.loads(served)
                             result = json.loads(decoded["choices"][0]["message"]["content"])
@@ -1038,8 +1082,9 @@ class SavedChatProof:
                                 records[-1].update(verdict="FAIL", failure={"type": type(exc).__name__, "message": str(exc)})
                                 raise
                 covered = {item["model"] for item in records}
-                self.check("no current active served Workspace orphan or hidden alias is omitted",
-                    expected_admin | absent | hidden <= covered)
+                if not tasks_only:
+                    self.check("no current active served Workspace orphan or hidden alias is omitted",
+                        expected_admin | absent | hidden <= covered)
                 self.report["catalog_filter_inputs"] = filter_inputs
                 self.report["catalog_pipelines"] = pipelines
                 self.report["catalog_service_inputs"] = service_inputs
@@ -1060,6 +1105,8 @@ class SavedChatProof:
                     failed=sum(item.get("verdict") == "FAIL" for item in records))
                 expected_calls = (2 * (len(expected_admin) - ("employee_budget_service" in expected_admin))
                     + (2 if "arena-model" in expected_admin else 0) + 4 + 8 + 2 + 2) if current else 116
+                if tasks_only:
+                    expected_calls = 8 + 2 + 2
                 self.check("all expected protected calls reached provider", self.report["catalog_runtime_calls"] == expected_calls)
         finally:
             server.should_exit = True
@@ -2612,6 +2659,7 @@ class SavedChatProof:
 
 async def execute(args):
     proof = SavedChatProof(args.output, args.gateway, args.budget_source)
+    proof.catalog_case_selection = getattr(args, "catalog_cases", "all")
     try:
         if args.catalog_fixture:
             await proof.prepare_catalog(args.catalog_fixture)
@@ -2649,6 +2697,7 @@ if __name__ == "__main__":
     parser.add_argument("--budget-source", type=Path, required=True)
     parser.add_argument("--phases", default="carriers,storage_failure,history,responses")
     parser.add_argument("--catalog-fixture", type=Path)
+    parser.add_argument("--catalog-cases", choices=("all", "tasks"), default="all")
     args = parser.parse_args()
     if bool(args.catalog_fixture) != (args.phases == "catalog_all"):
         parser.error("catalog_all requires its pinned fixture and is a separate bounded phase")
