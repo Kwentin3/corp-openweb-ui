@@ -216,10 +216,31 @@ Consumer повторно связывает их с фактическим tran
 | Первый exact760 NoNN, RunId `22086452ad6a4662961232a5345e9185` | 9 прежних history/saved-origin PASS; 7 новых случаев завершились fixture FAIL на ошибочном await синхронного `ContextCache.release`. Первый FAIL и evidence сохранены |
 | Адресный повтор только 7 новых случаев, RunId `84c0a1c38484485584f350b79f1284b3` | 7 PASS за17,37 s на LiteLLM1.105.1/Python3.13.16; runtime не менялся, исправлены два вызова очистки. Проверены неизменность статики, отсутствие её в NER/Session, динамические ФИО/компания, query/Set homonyms, JSON decoy, extras/changed/unknown/caller flag |
 
-Оба native окна использовали exact image `760609a0`, network none и fixed detector;
+Оба pytest-окна использовали exact image `760609a0`, network none и fixed detector;
 реальных NER/LLM/HTTP-вызовов не было. Собственные контейнеры и staging удалены,
 evidence SHA exact, OOM0. Прежние 9 PASS повторно не запускались. Эти проверки не
 объявляются новой общей квалификацией opaque state или качеством настоящего NER.
+
+Первый source-owned fixed-detector rehearsal `goal623-full-ui-source-20261207-065135`
+сохранён как FAIL: нативный запрос завершился, но устаревший pipeline observer
+записал пустой список. Отдельно actual issuer выдал 42 tools / 39 native name roles,
+однако `public_schema` получили лишь 25 builtin, а 14 Office — ни одного.
+Причина установлена по pinned `get_tool_servers_data`: native loader после
+конвертации заменяет загруженные `openapi.info.title/description` метаданными
+connection. Прежний whole-loaded-OpenAPI pin поэтому не узнавал принятый raw export.
+В exact executed fixture `0d4fb6db` поле `connection.spec` — immutable JSON-строка
+с raw SHA `d44b8d73` / canonical `5d85f39e`. Native loader отдельно декодирует её
+через `JSONCodec.loads` и меняет parsed DOM, не присваивая `connection.spec`;
+общего dict-alias с исходной строкой нет.
+
+Адресное исправление квалифицирует raw `connection.spec` из того же actual native
+closure по принятому `5d85f39e`, затем отдельно требует равенство четырёхполевых
+digest native-converted/cleaned raw operation, loaded owner и advertised tool.
+Display-info не нормализуется и не получает разрешения; изменённая loaded operation
+остаётся под NER даже с принятым raw source и пересчитанным caller hash. Изменённый
+raw source также не квалифицируется. 11 focused issuer/claims tests прошли без
+приложения/NN; consumer и 25 builtin не менялись. Нового app-повтора после этого
+исправления на момент записи нет; первый FAIL не переименован.
 
 Сохранённый фактический UI payload содержит 42 tools / 39 native roles. Для новой
 репетиции выбран текущий native Office export с 14 контрактами; все 14 отличаются

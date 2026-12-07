@@ -215,8 +215,11 @@ executor/OpenAPI/config, а публичные dispatch names — от stock bui
 07.12 разрешение `public_schema` отделено от публичного dispatch name: issuer
 проверяет actual registry/function identity, каноническую native-схему и отдельно
 квалифицированный источник конкретной версии. Разрешены stock builtin source
-`e0902387` образа `a621` и четырёхполевые контракты OfficeCLI 1.0.152 из OpenAPI
-export `d44b8d73` / UTF-8 canonical `5d85f39e`. Изменение версии требует повторной
+`e0902387` образа `a621` и четырёхполевые контракты OfficeCLI 1.0.152 из raw native
+Config `connection.spec`: export `d44b8d73` / UTF-8 canonical `5d85f39e`.
+Native loader меняет display-info загруженного OpenAPI; поэтому отдельно требуется
+совпадение digest native-converted/cleaned операции raw source, loaded owner и
+фактической advertised schema. Изменение версии требует повторной
 квалификации; клиентский флаг или пересчитанный caller hash разрешения не дают.
 
 Existing custom auth связывает подписанное разрешение с digest полей `name`,
@@ -253,7 +256,8 @@ Existing Word batch API дополнительно описывает уже п�
 fixture Workspace/continuation прошли за5,88/5,25 s, три независимых сотрудника —
 за13,13–13,32 s без ошибок. Это bounded semantic PASS с fixed внешним provider,
 не качество реальной LLM, не приёмка полного UI с 42 tools и не whole-turn p95/SLA.
-Кандидат 07.12 прошёл 9 issuer/claims и 7 новых native consumer-проверок; прежние
+Кандидат 07.12 прошёл 7 новых native consumer-проверок; после адресного исправления
+Office source binding прошли 11 issuer/claims-проверок. Прежние
 9 history/saved-origin PASS сохранены при неизменном runtime. Source-owned
 репетиция актуального 42-tool payload и новый тройной UI-замер ещё обязательны.
 Последовательный HTTPS baseline отдельного текста 1,398/4,992 s

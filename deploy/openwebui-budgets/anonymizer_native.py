@@ -27,8 +27,10 @@ OFFICE_TOOL_ID = "server:" + OFFICE_SERVER_ID
 # This pin grants no permission to runtime user values or rendered instructions.
 PUBLIC_BUILTIN_SOURCE_SHA256 = "e090238724bb955847f7d14dfa0c27b4d91a413dc0987ae81595bd46b86747f9"
 # OfficeCLI 1.0.152 / producer 3fb45cd9, approved public four-field tool
-# contracts from export d44b8d73 (canonical JSON digest below). This qualifies
-# this release only; requalify on producer/schema updates or retain NER.
+# contracts from raw Config connection.spec export d44b8d73 (canonical JSON
+# digest below). Native loader display-info edits do not identify a release;
+# its converted operation must separately match the approved raw operation.
+# Requalify on producer/schema updates or retain NER.
 # OpenAPI info/servers and execution args/results receive no disclosure grant.
 PUBLIC_OFFICE_OPENAPI_SHA256 = "5d85f39e845fe9516427ec6e30e93688ba473e2a8c88b636289be904b686184d"
 
@@ -568,9 +570,27 @@ def _native_schema_roles(resolved, advertised, request, user, metadata):
             public_name = (tool.get("tool_id") == OFFICE_TOOL_ID
                            and bound.get("server_id") == OFFICE_SERVER_ID
                            and server.get("id") == OFFICE_SERVER_ID)
-            public_schema = (public_name and hashlib.sha256(json.dumps(openapi, ensure_ascii=False,
-                sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
-                == PUBLIC_OFFICE_OPENAPI_SHA256)
+            # get_tool_servers_data overwrites loaded OpenAPI info from the
+            # connection's display metadata. Qualify the original Config spec
+            # retained by this exact native closure, then independently bind
+            # the loaded operation. Raw source identity alone never approves
+            # a changed loaded contract or any of its unconsumed extra fields.
+            connection = bound.get("connection")
+            raw = connection.get("spec") if isinstance(connection, dict) else None
+            if (public_name and isinstance(connection, dict)
+                    and connection.get("spec_type") == "json" and isinstance(raw, str)):
+                try:
+                    approved = json.loads(raw)
+                    approved_digest = hashlib.sha256(json.dumps(approved, ensure_ascii=False,
+                        sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
+                except (ValueError, TypeError):
+                    approved_digest = None
+                if approved_digest == PUBLIC_OFFICE_OPENAPI_SHA256:
+                    approved_matches = [native.clean_openai_tool_schema(item)
+                        for item in native.convert_openapi_to_tool_payload(approved)
+                        if item.get("name") == operation_id]
+                    public_schema = (len(approved_matches) == 1
+                        and tool_schema_digest(approved_matches[0]) == tool_schema_digest(spec))
         else:
             continue
         # Recomputed caller hashes cannot turn an arbitrary alias into the

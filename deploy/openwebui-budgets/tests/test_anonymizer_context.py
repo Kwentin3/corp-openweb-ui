@@ -36,9 +36,9 @@ class NativeSchemaRoleTests(unittest.TestCase):
 
         # The tool framework is the external owner boundary. These closure
         # objects exercise the actual issuer's code-identity and source binding.
-        def get_tools(request, user, metadata, tool_server_data, function_name, server_id):
+        def get_tools(request, user, metadata, tool_server_data, function_name, server_id, connection=None):
             async def tool_function(**kwargs):
-                return request, user, metadata, tool_server_data, function_name, server_id, kwargs
+                return request, user, metadata, tool_server_data, function_name, server_id, connection, kwargs
             return tool_function
         self.native.get_tools = get_tools
         headers = ["X-Native-Chat", "X-Native-Message", "X-Custom-Header"]
@@ -51,7 +51,9 @@ class NativeSchemaRoleTests(unittest.TestCase):
         self.native.clean_openai_tool_schema = copy.deepcopy
         self.native.resolve_schema = lambda schema, components: schema
         self.server = {"id": "officecli", "openapi": self.openapi}
-        self.function = get_tools(self.request, self.user, self.metadata, self.server, "native_tool", "officecli")
+        self.connection = {"spec_type": "json", "spec": json.dumps(self.openapi, ensure_ascii=False)}
+        self.function = get_tools(self.request, self.user, self.metadata, self.server, "native_tool", "officecli",
+                                  self.connection)
         self.tool = {"type": "external", "tool_id": "server:officecli", "spec": copy.deepcopy(self.spec),
                      "callable": self.function}
         self.advertised = {"native_tool": {"type": "function", "function": copy.deepcopy(self.spec)}}
@@ -188,6 +190,27 @@ class NativeSchemaRoleTests(unittest.TestCase):
             role = self.roles(tool=changed_tool, advertised=changed)["native_tool"]
             self.assertTrue(role["name"])
             self.assertNotIn("public_schema", role)
+
+    def test_office_native_display_info_edit_does_not_change_approved_operation(self):
+        digest = hashlib.sha256(json.dumps(self.openapi, ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
+        # Actual get_tool_servers_data changes only this loaded display info;
+        # Config connection.spec still owns the accepted immutable raw release.
+        self.openapi["info"] = {"title": "Configured display name", "description": "Private display metadata"}
+        with patch.object(issuer, "PUBLIC_OFFICE_OPENAPI_SHA256", digest):
+            self.assertTrue(self.roles()["native_tool"]["public_schema"])
+            for raw in ("{broken", json.dumps(self.openapi, ensure_ascii=False)):
+                self.connection["spec"] = raw
+                self.assertNotIn("public_schema", self.roles()["native_tool"])
+
+    def test_office_changed_raw_release_never_qualifies_an_unchanged_loaded_operation(self):
+        digest = hashlib.sha256(json.dumps(self.openapi, ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
+        changed = copy.deepcopy(self.openapi)
+        changed["paths"]["/run"]["post"]["description"] = "Private Company"
+        self.connection["spec"] = json.dumps(changed, ensure_ascii=False)
+        with patch.object(issuer, "PUBLIC_OFFICE_OPENAPI_SHA256", digest):
+            self.assertNotIn("public_schema", self.roles()["native_tool"])
 
     def test_signed_roles_bind_full_schema_and_tampered_roles_fail_signature(self):
         import base64
