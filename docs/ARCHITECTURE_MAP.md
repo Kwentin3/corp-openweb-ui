@@ -256,10 +256,14 @@ Existing Word batch API дополнительно описывает уже п�
 fixture Workspace/continuation прошли за5,88/5,25 s, три независимых сотрудника —
 за13,13–13,32 s без ошибок. Это bounded semantic PASS с fixed внешним provider,
 не качество реальной LLM, не приёмка полного UI с 42 tools и не whole-turn p95/SLA.
-Кандидат 07.12 прошёл 7 новых native consumer-проверок; после адресного исправления
-Office source binding прошли 11 issuer/claims-проверок. Прежние
-9 history/saved-origin PASS сохранены при неизменном runtime. Source-owned
-репетиция актуального 42-tool payload и новый тройной UI-замер ещё обязательны.
+Кандидат 07.12 прошёл 7 новых native consumer-проверок; после исправления
+Office source binding — 11 issuer/claims. Прежние 9 history/saved-origin PASS
+сохранены. Затем native rehearsal04f прошёл 105 проверок: 42 tools / 39 public roles.
+Real HTTPS494/SM838 окноa002 прошло 287 проверок трёх ordinary Auth/SID/roots:
+полный контекст с 42 tools, native completion 9,69–10,10 s (wall 10,1019 s),
+30 Detector HTTP / 29343 символа, все 200. Утверждённые описания не уходят в NER.
+Это plain-text route/latency PASS; браузер, Office effects, реальная LLM,
+p95/SLA и весь продукт ещё не приняты. Собственные временные ресурсы убраны.
 Последовательный HTTPS baseline отдельного текста 1,398/4,992 s
 не является p95 всего чата. Подробности и границы — в
 [отчёте связного маршрута](reports/2026-12-06/GOAL623_WORKSPACE_REAL_RUNTIME.md).

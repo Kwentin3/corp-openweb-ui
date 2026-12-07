@@ -259,9 +259,65 @@ Receipt повтора SHA256 `de43240efdddfe04eeff9242f3d2a285ca2a3385c4a2b6ee3
 
 Опорные upstream-источники имеют более узкие границы: [Presidio Structured](https://github.com/data-privacy-stack/presidio/blob/main/docs/structured/index.md) описывает отображение путей полей в PII-типы; штатный [allow_list](https://presidio.dataprivacystack.org/tutorial/13_allow_list/) не подходит как общее исключение слова, когда реальная компания «Set» совпадает с командой. В merged [LiteLLM PR #50301](https://github.com/BerriAI/litellm/pull/50301) сканирование `scan_tool_descriptions_as_text` включается явно и выключено по умолчанию из-за добавленной задержки; это относится к descriptions, не доказывает безопасность неизвестных схем или наличие опции в нашем 1.105.1. Текущая [документация OpenWebUI Filter](https://docs.openwebui.com/features/extensibility/plugin/functions/filter/) описывает обработку каждого вызова и пропуск Filters для Tasks; для нашего пути источником истины остаётся pinned source 0.12.2. Эти сведения поддерживают разделение разрешённой статики и данных, но не заменяют фактическую квалификацию кандидата; обновление зависимостей здесь не выполнялось.
 
+## Продолжение 07.12: полный native маршрут и три сотрудника
+
+Runtime — `68c7532d`, gateway — `760609`, OpenWebUI — `a621`;
+выбранный API494/release3aee20db, SMvenv838, один worker.
+Свежий read-only snapshot подтвердил прежние source/env/unit/caps/timer;
+новых HTTP/inference и повторного API baseline не было.
+
+Native fixedDetector rehearsal `04f8ceaf` прошёл 105 проверок:
+42 tools = 25 builtin + 14 Office + 3 custom; 39 public_schema разрешений
+выданы actual native owners. Сохранены все 7 исходных сообщений,
+genuine warmup/tool history, composite system ровно один раз,
+полные Session/source→protected→wire, 4 global inlet IDs,
+маскирование динамических ФИО/организации и SQLite readback.
+В измеряемом ходе — 4 HTTP / 4248 символов; 70 уникальных фрагментов
+утверждённых описаний не ушли в анализатор. Native completion 1,3619 s
+и ack 0,0434 s относятся только к fixedDetector.
+Первый FAIL501 и отменённый r2 сохранены.
+
+Окно `a002bb54c637450eb8d010d18b701ecd` с настоящим HTTPS Detector
+прошло 287 проверок: 3 ordinary Auth/signin/SID/owned roots,
+42 tools / 39 public roles у каждого, полный исходный контекст,
+история/Session и SQL receipt/output. Внешний provider фиксирован;
+платных LLM, retrieval и measurement Tool effects — 0.
+
+| Сотрудник | Native task completion, s |
+| --- | --- |
+| 1 | 10,101554 |
+| 2 | 9,999268 |
+| 3 | 9,690164 |
+
+Общий wall — 10,101886 s, start spread — 0,61603 ms,
+общий overlap — 9,689549 s. Ack 0,191/0,160/0,153 s учитывается отдельно.
+Все три полных plain-text хода укладываются в согласованные 15 s
+без времени внешней LLM. Это ограниченный результат, не p95/SLA.
+Всего 9 fixed leaves: 6 serial warmup + 3 simultaneous измеряемых.
+Настоящий Detector: 30 HTTP / 29343 символа, все 200,
+max client HTTP — 5,71777 s. На сотрудника — 10 calls / 9781 символ,
+измеряемый ход — 4 calls / 4248 символов.
+70 утверждённых фрагментов описаний на сотрудника отсутствуют в actual NER inputs.
+17 evidence-файлов имеют точные SHA; собственные контейнеры/network/stage/auth
+удалены. API service не менялся.
+
+Приватные пути относительно `local/goal623-stage1/`:
+`full-ui-source-rehearsal-r2-preparation/goal623-full-ui-source-r2-20261207-081117/`
+и `full-ui-three-final-preparation/`.
+Rehearsal report SHA256:
+`995ec2aded2f757a6d5c20d776f6a50d1e052c72ba99b43a97b385966247274f`.
+3-user outcome:
+`861d0382c86ad91f1e8007698999a5a8bb1a0f10da520deb22203e368e1b52f7`.
+3-user native report:
+`5241885e11c633fbb1850a2646f1abdd9d38c6cca10bd93a639926edac445e54`.
+
 ## Что остаётся непроверенным
 
-Описанные single/continuation и три независимых сотрудника прошли с 18 tools в ограниченных границах fixed provider и согласованных 15 s дополнительного ожидания. Полный актуальный 42-tool UI этим не принят. Последовательные пороги анализа 2/10 s сохраняются. Реальная внешняя LLM добавит своё время; готовность маршрута не доказывает пригодность всего продукта.
+Исторический маршрут с 18 tools и новый полный маршрут с 42 tools
+через API/SID приняты в своих границах. Новый замер трёх plain-text чатов
+с настоящим NER выполнил порог 15 s; пороги отдельного анализа 2/10 s сохраняются.
+Браузер обычного сотрудника, реальные LLM/Research, безопасные Tool/error/EOF
+эффекты, Office-файлы, полный каталог/Tasks/API и весь продукт ещё не приняты.
 
 Ограниченная доработка прошла seen-регрессию, но новый независимый итогFAIL. Причинные исправления не подменяют независимую приёмку. История, Research/Office/дочерние/API, полный каталог, изоляция, восстановление, выпуск и пользовательская приёмка остаются обязательными по #623. Инженерная готовность срезов не заменяет PRODUCT PASS.
 
