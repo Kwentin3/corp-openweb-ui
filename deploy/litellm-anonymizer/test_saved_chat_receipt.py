@@ -764,9 +764,11 @@ class SavedChatProof:
                         # after the request Filters, as a developer/system item.
                         # base_system_prompt records the earlier composed chat
                         # instruction (e.g. Office), not this profile template.
+                        # Session reconstruction permits sensitive instructions
+                        # to be masked on the actual protected provider wire.
                         self.check("complete selected profile system survives exactly once",
                             sum(fragment.count(profile_system) for fragment in catalog_strings(observations[0]["before"])) == 1
-                            and sum(fragment.count(profile_system) for fragment in catalog_strings(calls[0]["body"])) == 1, model=model)
+                            and sum(fragment.count(profile_system) for fragment in catalog_strings(observations[0]["reconstructed_after"])) == 1, model=model)
                     for skill_id in row.get("meta", {}).get("skillIds", []):
                         skill = next(item for item in self.catalog["skills"] if item["id"] == skill_id)
                         self.check("complete native selected Skill source reaches provider exactly once",
