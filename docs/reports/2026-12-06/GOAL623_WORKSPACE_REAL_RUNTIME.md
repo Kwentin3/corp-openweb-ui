@@ -1693,3 +1693,84 @@ restart/TTL/eviction не повторялись; production privacy OFF, пол
 | `webui/protected-failure-resume.private.json` — before-B SQL, error и same-chat resume | `9a8deebd0929c6ae89c533bddf63ea776a3f3205c5a564fab984d5486a4e70c7` |
 | `response-barrier-isolated/protected-resume-current-preparation/observer-rehearsal.safe.json` | `204f0b60a25e6687f44d2cfd3263816f886a3bb2988746abc80bbad8cd94925a` |
 | `response-barrier-isolated/protected-resume-current-preparation/outcome.safe.json` | `edf519c7f89d01a60eca4a60e2d44262817dfa1cdfa2cfdba4bd9377a476cd15` |
+
+### Native joined PDF OCR intake, 2026-12-08: first outcome retained
+
+On runtime-equivalent 96ac9e55 (docs HEAD 6d753852), the single addressed OCR-r2 window 2c1f10cee61249b48637ac26c1e72662 ended exit 1 with 28 checks PASS. The ordinary actor uploaded the exact fictional two-page PDF; forged loader credentials returned 401 without a model call. The native registered Event read the exact PDF bytes from native Storage and performed one authorised document_ocr call whose actual upstream input_file carried those same 551 bytes as data:application/pdf;base64 (SHA256 887217510d73b7939cc15b50b2cb13beab9e18ebca032b1deed4b9f90055efee; two-page schema), committed original extracted text to Files/SQLite, and indexed two documents through the native embedding client and ephemeral vector store (two fixed embedding calls). The subsequent ordinary main turn used personal scope without the OCR exception and committed restored content plus its receipt.
+
+The original FAIL was the private assertion actual main provider wire protects extracted source: it searched a company containing literal quotes in json.dumps output, whose quotes are escaped. The same expression is false even for the committed OCR SQL original. Offline inspection of the retained decoded values with the existing catalog_strings confirms both original names before protection, neither in actual main provider wire, and both real Session markers on that wire. All seven frozen history contents remain exact in reconstructed input. These observations do not rename the original run to PASS. Calls were exactly one OCR, one main, and two embeddings; no paid/real NER calls. The fixed ML leaf proves routing and protection, not OCR accuracy, production embedding parity or retrieval ranking.
+
+All 13 remote evidence hashes matched collected local bytes; the owned upload was DELETE 200, listener/task closed, containers/network/stage/auth absent, SSH closed, managed cleanup confirmed with zero child processes, and fresh status active[]/pending0. First local admission and first native setup failures remain preserved. No runtime change or further OCR run was made. The corrected string-level protection comparison and the two remaining history/call-count checks PASS offline on these same captured values. The original native result remains exit 1 / 28 prefix checks; later PASS bookkeeping was unrun. Main independent SQLite has restored content, no error, a receipt and usage 10 input / 5 output / 15 total tokens. No further model or runtime action followed the failed assertion; native cleanup did execute.
+
+This bounded proof uses native attachment context=full: native query generation is skipped by that supported route, while two-page indexing and two embedding calls still execute. Embeddings are deterministic nonzero 3D test doubles in a fresh native vector store, with the configured model name retained. It does not qualify production embedding parity, retrieval ranking, all RAG modes or real Luna OCR quality. The old 26-November privacy-OFF actual OCR capability remains separate historical evidence. The exception is established by actual signed service-operation scope and unchanged OCR wire, with a distinct ordinary personal main scope; it is not inferred from the model name.
+
+Private retained outcome: `local/luna-ocr-audit-20261126/privacy-candidate-96ac-preparation/actual-r2-outcome.safe.json`,
+SHA256 `e01d81d2eae6fd7a2352eaaede33976042056de88c35a1b353e88e09f67f9d75`.
+Raw tag `goal623-native-pdf-ocr-r2-20261208-134444`: run
+`6b86878e9ab90ca8aaa67ff4e51caf31821502952cec8f1bbfd298951d25acf2`,
+saved receipt `d73150b7fc3dcdadf28e343d7fd840591f5f80cd9545cd1db699dc00a166646c`,
+13-file SHA map `76816d4af02b11f71cc2e06137b61cc4e782eb02176a5ab769f16cdacc249796`.
+
+## 08.12: штатный Stop и следующий privacy ON ход того же чата
+
+Run `be9f0e21198f4ab4b4bcdfa84f37a0e9` завершён **exit0 / 26 checks** на
+canonical `6d753852…`, exact a621/760 и current core2fde/router3f9b/main551.
+Обычный пользователь вошёл через native Auth/SID. Первый ON-ход сохранил
+в owned Chat восстановленный текст и mapping checkpoint; следующий настоящий
+streaming request получил partial SSE без successful terminal. Тот же actor
+вызвал штатный **POST `/api/tasks/chat/{chat_id}/stop` → 200**: native task
+cancelled/done, получены два Socket `chat:tasks:cancel`, SQL message done=true
+без error, tasks и response_streams пусты. Provider connection закрыта peer до
+terminal и до предельного времени fixed stream; сохранённый текст — «Иван Петров».
+
+Третий **protected=True** ход того же root вернул «Принято: Иван Петров»,
+done=true/error=null, usage 10 input + 5 output tokens, receipt и checkpoint.
+Исходные семь сообщений, полный применимый профиль, current Skill metadata и
+порядок native контекста не урезались; все три BEFORE↔Session AFTER↔protected
+wire сравнения прошли с одним signed actor/root и ON scope. Всего **3 fixed
+provider calls**, fake NER **6 HTTP / 13 723 text chars**, реальные API/NN/LLM
+и платные вызовы — **0**. Новых tool calls/effects не было: этот Stop-сценарий
+не выдаётся за cancellation после tool effect; ранее принятый `8cd6…` tool-pair
+proof сохраняет свой scope. DOM-кнопка Stop, SLA и качество реальной модели здесь
+не проверялись; fixture usage/cost не доказывают business billing.
+
+Сохранены оба подготовительных FAIL: `6a4237b1…` — повреждение argv кавычек
+PowerShell до controller/SSH, `8ce3988f…` — gateway readiness75s до WUI и case.
+Они не являются Stop FAIL. Для адресного окна изменена только частная readiness
+граница75→120s, без изменения health predicate, runtime, Config и общих caps.
+Все первые raw остались неизменными. Owned Chat удалён **DELETE200**; **13
+remote/local SHA** совпали, containers/network/stage/auth отсутствуют, SSH закрыт,
+managed exit0 и fresh `active=[]/pending=0`. SDK/private evidence сохранены;
+полный GOAL остаётся открытым, production privacy OFF.
+
+Приватный raw root относительно `local/goal623-stage1/`:
+`full-ui-buffered-three-preparation/current-combined-preparation/goal623-stop-resume-20261208-135601/`.
+
+| Артефакт | SHA256 |
+| --- | --- |
+| `run.safe.json` — result и exact cleanup | `8af1de45c89cb58a1afb0af37afcc1198204fcbf8aea6e52d6b14f600800b223` |
+| `webui/saved-chat-receipt.safe.json` | `7016d536426730c3a17655c4fc64678b44b955a4e271be1656c77c67978a16b6` |
+| `webui/protected-stop-resume.private.json` — actual Stop/SQL/Socket/ON continuation | `21561a0fab8bd3d34849278ff727f83e13b5b5baeb256c04e9d04e2c3bf1a4fc` |
+| `response-barrier-isolated/stop-resume-current-preparation/outcome.safe.json` | `846b08dada30fdd2aab5752eee269e2cb52af940989a4289aaeb54a93b2c9602` |
+
+## 08.12: native JWT для API-запроса без сохранённого чата
+
+Native `get_current_user` проверяет JWT, отзыв токена и пользователя в БД,
+затем устанавливает `request.state.user/auth_type='jwt'`; отдельный запрет
+API-ключей относится к `sk-` ветке. Retained auth source SHA256:
+`adf37b3c5fe96436e5ab425388ed1b7981ed9e84a65e66af61fef59be95ea0d1`.
+Наши три API-предиката принимали только `api_key` и отклоняли обычный JWT
+без chat/message IDs. Исправление существующих CostFilter/receipt owners
+допускает оба вида штатной авторизации. Native identity, metadata identity,
+права, actor/payer, подпись receipt и отсутствие выдуманного Chat не меняются.
+Настройки API-ключей, роли и core не изменялись.
+
+Исходный `b23b5b05` интегрирован как `fbdf1775`; пять файлов, 25+/12−,
+runtime diff — только три предиката в двух существующих файлах. Четыре
+адресных существующих unit cases прошли за 0,068s без skip: полный контекст
+и подпись для обоих видов native auth, отклонение неизвестного auth/чужого
+actor/metadata, return permissions и приём ephemeral receipt без записи чата.
+Это source/component proof. Настоящая ordinary-JWT HTTP-матрица четырёх
+режимов main `/api/chat/completions` (CC/Responses backend × stream/nonstream)
+ещё не выполнена; прежние API-key policy403 этим не переименованы в PASS.
+Прямой `/openai/responses` passthrough не подменяет этот контракт frontdoor.
