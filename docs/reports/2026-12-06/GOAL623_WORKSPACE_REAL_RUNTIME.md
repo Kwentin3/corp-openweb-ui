@@ -1643,3 +1643,53 @@ fail-closed поток. При повреждённом сохранённом �
 `response-barrier-isolated/recovery-current-source-preparation/ux-source-check.safe.json`,
 SHA `06dd67c152a2e88a51d6dab7a019ef6aa9e7c45d71dc3a6e29ff1c5f34b35546`.
 Полный GOAL остаётся открытым, production privacy OFF.
+
+## 08.12: продолжение того же чата с privacy ON после ошибки следующего model round
+
+Run `8cd6a9aef3704fffbd803ed63b79aa2f` завершён **exit0 / 23 checks** на
+canonical `96ac9e55…`, exact a621/760 и current core2fde/router3f9b/main551.
+Runtime, Config и canonical source files в этом case не менялись. Использованы
+genuine ordinary Auth/SID, owned saved root, полный исходный профиль и семь
+сообщений истории; current Skill seed сохраняет description/meta/is_active.
+
+Read-only native `my_budget` (A) действительно вызван **один раз**. Его результат
+`status=unavailable, scope=current_month, spend_usd=null` сохранён до B:
+native SQL readback содержит function_call, function_call_output, receipt и
+checkpoint. Это подтверждает исполнение и сохранение результата, **не доступность
+бюджетных данных или бизнес-успех**. Следующий model round B получил принятый
+pure provider error + EOF без successful completion. Ошибка сохранена в том же
+чате, ранее принятый результат A остался в истории; последующих tool effects нет.
+
+Третий запрос с **protected=True в тот же root** восстановил контекст и mapping:
+сохранены done=true, error=null и «Принято: Иван Петров», usage 10 input + 5 output
+= 15 tokens, receipt и checkpoint. A повторно не выполнялся. Все три actual
+signed scopes относятся к одному actor/root и privacy ON; все три полных
+BEFORE↔Session reconstructed AFTER↔protected wire сравнения прошли. Всего
+**3 fixed provider calls**, fake NER **10 HTTP / 13 737 text chars**;
+реальные NER/API/LLM и платные вызовы — **0**. Fixture cost не выдаётся за billing.
+
+Первый `5d3c6017…` остаётся исходным FAIL: ранний get_tools spy дал counter0,
+поскольку native `get_updated_tool_function` перед dispatch перестроил callable
+и отбросил этот spy. Реальный результат A уже находился в SQL; третий ON-запрос
+в первом окне не исполнялся. Точная репетиция native factory воспроизвела старый
+counter0 и новый counter1 при одном вызове исходного callable. Исправлен только
+private observer результата этой штатной late-binding factory, без подмены Tool,
+результата, schema или полномочий. First FAIL и все raw сохранены без переименования.
+
+Owned Chat удалён штатным **DELETE200**; **13 remote/local evidence SHA** совпали.
+Owned containers/network/stage/auth отсутствуют, SSH закрыт, managed cleanup
+подтверждён. SDK и приватные материалы намеренно сохранены для GOAL. Это узкая
+приёмка ON A→B pure-error→ON resume, не всех vendor/partial-tool EOF вариантов,
+не browser/SLA/real-model usefulness и не всего продукта. Ранее принятые
+restart/TTL/eviction не повторялись; production privacy OFF, полный GOAL открыт.
+
+Приватные пути ниже относительно `local/goal623-stage1/`. Raw root:
+`full-ui-buffered-three-preparation/current-combined-preparation/goal623-protected-resume-20261208-130426/`.
+
+| Артефакт | SHA256 |
+| --- | --- |
+| `run.safe.json` — result и exact cleanup | `7e2204890f957ec9ea3338519bf309ea52e65c0f242f0509c2998c4763f8d0e9` |
+| `webui/saved-chat-receipt.safe.json` | `a0a852de834c649cce7883371fa6313829c47d4670e948215d115cc5574dce5b` |
+| `webui/protected-failure-resume.private.json` — before-B SQL, error и same-chat resume | `9a8deebd0929c6ae89c533bddf63ea776a3f3205c5a564fab984d5486a4e70c7` |
+| `response-barrier-isolated/protected-resume-current-preparation/observer-rehearsal.safe.json` | `204f0b60a25e6687f44d2cfd3263816f886a3bb2988746abc80bbad8cd94925a` |
+| `response-barrier-isolated/protected-resume-current-preparation/outcome.safe.json` | `edf519c7f89d01a60eca4a60e2d44262817dfa1cdfa2cfdba4bd9377a476cd15` |
