@@ -2009,7 +2009,7 @@ class SavedChatProof:
         self.report[report_key] = {
             "transport": "native uvicorn + loopback TCP + aiohttp; no ASGI transport or dependency override",
             "fixture_policy": policy, "actor": USER, "actor_role": self.user.role,
-            "key_sha256": hashlib.sha256(api_key.encode()).hexdigest(),
+            "key_sha256": hashlib.sha256(api_key.encode()).hexdigest() if api_key is not None else None,
             "owners": {"auth": hashlib.sha256(Path(native_auth.__file__).read_bytes()).hexdigest(),
                        "users": hashlib.sha256(Path(sys.modules[Users.__class__.__module__].__file__).read_bytes()).hexdigest()},
             "cases": records, "filter_inputs": inputs, "admissions": admissions}
