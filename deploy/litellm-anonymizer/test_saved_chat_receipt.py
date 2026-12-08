@@ -1044,9 +1044,12 @@ class SavedChatProof:
                         for model in (() if tasks_only else ("deepseek-flash", "gpt-6-luna")):
                             for stream in (False, True):
                                 await turn(model, endpoints[1], stream)
-                        enabled_background = {"title_generation": self.catalog["config"]["task.title.enable"],
-                            "tags_generation": self.catalog["config"]["task.tags.enable"],
-                            "follow_up_generation": self.catalog["config"]["task.follow_up.enable"]}
+                        task_config = await Config.get_many("task.title.enable", "task.tags.enable",
+                            "task.follow_up.enable", "task.query.search.enable", "task.query.retrieval.enable")
+                        self.report["catalog_effective_task_config"] = copy.deepcopy(task_config)
+                        enabled_background = {"title_generation": task_config["task.title.enable"],
+                            "tags_generation": task_config["task.tags.enable"],
+                            "follow_up_generation": task_config["task.follow_up.enable"]}
                         self.check("actual configured text background Tasks remain enabled", all(enabled_background.values()))
                         for model in ("deepseek-flash", "corporate-documents"):
                             await turn(model, endpoints[0], True, native_ui=True, background_tasks=enabled_background)
@@ -1136,7 +1139,7 @@ class SavedChatProof:
                             record["verdict"] = "PASS_SERVICE_TASK"
                         for source_model, query_type in (("deepseek-flash", "web_search"), ("gpt-5.4-mini", "retrieval")):
                             enabled = "task.query.search.enable" if query_type == "web_search" else "task.query.retrieval.enable"
-                            self.check("actual native query branch remains enabled", self.catalog["config"][enabled] is True)
+                            self.check("actual native query branch remains enabled", task_config[enabled] is True)
                             first = len(records)
                             try:
                                 await query_turn(source_model, query_type)
