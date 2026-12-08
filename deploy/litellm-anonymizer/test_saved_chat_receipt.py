@@ -553,6 +553,7 @@ class SavedChatProof:
                 # qualifies policy admission only, never the unsaved API feature.
                 ordinary_models = self.report["catalog_readbacks"]["employee"]["actual_ids"]
                 api_records = self.report["ordinary_unsaved_api"] = {
+                    "auth_mechanism": "ordinary_native_api_key",
                     "functional_verdict": "NOT_QUALIFIED_ACTUAL_ORDINARY_KEY_POLICY_DISABLED",
                     "policy": copy.deepcopy(api_policy), "stream_policy_controls": [],
                     "functional_gaps": [{"model": model_id, "stream": stream, "path": endpoint,
