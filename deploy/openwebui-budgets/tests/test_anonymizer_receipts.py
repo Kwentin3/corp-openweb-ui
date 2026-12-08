@@ -260,9 +260,11 @@ class NativeApiReceiptTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(signed["producer"], self.payload["producer"])
         event = {"choices": [{"delta": {"content": "accepted"}}],
             "provider_specific_fields": {"corporate_anonymizer_receipt": signed, "other": "keep"}}
-        admitted = await issuer.accept_native_anonymizer_receipt(event, self.metadata, self.request, required=True)
-        self.assertEqual(admitted["provider_specific_fields"], {"other": "keep"})
-        self.assertEqual(admitted["choices"][0]["delta"]["content"], "accepted")
+        for auth_type in ("api_key", "jwt"):
+            self.request.state.auth_type = auth_type
+            admitted = await issuer.accept_native_anonymizer_receipt(deepcopy(event), self.metadata, self.request, required=True)
+            self.assertEqual(admitted["provider_specific_fields"], {"other": "keep"})
+            self.assertEqual(admitted["choices"][0]["delta"]["content"], "accepted")
         await issuer.accept_native_anonymizer_receipt({"choices": [{"delta": {"content": "next"}}]},
             self.metadata, self.request, required=True)
 

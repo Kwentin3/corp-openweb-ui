@@ -679,7 +679,12 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
         config = ModuleType("open_webui.models.config")
         config.Config = SimpleNamespace(get=AsyncMock(return_value=False))
         with patch.dict(sys.modules, {"employee_budget_provenance": protocol, "open_webui.models.config": config}):
-            permissions = await issuer.native_api_return_permissions({"tools": [schema]}, metadata, request, user)
+            permissions = []
+            for auth_type in ("api_key", "jwt"):
+                request.state.auth_type = auth_type
+                permissions.append(await issuer.native_api_return_permissions({"tools": [schema]}, metadata, request, user))
+            self.assertEqual(permissions[0], permissions[1])
+            permissions = permissions[0]
             token = protocol.encode_api_call(SECRET, user_id=USER, operation_id=CHAT, model=MODEL, anonymizer=permissions)
             claims = protocol.decode_api_call(token, SECRET, user_id=USER, model=MODEL)
             scope = auth._anonymizer_context(claims, {"tools": [schema]}, validate=protocol.validate_anonymizer_context,
@@ -697,6 +702,10 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ValueError, "deferred_dispatch"):
                 await issuer.native_api_return_permissions({"tools": [schema]}, metadata, request, user)
             config.Config.get.return_value = False
+            request.state.auth_type = "bearer"
+            with self.assertRaises(ValueError):
+                await issuer.native_api_return_permissions({"tools": [schema]}, metadata, request, user)
+            request.state.auth_type = "jwt"
             request.state.user = SimpleNamespace(id=OTHER)
             with self.assertRaises(ValueError):
                 await issuer.native_api_return_permissions({"tools": [schema]}, metadata, request, user)

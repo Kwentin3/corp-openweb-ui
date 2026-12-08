@@ -290,7 +290,8 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
     async def test_api_signs_shared_account_preserves_complete_input_and_never_displays_chat_cost(self):
         self.api_context()
         operations, nonces = [], []
-        for streaming in (False, True):
+        for auth_type, streaming in ((kind, stream) for kind in ("api_key", "jwt") for stream in (False, True)):
+            self.request.state.auth_type = auth_type
             body = self.body()
             body.update(stream=streaming, temperature=0.2, tool_choice="auto")
             body["messages"] = [
@@ -325,8 +326,8 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
             self.assertIs(await self.filter.outlet(signed, __user__=self.actor, __metadata__=self.metadata,
                 __request__=self.request, __event_emitter__=emitter, __model__=self.model), signed)
             emitter.assert_not_called()
-        self.assertEqual(operations[0], operations[1])
-        self.assertNotEqual(nonces[0], nonces[1])
+        self.assertEqual(len(set(operations)), 1)
+        self.assertEqual(len(set(nonces)), 4)
         self.chats.get_accessible_chat_by_id.assert_not_called()
         self.chats.get_message_by_id_and_message_id.assert_not_called()
         previous = operations[-1]
@@ -338,7 +339,7 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
     async def test_api_signing_requires_native_auth_identity_metadata_and_no_partial_chat_or_task(self):
         self.api_context()
         native = self.request.state
-        cases = [(native, "auth_type", "jwt"), (native, "user", SimpleNamespace(id=OTHER)),
+        cases = [(native, "auth_type", "bearer"), (native, "user", SimpleNamespace(id=OTHER)),
             (native, "metadata", dict(self.metadata)), (native, "internal", True),
             (native, "direct", True), (native, extension.API_OPERATION, "not-a-uuid")]
         for target, name, value in cases:

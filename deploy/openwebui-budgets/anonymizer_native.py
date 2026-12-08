@@ -87,7 +87,7 @@ async def persist_native_anonymizer_receipt(request, metadata, receipt, checkpoi
         require(checkpoint is None, "anonymizer_api_checkpoint_forbidden")
         # The API consumer owns this HTTP request only; no chat/history is invented.
         require(getattr(request.state, "metadata", None) is metadata
-                and getattr(request.state, "auth_type", None) == "api_key"
+                and getattr(request.state, "auth_type", None) in {"api_key", "jwt"}
                 and getattr(getattr(request.state, "user", None), "id", None) == user.id,
                 "anonymizer_api_return_context")
         previous = context.get("accepted_receipt")
@@ -1218,7 +1218,7 @@ async def native_api_return_permissions(body, metadata, request, user, event_emi
     from open_webui.models.config import Config
 
     require(getattr(request.state, "metadata", None) is metadata
-            and getattr(request.state, "auth_type", None) == "api_key"
+            and getattr(request.state, "auth_type", None) in {"api_key", "jwt"}
             and getattr(getattr(request.state, "user", None), "id", None) == user.id
             and not metadata.get("tools")
             and not any(metadata.get(name) for name in (

@@ -267,8 +267,9 @@ class Filter:
         require(metadata.get("user_id") == user_id, "authenticated_user")
         user = await Users.get_user_by_id(user_id)
         require(user is not None and user.role in ("user", "admin"), "active_user")
-        # Native API auth owns this principal. An unsaved operation is never a chat.
-        if (getattr(__request__.state, "auth_type", None) == "api_key"
+        # Native auth resolves both API keys and session JWTs to this principal.
+        # An unsaved operation is never a chat.
+        if (getattr(__request__.state, "auth_type", None) in {"api_key", "jwt"}
                 and metadata.get("chat_id") in (None, "") and metadata.get("message_id") in (None, "")):
             require(getattr(getattr(__request__.state, "user", None), "id", None) == user_id
                     and getattr(__request__.state, "metadata", None) is metadata
