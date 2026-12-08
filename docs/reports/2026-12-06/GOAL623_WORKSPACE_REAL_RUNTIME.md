@@ -1436,3 +1436,66 @@ Source/privacy/context/schema/Session/SQL/retention срез подтвержд�
 | `../quality-native-v11-seen-fields-7e0e0313-replay-role-result.json` | `b9f9bad92042912cd3a9fc94872d9de9da86bed1c60f298de9ae882770885f8d` |
 | `../quality-native-v11-seen-fields-7e0e0313-native-analysis-result.json` | `179e5cdd36606b3ad7ad37cdfd8c69587eb86864471d7489db822cdfe3206e9d` |
 | `../quality-native-final-independent-20261206-3a7fa46b-causal.private.json` | `8d5f1880e3058cd5cba1aaf47ebf4ed864424aefd8b3bc00207846f49b26c917` |
+
+## 08.12: original user image, native warning и foreign File
+
+В изолированном native saved-chat пути подтверждён ограниченный технический
+результат: обычный пользователь загрузил PNG через Files, сохранил attachment в
+своём Chat и отправил «Опиши изображение.» через настоящий Auth/Socket SID на
+разрешённый `gpt-6-luna`. Provider был фиксированным локальным HTTP leaf; реальные
+API/NN/LLM/OCR/Search/Fetch и платные вызовы отсутствовали. Все 13 employee model
+rows, profiles, Functions, Skills, Office14, Config и ACL исходного snapshot
+`2203acd4…` сохранены. Это не приёмка качества vision-ответа или browser DOM.
+
+Первые FAIL неизменны: `497cf357…` обнаружил QA `NameError: time` в callback уже
+полученного предупреждения и последующий `KeyError: model` в failure projection;
+`7384a04e…` обнаружил ошибочный original-image grant для unresolved foreign File
+URL. Native File ACL правильно возвращал другому пользователю 404, чужие PNG
+байты не наблюдались на provider; передавался только оставшийся локальный URL.
+Исправление `b38bf4d7…`, интегрированное как `411a29c7…`, допускает в существующем
+issuer только реально resolved native `data:image/` из сохранённого user source.
+ACL и подготовка изображения остаются у native loader, вход не переписывается;
+неизвестный image slot останавливает существующий guard. Новых core patches,
+routes, преобразователей изображения или правил NER нет.
+
+Точный local replay retained own/foreign loader outputs сохранил own URI hash и
+убрал unresolved foreign URL hash. Затем три адресных existing native test
+methods прошли на exact760: **3 PASS / 1,00 s / no SKIP**, network none,
+1 GiB/1 CPU/P128; шесть evidence SHA совпали, PID0/noOOM, container/stage удалены,
+SSH закрыт. Receipt: `response-barrier-isolated/goal623-image-authority-b38bf4d7/run.safe.json`,
+SHA `8acba64856931c7dc218d2fa2659ee78096437b08285d5d6f3cb9b1ef36cd0c2`.
+
+Адресный native UI Run `2a45e4574e3f46e6ac7f7878a6bb4045` на canonical411,
+exact a621 + прежний stock three-file COW overlay и exact760 завершился
+**exit0 / success true / 30 checks**. Настоящее Socket предупреждение
+`anonymizer_image_disclosure`, `hidden=false`, получено за **1,190515839 s до
+provider**. Actual native BEFORE URI равна wire URI, её полный SHA —
+`75bd716c2afad77fcce99d6b4ada333b7f8c34a7ee550f878fc17ddec552b99a`.
+Отдельный SHA декодированных 9199 PNG bytes —
+`2a8c539d19f810b65985b5a5d44fb232b5772d2a98b614db6bff08e366924318`;
+на этом pinned native пути bytes совпали с uploaded File. Это не общий pixel
+guarantee: авторитетная граница — native preparation → signed full URI → wire.
+Owned ORM readback содержит `done`, usage, receipt и «Изображение получено.».
+
+Второй обычный пользователь владел другим PNG: owner GET200 с точным SHA,
+первый пользователь GET404. Его отдельный owned Chat с foreign File завершился
+native ошибкой «Изображение не привязано к разрешённой передаче; исходные данные
+не отправлены.»: **foreign provider calls 0, foreign wire URI нет, image notice
+и successful image grant отсутствуют**. Own provider calls 1. Обе Files и оба
+Chats удалены штатными DELETE200; 14 remote/local evidence SHA совпали,
+owned containers/network/stage/auth отсутствуют, SSH закрыт. Native PID/OOM для
+этого UI run не заявлены: WUI был `--rm`, подтверждена точная resource absence.
+
+Приватные материалы находятся в `local/goal623-stage1/`; raw run:
+`full-ui-buffered-three-preparation/current-combined-preparation/goal623-full-ui-image-original-20261208-102512/`.
+
+| Артефакт | SHA256 |
+| --- | --- |
+| `run.safe.json` — native result и exact remote cleanup | `bdc9c5035ae4d2837ab4a6698d84eb4529e03921810f2f6ad1fae1f040f8050e` |
+| `webui/saved-chat-receipt.safe.json` | `9002d3abf77da6a6c5ed233a76bcfcbac7a2fd546424e581c6449dcca03f721d` |
+| `webui/user-image-original.private.json` — обе native ORM/Socket/wire ветви и DELETE | `b033d4e2c50251690092abed60ffaca3b6b3830fbb3a69a7bbb974cfe1f9981f` |
+| `user-image-original-preparation/outcome.safe.json` — result/cleanup summary | `e334a14ad1ece4092ddf7f0fda21b2fd2574770e306b52bdb60cdec48934c3ed` |
+
+Browser FilePicker/preview и реальная DOM-видимость предупреждения остаются
+непроверенными; Socket delivery не подменяет их. Этот срез не закрывает другие
+model/API пути, real-model usefulness или весь GOAL623; production privacy OFF.
