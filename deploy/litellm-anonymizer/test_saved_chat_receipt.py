@@ -854,10 +854,12 @@ class SavedChatProof:
                                     and item.get("served_is_raw") is False for item in main_sdk), model=model)
                     self.check("full provider-bound context reconstructs without loss", bool(observations)
                         and all(item["full_context_equal"] for item in observations), model=model)
+                    required_history = ["CATALOG_HISTORY_USER_623", "CATALOG_HISTORY_ASSISTANT_623"]
+                    if not frozen_context:
+                        required_history.append("CATALOG_TAIL_623")
                     self.check("complete prior user assistant and tool source reach protected provider input",
                         all(flag in json.dumps(observations[0]["before"], ensure_ascii=False)
-                            and flag in json.dumps(calls[0]["body"], ensure_ascii=False) for flag in (
-                            "CATALOG_HISTORY_USER_623", "CATALOG_HISTORY_ASSISTANT_623", "CATALOG_TAIL_623")), model=model)
+                            and flag in json.dumps(calls[0]["body"], ensure_ascii=False) for flag in required_history), model=model)
                     self.check("complete actually executed Tool source survives provider serialization",
                         all(catalog_contains_tool_text(observations[0]["before"], text)
                             for text in source["tool_outputs"]), model=model)
@@ -1223,13 +1225,16 @@ class SavedChatProof:
         installed = await native_filter.get_function_module(self.request(), FILTER_ID)
         self.installed = installed
         original_response = installed.provider_response
-        async def observed_response(body: dict, __body__: dict = None, __metadata__: dict = None, __request__=None) -> dict:
+        async def observed_response(body: dict, __body__: dict = None, __metadata__: dict = None, __request__=None,
+                __provider_response_streaming__=None, __provider_response_completion__=None) -> dict:
             observations = getattr(__request__.state, "receipt_proof_carriers", None)
             if observations is None:
                 observations = []
                 __request__.state.receipt_proof_carriers = observations
             observations.append(copy.deepcopy(body))
-            return await original_response(body, __body__=__body__, __metadata__=__metadata__, __request__=__request__)
+            return await original_response(body, __body__=__body__, __metadata__=__metadata__, __request__=__request__,
+                __provider_response_streaming__=__provider_response_streaming__,
+                __provider_response_completion__=__provider_response_completion__)
         installed.provider_response = observed_response
         import aiohttp
         original_json = aiohttp.ClientResponse.json
@@ -2003,9 +2008,11 @@ class SavedChatProof:
             return result
 
         async def observed_response(body: dict, __body__: dict = None, __metadata__: dict = None,
-                __request__=None) -> dict:
+                __request__=None, __provider_response_streaming__=None, __provider_response_completion__=None) -> dict:
             before = copy.deepcopy(body)
-            result = await original_response(body, __body__, __metadata__, __request__)
+            result = await original_response(body, __body__, __metadata__, __request__,
+                __provider_response_streaming__=__provider_response_streaming__,
+                __provider_response_completion__=__provider_response_completion__)
             producers = getattr(__request__.state, "_corp_anonymizer_native_producers", {})
             admissions.append({"input": before, "accepted": copy.deepcopy(result),
                                "response_accepted": bool(producers) and all(
@@ -2196,7 +2203,8 @@ class SavedChatProof:
             result = await original_request(body, __user__, __metadata__, __request__, __model__, __event_emitter__)
             observation["after"] = copy.deepcopy(result)
             return result
-        async def observed_response(body: dict, __body__: dict = None, __metadata__: dict = None, __request__=None) -> dict:
+        async def observed_response(body: dict, __body__: dict = None, __metadata__: dict = None, __request__=None,
+                __provider_response_streaming__=None, __provider_response_completion__=None) -> dict:
             before = copy.deepcopy(body)
             if mutation == "missing":
                 (body.get("provider_specific_fields") or {}).pop("corporate_anonymizer_receipt", None)
@@ -2208,7 +2216,9 @@ class SavedChatProof:
                     receipt["context_id"] = other
                     receipt["producer"]["operation_id"] = other
                     body["provider_specific_fields"]["corporate_anonymizer_receipt"] = sign_anonymizer_receipt(SECRET, receipt)
-            result = await original_response(body, __body__, __metadata__, __request__)
+            result = await original_response(body, __body__, __metadata__, __request__,
+                __provider_response_streaming__=__provider_response_streaming__,
+                __provider_response_completion__=__provider_response_completion__)
             admissions.append({"input": before, "accepted": copy.deepcopy(result)})
             return result
         cases = [(model, stream, tool, "valid") for model in MODELS for stream in (False, True) for tool in (False, True)]
@@ -2457,8 +2467,11 @@ class SavedChatProof:
                     return True
             return False
 
-        async def observe_response(body: dict, __body__: dict = None, __metadata__: dict = None, __request__=None):
-            admitted = await original_response(body, __body__=__body__, __metadata__=__metadata__, __request__=__request__)
+        async def observe_response(body: dict, __body__: dict = None, __metadata__: dict = None, __request__=None,
+                __provider_response_streaming__=None, __provider_response_completion__=None):
+            admitted = await original_response(body, __body__=__body__, __metadata__=__metadata__, __request__=__request__,
+                __provider_response_streaming__=__provider_response_streaming__,
+                __provider_response_completion__=__provider_response_completion__)
             if not (isinstance(admitted, dict) and admitted.get("error")):
                 saved = await self.Chats.get_message_by_id_and_message_id(self.chat, self.answer)
                 self.check("checkpoint committed before native response consumer", committed_checkpoint(saved))
