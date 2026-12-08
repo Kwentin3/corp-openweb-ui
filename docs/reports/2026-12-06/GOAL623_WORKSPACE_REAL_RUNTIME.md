@@ -1586,3 +1586,60 @@ Screenshots сохранены локально, не опубликованы.
 | `webui/browser-filepicker-preview.png` | `081a263ed82a8394d87ff9e0aa77444763d8bf6097328dd10c6176db788f1eb2` |
 | `webui/browser-original-image-warning.png` | `254fb624f3611541c8088fb0a8d8ceb02566f9fce57865983e8baf54ed6813a2` |
 | `user-image-original-preparation/browser-preparation/retained-48d44-dom-persistence.safe.json` — отдельная postrun оценка | `a60d207ffac3c7ca9760ec120c2b10e02dec6a042db5d785ebd6cd1c4c9abf05` |
+
+## 08.12: эксплуатация API без повторной установки
+
+Один адресный readonly SSH55222 запуск подтвердил фактический API622/SM838,
+env0a/unit681 и прежние два sync workers. Сервис работает как anonymizer с
+Restart=on-failure, KillMode=control-group и лимитами4GiB/2CPU/96tasks;
+NRestarts=0. Права TLS-каталога root:anonymizer0750, key/leaf0640, envroot:root0600.
+Backend leaf имеет прежний fingerprint и действует до **2027-03-02 10:58:26 UTC**;
+проверка checkend14d положительна. Health timer enabled/active, последний
+health08.12 11:54:07UTC завершился с exit0. HTTP/analyze/restart/изменений timer
+или сервиса в этом окне не было. Существующие cutover/reselection/rollback,
+проверки CA и восстановления после restart переиспользуются.
+
+DetectorClient создаёт HTTPX client с явным CA и trust_env=False. Поэтому именно
+клиент обеспечивает прямую передачу к анализатору, независимо от NO_PROXY;
+другие HTTP tools сохраняют свои необходимые исключения и proxy-настройки.
+README уточнён без runtime/config изменений. За проверку backend TLS на GATE
+по-прежнему нет подтверждения; владелец отложил этот вопрос.
+
+Порог предупреждения14days наступит16.02.2027 10:58:26UTC. Конкретный ответственный
+за продление пока не записан в операторской передаче; Unix owner root не является
+назначением человека. Автопродление или новая система уведомлений не добавлялись.
+Private receipt:
+`card-label-api-source-preparation-20261208/unit-two-worker-deployment/ops-readonly-20261208.safe.json`,
+SHA `aa920ef1f583ba2c2f6a7b0930855c9252a2aba8ee14009d6b2e8d158721e52a`.
+Managed d8c378847809424bbd721b7fd1a1bfd6 завершён exit0 с cleanup/processes0,
+SSH закрыт; проверка заняла3,39s.
+
+## 08.12: восстановление переписки и понятные ошибки
+
+Принятый [saved-history recovery](../2026-12-04/GOAL623_SAVED_HISTORY_RECOVERY.md)
+уже показывает настоящий результат после restart, TTL и eviction: done=true,
+error отсутствует, ответ «Принято: Ивану Петрову», сохранённые raw tool replay и
+native SQL checkpoint. Run SHA
+`1d7ab7497cdd388d966421f33528a8b009fd2c8c73306a6a012db31b533c3498`,
+report SHA `f56b0070191f8f0d1b1e87d0522bc96285d8b95a30dd470d68da9c69f32d9ebd`.
+Соответствующие cache/encryption/digest owners и ветка восстановления не менялись;
+добавления typed numeric import не превращают этот строковый сценарий в новый.
+Повторять три положительных случая и ранее принятые #630 проверки не требуется.
+Отдельный следующий protected=False ход из #630 не выдаётся за проверку полного
+privacy-enabled failure/resume пути.
+
+В тех же сохранённых negative случаях обнаружен конкретный UX-дефект: технический
+English-текст при checkpoint_binding и неподтверждённом opaque origin. Existing
+require теперь объясняет их по-русски, сохраняя ValueError, machine code и прежний
+fail-closed поток. При повреждённом сохранённом состоянии нужна корректная копия
+данных обезличивания этого же чата, затем повтор; при неизвестном opaque origin —
+проверка происхождения администратором, без обещания существующей копии. История
+и reasoning не удаляются, новый диалог и обход защиты не предлагаются.
+
+Изменён только выбор сообщения. Остальной AST модуля совпал; syntax/diff-check,
+две фактически наблюдавшиеся ошибки, truthy и unrelated legacy controls прошли.
+Нового app/HTTP/NN/LLM запуска и отдельного SQL-corruption→restore gate нет;
+прошлые raw FAIL и результаты не переписывались. Private source evidence:
+`response-barrier-isolated/recovery-current-source-preparation/ux-source-check.safe.json`,
+SHA `06dd67c152a2e88a51d6dab7a019ef6aa9e7c45d71dc3a6e29ff1c5f34b35546`.
+Полный GOAL остаётся открытым, production privacy OFF.

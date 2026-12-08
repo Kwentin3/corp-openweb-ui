@@ -490,7 +490,20 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
 
 def require(condition, code):
     if not condition:
-        raise ValueError("Native anonymizer operation context could not be verified (" + code + ").")
+        message = "Native anonymizer operation context could not be verified"
+        if code == "anonymizer_checkpoint_binding":
+            message = (
+                "Данные обезличивания не проверены; обработка остановлена. Переписка не удалена. "
+                "Администратор должен восстановить корректное служебное состояние этого же чата "
+                "из сохранённой копии. Повторите запрос только после фактического восстановления."
+            )
+        elif code.startswith("anonymizer_history_opaque_origin:"):
+            message = (
+                "Происхождение зашифрованного состояния не подтверждено; обработка остановлена. "
+                "Переписка не удалена. Нужна проверка происхождения администратором. "
+                "Без подтверждённого источника этот фрагмент нельзя автоматически безопасно продолжить."
+            )
+        raise ValueError(message + " (" + code + ").")
 
 
 def _url_hash(value):
