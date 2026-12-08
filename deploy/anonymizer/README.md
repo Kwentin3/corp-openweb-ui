@@ -102,9 +102,13 @@ with a reviewed native guardrail config. Preserve its other overlays, budgets,
 connections and provider credentials. Mount only the public certificate trust
 bundle appropriate to the actual frontend. Put detector
 token and mapping secret in the protected gateway env file; use an explicit
-detector CA with the extension's HTTP client. Append the exact API host to both
-`NO_PROXY` and `no_proxy`, preserving their existing values. The detector client
-must make direct HTTPS requests rather than using the external egress proxy.
+detector CA with the extension's HTTP client. The native `DetectorClient` sets
+HTTPX `trust_env=False`, so its authenticated HTTPS connection ignores environment
+proxies and uses the explicitly configured CA. This does not change proxy or
+trust settings for other gateway/provider clients. For other HTTP tools that
+honour proxy environment variables, append the exact API host to both `NO_PROXY`
+and `no_proxy`, preserving their existing values. Direct detector access does
+not depend on those environment exclusions.
 
 Before activation, test authenticated HTTPS from the actual LiteLLM container,
 unauthorized access, wrong CA, request failure and restoration after restarting
