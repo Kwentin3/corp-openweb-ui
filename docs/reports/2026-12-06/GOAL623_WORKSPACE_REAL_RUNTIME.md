@@ -1041,8 +1041,127 @@ owner исправляется учёт intent до вызова и точная
 контекст и измерение не меняются. Exact container/network/client/stage/auth
 отсутствуют, SSH закрыт, managed active/pending пусты; cleanup receipt
 `3bff0286e1f14107a809a5f00c6651682cb5cdbf2756ebcb72a7264735562de2`.
-Разрешён один адресный повтор; его результат ещё не получен. Постоянный API
-не является временным ресурсом этого прогона. Production privacy OFF.
+Один адресный повтор завершён ниже. Постоянный API не является временным
+ресурсом этих прогонов. Production privacy OFF.
+
+## Финальный full3 постоянной конфигурации — 08.12.2026
+
+Run `1c8e3640a9ee46aebcadae0c489be8ef` на выбранном source622/SM838,
+unit681/permanent2/binding4ca5 прошёл **299 checks / все три actor cases**.
+Strict full-turn wall — **10,639684088 s ≤15 s**, без вычитаний и округления
+результата к порогу. Это один полный тройной замер без времени внешней LLM,
+не оценка p95 и не общая гарантия задержки.
+
+У каждого сотрудника сохранены все семь сообщений, профиль и Skills,
+46tools/43publicroles; все девять body/source/Session/context/wire проверок,
+currentSQL и три native after-measure warmup readback прошли. Внешних платных
+вызовов0, fixed provider leaves9, настоящий DetectorHTTP30/200,
+33726символов. API не останавливался, не получал TTIN/TTOU и не менял конфигурацию:
+это результат установленного unit2, отдельно от прежнего временного trial.
+
+Managed terminal0/cleanup confirmed; все21local/remote evidenceSHA совпали.
+Собственные stage/auth/containers/network отсутствуют, SSH закрыт,
+active/pending пусты. Первый524UNRUN и старые15,0449/18,169FAIL сохранены.
+После этого ресурс передан одному technical Office parent-child окну;
+новые latency повторения не запускаются.
+
+| Artifact | SHA256 |
+| --- | --- |
+| `webui/saved-chat-receipt.safe.json` | `d39d43176715f94f561612133f6f5c5aa70516dedab822222d8a47b402677391` |
+| `run.safe.json` | `cb4e064143c7881d52960f63aac865774bc99c873b31cc5bd23bf38cbcffc2ea` |
+
+Native chat/SQL и критерий15s в этой границе приняты. Полезность настоящей
+модели, browser UX, Office/Research и весь продукт этим не приняты.
+
+## Текущий API: последовательные40 и аппаратный бюджет — 08.12.2026
+
+На source622/SM838/env0a/unit681/permanent2 повторён изменившийся service path
+через прежние native owners и те же входы/scoring, без восьми parallel
+diagnostic calls.20×5047 и20×24806символов,597060всего, concurrency1;
+все40HTTP200, shape valid, errors0. Nearest-rank19/20 p95:
+
+| Размер запроса | p95, s | Предел, s |
+| --- | ---: | ---: |
+| 5047символов | 1,7138694636523724 | 2 |
+| 24806символов | 6,451990184839815 | 10 |
+
+Окно probe159,039207315s; без warmup discard, вычитаний, parallel запросов
+или подстройки сервиса. Старые3aee/unit538 показатели сохранены как отдельная
+история. Текущий master/invocation и оба worker до/после неизменны, NRestarts0,
+native4GiB/2CPU/96tasks и один поток на worker сохранены. После именно этого
+40-request окна MemoryCurrent876281856B, peak993910784B, все memory events0.
+Это наблюдённый бюджет данной нагрузки, не доказанный минимальный размер VPS.
+
+Собственный client unit inactive/dead/not-found/MainPID0, контейнер
+Exit0/PID0/OOMfalse затем удалён, cgroup пуст, stage/auth отсутствуют,
+SSH закрыт. Run8c1368809ddc4d458744b9b981fd5fcd terminal0/cleanupconfirmed,
+active/pending пусты. Постоянный API не останавливался и не менялся.
+
+Raw40samples/TLS/statuses:
+`permanent-sm-api-622159f96f30a9c7-sequential40-latency-result.safe.json`, SHA256
+`8634de8c7df150ad105cc063ba7a44941e02f5efe34b3a15b413771e1dda6900`;
+run receipt
+`202fe552cf9f1ffb5bd76f14b7d79910b37f35f95033acb451b70251efc6699f`.
+
+## Research: технический маршрут по сохранённым данным — 08.12.2026
+
+Runb3233622 сохраняет exit1: существующая проверка требовала профиль ровно
+один раз. Pinned native source после Fetch добавляет system рядом с developer;
+полный профиль636chars и composite15415chars находятся1/1/2 раза на трёх
+вызовах одинаково до анонимизации и после Session reconstruction. Это native
+assembly, новый core diff не добавлен. На третьем запросе два body не получают
+исключение и проходят NER.
+
+Фактически Search1/Fetch1 вернули200 по настоящим подписанным query/URL,
+provider3/fixed/paid0;17NERHTTP/48728chars. Все семь исходных сообщений по ролям
+и порядку, tools и полные источники сохранены. Native Chats readback содержит
+done=true, восстановленный ответ с правильными materials/size/storage и точным
+finalURL, без error; usage/три receipts/checkpoint присутствуют.
+
+Те же tail expressions на retained данных дали10PASS; отдельный postrun verdict
+`c86237b8a86ac426a1cfad3b20f2c34fa567b3cd8b8e8815160f1db05a75d1bc`.
+Оригинальный exit1 не переименован. Дополнительный rawSQL SELECT был после
+неверного profile assertion и не исполнился: row не сохранён. Native ORM
+readback вместе с genuineAuth/ownedroot/signedactor подтверждает этот bounded
+технический маршрут; второй способ чтения той же БД не является отдельным
+продуктовым требованием. Новый Search/Fetch ради него не запускается.
+Полная изоляция, реальная LLM и пользовательская полезность остаются открыты.
+
+Первыйd7(import threading) и cd0d(делимитер «Показать», ставший LOC) сохранены;
+правки затронули только QA caller/leaf, без NER word exemptions. Вся страница
+остаётся в контексте. Последний cleanup:23SHAexact, stage/auth/containers/network
+absent, SSHclosed; receipt
+`939bfbad58269a0b1b7a05596f08f72d0845c2539ab65569caf765c280666e69`.
+
+## Office: полный NER parent-child ещё не принят — 08.12.2026
+
+Новый финальный DOCX пока не получен. Сохранены отказы существующего QA:
+f78 без RO body mount и со слишком строгим сравнением JSON whitespace;
+6320 с ожиданием исходного raw-set в защищённом user JSON;21e с потерей двух
+native response mode/completion полей в observer. Runtime корректно сохранял
+защиту; ни слова-исключения, ни новый core patch для этих причин не добавлены.
+Parent видит native overview, worker получает полный Guide: текущая QA-фаза
+передаёт неизменную protected задачу и выбирает документированную операцию из
+настоящего native Toolspec. Actual native response поля передаются без вывода
+из запрошенного stream.
+
+Следующий f662 начал поток вызова run_sub_agent из fixed leaf, но остановлен
+старым bounded Socket capture до завершения потока: providerrequest1,
+served_calls=[],child0,Office0. Сработал предел128events:1chat:active и127
+response:completion, всего71638B;512KiB лимит не достигнут. Повторялись пустые
+response.function_call_arguments.delta с узким typed набором полей; private
+carriers в них не обнаружены. Исправляется только диагностический учёт таких
+пустых progress frames, содержательные/неизвестные сохраняют прежние пределы.
+Завершение response hook и отсутствие child/CLI не объявляются приёмкой.
+Последние22SHAexact, собственные1File/1Chat DELETE200,
+containers/network/stage/auth absent, SSHclosed, managedcleanupconfirmed.
+Прежний принятый technical DOCX2ae и его локальный осмотр не подменяют этот шаг.
+
+Во временном stand WUI1152+GW896+Office512=2560MiB, прежний hostreserve576MiB
+даёт guard3136MiB. Source/context/profile/Skills/71values неизменны;
+NN128/1Mchars, raw16MiB/aggregate64MiB, CLI15×90s, local720s с cleanupreserve.
+Пересчёт caps последовал за настоящим preflight3260<3328MiB; API/prod не менялись.
+Ordinary41 с реальной моделью и конечный локальный render остаются обязательными.
 
 ## Актуальный каталог: RO route facts и кандидат матрицы — 08.12.2026
 
@@ -1060,18 +1179,50 @@ admin models read. Public DTO штатно скрывает params: отсутс
 у native Config; два прежних JSON и два новых stream403 контроля показывают
 запрет ordinary API key, не функциональную поддержку unsaved API. Путь genuine
 JWT saved/noSID и ещё не принятый внешний1С cycle различаются явно.
-План54cases/52fixedleaves плюс четыре отдельные API policy controls подготовлен,
-но **новая полная матрица ещё не запускалась**. NoNN использует только локальный
-detector и fixed provider; actual API622 и старый d8binding не читаются.
-Это source candidate, не новый catalogue/Tasks/API PASS.
+План54cases/52fixedleaves плюс четыре отдельные API policy controls достиг
+47checks в первом ba9, затем отказал на старом CATALOG_TAIL_623, который новый
+семисообщенный source не создаёт. Native warmup user/assistant, все семь новых
+сообщений, tool outputs и actual wire==Session-after сохранены; контекст не потерян.
+Public QA05c2 требует TAIL только в legacy режиме и передаёт два native completion
+поля в четырёх существующих interceptors без mode inference. Остальные проверки
+не ослаблены. Адресный03fa подтвердил36positive PASS и12expected native denials,
+1046checks/full7/context/actualwire/tooloutputs/nativeSQL.40fixed calls включают
+четыре warmup. Оригинальный exit1 сохранён: шесть Tasks не стартовали из-за
+KeyError при чтении enable flags из неполного frozen config snapshot.
+
+QA55f28 читает эффективные flags через тот же native Config.get_many с DEFAULTS,
+что native tasks router, без выдуманных значений или policy writes. Изменение
+находится после принятой48-case ветки; её code prefix, runtime, fixture и provider
+не менялись. Через существующий --catalog-cases tasks запущен только хвост.
+Runa901984c прошёл **все6Tasks/134checks**,16fixed calls включая4warmup:
+два nativeSID background сценария с title/tags/followup, два direct title и
+два query Tasks. Все пять effective flags фактически true, результаты
+разобраны/восстановлены/сохранены/опубликованы штатным путём.
+
+Составная квалификация54cases=36positive+12nativeDENIAL+6Tasks; это не один
+переименованный successful run. Исходные ba9/03fa остаются FAIL,1046/134checks
+не суммируются в новый уникальный счётчик. Два окна сделали56fixed calls,
+включая восемь bootstrap warmups. Четыре native-key403 policy cases учитываются
+отдельно и не являются функциональной приёмкой unsaved API.
+
+| Artifact | SHA256 |
+| --- | --- |
+| 03fa report | `f83b9fd4033beba1c077e5a66977abf91b3de17faf5fa68d672f71f762e53c9b` |
+| a901 report | `832c1507922c7773e4b12ab9e4c528b09723b457d50aace0de7aaa3f66f628f2` |
+| a901 run/cleanup | `ac20ad0c837933c190e8b2ea5320281e9d6458295d80696a52280eb05114c198` |
+| Composed bounded outcome | `26c157993f5b0d70919abdc826f489665fc0e160ca03a9828a79ed6d06cdd9e2` |
+
+Оба окна собрали по12SHAexact, удалили свои stage/auth/containers/network,
+закрыли listener/tasks/native key/SSH; managedcleanup подтверждён. NoNN использует
+локальный detector/fixed provider; targetSSH/actualAPI622/realNN/retrieval/paid0.
+Это bounded модельный маршрут и Tasks, не browser/realLLM/product PASS.
 
 ## Что остаётся непроверенным
 
-Два workers подтвердили15s на точном native3 trial10,334188145s с прежним3aee.
-Теперь постоянный API использует622/label3ffe и unit681 с двумя workers;
-финальный полный чат именно этой конфигурации ещё не измерен.
-Старые15,0449/18,169FAIL сохранены. Пороги API2/10s
-и весь оставшийся пользовательский охват не отменены этим fixed-LLM proof.
+Два workers подтвердили15s на временном native3 trial10,334188145s с прежним3aee,
+затем на постоянном622/label3ffe/unit681 дали10,639684088s с полным контекстом.
+Старые15,0449/18,169FAIL сохранены. API2/10s также пройдены на текущем622/unit681
+в40sequential окне выше; весь оставшийся пользовательский охват сохраняется.
 Браузер обычного сотрудника, реальные LLM/Research, безопасные Tool/error/EOF
 эффекты, Office-файлы, оставшиеся мультимодальные/API пути и весь продукт ещё
 не приняты. Text-catalogue/Tasks v1 принят только в описанных выше границах.
