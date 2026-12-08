@@ -1774,3 +1774,27 @@ actor/metadata, return permissions и приём ephemeral receipt без зап
 режимов main `/api/chat/completions` (CC/Responses backend × stream/nonstream)
 ещё не выполнена; прежние API-key policy403 этим не переименованы в PASS.
 Прямой `/openai/responses` passthrough не подменяет этот контракт frontdoor.
+
+## 08.12: ordinary JWT API, current four-mode acceptance
+
+Native ordinary JWT API acceptance: PASS57 on52821e, four HTTP200 modes (CC/Responses x JSON/SSE). Full native context and signed ephemeral scope preserved, restored caller data admitted before delivery; IDs, usage15, toolJSON and terminal verified. Four operations created no Chats or nativeTool effects, APIkeypolicy unchanged. Exact760/a621 with owned currentcore4e sourceoverlay, four fixedprovider and 20fakeNER HTTP/3984chars; realNN/paid0. Exact12SHA, containers/network/stage/auth absent, SSHclosed, managed0. Earlier firstFAILs retained. Production/directResponses/realLLM/Office result not implied.
+
+Luna uses the current buffered Responses profile: both outbound aresponses calls were effectively nonstreaming, while the native frontdoor served the requested JSON or SSE. This does not qualify native upstream Responses streaming or direct /openai/responses. Native error frame plus [DONE] terminates an error; it is not a successful completion.
+
+Retained API outcome SHA256: 27ace91658722b1ff3cabf288d1c1674042f4a3ab0f46f3b70872bd67ebea6cc. Raw tag goal623-unsaved-jwt-20261208-145156: run95ec7073f16790307f4277158eb94c1d123daba12846185d769dbe57138fba4d, receipt837b5e132c9a5328ad5f3e2bb98ecec575c0a4bd4e546e011b87dfdc1c492e9b. Earlier cd10/bd609/045339 and local22c failures remain immutable.
+
+### Same-pass dynamic string closure, native NoNN qualification (2026-12-08)
+
+Isolated candidate 24264015ef3ee4114e661ad2463f97c17e2aba68, based on 6b8439e9, adds nine runtime lines in the existing gateway guardrail. After all detector batches populate the same Session, the existing slot owner closes exact known values only in dynamic string leaves. Actual numeric JSON slots retain their Detector decision and types; machine keys, signed protocol/trusted fields and approved static/schema pieces are unchanged. Percent-encoded URI closure reuses the existing decoded-URI owner, Session token and URL binding. No new matcher, NER call, cache, quota, model, role exception or core patch is introduced.
+
+On the retained actual Office8e input and seven recorded NER batches, source replay closes fifteen dynamic text/XML leaves. The actual tools and approved developer input stay byte-exact, and the unchanged Session matcher finds no remaining substitutions in the candidate user input. This replay is a lower-seam diagnostic with a fresh synthetic Session secret, not a re-emittable signed request or proof that the native child now executes.
+
+ONE exact image760 native test window, managed Run094f2bd270894f6eb437f96dc3212ae4 / tag goal623-string-leaf-nonn-20261208-145633, passed all three selected tests in 32.78s, skipped0/errors0/failures0: same-pass company/phone/XML closure with typed-number preservation; percent-encoded URI round-trip; and the unchanged prior known-INN/numeric-order-id negative. Existing native Python3.13.16, LiteLLM1.105.1, PyJWT2.15.0 and pydantic2.13.4 imported successfully; staged guard/test SHA matched the exact candidate before execution. Limits were 1GiB/1CPU/PIDs128/networknone/tmpfs64MiB; peak memory567017472bytes, OOM0. The earlier local fastapi-import failure remains separately retained and is not relabelled PASS.
+
+All six remote evidence hashes matched local copies. The exited container (PID0/exit0) was removed, exact remaining list was empty, task stage was absent and SSH finally closed; managed cleanup was confirmed with zero processes, fresh status active[]/pending0. No app, native child, real NER, paid call or production setting changed. The original Office8e FAIL and the user-deferred numeric-policy choice remain preserved; broader Office/whole-GOAL acceptance is still pending.
+
+Private native run: `local/goal623-stage1/response-barrier-isolated/goal623-string-leaf-nonn-20261208-145633/run.safe.json`,
+SHA256 `70148123d74853434576ecfbf85aa4dea641a5b16c3f6f88f0ae91edc6292e0c`.
+The existing `office-complete-contract-preparation/source-plan.safe.json`
+namespace `same_pass_string_leaf_closure_20261208` contains the retained replay,
+native test hashes, limits and exact cleanup references.
