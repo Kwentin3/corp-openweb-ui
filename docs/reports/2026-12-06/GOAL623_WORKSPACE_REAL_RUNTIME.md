@@ -4,6 +4,66 @@
 
 Владелец поручил продолжить полный GOAL. Принятый последовательный HTTPS baseline отдельного текста сохраняется; он не подтверждает полный Workspace-ход. Первый независимый v11 дал FAIL; после ограниченной доработки тот же набор прошёл как seen-регрессия. Новый независимый итог также FAIL; критерии не изменены. Защита рабочего портала OFF; PRODUCT PASS и разрешение на включение не заявляются.
 
+## Продолжение 08.12: Office остановлен на повторениях внутри одного прохода
+
+Полный Office parent-child Run `8e19647ad9874643bc0dd4fe254b0935` не прошёл.
+Первый запрос сохранил полный контекст и разрешённый неизменный Skill body;
+но некоторые компании и телефоны, уже распознанные в обычном тексте, остались
+открытыми в XML того же запроса. Первое «Заполните» было ошибочно распознано как
+LOC и заменено; второе осталось исходным. Строгий `Session.record_call` остановил
+`$.prompt` до дочернего вызова и OfficeCLI. Это дефект маскирования, а не повод
+ослабить проверку raw tool arguments или вводить исключение для отдельного слова.
+
+5519 raw argument deltas в точности составляют `arguments.done`, а `$.prompt`
+побайтно совпадает с actual protected user input: модель не восстановила оригиналы
+самостоятельно. `_mask_many` сначала получает все семь NER batches и только затем
+создаёт tokens; новое знание текущего прохода не закрывает повторения во всех
+динамических фрагментах. Требуется координация существующих `_mask_spans`,
+`Session.token` и `Session.mask_known`, без нового matcher, NER-запроса или core.
+
+Продуктовый выбор остаётся открытым: прежние negative tests оставляют `order_id`
+исходным, даже если те же цифры уже распознаны как ИНН. Вопрос владельцу отправлен:
+скрывать все уже известные значения либо сохранять исключение по несекретному полю.
+Числовой тип после восстановления сохраняется; принятое правило банковского
+контекста для ещё неизвестных 20 цифр не меняется. Изолированный draft не
+квалифицирован и не интегрирован; ожидания negative tests не переписаны.
+
+Retained cause SHA256 `c7ca0d754e379cbe4ff10fc2009e09442e98dd3473185a3e234b60c7684a20ef`;
+source/gold collision analysis `73e92cc12f751c1aad847c6e277120f30bec22a36dbf686e241dccb1f2a17220`.
+На существующем наборе6ae нет точных gold↔negative value collisions; это не
+доказывает отсутствие влияния на качество и не заменяет решения владельца.
+Сохранены22 evidence files/8401778B с точными SHA, один File и один Chat удалены
+через native DELETE200; свои containers/network/stage/auth отсутствуют, SSH закрыт,
+managed run завершён. Дочерних задач, CLI effects и платных LLM вызовов нет.
+Новый NER-child DOCX, ordinary41 и реальная пользовательская приёмка остаются открыты.
+
+## Продолжение 08.12: WebUI artifact сохранён как baseline до image fix
+
+[Native export CI320](https://github.com/Kwentin3/corp-openweb-ui/actions/runs/48026753121)
+успешно собрал source `7deb56a2f5eb43e4038707ca6f5ac1be4dc764c7`:
+image `sha256:134d62daeeb54c1f709546f470146017a453fcf02c0906ef1a97dbb3de8d2fbc`,
+artifact16152472243. ZIP SHA256
+`01bdd7959ee156d23ce9a3cc401c0f3285c10a4fd4f14d238d96a6c922f5f756`,
+gzip SHA256 `682fe47cef7974a61e784e809eea96e93a5057a5bb243fc1a3f00ebcad921ec1`;
+все12 internal checksums совпали. ZIP, gzip и receipts (3704199831B) сохранены
+в `local/goal623-stage1/webui-core-artifact-7deb-preparation/`, вне срока хранения
+GitHub artifact. Delivery receipt SHA256
+`cb2b21944b3f43a8e2e396daa8f6eb7774dc576a753594a01ccb732532ae0504`.
+
+Существующий native Dockerfile/installer проверил все три core candidates
+middleware2fde/router3f9b/main551. Финальный image inspector явно снимает
+middleware/router; main покрыт штатной проверкой полного трёхфайлового manifest.
+CI320 export не подменяет обязательный active-ci: отдельный CI319 на7deb успешен.
+Image import, deploy и включения privacy не было. Последующий image issuer fix
+меняет backend bundle:134d является PRE-fix baseline, итоговый образ нужно собрать
+после согласованного целостного кандидата.
+
+Native segmented transfer435,484s завершён в существующем bounded owner
+`ca4ddaf542c84f369b8a951749921273`, terminal0/cleanup/processes0. Временные
+segments/tails/URL/config/headers удалены. Первый9736 и его58904576B partial
+segments сохранены как исходное свидетельство connect timeout; внешняя причина
+не приписана. Повторных downloads/builds ради проверки уже принятого результата нет.
+
 ## Исходное реальное окно: отказ до провайдера
 
 Измеряемый runtime — `31f0cca9603906cf95d8fee90948fcec00ac5834`, отдельный API — source manifest `35d0c02d361adaed58a355ae67903301d10380cce4eb710ff4b128749daef950`, SM venv `838e2b80207e02b3`. Источники и backend проверены; дрейф окружения причиной отказа не является. Более поздние commits PR не приписываются этому измерению.
