@@ -259,8 +259,9 @@ async def seed_native_catalog(*, fixture, actors, budget_source, gateway,
         if result is None:
             raise AssertionError("Native Model seed failed: " + row["id"])
     for row in fixture["skills"]:
-        result = await Skills.insert_new_skill(row["user_id"], SkillForm(**{key: row[key]
-            for key in ("id", "name", "content", "access_grants")}))
+        result = await Skills.insert_new_skill(row["user_id"], SkillForm(
+            **{key: row[key] for key in ("id", "name", "content", "access_grants")},
+            **{key: row[key] for key in ("description", "meta", "is_active") if key in row}))
         if result is None:
             raise AssertionError("Native Skill seed failed: " + row["id"])
     for row in fixture["tools"]:

@@ -1499,3 +1499,90 @@ owned containers/network/stage/auth отсутствуют, SSH закрыт. Na
 Browser FilePicker/preview и реальная DOM-видимость предупреждения остаются
 непроверенными; Socket delivery не подменяет их. Этот срез не закрывает другие
 model/API пути, real-model usefulness или весь GOAL623; production privacy OFF.
+
+## 08.12: браузерный FilePicker, preview и видимое original-image предупреждение
+
+Следующее окно закрыло указанный выше DOM-пробел в ограниченном техническом
+scope. На canonical `40537f82…` с image issuer `411a29c7…`, exact a621/760 и
+прежним stock COW overlay middleware2fde/router3f9b/main551 обычный пользователь
+вошёл через DOM-форму native Auth, выбрал Luna, открыл **More → Upload Files →
+native FileChooser** и загрузил тот же PNG `2a8c539d…`. Preview реально виден,
+его natural size — **683×90**; API-запросы UI и Config не подменялись.
+Существующий bounded owner запускал стандартный Playwright1.64.1/native Chrome
+под общим Windows Job с лимитом32 процессов, без token injection.
+
+Все три исходных QA FAIL сохранены: `f395a969…` остановился на недоступном
+host-publish назначении SSH-forward, затем обнаружил чтение ещё записываемого
+result JSON; внешняя причина отказа не приписывается. `ace14b0f…` прошёл DOM-login
+и выбор Luna, но остановился на устаревшем `#chat-input-actions`. После native
+bridge-IP forward, atomic SFTP rename, исправления lifetime failure capture и
+source-backed More/Upload Files locators Run `48d44d6f51d04294af7a1033d471af70`
+дошёл до предупреждения и ответа, сохранив **exit1** из-за старого счётчика
+frontend POST `/chats/new`. Ни один из этих raw reports не переименован в PASS.
+
+В `48d44…` видимая строка сообщает о передаче оригинала внешней ИИ-модели до
+ответа; native CSS показывает ellipsis, полный текст сохранён в innerText
+видимого status control. Оба screenshot осмотрены владельцем: upload/preview,
+предупреждение и затем native title `Image discussion` с «Изображение получено.».
+Это actual DOM outcome, а не вывод из прежнего Socket receipt. Фактически
+выполнены **4 фиксированных provider calls**: main и genuine native Tasks
+`title_generation`, `follow_up_generation`, `tags_generation`; реальные
+LLM/API/NN/OCR/Search/Fetch и платные вызовы — **0**. Все четыре полных context
+сохранены; native main содержал **54 tools / 51 schema roles**. Profile, schema
+protected-AFTER→wire и Session reconstruction не урезались. Signed full URI
+остаётся `75bd716c…`, decoded PNG SHA — `2a8c539d…`.
+
+Четыре context comparisons доказывают before↔after внутри browser seed, но не
+full published Skill metadata parity: caller493 пропустил `description/meta/is_active`.
+Из fixture потеряны 163 символа description Skill9c; это точно объясняет разницу
+developer15252 против real3 15415. Это дефект fixture, не production runtime.
+В canonical QA исправлено создание native `SkillForm`: три optional поля
+копируются при наличии, как в ранее принятом real3 caller403. Обязательные поля
+и ACL не изменены; нового helper, fixture или runtime пути нет. Эта правка не
+переименовывает прошлое окно в проверку полной published metadata parity.
+
+Восемь добавленных tools — штатные `builtin:` memory methods `add_memory`,
+`delete_memory`, `list_memories`, `list_memory_paths`, `read_memory_path`,
+`replace_memory_content`, `search_memories`, `update_memory`: browser передал
+`memory:true`. Все восемь имеют native public roles; их неизменные схемы не
+увеличивают NER-вход. Прежние10,639s относятся к своему full7/plain/трём actors,
+real NER и main-only scope46/43. Первый image-чат, fake NER и три Tasks — другая
+нагрузка; секунды на54/51 не переносим. Полную Skill metadata и memory flag нужно
+учесть в уже предстоящей квалификации целостного кандидата. Отдельного нового
+perf gate только из-за восьми public schemas не создаём. Source-only delta и
+точные источники сохранены в существующем
+`office-complete-contract-preparation/source-plan.safe.json`, SHA
+`bc9411e1774e3766d75234b8bc12c5f0d3d9d69002795d670e02abaa7ce847bf`.
+
+Первый Chat здесь штатно создаёт server: UI отправил `parent_id:null` и
+`chat_id:null`, native main сохранил новый root
+`44d33ecc-0b50-48e6-a6c8-d4b3be3f2d33`. Genuine issuer читает owned Chats;
+SQL-first receipt/checkpoint owner записывает и перечитывает assistant metadata
+до выдачи provider output. Exact core2fde проверяет успешное final Chat upsert
+перед native background Tasks. Actual Tasks и их послеcommit title effect
+подтверждают bounded persistence; Socket сам по себе доказательством БД не
+считается. Отдельная postrun оценка retained evidence дала **13/13** адресных
+source/context сравнений без нового приложения. Исходный exit1 остаётся;
+независимый serialized whole-row getter после ответа и logical Chat DELETE
+не исполнены из-за старого counter. Это диагностические ограничения данного
+среза, а не отсутствующий product fact приёмки первого native Chat.
+
+File удалён native DELETE200; собственная временная COW DB удалена при teardown.
+Все **27 remote/local evidence SHA** совпали; containers/network/stage/auth
+отсутствуют, SSH/tunnel/browser закрыты, managed cleanup подтверждён,
+`active=[]/pending=0`. SDK venv намеренно сохранён для остального GOAL. Пределы:
+local600/WUI300/GW360 s, remote2 GiB и 1+1 CPU, P128 на контейнер, local P32,
+provider hardcap4, fake NER64/128k. Нового SLA, vision quality, whole-run PASS
+или полного PRODUCT PASS нет; production privacy OFF, numeric policy HOLD.
+
+Приватный raw root в `local/goal623-stage1/`:
+`full-ui-buffered-three-preparation/current-combined-preparation/goal623-browser-image-20261208-111850/`.
+Screenshots сохранены локально, не опубликованы.
+
+| Артефакт | SHA256 |
+| --- | --- |
+| `run.safe.json` — исходный exit1 и exact cleanup | `0fcb684d741132a7a0f8d18d0562cfbdb304a641f7ab8fdd74a3daa83ae3f73f` |
+| `webui/browser-result.private.json` — actual DOM/FileChooser/preview/warning | `d89de4c4f566a98eeef0ca0642512442fc3d019b2cbfee394a437ceadf459253` |
+| `webui/browser-filepicker-preview.png` | `081a263ed82a8394d87ff9e0aa77444763d8bf6097328dd10c6176db788f1eb2` |
+| `webui/browser-original-image-warning.png` | `254fb624f3611541c8088fb0a8d8ceb02566f9fce57865983e8baf54ed6813a2` |
+| `user-image-original-preparation/browser-preparation/retained-48d44-dom-persistence.safe.json` — отдельная postrun оценка | `a60d207ffac3c7ca9760ec120c2b10e02dec6a042db5d785ebd6cd1c4c9abf05` |
