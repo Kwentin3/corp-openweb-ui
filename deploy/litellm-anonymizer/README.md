@@ -234,7 +234,13 @@ requires signed exact hashes for user originals with notice or a masked Office
 render. The original CC `image_url.url` and Responses `input_image.image_url`
 slots are checked before translator normalization. Role labels and arbitrary
 image/tool flags grant no exception. A finalized Office render has no automatic
-user-original permission.
+user-original permission. For saved user images, the native file/image loader
+owns file access and preparation. Only a successfully resolved `data:image/`
+value may enter `user_original_sha256`; an unchanged File URL after denied or
+failed loading grants neither original-image permission nor a notice. The hash
+covers the full prepared URI, separately from the uploaded file or decoded
+image bytes. Native preparation is preserved; no pixel-equivalence guarantee
+or new image transformation is introduced here.
 
 Verified `trusted_inputs` attach an exact processed-text hash and masked file
 source receipt to a native tool call ID. The guardrail reuses the actual pinned

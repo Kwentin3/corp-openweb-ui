@@ -810,6 +810,68 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
             rejected = await issuer.native_anonymizer_permissions(body, metadata, request, None, CHAT)
             self.assertEqual(rejected["operations"], {})
 
+    async def test_unresolved_saved_file_url_has_no_original_image_hash_or_notice(self):
+        address = "/api/v1/files/" + OTHER + "/content"
+        records = {"user": {"role": "user", "content": "Inspect", "files": [{"type": "image", "url": address}]}}
+        chats = ModuleType("open_webui.models.chats")
+        chats.Chats = SimpleNamespace(get_chat_by_id_and_user_id=AsyncMock(
+            return_value=SimpleNamespace(chat={"history": {"messages": records}})))
+        tools = ModuleType("open_webui.tools")
+        tools.builtin = SimpleNamespace()
+        for returned_none in (True, False):
+            with self.subTest(native_failure_returns_none=returned_none):
+                middleware = ModuleType("open_webui.utils.middleware")
+                middleware.convert_url_images_to_base64 = AsyncMock(
+                    side_effect=lambda body, **_: None if returned_none else body)
+                metadata = {"tools": {}}
+                request = SimpleNamespace(state=SimpleNamespace(metadata=metadata))
+                body = {"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": address}}]}]}
+                notice = AsyncMock()
+                with patch.dict(sys.modules, {"employee_budget_provenance": protocol, "open_webui.tools": tools,
+                        "open_webui.models.chats": chats, "open_webui.utils.middleware": middleware}):
+                    context = await issuer.native_anonymizer_permissions(body, metadata, request,
+                        SimpleNamespace(id=USER, role="user"), CHAT, event_emitter=notice)
+                self.assertEqual(context["images"]["user_original_sha256"], [])
+                self.assertEqual(request.state._corp_anonymizer_user_images, set())
+                self.assertEqual(body["messages"][0]["content"][0]["image_url"]["url"], address)
+                notice.assert_not_awaited()
+                self.assertFalse(getattr(request.state, "_corp_anonymizer_image_notice", False))
+
+    async def test_resolved_owned_image_keeps_exact_uri_hash_cache_and_single_notice(self):
+        address = "/api/v1/files/" + ANSWER + "/content"
+        # Opaque native-loader output: the issuer neither decodes nor processes pixels.
+        original = "data:image/png;base64,bmF0aXZl"
+        records = {"user": {"role": "user", "content": "Inspect", "files": [{"type": "image", "url": address}]}}
+        chats = ModuleType("open_webui.models.chats")
+        chats.Chats = SimpleNamespace(get_chat_by_id_and_user_id=AsyncMock(
+            return_value=SimpleNamespace(chat={"history": {"messages": records}})))
+        middleware, tools = ModuleType("open_webui.utils.middleware"), ModuleType("open_webui.tools")
+        tools.builtin = SimpleNamespace()
+        async def loaded(body, *, user):
+            self.assertEqual(user.id, USER)
+            self.assertEqual(body["messages"][0]["content"][0]["image_url"]["url"], address)
+            body["messages"][0]["content"][0]["image_url"]["url"] = original
+            return body
+        middleware.convert_url_images_to_base64 = AsyncMock(side_effect=loaded)
+        metadata = {"tools": {}}
+        request = SimpleNamespace(state=SimpleNamespace(metadata=metadata))
+        body = {"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": original}}]}]}
+        notice = AsyncMock()
+        with patch.dict(sys.modules, {"employee_budget_provenance": protocol, "open_webui.tools": tools,
+                "open_webui.models.chats": chats, "open_webui.utils.middleware": middleware}):
+            context = await issuer.native_anonymizer_permissions(body, metadata, request,
+                SimpleNamespace(id=USER, role="user"), CHAT, event_emitter=notice)
+            repeated = await issuer.native_anonymizer_permissions(body, metadata, request,
+                SimpleNamespace(id=USER, role="user"), CHAT, event_emitter=notice)
+        expected = hashlib.sha256(original.encode("utf-8")).hexdigest()
+        self.assertEqual(context["images"]["user_original_sha256"], [expected])
+        self.assertEqual(repeated["images"]["user_original_sha256"], [expected])
+        middleware.convert_url_images_to_base64.assert_awaited_once()
+        notice.assert_awaited_once()
+        self.assertEqual(notice.await_args.args[0]["data"]["action"], "anonymizer_image_disclosure")
+        self.assertIs(notice.await_args.args[0]["data"]["hidden"], False)
+        self.assertEqual(body["messages"][0]["content"][0]["image_url"]["url"], original)
+
     async def test_prepared_user_role_does_not_turn_tool_preview_into_original_image(self):
         original = "data:image/png;base64,USER"
         office = "data:image/png;base64,OFFICE"

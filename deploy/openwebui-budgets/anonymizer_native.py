@@ -874,8 +874,10 @@ async def native_user_image_hashes(body, request, user, root_chat_id):
             if parts:
                 loaded = {"messages": [{"role": "user", "content": parts}]}
                 await convert_url_images_to_base64(loaded, user=user)
+                # The native loader keeps unresolved URLs on failure (including
+                # denied Files). Only its resolved image data is disclosure authority.
                 cache.update(hashlib.sha256(url.encode("utf-8")).hexdigest() for url in _image_urls(loaded["messages"])
-                             if hashlib.sha256(url.encode("utf-8")).hexdigest() in actual)
+                             if url.startswith("data:image/") and hashlib.sha256(url.encode("utf-8")).hexdigest() in actual)
                 if actual <= cache:
                     break
     return sorted(actual & cache)
