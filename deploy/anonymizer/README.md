@@ -49,16 +49,25 @@ through the existing `/analyze` contract, so both source selections must change
 together. Exact package/asset pins, source factory, bounded development result
 and remaining acceptance are in the
 [candidate report](../../docs/reports/2026-12-05/GOAL623_SM_NATIVE_QUALITY_CANDIDATE.md).
-This documentation does not change deployed environment/source selectors or
-qualify the production service limits for this candidate.
+The selected SM838 environment was exercised in the bounded two-worker trial
+below. This documentation does not change deployed environment/source selectors
+or establish complete recognition-quality or user-workflow acceptance.
 
 Install the three checked-in unit files into `/etc/systemd/system/`, run
 `systemd-analyze verify` on those exact files, then `systemctl daemon-reload`
 and `systemctl enable --now anonymizer.service anonymizer-health.timer`.
-The initial one-worker process group has 4 GiB/2 CPU/96-task hard limits on the
-8 GiB VPS. Choose the final limits from the accepted model measurements rather
-than multiplying workers speculatively. `systemctl stop anonymizer.service`
-stops its complete cgroup. The detector's 30-second hard worker timeout must
+The unit defaults to two sync workers, one thread each, within the same
+4 GiB/2 CPU/96-task hard limits on the 8 GiB VPS. On 2026-12-08, a bounded
+TTIN1→2/TTOU2→1 trial of the explicitly selected spaCy/SM838 environment and source
+completed the actual three-user full-context workload in **10.334188145 s**
+against the strict 15-second limit (299 checks, nine fixed LLM leaves, paid0).
+Observed API cgroup memory peak was **954863616 B**, with no OOM/max events.
+The trial restored one worker; checking in this default does not deploy it.
+Earlier one-worker SLA failures remain evidence, and this fixed-LLM result
+does not establish browser UX, complete quality acceptance or a general SLA.
+See the [runtime report](../../docs/reports/2026-12-06/GOAL623_WORKSPACE_REAL_RUNTIME.md).
+`systemctl stop anonymizer.service` stops its complete cgroup.
+The detector's 30-second hard worker timeout must
 remain below the regex library's 60-second skip-on-timeout behavior.
 
 ## TLS, GATE and direct gateway requests
