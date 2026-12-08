@@ -797,6 +797,11 @@ class CorporateAnonymizer(CustomGuardrail):
         mask_keys = list(dict.fromkeys(zip(zip(prepared, contexts, source_kinds), numeric_types)))
         masked = {(item, number): self._mask_spans(item[0], spans_by_input[item], state, json_type=number)
                   for item, number in mask_keys}
+        # Reuse the decoded-URI owner after every batch has issued its tokens.
+        # Dynamic string closure below then masks the complete original URI.
+        for url in decoded_urls:
+            if state.session.mask_known(encoded_urls[url]) != encoded_urls[url]:
+                state.token(url[0], "URL")
         rewritten = [masked[key] for key in zip(zip(prepared, contexts, source_kinds), numeric_types)]
         for original, changed in zip(texts, rewritten):
             # Whole original URL approval comes from the signed source owner.
@@ -1304,6 +1309,10 @@ class CorporateAnonymizer(CustomGuardrail):
                         raise ContextUnavailable("Подписанная история провайдера содержит исходные данные; требуется точное защищённое состояние, отправка остановлена.")
                     raise ContextUnavailable("Чувствительные данные в машинном ключе/идентификаторе схемы; отправка остановлена.")
                 current = container[key] if isinstance(container, list) else _get(container, key)
+                if protected is False and kind == "text" and isinstance(current, str):
+                    # All detector batches have now populated this same Session.
+                    # Close only dynamic string leaves; numeric slots keep their field decision.
+                    changed = state.session.mask_known(changed)
                 if type(current) in (int, float) and changed == original:
                     continue
                 if isinstance(container, list):

@@ -111,6 +111,44 @@ class NumericJsonBoundaryTest(unittest.IsolatedAsyncioTestCase):
         base = self.session.token("1234567890", "INN_RU")
         self.assertEqual(self.session.mask_known("1234567890"), base)
 
+    async def test_same_pass_closes_dynamic_strings_without_changing_numeric_field_decision(self):
+        company, phone = '\u041e\u041e\u041e "\u0420\u043e\u043c\u0430\u0448\u043a\u0430"', '+7 (495) 123-45-67'
+        first = company + " / " + phone
+        self.detected[(first, ("party",))] = [
+            {"start": 0, "end": len(company), "entity_type": "ORGANIZATION", "score": 1.0},
+            {"start": len(company) + 3, "end": len(first), "entity_type": "PHONE_NUMBER", "score": 1.0},
+        ]
+        self.sensitive(1234567890, ["inn"])
+        value = {"party": first, "xml": "<w:t>" + first + "</w:t>",
+            "inn": 1234567890, "order_id": 1234567890, "amount": 60_000, "active": True, "optional": None}
+        _, text = await self.mask(value)
+        hidden = json.loads(text)
+        self.assertNotIn(company, hidden["xml"])
+        self.assertNotIn(phone, hidden["xml"])
+        self.assertTrue(hidden["xml"].startswith("<w:t>"))
+        self.assertTrue(hidden["xml"].endswith("</w:t>"))
+        self.assertEqual(hidden["xml"], "<w:t>" + hidden["party"] + "</w:t>")
+        self.assertEqual(hidden["order_id"], value["order_id"])
+        self.assertIs(type(hidden["order_id"]), int)
+        self.assertEqual(hidden["amount"], value["amount"])
+        self.assertIs(hidden["active"], True)
+        self.assertIsNone(hidden["optional"])
+        self.assertEqual(await self.restore(text), value)
+        self.assertEqual(len(self.sent), 6)  # Existing contexts, no closure NER call.
+
+    async def test_same_pass_closes_percent_encoded_uri_through_existing_url_owner(self):
+        from urllib.parse import quote
+        company = '\u041e\u041e\u041e "\u0420\u043e\u043c\u0430\u0448\u043a\u0430"'
+        self.detected[(company, ("party",))] = [
+            {"start": 0, "end": len(company), "entity_type": "ORGANIZATION", "score": 1.0}]
+        value = {"party": company, "url": "https://example.org/source/" + quote(company)}
+        _, text = await self.mask(value)
+        hidden = json.loads(text)
+        self.assertIsNotNone(MARKER.fullmatch(hidden["url"]))
+        self.assertNotIn(quote(company), hidden["url"])
+        self.assertEqual(await self.restore(text), value)
+        self.assertEqual(len(self.sent), 3)
+
     async def test_checkpoint_resume_and_unissued_variants_fail_closed(self):
         self.sensitive(1234567890, ["inn"])
         _, text = await self.mask({"inn": 1234567890, "string": "1234567890"})
