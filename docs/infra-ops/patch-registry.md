@@ -82,7 +82,15 @@ EOF completion owner. Теперь эта ветка использует privat
 error/disconnect cleanup сохраняют прежних владельцев. Новый parser, response
 buffer, сервис или БД не добавлены. Результаты строки выше относятся к `2fde`;
 новый source-кандидат прошёл 11 локальных installer/native-AST групп и пять
-адресных completion units. Native JWT HTTP-матрица на нём ещё не запускалась.
+адресных completion units. Native run `52821e` (gateway760/stocka621 + source
+overlay) затем прошёл 57 проверок обычного JWT HTTP: CC/Responses × JSON/SSE,
+полный контекст, receipt, восстановленные текст/аргументы, ID/usage/terminal,
+четыре ephemeral operation, no Chat writes/native tool effects. Usage SSE
+запрошен стандартным opt-in; CC-only поле штатно удалено Responses converter.
+Default-no-opt-in FAIL `045339` сохранён. Model/detector/billing leaves fixed,
+production и paid модели не приняты; error frame + `[DONE]` — завершение ошибки,
+а не успешный terminal. Полная qualification прежнего server-tools пути остаётся
+результатом `2fde`, новый accepted native scope — generic unsaved API.
 
 Охват и оговорки ведутся в [#630](https://github.com/Kwentin3/corp-openweb-ui/issues/630)
 и [GOAL #623](https://github.com/Kwentin3/corp-openweb-ui/issues/623).

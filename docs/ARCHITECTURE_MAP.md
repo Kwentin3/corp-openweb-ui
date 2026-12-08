@@ -158,9 +158,15 @@ generic HTTP stream получает собственный private `client-tool
 не добавлены. Native JWT CC JSON принят в `bd609e`, CC stream отказал из-за
 отсутствующего completion seam, Responses ×2 не запускались. Эти факты и
 прежняя квалификация `2fde282e` не являются приёмкой нового source-кандидата;
-его изменённый generic путь и HTTP-матрица требуют отдельного результата.
+его изменённый generic путь квалифицируется отдельным результатом.
 Source-кандидат прошёл 11 локальных installer/native-AST групп и пять адресных
-completion units; приложения, gateway и HTTP-матрица на нём ещё не запускались.
+completion units. Затем native `52821e` принял 57 проверок обычного JWT HTTP:
+CC/Responses × JSON/SSE, четыре ephemeral operation, полный контекст,
+восстановленные text/tool arguments, ID/usage/terminal, отсутствие Chat writes
+и серверного исполнения API tools. Stream usage запрошен штатным opt-in;
+Responses converter удаляет CC-only параметр и сохраняет native response usage.
+Exact gateway760/stocka621 с owned source overlay, внешние leaves фиксированы;
+production, paid model и direct `/openai/responses` этим не квалифицированы.
 Кандидаты служебных Tasks и API без сохранённого чата используют тот же codec,
 auth signer и carrier. Service Pipe проверяет actor/chat/call/model/task до
 возврата служебного результата. Для API сервер создаёт operation UUID;

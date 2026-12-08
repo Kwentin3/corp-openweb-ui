@@ -120,12 +120,19 @@ native error terminator.
 The `4e5586d7` middleware candidate addresses actual ordinary-JWT CC stream
 refusal `anonymizer_response_completion_unavailable` (run `bd609e`). That run's
 CC JSON positive and two unrun Responses cases remain unchanged evidence.
-The new generic completion path requires its own native HTTP qualification;
-the earlier `2fde282e` package results do not qualify this candidate.
+The earlier `2fde282e` package results do not qualify this candidate.
 The source candidate passed the existing installer/native-AST verification
 (11 groups, including generic success/truncation/error/late-data/disconnect/OFF)
-and five selected completion units. These are local source-bound checks, not
-the still-unrun native four-mode HTTP matrix.
+and five selected completion units. Separately, native run `52821e` on exact
+`760609a0` gateway / stock `a6212d0e` plus the owned source overlay passed
+57 checks for ordinary password-JWT HTTP: CC and Responses, each JSON/SSE,
+with full context, signed ephemeral operations, restored text/tool arguments,
+native IDs/usage/terminals and no Chat writes or native tool execution.
+The two frontdoor stream inputs request standard `include_usage`; the native
+Responses converter omits this CC-only field and returns native response usage.
+The preceding default-no-opt-in usage assertion failure `045339` is retained.
+These fixed external model/detector/billing leaves prove neither paid-model
+behavior nor production deployment, API keys or direct `/openai/responses`.
 
 The main tool loop flushes admitted deltas and harvests its existing queue before
 one EOF completion call. EOF-only reasoning/function completed mutations/emits
