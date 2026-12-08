@@ -2,15 +2,15 @@
   "upstream_version": "0.12.2",
   "upstream_commit": "6a18585ff4c2e5f6805f682222cfbc46dc669ef8",
   "baseline_sha256": "d0c6eb1d111db4f977da98d14f2f0f668b828729f304469cebb9d11d8cf35201",
-  "candidate_sha256": "2fde282ed365fd0aacd4bf1159f8282377a5435738eb7faa1ba42fadd7153675",
-  "patch_sha256": "e77acd1c7276981ad5cf262f423499ec68f5ab874b5c0bedff22def1cc313253",
-  "scope": "existing response admission/checkpoint package: pre-effects native completion and SQL-first admitted partial output; adapter disabled by default",
+  "candidate_sha256": "4e5586d7218a85e59dff94c779bea07c33a3f6a3202275abd838f91c9181eee5",
+  "patch_sha256": "27a36ae8b9838846b31ab8b7e135a6a25bc897309fdaba7035232dd16f66f04b",
+  "scope": "existing response admission/checkpoint package: pre-effects completion and SQL-first admitted partial output; generic client-owned API stream EOF finalization; adapter disabled by default",
   "files": [
     {
       "path": "backend/open_webui/utils/middleware.py",
       "baseline_sha256": "d0c6eb1d111db4f977da98d14f2f0f668b828729f304469cebb9d11d8cf35201",
-      "candidate_sha256": "2fde282ed365fd0aacd4bf1159f8282377a5435738eb7faa1ba42fadd7153675",
-      "patch_sha256": "e77acd1c7276981ad5cf262f423499ec68f5ab874b5c0bedff22def1cc313253",
+      "candidate_sha256": "4e5586d7218a85e59dff94c779bea07c33a3f6a3202275abd838f91c9181eee5",
+      "patch_sha256": "27a36ae8b9838846b31ab8b7e135a6a25bc897309fdaba7035232dd16f66f04b",
       "retirement": "pinned upstream owns equivalent pre-output selection, terminal propagation and durable tool checkpoints; affected native SQL/history acceptance passes without this part"
     },
     {

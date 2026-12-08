@@ -394,7 +394,8 @@ class Filter:
             return False
         require(type(__provider_response_streaming__) is bool, "anonymizer_response_actual_mode_missing")
         if __provider_response_streaming__:
-            require(__provider_response_completion__ == "server-tools-v1", "anonymizer_response_completion_unavailable")
+            require(__provider_response_completion__ in ("server-tools-v1", "client-tools-v1"),
+                    "anonymizer_response_completion_unavailable")
         require(decision.get("protected") is True
                 and metadata.get(ISSUED_SCOPE) is decision.get("scope")
                 and isinstance(body, dict)
@@ -404,6 +405,26 @@ class Filter:
         require(isinstance(producer, dict)
                 and producer["receipt"]["producer"]["call_id"] == decision["scope"]["call_id"],
                 "anonymizer_response_producer_missing")
+        if __provider_response_completion__ == "client-tools-v1":
+            # The generic core branch has no executor. Admit this capability
+            # only for the API scope this request owner already issued after
+            # native_api_return_permissions checked the same-caller tool path.
+            scope = decision["scope"]
+            require(scope.get("category") == "api"
+                    and getattr(__request__.state, "metadata", None) is metadata
+                    and getattr(__request__.state, "auth_type", None) in {"api_key", "jwt"}
+                    and getattr(getattr(__request__.state, "user", None), "id", None)
+                    == metadata.get("user_id") == scope.get("user_id")
+                    and getattr(__request__.state, API_OPERATION, None) == scope.get("operation_id")
+                    == producer["receipt"]["producer"].get("operation_id")
+                    and producer["receipt"].get("root_chat_id") is None
+                    and not metadata.get("tools")
+                    and metadata.get("task") in (None, "")
+                    and metadata.get("internal") in (None, False)
+                    and not getattr(__request__.state, "internal", False)
+                    and not any(metadata.get(name) for name in (
+                        "chat_id", "message_id", "session_id", "user_message_id", "assistant_message_id", "automation_id")),
+                    "anonymizer_response_client_context")
         return True
 
     async def provider_response(self, body: dict, __body__: dict = None, __metadata__: dict = None,
@@ -486,6 +507,8 @@ class Filter:
                 "anonymizer_response_not_selected")
         require(__provider_response_streaming__ is True and type(__provider_response_pending_effects__) is bool,
                 "anonymizer_response_completion_context")
+        require(__provider_response_completion__ != "client-tools-v1" or __provider_response_pending_effects__ is False,
+                "anonymizer_response_client_effects")
         producer = __request__.state._corp_anonymizer_native_producers[id(__metadata__)]
         if producer.get("provider_error") is not None:
             raise HTTPException(status_code=502, detail=producer["provider_error"])

@@ -151,6 +151,16 @@ terminal-случая остановлены до выдачи. Существу
 shared session сохраняется. Это временный bounded DockerRun с source overlay,
 не новый release image, browser или приёмка всего портала. Потеря uncommitted
 partial при штатном tasks cleanup после DB failure остаётся явным ограничением.
+08.12 source-кандидат того же пакета меняет только middleware на `4e5586d7`:
+generic HTTP stream получает собственный private `client-tools-v1` EOF finalizer,
+без серверного исполнения возвращённых API tools. Тот же Filter проверяет receipt
+каждого объекта и завершение до `[DONE]`; новый parser, buffer, сервис или БД
+не добавлены. Native JWT CC JSON принят в `bd609e`, CC stream отказал из-за
+отсутствующего completion seam, Responses ×2 не запускались. Эти факты и
+прежняя квалификация `2fde282e` не являются приёмкой нового source-кандидата;
+его изменённый generic путь и HTTP-матрица требуют отдельного результата.
+Source-кандидат прошёл 11 локальных installer/native-AST групп и пять адресных
+completion units; приложения, gateway и HTTP-матрица на нём ещё не запускались.
 Кандидаты служебных Tasks и API без сохранённого чата используют тот же codec,
 auth signer и carrier. Service Pipe проверяет actor/chat/call/model/task до
 возврата служебного результата. Для API сервер создаёт operation UUID;

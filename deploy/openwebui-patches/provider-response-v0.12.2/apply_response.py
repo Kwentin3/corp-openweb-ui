@@ -6,7 +6,8 @@ from pathlib import Path
 
 BASELINE = 'd0c6eb1d111db4f977da98d14f2f0f668b828729f304469cebb9d11d8cf35201'
 PREVIOUS_CANDIDATE = '9fc3dcd88fd41205ac89d2da7b2a43861e27a87c49669a98fcdcc969238f3639'
-CANDIDATE = '2fde282ed365fd0aacd4bf1159f8282377a5435738eb7faa1ba42fadd7153675'
+COMPLETION_PREDECESSOR = '2fde282ed365fd0aacd4bf1159f8282377a5435738eb7faa1ba42fadd7153675'
+CANDIDATE = '4e5586d7218a85e59dff94c779bea07c33a3f6a3202275abd838f91c9181eee5'
 ROUTER_BASELINE = '0039f04db833b705f2e64b9ed168efdcd93bb07b699a96e5ebb898f75960a829'
 ROUTER_PREVIOUS_CANDIDATE = '7b6278d472896100bfabae81221842e219058c329d33bc68ff0927586a2ded5d'
 ROUTER_CANDIDATE = '3f9b13e30d36156e232e63b2ac35ea2a5450f70e57c1138472d2dc05912ba6c0'
@@ -499,6 +500,69 @@ ROUTER_REFINEMENTS = (('from pydantic import BaseModel, ConfigDict\n',
   '                headers=_clean_proxy_headers(r.headers),\n'
   '                background=BackgroundTask(cleanup_response, r),\n'
   '            )\n'))
+CLIENT_STREAM_REFINEMENTS = (
+    ("extra_params.get('__provider_response_completion__') != 'server-tools-v1'",
+     "extra_params.get('__provider_response_completion__') not in ('server-tools-v1', 'client-tools-v1')"),
+    ("                    '__response_status__': response.status_code,\n"
+     "                    **extra_params,\n"
+     "                }\n"
+     "                barrier_functions = await get_provider_response_filters(",
+     "                    '__response_status__': response.status_code,\n"
+     "                    **extra_params,\n"
+     "                    # This branch returns caller-owned tools and never executes them.\n"
+     "                    # Its EOF finalizer is separate from the server tool loop.\n"
+     "                    '__provider_response_completion__': 'client-tools-v1',\n"
+     "                }\n"
+     "                barrier_functions = await get_provider_response_filters("),
+    ("                async for data in original_generator:\n"
+     "                    if barrier_functions:",
+     "                done_frame = None\n"
+     "                async for data in original_generator:\n"
+     "                    if barrier_functions:"),
+    ("            try:\n"
+     "                message = {}\n"
+     "                outlet_task = None\n",
+     "            upstream_closed_by_filter = False\n"
+     "            try:\n"
+     "                message = {}\n"
+     "                outlet_task = None\n"),
+    ("                    if filter_functions:\n"
+     "                        line = data.decode('utf-8', 'replace') if isinstance(data, bytes) else data\n",
+     "                        if done_frame is not None and frame.strip() and not frame.startswith(':'):\n"
+     "                            await provider_response_filter_handler(\n"
+     "                                response, None, request, barrier_functions, filter_context, filter_extra_params\n"
+     "                            )\n"
+     "                        if frame.startswith('data:') and frame[5:].strip() == '[DONE]':\n"
+     "                            # Read through EOF before releasing the native transport terminator.\n"
+     "                            done_frame = data\n"
+     "                            continue\n"
+     "                    if filter_functions:\n"
+     "                        line = data.decode('utf-8', 'replace') if isinstance(data, bytes) else data\n"),
+    ("                if outlet_task is not None:\n"
+     "                    await asyncio.shield(outlet_task)\n",
+     "                if barrier_functions:\n"
+     "                    filter_extra_params['__provider_response_pending_effects__'] = False\n"
+     "                    await provider_response_filter_handler(\n"
+     "                        response, {}, request, barrier_functions, filter_context,\n"
+     "                        filter_extra_params, filter_type='provider_response_complete',\n"
+     "                    )\n"
+     "                    if done_frame is not None:\n"
+     "                        if outlet_enabled and message and outlet_task is None:\n"
+     "                            ctx['assistant_message'] = message\n"
+     "                            outlet_task = asyncio.create_task(outlet_filter_handler(ctx))\n"
+     "                        yield done_frame\n"
+     "                if outlet_task is not None:\n"
+     "                    await asyncio.shield(outlet_task)\n"),
+    ("            except Exception as e:\n"
+     "                log.exception('Chat completion stream failed mid-response: %s', e)\n",
+     "            except Exception as e:\n"
+     "                upstream_closed_by_filter = isinstance(e, ProviderResponseFilterError)\n"
+     "                log.exception('Chat completion stream failed mid-response: %s', e)\n"),
+    ("                    if hasattr(original_generator, 'aclose'):\n",
+     "                    if not upstream_closed_by_filter and hasattr(original_generator, 'aclose'):\n"),
+)
+REFINEMENTS += CLIENT_STREAM_REFINEMENTS
+
 MAIN_REPLACEMENTS = (('    async def process_chat(request, form_data, user, metadata, model, tasks=None):',
   '    async def process_chat(request, form_data, user, metadata, model, tasks=None,\n'
   '                           *, response_errors_via_events=False):'),
@@ -523,13 +587,15 @@ def apply(root, *, check=False):
         source = path.read_bytes()
         digest = hashlib.sha256(source).hexdigest()
         if digest != candidate:
+            completion_predecessor = relative == 'utils/middleware.py' and digest == COMPLETION_PREDECESSOR
             previous = ((relative == 'utils/middleware.py' and digest == PREVIOUS_CANDIDATE)
                         or (relative == 'routers/openai.py' and digest == ROUTER_PREVIOUS_CANDIDATE))
-            if digest != baseline and not previous:
+            if digest != baseline and not previous and not completion_predecessor:
                 raise RuntimeError(f'Unsupported provider-response {relative} sha256={digest}')
             refinements = (REFINEMENTS if relative == 'utils/middleware.py' else
                            ROUTER_REFINEMENTS if relative == 'routers/openai.py' else ())
-            steps = (() if previous else replacements) + refinements
+            steps = (CLIENT_STREAM_REFINEMENTS if completion_predecessor else
+                     (() if previous else replacements) + refinements)
             for old, new in steps:
                 old, new = old.encode(), new.encode()
                 if source.count(old) != 1:

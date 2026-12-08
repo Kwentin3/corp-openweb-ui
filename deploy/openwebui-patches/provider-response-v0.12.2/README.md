@@ -94,12 +94,34 @@ No shared handler methods are added, removed or changed at request time.
 The selector injects `__provider_response_streaming__` from the actual
 `StreamingResponse`, after assembling private parameters. Request `stream` is
 not its authority. A selected callable predicate now requires
-`provider_response_complete` and the private `server-tools-v1` capability for a
-stream. A generic Filter without that predicate keeps optional completion.
+`provider_response_complete` and a private native completion capability for a
+stream: `server-tools-v1` for the server tool loop or `client-tools-v1` for the
+generic HTTP stream. A generic Filter without that predicate keeps optional completion.
 Cost requires an actual bool; missing mode refuses protected ON for stream and
 nonstream, while known False preserves the nonstream contract. This changes the
 predicate opt-in contract; other predicate Filters must upgrade. No Filter-ID
 registry, new user Valve, core import of Cost or attestation framework is added.
+
+The generic stream still admits each native object before output. Its new
+`client-tools-v1` owner calls the same completion Filter after reading EOF,
+before releasing the original `[DONE]` frame. It never executes returned tools,
+so `__provider_response_pending_effects__` is False on this branch. The request,
+native response objects, IDs, usage and native error bodies are not rewritten;
+an admitted finish object may precede EOF, but `[DONE]` is not released as a
+successful transport terminator until completion succeeds. Data after `[DONE]`
+refuses. Error, truncated EOF and disconnect retain native iterator/background
+cleanup; disconnect does not manufacture completion or a terminal. The wrapper
+retains at most the existing `[DONE]` string, not a response/tail buffer.
+
+The `4e5586d7` middleware candidate addresses actual ordinary-JWT CC stream
+refusal `anonymizer_response_completion_unavailable` (run `bd609e`). That run's
+CC JSON positive and two unrun Responses cases remain unchanged evidence.
+The new generic completion path requires its own native HTTP qualification;
+the earlier `2fde282e` package results do not qualify this candidate.
+The source candidate passed the existing installer/native-AST verification
+(11 groups, including generic success/truncation/error/late-data/disconnect/OFF)
+and five selected completion units. These are local source-bound checks, not
+the still-unrun native four-mode HTTP matrix.
 
 The main tool loop flushes admitted deltas and harvests its existing queue before
 one EOF completion call. EOF-only reasoning/function completed mutations/emits

@@ -171,6 +171,49 @@ class CompletionContract(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(cost.HTTPException):
             await module.provider_response_complete({}, **self.args(body), __provider_response_pending_effects__=False)
 
+    async def test_client_stream_requires_current_terminal_receipt_and_native_capability(self):
+        module, body = self.selected_filter()
+        operation = str(uuid4())
+        self.claims["operation_id"] = operation
+        native.bind_native_anonymizer_producer(self.request, self.metadata, self.claims, self.secret, self.user)
+        self.context = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]
+        self.value = copy.deepcopy(self.context["receipt"])
+        self.metadata[cost.ISSUED_SCOPE].update(category="api", user_id=self.user.id, operation_id=operation)
+        self.metadata["user_id"] = self.user.id
+        self.request.state.metadata = self.metadata
+        self.request.state.auth_type = "jwt"
+        self.request.state.user = self.user
+        setattr(self.request.state, cost.API_OPERATION, operation)
+        args = {**self.args(body), "__provider_response_completion__": "client-tools-v1"}
+        with self.assertRaises(cost.HTTPException):
+            await module.provider_response_complete({}, **args, __provider_response_pending_effects__=False)
+        await module.provider_response(self.frame(), **args)
+        self.assertTrue(self.context["terminal_accepted"])
+        self.assertEqual(await module.provider_response_complete({}, **args,
+                             __provider_response_pending_effects__=False), {})
+        self.assertEqual(self.Chats.calls, [])
+        with self.assertRaises(ValueError):
+            await module.provider_response_complete({}, **args, __provider_response_pending_effects__=True)
+        with self.assertRaises(ValueError):
+            await module.provider_response_complete({}, **{**args, "__provider_response_completion__": "caller-value"},
+                                                    __provider_response_pending_effects__=False)
+        for name, value in (("tools", {"native_executor": {}}), ("chat_id", str(uuid4()))):
+            self.metadata[name] = value
+            with self.assertRaises(ValueError):
+                await module.provider_response_enabled(body, self.metadata, self.request,
+                    __provider_response_streaming__=True, __provider_response_completion__="client-tools-v1")
+            del self.metadata[name]
+        self.metadata[cost.ISSUED_SCOPE]["category"] = "saved"
+        with self.assertRaises(ValueError):
+            await module.provider_response_enabled(body, self.metadata, self.request,
+                __provider_response_streaming__=True, __provider_response_completion__="client-tools-v1")
+        self.metadata[cost.ISSUED_SCOPE]["category"] = "api"
+        error = {"error": {"message": "native provider failure", "code": "native_error"}}
+        self.assertIs(await module.provider_response(error, **args), error)
+        with self.assertRaises(cost.HTTPException) as caught:
+            await module.provider_response_complete({}, **args, __provider_response_pending_effects__=False)
+        self.assertIs(caught.exception.detail, error["error"])
+
     async def test_after_incomplete_unknown_data_rejected_before_accept(self):
         module, body = self.selected_filter()
         first = {"type": "response.incomplete", "response": {"object": "response", "id": "resp_contract",

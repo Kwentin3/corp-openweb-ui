@@ -73,6 +73,17 @@ blob SHA `f330d7fc6d4716e82b8de9c0e756683a735de77f` и
 |---|---|---|
 | [provider-response-v0.12.2](../../deploy/openwebui-patches/provider-response-v0.12.2/README.md), [manifest](../../deploy/openwebui-patches/provider-response-v0.12.2/manifest.json) | Тот же пакет, три изменённых файла ядра: middleware `2fde282e` владеет EOF до effects и SQL-first сохранением принятого partial output; main `551ddf47` передаёт private async-route context; router `3f9b13e3` сохраняет carrier и назначает родной cleanup_response callback. Middleware и ASGI потребляют тот же callback один раз, включая отказ до первого чтения. Нового session registry, closer или смены порядка read/admission нет. | Native source `6a9dc9f2`: installer9 groups, native42 (2 setup +40 suffix) и completion14 без skip PASS. API/portal raw response закрыт, callback выполнен один раз, shared session повторно использована. Run `95d4fa45` exit0, exact owned container отсутствует, SSH закрыт. Предыдущий общий FAIL и его history/checkpoint evidence сохранены, не пересуммированы. Release image/UI/NN не квалифицированы. Installer валидирует все3 файла до записи и принимает точный предыдущий пакет. Production OFF; storage recovery, buffered non-success/refusal UX, fallback, legacy CI, multi-choice и ordinary reason/refusal UX обязательны и незавершены. Неатомарное окно effect→checkpoint, запрет autoretry и manifest retirement сохраняются. |
 
+08.12 в **том же пакете** подготовлен source-кандидат middleware `4e5586d7`
+(main `551ddf47` и router `3f9b13e3` неизменны). Actual JWT run `bd609e`
+принял CC JSON, но generic stream отказал до receipt admission: у него не было
+EOF completion owner. Теперь эта ветка использует private `client-tools-v1`,
+тот же строгий Filter на EOF и исходный `[DONE]` после успешного завершения;
+возвращённые caller tools не исполняются сервером. Payload/context, receipt и
+error/disconnect cleanup сохраняют прежних владельцев. Новый parser, response
+buffer, сервис или БД не добавлены. Результаты строки выше относятся к `2fde`;
+новый source-кандидат прошёл 11 локальных installer/native-AST групп и пять
+адресных completion units. Native JWT HTTP-матрица на нём ещё не запускалась.
+
 Охват и оговорки ведутся в [#630](https://github.com/Kwentin3/corp-openweb-ui/issues/630)
 и [GOAL #623](https://github.com/Kwentin3/corp-openweb-ui/issues/623).
 Связка реального gateway HTTP, auth signer, response Filter и Chats отдельно

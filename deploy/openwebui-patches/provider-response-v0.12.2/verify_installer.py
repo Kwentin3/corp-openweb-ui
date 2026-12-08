@@ -92,8 +92,8 @@ def verify_completion(source, main_source):
         return True, {}
     namespace.update(get_function_module=get_module, process_filter_functions=select_dispatch)
     execute([find('get_provider_response_filters')], namespace)
-    async def select():
-        params = {'__body__': {}}
+    async def select(completion=None):
+        params = {'__body__': {}, '__provider_response_completion__': completion}
         result = await namespace['get_provider_response_filters'](
             StreamingResponse(iter(())), None, [SimpleNamespace(id='native-filter')], None, params)
         return result, params
@@ -107,6 +107,96 @@ def verify_completion(source, main_source):
     else:
         raise AssertionError('Explicit predicate without streaming completion accepted')
     print('PASS: actual response type is injected; generic Filter remains optional, incompatible predicate refuses')
+
+    selected[0].provider_response_complete = lambda value: value
+    for completion in ('server-tools-v1', 'client-tools-v1'):
+        assert asyncio.run(select(completion))[0]
+    try:
+        asyncio.run(select('caller-claimed-completion'))
+    except namespace['ProviderResponseFilterError']:
+        pass
+    else:
+        raise AssertionError('Unknown completion capability accepted')
+
+    # Run the actual generic native wrapper, not an ASGI substitute. External
+    # Filter dispatch models admission/refusal; receipt HMAC cases live in the
+    # existing CompletionContract tests and HTTP acceptance remains separate.
+    async def generic(mode):
+        calls, emitted, backgrounds = [], [], []
+        frames = ['data: ' + json.dumps({'choices': [{'delta': {'content': 'admitted'}}]}) + '\n\n']
+        if mode != 'truncated':
+            frames.append('data: ' + json.dumps({'choices': [{'delta': {}, 'finish_reason': 'tool_calls'}]}) + '\n\n')
+        frames.append('data: [DONE]\n\n')
+        if mode == 'after_done':
+            frames.append('data: ' + json.dumps({'choices': [{'delta': {'content': 'late'}}]}) + '\n\n')
+        if mode == 'off':
+            frames = ['unmodified native OFF line\n']
+        if mode == 'pure_error':
+            frames = ['data: ' + json.dumps({'error': {'message': 'original provider failure'}}) + '\n\n',
+                      'data: [DONE]\n\n']
+        class Upstream:
+            eof = False
+            closed = 0
+            def __aiter__(self): return self
+            async def __anext__(self):
+                if frames:
+                    if mode == 'transport' and len(frames) == 1:
+                        raise RuntimeError('native transport failure')
+                    return frames.pop(0)
+                self.eof = True
+                raise StopAsyncIteration
+            async def aclose(self): self.closed += 1
+        upstream = Upstream()
+        async def background(): backgrounds.append('closed')
+        response = StreamingResponse(upstream, background=background, media_type='text/event-stream')
+        async def dispatch(**kwargs):
+            kind = kwargs['filter_type']
+            params = kwargs['extra_params']
+            if kind == 'provider_response_enabled':
+                assert params['__provider_response_streaming__'] is True
+                assert params['__provider_response_completion__'] == 'client-tools-v1'
+                return mode != 'off', {}
+            if kind == 'provider_response_complete':
+                assert upstream.eof and params['__provider_response_pending_effects__'] is False
+                calls.append('complete')
+                if mode in ('truncated', 'pure_error'):
+                    raise ValueError('terminal receipt missing')
+            elif kind == 'provider_response':
+                calls.append('admit')
+            return kwargs['form_data'], {}
+        current = dict(namespace, asyncio=asyncio, response=response, request=None,
+            filter_functions=[SimpleNamespace(id='native-filter')], extra_params={}, form_data={},
+            FilterContext=SimpleNamespace, ENABLE_API_OUTLET_FILTERS=False,
+            process_filter_functions=dispatch)
+        execute([find('get_provider_response_filters'), find('provider_response_filter_handler'),
+                 find('run_response_background'), find('stream_wrapper')], current)
+        wrapper = current['stream_wrapper'](upstream, [])
+        if mode == 'cancel':
+            emitted.append(await anext(wrapper))
+            await wrapper.aclose()
+        else:
+            async for frame in wrapper:
+                if frame == 'data: [DONE]\n\n' and mode not in ('truncated', 'after_done', 'transport'):
+                    assert calls[-1] == 'complete'
+                emitted.append(frame)
+        assert backgrounds == ['closed'] and upstream.closed == 1
+        text = ''.join(emitted)
+        if mode == 'complete':
+            assert calls == ['admit', 'admit', 'complete'] and 'tool_calls' in text
+            assert text.endswith('data: [DONE]\n\n') and '"error"' not in text
+        elif mode == 'cancel':
+            assert calls == ['admit'] and '[DONE]' not in text and '"error"' not in text
+        elif mode == 'off':
+            assert not calls and text == 'unmodified native OFF line\n'
+        else:
+            assert '"error"' in text and text.count('[DONE]') == 1
+            assert 'late' not in text
+            assert ('complete' in calls) == (mode in ('truncated', 'pure_error'))
+            if mode == 'pure_error':
+                assert 'original provider failure' in text
+    for mode in ('complete', 'truncated', 'pure_error', 'after_done', 'transport', 'cancel', 'off'):
+        asyncio.run(generic(mode))
+    print('PASS: actual generic client stream finalizes before DONE; EOF/error/late-data/disconnect/OFF keep native cleanup')
 
     # The actual response handler catch returns normally after one partial save;
     # compose it with the native main error finalizer to detect a second write/event.
@@ -224,7 +314,8 @@ def verify_completion(source, main_source):
 
 from apply_response import (apply, BASELINE, CANDIDATE, ROUTER_BASELINE, ROUTER_CANDIDATE,
                             MAIN_BASELINE, MAIN_CANDIDATE, PREVIOUS_CANDIDATE, REPLACEMENTS,
-                            ROUTER_PREVIOUS_CANDIDATE, ROUTER_REPLACEMENTS)
+                            ROUTER_PREVIOUS_CANDIDATE, ROUTER_REPLACEMENTS, REFINEMENTS,
+                            COMPLETION_PREDECESSOR, CLIENT_STREAM_REFINEMENTS)
 
 
 def verify(root):
@@ -263,6 +354,15 @@ def verify(root):
         assert apply(target, check=True) == expected and snapshot() == upgrade
         assert apply(target) == expected and snapshot() == installed
         print('PASS: previous exact middleware/router package upgrades with native cleanup ownership')
+        previous = originals['utils/middleware.py']
+        for old, new in REPLACEMENTS + REFINEMENTS[:-len(CLIENT_STREAM_REFINEMENTS)]:
+            previous = previous.replace(old.encode(), new.encode(), 1)
+        assert hashlib.sha256(previous).hexdigest() == COMPLETION_PREDECESSOR
+        (target / 'utils/middleware.py').write_bytes(previous)
+        upgrade = snapshot()
+        assert apply(target, check=True) == expected and snapshot() == upgrade
+        assert apply(target) == expected and snapshot() == installed
+        print('PASS: exact 2fde completion package upgrades to native client-stream EOF finalization')
         for name in originals:
             restore()
             (target / name).write_bytes(originals[name] + b'\n# drift\n')
