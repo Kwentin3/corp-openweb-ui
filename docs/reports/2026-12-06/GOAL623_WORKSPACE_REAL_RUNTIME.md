@@ -1798,3 +1798,58 @@ SHA256 `70148123d74853434576ecfbf85aa4dea641a5b16c3f6f88f0ae91edc6292e0c`.
 The existing `office-complete-contract-preparation/source-plan.safe.json`
 namespace `same_pass_string_leaf_closure_20261208` contains the retained replay,
 native test hashes, limits and exact cleanup references.
+
+### CI326 numeric-string regression correction, native6 (2026-12-08)
+
+CI326 on 004e retained three failures: same-pass dynamic-string closure masked a previously known INN in a numeric string field after the Detector had explicitly left that decoded field open. The earlier native3 result qualified its three selected cases only; it did not establish unchanged numeric-string behavior across native chat/Responses/HTTP. The original CI326 FAIL and all earlier outcomes remain preserved, with no test expectation changed.
+
+Candidate 1093ae171d8dbad66733898eeb9ccd833fb1c994 changes only the existing guardrail (+12/-2). For a string with an actual decoded field context, the existing Session._json_number finite integer/float classifier preserves the Detector/masking result as for numeric JSON slots. Unstructured text, nonnumeric XML, people/companies under numeric field labels and the existing URI/string closure remain protected. No field-name blacklist, new matcher, caller flag, NER request, state owner, dependency or core change was added.
+
+The ONE exact760 native window 0a6a88cd0f324281b5e37e64e5a2ab5d / tag goal623-numeric-string-fix-20261208-153339 passed all six unchanged target tests in 57.434s, errors0/failures0/skipped0: the three actual CI326 fail variants (chat, Responses and fixed loopback proxy), both same-pass string/XML/URI closure cases and the prior numeric negative. Actual native Python3.13.16/LiteLLM1.105.1/PyJWT2.15.0/pydantic2.13.4 imports and four exact staged source hashes were recorded before execution. The proxy/provider/detector fixtures stayed inside the same bounded container/cgroup with networknone; real NER/provider/spend0. The 2GiB/2CPU/PIDs128/tmpfs64MiB container peaked at 1135923200 bytes with OOM0.
+
+All six remote evidence hashes matched retained local bytes; the exited container had PID0/exit0 before exact removal, remaining list was empty, task stage absent and SSH finally closed. Managed cleanup confirmed zero child processes; fresh status active[]/pending0. The code worktree remains clean for root integration and required CI327. No OpenWebUI/Office child or real-NER/Office71 result is claimed, and the separate user-deferred numeric product choice and ordinary41 paid budget remain unchanged.
+
+## 08.12: два сотрудника и общий platform payer — принятый prefix, продолжения UNRUN
+
+Адресные readonly native getters подтвердили непустой одинаковый raw/effective
+service payer, корректный UUID и отсутствие этого ID в native User table (COUNT0).
+Tasks default/external используют `employee_budget_service`, target — Luna.
+Исторический raw export с `{}` не был доказательством отсутствующей конфигурации.
+Приватный ID не публикуется; reference QA payer им не подменялся.
+
+В COW Run `d222f9f91da941eebabb9144dcd54ebc` на candidate `004e5666…` actual
+stock overlay дал middleware4e5586d7/main551/router3f9. Два ordinary Auth/SID
+actor создали разные owned Chats. Реально прошли **4 fixed calls**: два personal
+с разными actor payers и два genuine `follow_up_generation` с одним отдельным
+platform payer. Все actor/root/call scopes различены; четыре полных context
+comparisons положительны. Свои разные ФИО восстановлены в собственных native SQL
+ответах и followUps, совпадающих с Socket; чужих значений в этих результатах и
+Session inventories нет. Payer пришёл из текущего native configuration scalar
+через private SFTP admission, а не из общего provider key или caller claim.
+
+Исходный **exit1 / 16 passed checks** сохранён: QA ожидал чужой Chat GET403/404,
+а stock native owner возвращает **401 + NOT_FOUND** при недоступном Chat.
+Actual denial не отдал чужих данных и не добавил provider calls (delta0).
+Оба исходных native Tasks уже terminal, поэтому legitimate background calls не
+приписываются GET. Отдельная retained prefix оценка подтверждает эти факты;
+whole-run PASS не присвоен. Reverse foreign GET, оба protected ON-продолжения и
+итоговые six-call comparisons **UNRUN**. Исправлен только private QA predicate
+по native source; нового app/retry не было. CI326 negative guard regressions
+разбираются отдельно и не выдаются за этот status-checker дефект.
+
+Fake NER: **8 HTTP / 15 693 text chars**; реальные API/NN/LLM и paid0. Это native
+candidate с фиксированными model/Detector/finance leaves и actual-current payer,
+не production billing или real-model usefulness. Source Function overlay явно
+отличается от production code; production privacy остаётся OFF, весь GOAL открыт.
+Оба Chats удалены DELETE200; **13 remote/local SHA** совпали, owned containers/
+network/stage/auth отсутствуют, SSH закрыт, managed cleanup подтверждён.
+
+Приватный raw root относительно `local/goal623-stage1/`:
+`full-ui-buffered-three-preparation/current-combined-preparation/goal623-two-employee-isolation-20261208-151928/`.
+
+| Артефакт | SHA256 |
+| --- | --- |
+| `run.safe.json` — original exit1 и exact cleanup | `a380219c944729aca0a27768625d951d536e0c9361478250a7bd7848d7c56f6f` |
+| `webui/saved-chat-receipt.safe.json` | `84a243853c31d7544e6270244cda7fbee4f7c0cd66f5a92d3a5d8cd5346cf33c` |
+| `webui/two-employee-isolation.private.json` | `21174f639d0801a3c591a86f1d8fdbc1411e6498f111e362103c14f707a38277` |
+| `response-barrier-isolated/two-employee-isolation-current-preparation/retained-d222-prefix.safe.json` — отдельный bounded verdict | `ad37853828d31a2b41f99819305d3052fa9c1316bac7c24770b609d8d5b92da8` |
