@@ -904,7 +904,7 @@ Existing evidence prefix `quality-native-final-body-20261207-6ae54579-`:
 После адресной правки тот же6ae набор прошёл SEEN regression:40/40labelled,
 82/83identity, extra0,6635%,65controls unchanged, exact typed restoration.
 Первый независимый17f FAIL неизменен; это не новый blind PASS. Source532
-ещё не выбран на постоянном API. Полные сравнение и hashes — в
+позднее выбран в release622159f9; цикл поставки описан ниже. Полные сравнение и hashes — в
 [существующем quality report](../2026-12-05/GOAL623_SM_NATIVE_QUALITY_CANDIDATE.md).
 
 ## Native schema reuse: функция и полный UI, новый SLA впереди
@@ -999,11 +999,78 @@ UNRUN: managed cleanup подтверждён; адресный API read уст�
 сохранены; следующий deployment/scaling выбор принадлежит root.
 
 
+## Постоянный API: source622 и два native workers — 08.12.2026
+
+Существующий оператор выполнил source-only cutover на immutable release
+`622159f96f30a9c7` (manifest
+`622159f96f30a9c7f842709af6920ce041d9dc2bf7d061973696b50eb3b0c66c`).
+Он включает адресную card-label правку532/field3ffe; venvSM838, env0a297430
+и unit538 при этой операции сохранены. Через настоящий gateway выполнены
+обычная CA-проверка HTTPS, семь подписанных/отрицательных случаев, bad-token401
+и invalid-origin400; затем настоящий rollback к3aee, известные INN/email
+проверки, повторный выбор622 и восстановление health timer. Все семь managed
+этапов завершились0, собственные stages убраны, SSH закрыт. Это проверка
+поставки/возврата, не повторная независимая оценка качества.
+
+Затем штатный systemd unit обновлён до двух Gunicorn sync workers по одному
+потоку, без смены приложения, env, модели или прежних лимитов4GiB/2CPU/96tasks.
+Unit SHA256 —
+`681ac7b2b8d8bacc79356725591a12c933b3978470b3279ed9193ec8a0728a7b`.
+После restart подтверждены два стабильных workers, NRestarts0, отсутствие OOM,
+обычный HTTPS batch из gateway и восстановленный health timer. Managed
+`1c458301b73c4f6eabad0ab911bdb557` завершился0 с cleanup; новый API binding
+`4ca5f80075f4f5ea90f7d1c2ca02c2102919e658a3bd7c007803f158bef07f4f`
+не заменяет исторический d8e8 задним числом.
+
+Новые root-only rollback assets source622 и unit681 сохранены отдельно от
+старого pre3aee rollback. Для полного возврата сначала восстанавливается
+unit538/один worker, затем прежний source3aee: source-rollback сверяет unit538.
+Outcome source-cycle:
+`62cabb5df603ebc2e02dd3610e16abf006a8bfec3e750ad50fa8ee91453bc16d`;
+deployment readiness:
+`fe1e49b8a9e0e201f68745ca579eba807647a5368bffb256c222688e447a436e`.
+
+Первый финальный full3 на этой постоянной конфигурации,
+`52496805e3074088b961738e2ad6a40a`, остановился по15s SSH timeout при запуске
+gateway. По native events контейнер был created→destroy без start; причина
+задержки Docker или SSH не установлена. WebUI, модельные запросы и измерение
+не стартовали: **UNRUN, результата SLA нет**. Выявлен конкретный пробел finally:
+владение контейнером регистрировалось после неопределённого launch. В прежнем
+owner исправляется учёт intent до вызова и точная проверка name/image/labels
+при уборке; только launch ограничивается native40s+kill2/SSH45s. Правила,
+контекст и измерение не меняются. Exact container/network/client/stage/auth
+отсутствуют, SSH закрыт, managed active/pending пусты; cleanup receipt
+`3bff0286e1f14107a809a5f00c6651682cb5cdbf2756ebcb72a7264735562de2`.
+Разрешён один адресный повтор; его результат ещё не получен. Постоянный API
+не является временным ресурсом этого прогона. Production privacy OFF.
+
+## Актуальный каталог: RO route facts и кандидат матрицы — 08.12.2026
+
+У обычного сотрудника native auth/models вернули200 и13 доступных моделей
+с ожидаемыми правами. Все пять включённых OpenAI connections направлены в
+общий gateway; десять base и два Workspace маршрута ведут к Terra, тринадцатый
+native employee_budget_service Pipe вызывает generate_chat_completion к Luna.
+Исходный production Pipe сохранён отдельно от кандидата с privacy/receipt
+доработками. Число16 у admin относится к сохранённому snapshot, а не новому
+admin models read. Public DTO штатно скрывает params: отсутствие этих полей
+в employee response не доказывает удаления полного профиля.
+
+Кандидат существующего test_saved_chat_receipt использует те же полные семь
+сообщений через native Chats ancestry, профиль и Skills. API policy читается
+у native Config; два прежних JSON и два новых stream403 контроля показывают
+запрет ordinary API key, не функциональную поддержку unsaved API. Путь genuine
+JWT saved/noSID и ещё не принятый внешний1С cycle различаются явно.
+План54cases/52fixedleaves плюс четыре отдельные API policy controls подготовлен,
+но **новая полная матрица ещё не запускалась**. NoNN использует только локальный
+detector и fixed provider; actual API622 и старый d8binding не читаются.
+Это source candidate, не новый catalogue/Tasks/API PASS.
+
 ## Что остаётся непроверенным
 
-Два workers подтвердили 15s на точном native3 trial10,334188145s. Реальный
-сервис возвращён к одному worker; постоянная поставка2 и source622/label3ffe
-ещё не выполнены. Старые15,0449/18,169FAIL сохранены. Пороги API2/10s
+Два workers подтвердили15s на точном native3 trial10,334188145s с прежним3aee.
+Теперь постоянный API использует622/label3ffe и unit681 с двумя workers;
+финальный полный чат именно этой конфигурации ещё не измерен.
+Старые15,0449/18,169FAIL сохранены. Пороги API2/10s
 и весь оставшийся пользовательский охват не отменены этим fixed-LLM proof.
 Браузер обычного сотрудника, реальные LLM/Research, безопасные Tool/error/EOF
 эффекты, Office-файлы, оставшиеся мультимодальные/API пути и весь продукт ещё

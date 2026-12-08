@@ -57,12 +57,18 @@ Retained private evidence identities:
 - SEEN execution/cleanup: `8fac7a2071591212917188e42e5396f8ffc4e839a2e082c2388b214a2f7fb55d`.
 - SEEN evidence index: `d3a2782efb6165bf8c0ead4ad49a890ebc7cb107ba41d2feb96da9bb62552644`.
 
-The permanent API still selects source `3aee20db`/`494e65a5`; the card-label
-candidate has not been deployed. Its source-only release preparation reuses
-the existing native same-unit operation and SM838 environment, with a new
-exact rollback baseline for the current `3aee20db` source. Actual preparation,
-cutover, authenticated HTTPS/recovery acceptance and any worker-count decision
-require their separate authorized operations. Feature remains OFF.
+On 2026-12-08 the permanent API selected release `622159f96f30a9c7`, including
+the card-label repair `53246b85` / field source `3ffe0802`. The existing native
+same-unit operation completed cutover, authenticated normal-CA HTTPS checks,
+rollback to `3aee20db`, reselection and health-timer restoration. The SM838
+environment and environment-file bytes stayed unchanged. A separate native
+unit update installed two sync workers with one thread each, retaining the
+4 GiB / 2 CPU / 96-task limits; unit SHA256 starts `681ac7b2`.
+Both source and unit rollback assets are retained. This qualifies the bounded
+deployment/recovery cycle, not a new independent quality result or complete
+chat acceptance. Full execution identities are in the
+[runtime report](../2026-12-06/GOAL623_WORKSPACE_REAL_RUNTIME.md).
+Production portal privacy remains OFF.
 
 ## Previous first independent v11 failure and pause, 2026-12-06
 
