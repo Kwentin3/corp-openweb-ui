@@ -2104,6 +2104,8 @@ class SavedChatProof:
                                 "description": "Return a command to this API caller.", "parameters": {"type": "object",
                                 "properties": {"command": {"type": "string"}}, "required": ["command"]}}}]} if tool else {})}
                         if jwt:
+                            if stream:
+                                body["stream_options"] = {"include_usage": True}
                             body["messages"] = [
                                 body["messages"][0],
                                 {"role": "developer", "content": "Keep developer priority and the complete prior Tool result."},

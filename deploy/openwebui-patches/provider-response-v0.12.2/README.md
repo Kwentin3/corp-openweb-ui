@@ -112,6 +112,10 @@ successful transport terminator until completion succeeds. Data after `[DONE]`
 refuses. Error, truncated EOF and disconnect retain native iterator/background
 cleanup; disconnect does not manufacture completion or a terminal. The wrapper
 retains at most the existing `[DONE]` string, not a response/tail buffer.
+The unchanged native error handler emits an error frame followed by `[DONE]`;
+this terminates the failed transport and is not a successful completion. The
+contract forbids an empty successful EOF/`[DONE]` without completion, not the
+native error terminator.
 
 The `4e5586d7` middleware candidate addresses actual ordinary-JWT CC stream
 refusal `anonymizer_response_completion_unavailable` (run `bd609e`). That run's
