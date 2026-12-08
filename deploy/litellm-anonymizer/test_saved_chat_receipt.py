@@ -511,8 +511,12 @@ class SavedChatProof:
                         signed = await response.json()
                         self.check("catalog genuine native signin", response.status == 200 and bool(signed.get("token")), actor=label)
                         tokens[label] = "Bearer " + signed["token"]
-                self.check("ordinary API-key policy is the pinned actual disabled feature",
-                    self.catalog["config"]["user.permissions"]["features"]["api_keys"] is False)
+                api_policy = await Config.get_many("user.permissions", "auth.enable_api_keys",
+                    "auth.api_key.endpoint_restrictions", "auth.api_key.allowed_endpoints")
+                self.report["ordinary_api_effective_policy"] = copy.deepcopy(api_policy)
+                self.check("ordinary API-key policy is the actual captured disabled feature",
+                    self.catalog["config"]["user.permissions"]["features"]["api_keys"] is False
+                    and ((api_policy.get("user.permissions") or {}).get("features") or {}).get("api_keys") is False)
                 api_key = native_auth.create_api_key()
                 self.check("native Users creates isolated key for admission-negative only",
                     await Users.update_user_api_key_by_id(USER, api_key))
@@ -545,6 +549,31 @@ class SavedChatProof:
                         self.check("native served catalog exactly equals pinned snapshot", response.status == 200
                             and actual_ids == expected_ids, actor=label,
                             missing_expected=readback["missing_expected"], unexpected_actual=readback["unexpected_actual"])
+                # Keep the two accepted JSON policy controls separate. A denial
+                # qualifies policy admission only, never the unsaved API feature.
+                ordinary_models = self.report["catalog_readbacks"]["employee"]["actual_ids"]
+                api_records = self.report["ordinary_unsaved_api"] = {
+                    "functional_verdict": "NOT_QUALIFIED_ACTUAL_ORDINARY_KEY_POLICY_DISABLED",
+                    "policy": copy.deepcopy(api_policy), "stream_policy_controls": [],
+                    "functional_gaps": [{"model": model_id, "stream": stream, "path": endpoint,
+                        "verdict": "NOT_EXECUTED_POLICY_DISABLED"}
+                        for model_id in ordinary_models
+                        for stream in (False, True)
+                        for endpoint in ("/api/chat/completions", "/api/v1/chat/completions")]}
+                policy_model = next(model_id for model_id in ordinary_models
+                    if self.models[model_id].get("owned_by") == "openai")
+                calls_before_stream_keys = len((await self.observation())["requests"])
+                for endpoint in ("/api/chat/completions", "/api/v1/chat/completions"):
+                    async with client.post(base + endpoint, headers={"Authorization": "Bearer " + api_key},
+                            json={"model": policy_model, "stream": True,
+                                "messages": [{"role": "user", "content": PERSON}]}) as response:
+                        served = await response.text()
+                        api_records["stream_policy_controls"].append({"path": endpoint, "stream": True,
+                            "model": policy_model, "status": response.status, "expected": 403, "served": served})
+                        self.check("actual ordinary streamed API key denies before provider",
+                            response.status == 403, endpoint=endpoint)
+                self.check("ordinary stream policy controls make zero provider calls",
+                    len((await self.observation())["requests"]) == calls_before_stream_keys)
                 installed = await native_filter.get_function_module(self.request(), FILTER_ID)
                 original_request = installed.request
                 async def observed_request(body: dict, __user__: dict = None, __metadata__: dict = None,
@@ -611,7 +640,9 @@ class SavedChatProof:
                                    native_ui=False, background_tasks=None):
                     self.user = self.actors[actor]
                     source = warmups[actor]
-                    prompt = PERSON + " CATALOG_CONTEXT_623 " + ("Complete source fact. " * 256) + " CATALOG_TAIL_623"
+                    frozen_context = self.catalog.get("full_ui_context")
+                    prompt = (frozen_context["messages"][-1]["content"] if frozen_context else
+                        PERSON + " CATALOG_CONTEXT_623 " + ("Complete source fact. " * 256) + " CATALOG_TAIL_623")
                     if not reuse:
                         self.chat = source["chat"]
                         self.check("warmup root remains owned by the actual actor",
@@ -625,7 +656,7 @@ class SavedChatProof:
                                 deleted is not None and not await self.Chats.get_message_by_id_and_message_id(
                                     self.chat, message_id))
                         source["branch"] = []
-                        body_parent = source["answer"]
+                        body_parent = source.get("frozen_parent", source["answer"])
                     else:
                         body_parent = self.answer
                     self.user_message, self.answer = identifier(), identifier()
@@ -642,6 +673,9 @@ class SavedChatProof:
                     body["user_message"]["parentId"] = body_parent
                     body.update(filter_ids=[], tool_ids=(next((row for row in self.catalog["models"] if row["id"] == model), {})
                         .get("meta", {}).get("toolIds", [])))
+                    if frozen_context:
+                        body.update(features=copy.deepcopy(frozen_context["features"]),
+                            params={"function_calling": "native"})
                     saved_before = await self.Chats.get_message_by_id_and_message_id(self.chat, self.answer)
                     before = await self.observation()
                     start = len(filter_inputs)
@@ -753,7 +787,20 @@ class SavedChatProof:
                                         value in json.dumps(output, ensure_ascii=False))
                         calls, observations = calls[:1], observations[:1]
                     self.check("catalog provider has exactly one protected main call", len(calls) == 1
-                        and PERSON not in json.dumps(calls, ensure_ascii=False) and "CATALOG_TAIL_623" in json.dumps(calls), model=model)
+                        and PERSON not in json.dumps(calls, ensure_ascii=False)
+                        and (frozen_context is not None or "CATALOG_TAIL_623" in json.dumps(calls)), model=model)
+                    if frozen_context:
+                        for frozen_message in frozen_context["messages"]:
+                            self.check("complete frozen source reaches native Session reconstruction",
+                                any(frozen_message["content"] in value for value in catalog_strings(observations[0]["reconstructed_before"]))
+                                and any(frozen_message["content"] in value for value in catalog_strings(observations[0]["reconstructed_after"])),
+                                role=frozen_message["role"],
+                                source_sha256=hashlib.sha256(frozen_message["content"].encode()).hexdigest())
+                        record["current_context"] = {
+                            "source_message_count": len(frozen_context["messages"]),
+                            "signed_schema_roles": copy.deepcopy(observations[0]["scope"].get("schema_roles", {})),
+                            "prepared_tools": len(observations[0]["before"].get("tools", [])),
+                            "source": "Same frozen full UI source; native Chats ancestry, resolver and signer own reconstruction"}
                     selected = arena or model
                     row = next((row for row in self.catalog["models"] if row["id"] == selected), {})
                     wire_model = row.get("base_model_id") or selected
@@ -910,6 +957,21 @@ class SavedChatProof:
                      patch.object(service, "pipe", observed_service):
                     for actor in ("employee", "admin"):
                         await warmup(actor)
+                    if self.catalog.get("full_ui_context"):
+                        # Reuse the current full-UI owner's native source seed.
+                        # These are declared fixture messages, not model execution.
+                        for actor, source in warmups.items():
+                            parent = source["answer"]
+                            frozen_ids = []
+                            for frozen_message in self.catalog["full_ui_context"]["messages"][:-1]:
+                                message_id = identifier()
+                                saved = await self.Chats.upsert_message_to_chat_by_id_and_message_id(source["chat"], message_id,
+                                    {**copy.deepcopy(frozen_message), "id": message_id, "parentId": parent,
+                                        "childrenIds": [], "done": True})
+                                self.check("native Chats appends the complete current source message", saved is not None)
+                                frozen_ids.append(message_id)
+                                parent = message_id
+                            source.update(frozen_parent=parent, frozen_message_ids=frozen_ids)
                     self.report["catalog_warmup_calls"] = sum(len(item["provider"]) for item in warmups.values())
                     self.check("four actual warmup provider rounds stay separate from matrix", self.report["catalog_warmup_calls"] == 4)
                     for model in (() if tasks_only else sorted(expected_admin)):
