@@ -1,6 +1,70 @@
 # GOAL #623: minimal native SM quality candidate
 
-## Current decision, 2026-12-06: independent v11 failed; paused for review
+## Current decision, 2026-12-08: independent FAIL retained; card-label seen regression passed
+
+The first body-only independent evaluation on 2026-12-07 **failed** and remains
+immutable. Its nine synthetic working documents contain 123 annotated values:
+83 person/company/address values and 40 labelled requisites/contacts, with 65
+ordinary controls and one sensitive JSON numeric scalar. Corpus SHA256 is
+`6ae54579ad677c45ce08ff2e44e8098b4a2ee88f1a4610b82823927525b942c6`.
+The subsequent run used that same input, gold and unchanged `e9646a5c` scorer;
+it is a **SEEN regression PASS**, not another independent acceptance result.
+
+| Measure | FIRST independent | SEEN after card-label repair |
+| --- | ---: | ---: |
+| All values fully hidden | 121/123 | 122/123 |
+| Labelled requisites/contacts fully hidden | 39/40, FAIL | 40/40 |
+| Person/company/address values fully hidden | 82/83, 98.795% | 82/83, 98.795% |
+| Extra ordinary alphanumeric characters | 35/5275, 0.6635% | 35/5275, 0.6635% |
+| Changed controls | 0/65 | 0/65 |
+| Wholly missed participants/companies | 0 | 0 |
+| Cross-subject markers | 0 | 0 |
+| Exact typed restoration | true | true |
+| Overall unchanged quality gate | FAIL | PASS |
+
+The missed first value was explicitly labelled as a bank-card number. Its
+synthetic digits fail the native Luhn validator, while the existing signed-field
+grammar did not recognize the intervening adjective in `Номер банковской карты`.
+An invalid or OCR-damaged value under an explicit private label is still
+sensitive under the agreed contract. Source `a8f8a141`, integrated as
+`53246b85`, adds only optional `банковской` to the existing card-number field
+concept. The same `SignedFieldRecognizer` then owns the full source value.
+Native free-text card validation, model weights, thresholds, ordinary order
+numbers, gold and scorer remain unchanged. Three focused native NoOp tests
+passed on 2026-12-07 without skips; this is scoped regression evidence, not a
+new full native-suite or CI claim.
+
+The SEEN comparison changes exactly that card from 0/16 to 16/16 hidden
+alphanumeric characters. The existing partial address remains: its city,
+street, building and office are hidden, but the three letters in `г` and `ул`
+remain visible. Type diagnostics report 122/123 completely hidden with a
+compatible type and zero type mismatches. Other group metrics are unchanged.
+
+Both runs executed actual gateway JSON capture, native Flask SM/Slovnet analysis
+and exact typed Session replay. The SEEN run recorded actual HEAD `150eb50e`;
+its six native upload files equal the integrated `53246b85` candidate, and its
+four gateway owners match the accepted runtime bytes. The selected SM838
+environment and historical model-tree pin `385631fb` were reused; neither run
+claims fresh verification of all model weights. All three SEEN phases exited 0
+and their owned staging/processes were removed. This does not establish public
+HTTP/provider understanding, employee acceptance, end-to-end latency or product
+release readiness.
+
+Retained private evidence identities:
+
+- FIRST independent result: `17f69df4740bb04b41f6a7023091339cc776968e2faa6bb309f7e093fc55f102`.
+- SEEN result: `ef78bf50ceedbe8e08f841f2f6abdc3b45cac06f1b6af220c70d578f89170213`.
+- SEEN execution/cleanup: `8fac7a2071591212917188e42e5396f8ffc4e839a2e082c2388b214a2f7fb55d`.
+- SEEN evidence index: `d3a2782efb6165bf8c0ead4ad49a890ebc7cb107ba41d2feb96da9bb62552644`.
+
+The permanent API still selects source `3aee20db`/`494e65a5`; the card-label
+candidate has not been deployed. Its source-only release preparation reuses
+the existing native same-unit operation and SM838 environment, with a new
+exact rollback baseline for the current `3aee20db` source. Actual preparation,
+cutover, authenticated HTTPS/recovery acceptance and any worker-count decision
+require their separate authorized operations. Feature remains OFF.
+
+## Previous first independent v11 failure and pause, 2026-12-06
 
 FIRST v11 hid 102/106 values, including all 53 identity values, but missed four
 RF/contact values, masked 63/3863 extra ordinary alphanumeric characters
