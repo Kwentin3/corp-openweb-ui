@@ -164,6 +164,13 @@ class Boundary(BaseHTTPRequestHandler):
         if self.path == "/analyze":
             if self.headers.get("Authorization") != "Bearer " + TOKEN:
                 return self.send_json({"error": "Fixed detector bearer required"}, 401)
+            limits = (getattr(self.server, "catalog", None) or {}).get("detector_limits")
+            if limits:
+                batches = [*self.server.detector_batches, value]
+                characters = sum(len(text) for batch in batches for text in
+                    (batch["text"] if isinstance(batch["text"], list) else [batch["text"]]))
+                if len(batches) > limits["http_calls"] or characters > limits["text_characters"]:
+                    return self.send_json({"error": "Fixed detector case bound exceeded"}, 413)
             self.server.detector_batches.append(copy.deepcopy(value))
             def analyze(text):
                 candidates = {("PERSON", PERSON)}
@@ -220,6 +227,13 @@ class Boundary(BaseHTTPRequestHandler):
             # follow-up/title/tags in order. The verified service scope, never
             # prompt wording or a caller flag, selects the fixed response shape.
             scope = self.server.protection_observations[-1].get("scope", {}) if self.server.protection_observations else {}
+            if scope.get("category") == "api":
+                # Reuse the API leaf only for this actual signed same-caller scope.
+                text = "Принято: " + marker.group()
+                advertised = {item.get("function", item).get("name") for item in value.get("tools", [])}
+                if (scope.get("operations", {}).get("api_command", {}).get("operation") == "client_return"
+                        and "api_command" in advertised):
+                    tool = "api_command"
             task = scope.get("service_task")
             result_field = {"title_generation": "title", "tags_generation": "tags",
                             "follow_up_generation": "follow_ups", "query_generation": "queries"}.get(task)

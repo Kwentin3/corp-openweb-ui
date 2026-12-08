@@ -1963,7 +1963,10 @@ class SavedChatProof:
             "admitted": admitted, "tasks_sha256": hashlib.sha256(Path(tasks.__file__).read_bytes()).hexdigest(),
             "pipe_source_sha256": hashlib.sha256((self.source / "service_pipe.py").read_bytes()).hexdigest()}
 
-    async def api_key_http_frontdoor(self):
+    async def api_jwt_http_frontdoor(self):
+        await self.api_key_http_frontdoor(jwt=True)
+
+    async def api_key_http_frontdoor(self, *, jwt=False):
         """Real loopback HTTP over the same native app and auth dependencies."""
         import aiohttp
         import socket
@@ -1973,33 +1976,48 @@ class SavedChatProof:
         from open_webui.utils import auth as native_auth
         from employee_budget_provenance import decode_api_call
 
-        policy = {"auth.enable_api_keys": True,
-                  "auth.api_key.endpoint_restrictions": True,
-                  "auth.api_key.allowed_endpoints": "/api/chat/completions",
-                  "models.base_models_cache": False,
-                  "chat.tool_search.enable": False}
-        await Config.upsert(policy)
-        api_key = native_auth.create_api_key()
-        self.check("native Users registers an isolated API key",
-                   await Users.update_user_api_key_by_id(USER, api_key))
+        models = ("deepseek-flash", "gpt-6-luna") if jwt else MODELS
+        report_key = "api_jwt_http_frontdoor" if jwt else "api_key_http_frontdoor"
+        api_key = None
+        if jwt:
+            from open_webui.utils import filter as native_filter
+            self.installed = await native_filter.get_function_module(self.request(), FILTER_ID)
+            policy = await Config.get_many("user.permissions", "auth.enable_api_keys",
+                "auth.api_key.endpoint_restrictions", "auth.api_key.allowed_endpoints")
+            self.check("ordinary JWT retains the disabled native API-key feature",
+                self.user.role == "user"
+                and ((policy.get("user.permissions") or {}).get("features") or {}).get("api_keys") is False)
+        else:
+            policy = {"auth.enable_api_keys": True,
+                      "auth.api_key.endpoint_restrictions": True,
+                      "auth.api_key.allowed_endpoints": "/api/chat/completions",
+                      "models.base_models_cache": False,
+                      "chat.tool_search.enable": False}
+            await Config.upsert(policy)
+            api_key = native_auth.create_api_key()
+            self.check("native Users registers an isolated API key",
+                       await Users.update_user_api_key_by_id(USER, api_key))
         with sqlite3.connect(Path(os.environ["DATA_DIR"]) / "webui.db") as sql:
             key_owner = sql.execute("SELECT user_id FROM api_key WHERE key=?", (api_key,)).fetchone()
+            keys_before = sql.execute("SELECT count(*) FROM api_key WHERE user_id=?", (USER,)).fetchone()
             chats_before = sql.execute("SELECT id, chat FROM chat ORDER BY id").fetchall()
-        self.check("independent SQL sees the API key linked to the native user", key_owner == (USER,))
+        if not jwt:
+            self.check("independent SQL sees the API key linked to the native user", key_owner == (USER,))
         original_request = self.installed.request
         original_response = self.installed.provider_response
         inputs, admissions, records = [], [], []
-        self.report["api_key_http_frontdoor"] = {
+        self.report[report_key] = {
             "transport": "native uvicorn + loopback TCP + aiohttp; no ASGI transport or dependency override",
             "fixture_policy": policy, "actor": USER, "actor_role": self.user.role,
             "key_sha256": hashlib.sha256(api_key.encode()).hexdigest(),
             "owners": {"auth": hashlib.sha256(Path(native_auth.__file__).read_bytes()).hexdigest(),
                        "users": hashlib.sha256(Path(sys.modules[Users.__class__.__module__].__file__).read_bytes()).hexdigest()},
-            "cases": records}
+            "cases": records, "filter_inputs": inputs, "admissions": admissions}
 
         async def observed_request(body: dict, __user__: dict = None, __metadata__: dict = None,
                 __request__=None, __model__: dict = None, __event_emitter__=None) -> dict:
             record = {"before": copy.deepcopy(body), "metadata": copy.deepcopy(__metadata__),
+                      "model": copy.deepcopy(__model__),
                       "context": {"auth_type": getattr(__request__.state, "auth_type", None),
                                   "state_actor": getattr(getattr(__request__.state, "user", None), "id", None),
                                   "function_actor": __user__.get("id"),
@@ -2031,7 +2049,7 @@ class SavedChatProof:
         server = uvicorn.Server(uvicorn.Config(self.main.app, host="127.0.0.1", port=port,
             lifespan="on", access_log=False, log_level="warning", timeout_graceful_shutdown=10))
         server_task = None
-        self.report["api_key_http_frontdoor"]["loopback_port"] = port
+        self.report[report_key]["loopback_port"] = port
         try:
             self.check("native auth dependencies have no overrides", not self.main.app.dependency_overrides)
             server_task = asyncio.create_task(server.serve(sockets=[listener]))
@@ -2047,18 +2065,34 @@ class SavedChatProof:
                        getattr(self.main.app.state, "startup_complete", False))
             # These are the same fixed provider model catalog owners already
             # supplied by prepare(), retained across native lifespan startup.
-            self.main.app.state.MODELS = self.models
-            self.main.app.state.OPENAI_MODELS = {name: {"id": name, "urlIdx": index}
-                                                for index, name in enumerate(MODELS)}
+            if jwt:
+                from open_webui.utils.models import get_all_models
+                await get_all_models(self.request(), refresh=True, user=self.actors["admin"])
+                self.models = self.main.app.state.MODELS
+                self.check("both current API backends resolve through the full native catalog",
+                    all(name in self.models and self.models[name].get("owned_by") == "openai" for name in models))
+            else:
+                self.main.app.state.MODELS = self.models
+                self.main.app.state.OPENAI_MODELS = {name: {"id": name, "urlIdx": index}
+                                                    for index, name in enumerate(models)}
             url = f"http://127.0.0.1:{port}/api/chat/completions"
-            cases = [("missing_key", None, MODELS[0], False, False),
-                     ("invalid_key", "sk-isolated-frontdoor-invalid", MODELS[0], False, False),
-                     ("valid_cc_json", api_key, MODELS[0], False, False),
-                     ("valid_responses_sse_command", api_key, MODELS[1], True, True)]
+            cases = [] if jwt else [
+                ("missing_key", None, models[0], False, False),
+                ("invalid_key", "sk-isolated-frontdoor-invalid", models[0], False, False),
+                ("valid_cc_json", api_key, models[0], False, False),
+                ("valid_responses_sse_command", api_key, models[1], True, True)]
             with patch.object(self.installed, "request", observed_request), \
                  patch.object(self.installed, "provider_response", observed_response):
                 async with aiohttp.ClientSession(trust_env=False, cookie_jar=aiohttp.DummyCookieJar(),
                         timeout=aiohttp.ClientTimeout(total=35)) as client:
+                    if jwt:
+                        async with client.post(f"http://127.0.0.1:{port}/api/v1/auths/signin",
+                                json={"email": "employee@catalog.invalid", "password": "isolated-catalog-password"}) as response:
+                            login = await response.json()
+                            self.check("native password signin issues the ordinary employee JWT",
+                                response.status == 200 and isinstance(login.get("token"), str) and bool(login["token"]))
+                        cases = [("valid_jwt_" + model + ("_sse" if stream else "_json"), login["token"], model, stream, True)
+                                 for model in models for stream in (False, True)]
                     for name, key, model, stream, tool in cases:
                         body = {"model": model, "stream": stream, "messages": [
                             {"role": "system", "content": "Keep complete chronology and return the requested command."},
@@ -2069,15 +2103,31 @@ class SavedChatProof:
                             **({"tools": [{"type": "function", "function": {"name": "api_command",
                                 "description": "Return a command to this API caller.", "parameters": {"type": "object",
                                 "properties": {"command": {"type": "string"}}, "required": ["command"]}}}]} if tool else {})}
+                        if jwt:
+                            body["messages"] = [
+                                body["messages"][0],
+                                {"role": "developer", "content": "Keep developer priority and the complete prior Tool result."},
+                                body["messages"][1],
+                                {"role": "assistant", "content": None, "tool_calls": [{
+                                    "id": "prior_api_call", "type": "function", "function": {
+                                        "name": "api_command", "arguments": '{"command":"Prior literal argument"}'}}]},
+                                {"role": "tool", "tool_call_id": "prior_api_call", "content": '{"result":"Prior literal output","count":623}'},
+                                body["messages"][2], body["messages"][3]]
                         before = await self.observation()
                         initial_inputs, initial_admissions = len(inputs), len(admissions)
                         wire = bytearray()
                         headers = {"Authorization": "Bearer " + key} if key else {}
+                        record = {"case": name, "request": copy.deepcopy(body), "status": None,
+                                  "http_body": "", "input_offset": initial_inputs,
+                                  "admission_offset": initial_admissions}
+                        records.append(record)
                         async with client.post(url, json=body, headers=headers) as response:
                             status = response.status
                             content_type = response.headers.get("Content-Type", "")
+                            record.update(status=status, content_type=content_type)
                             async for chunk in response.content.iter_chunked(8192):
                                 wire.extend(chunk)
+                                record["http_body"] = wire.decode("utf-8", "replace")
                                 self.check("frontdoor HTTP response stays within fixed fixture byte budget", len(wire) <= 131072)
                                 visible = wire.decode("utf-8", "replace")
                                 if status == 200 and (PERSON in visible or "call_saved_623" in visible):
@@ -2087,18 +2137,18 @@ class SavedChatProof:
                         after = await self.observation()
                         calls = after["requests"][len(before["requests"]):]
                         current_inputs, current_admissions = inputs[initial_inputs:], admissions[initial_admissions:]
-                        record = {"case": name, "status": status, "content_type": content_type,
-                                  "provider_requests": calls, "filter_inputs": current_inputs,
-                                  "admissions": current_admissions, "http_body": public}
-                        records.append(record)
+                        record.update(provider_requests=calls, filter_inputs=current_inputs,
+                                      admissions=current_admissions, http_body=public)
+                        if jwt:
+                            record["after_observation"] = copy.deepcopy(after)
                         if key is None or name == "invalid_key":
                             self.check("native HTTP auth rejects missing or invalid key before Function/provider",
                                 status == 401 and not calls and not current_inputs and not current_admissions
                                 and PERSON not in public, case=name)
                             continue
-                        self.check("real API key resolves the native actor at the Function boundary",
+                        self.check("native credential resolves the actor at the Function boundary",
                             status == 200 and bool(current_inputs) and all(
-                                item["context"]["auth_type"] == "api_key"
+                                item["context"]["auth_type"] == ("jwt" if jwt else "api_key")
                                 and item["context"]["state_actor"] == item["context"]["function_actor"] == USER
                                 and item["context"]["method"] == "POST"
                                 and item["context"]["path"] == "/api/chat/completions"
@@ -2107,7 +2157,7 @@ class SavedChatProof:
                                 and not any(item["metadata"].get(key) for key in ("chat_id", "message_id", "session_id"))
                                 for item in current_inputs), case=name, status=status)
                         self.check("frontdoor dispatch preserves masked chronology and one native provider route",
-                            len(calls) == 1 and calls[0]["path"] == ("/v1/responses" if stream else "/v1/chat/completions")
+                            len(calls) == 1 and calls[0]["path"] == ("/v1/responses" if model == models[1] else "/v1/chat/completions")
                             and PERSON not in json.dumps(calls, ensure_ascii=False)
                             and "Prior literal answer" in json.dumps(calls, ensure_ascii=False)
                             and "Keep complete chronology" in json.dumps(calls, ensure_ascii=False)
@@ -2125,6 +2175,11 @@ class SavedChatProof:
                             value = json.loads(public)
                             self.check("native nonstream JSON consumer accepts the completed answer",
                                 PERSON in value["choices"][0]["message"]["content"])
+                            if jwt:
+                                self.check("native JSON API keeps ID usage and same-caller command",
+                                    bool(value.get("id")) and value.get("usage", {}).get("total_tokens") == 15
+                                    and json.loads(value["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"])["command"]
+                                        == "Принято: " + PERSON + ' "quoted" \\folder\nline')
                         else:
                             lines = [line[5:].strip() for line in public.splitlines() if line.startswith("data:")]
                             self.check("native HTTP stream reaches its terminal", bool(lines) and lines[-1] == "[DONE]")
@@ -2142,11 +2197,33 @@ class SavedChatProof:
                             self.check("real SSE API consumer preserves command JSON quotes slash newline",
                                 command == "Принято: " + PERSON + ' "quoted" \\folder\nline')
                             record["consumer_command"] = command
+                            if jwt:
+                                packets = [json.loads(line) for line in lines if line != "[DONE]"]
+                                self.check("native SSE API keeps ID and mode-appropriate usage",
+                                    any(packet.get("id") or (packet.get("response") or {}).get("id") for packet in packets)
+                                    and any((packet.get("usage") or (packet.get("response") or {}).get("usage") or {}).get("total_tokens") == 15
+                                            for packet in packets))
+                        if jwt:
+                            protections = after["protection_observations"][len(before["protection_observations"]):]
+                            self.check("unsaved JWT keeps complete native context and one ephemeral actor scope",
+                                len(protections) == 1 and protections[0]["full_context_equal"]
+                                and protections[0]["scope"]["category"] == "api"
+                                and protections[0]["scope"]["actor_id"] == USER
+                                and protections[0]["scope"].get("root_chat_id") is None)
+                            record["request"] = copy.deepcopy(body)
+                            record["protection"] = copy.deepcopy(protections)
+                            record["operation_id"] = claims["operation_id"]
+                    if jwt:
+                        self.check("four native JWT requests have distinct unsaved operations",
+                            len(records) == 4 and len({row["operation_id"] for row in records}) == 4)
             with sqlite3.connect(Path(os.environ["DATA_DIR"]) / "webui.db") as sql:
                 self.check("frontdoor unsaved requests do not create or mutate chats",
                     sql.execute("SELECT id, chat FROM chat ORDER BY id").fetchall() == chats_before)
             self.check("frontdoor custom command is returned to API caller and never executed as native Tool",
                        not (self.output / "accepted-artifact.txt").exists())
+        except BaseException as error:
+            self.report[report_key]["first_failure"] = {"type": type(error).__name__, "message": str(error)}
+            raise
         finally:
             server.should_exit = True
             shutdown_error = None
@@ -2157,9 +2234,15 @@ class SavedChatProof:
                 shutdown_error = {"type": type(exc).__name__, "message": str(exc)}
             finally:
                 listener.close()
-            await Users.delete_user_api_key_by_id(USER)
+            if not jwt:
+                await Users.delete_user_api_key_by_id(USER)
             with sqlite3.connect(Path(os.environ["DATA_DIR"]) / "webui.db") as sql:
-                key_deleted = sql.execute("SELECT count(*) FROM api_key WHERE user_id=?", (USER,)).fetchone() == (0,)
+                key_count = sql.execute("SELECT count(*) FROM api_key WHERE user_id=?", (USER,)).fetchone()
+                key_deleted = key_count == (keys_before if jwt else (0,))
+            if jwt:
+                self.check("ordinary JWT leaves native API-key policy unchanged",
+                    await Config.get_many("user.permissions", "auth.enable_api_keys",
+                        "auth.api_key.endpoint_restrictions", "auth.api_key.allowed_endpoints") == policy)
             probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             probe.settimeout(1)
             try:
@@ -2168,10 +2251,10 @@ class SavedChatProof:
                 probe.close()
             shutdown = {"task_done": server_task is None or server_task.done(),
                         "listener_closed": listener.fileno() == -1, "port_closed": port_closed,
-                        "native_key_deleted": key_deleted}
-            self.report["api_key_http_frontdoor"]["shutdown"] = shutdown
-            self.report["api_key_http_frontdoor"]["shutdown_error"] = shutdown_error
-            self.check("native HTTP lifespan and owned loopback listener terminate; isolated key is deleted",
+                        ("native_keys_unchanged" if jwt else "native_key_deleted"): key_deleted}
+            self.report[report_key]["shutdown"] = shutdown
+            self.report[report_key]["shutdown_error"] = shutdown_error
+            self.check("native HTTP lifespan and owned loopback listener terminate with credential cleanup",
                        all(shutdown.values()) and shutdown_error is None, error=shutdown_error)
 
     async def unsaved_api_remaining(self):
@@ -2779,8 +2862,8 @@ if __name__ == "__main__":
     parser.add_argument("--catalog-fixture", type=Path)
     parser.add_argument("--catalog-cases", choices=("all", "tasks"), default="all")
     args = parser.parse_args()
-    if bool(args.catalog_fixture) != (args.phases == "catalog_all"):
-        parser.error("catalog_all requires its pinned fixture and is a separate bounded phase")
+    if bool(args.catalog_fixture) != (args.phases in ("catalog_all", "api_jwt_http_frontdoor")):
+        parser.error("catalog_all and api_jwt_http_frontdoor require their pinned fixture as separate bounded phases")
     args.output.mkdir(parents=True, exist_ok=True)
     if any(phase in ("research_native", "research_native_remaining", "research_native_legacy") for phase in args.phases.split(",")):
         # Match the observed native policy; fixed transport is not a local-fetch bypass.
