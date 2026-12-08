@@ -901,6 +901,12 @@ Existing evidence prefix `quality-native-final-body-20261207-6ae54579-`:
 | `evidence.sha256` | `6a60e1f3796d6046a7fb2a2d7c5a0e0a7cd512bec8839d34d77325ec72b818a3` |
 | `window-result.safe.json` | `1953c61e7edf73e3fa41e09de7422750ea3307c2cf3f6a1a82bdb9f39bf2eb3e` |
 
+После адресной правки тот же6ae набор прошёл SEEN regression:40/40labelled,
+82/83identity, extra0,6635%,65controls unchanged, exact typed restoration.
+Первый независимый17f FAIL неизменен; это не новый blind PASS. Source532
+ещё не выбран на постоянном API. Полные сравнение и hashes — в
+[существующем quality report](../2026-12-05/GOAL623_SM_NATIVE_QUALITY_CANDIDATE.md).
+
 ## Native schema reuse: функция и полный UI, новый SLA впереди
 
 Perf source `ecd339ce` интегрирован в canonical `4c829834`. Run
@@ -944,13 +950,61 @@ managed terminalexit1. Старые15,044911204FAIL/13,189/12,487 неизмен
 
 Production privacy OFF, полный GOAL и продуктовая приёмка открыты.
 
+### 2026-12-08: ограниченный native TTIN/TTOU trial
+
+Read-only snapshot подтвердил выбранный API3aee/SM838: один Gunicorn sync
+worker, threads1, native MemoryMax4GiB/CPUQuota200%/Tasks96; MemoryCurrent
+500535296 B и MemoryPeak509194240 B. Источник уже использует штатный
+`BatchAnalyzerEngine.analyze_iterator(batch_size=1, n_process=1)`. Access log
+направлен в `/dev/null`, журнал не дал request-duration/queue данных.
+Это подтверждает предел одного одновременного sync request, но не доказывает
+серверную CPU/queue причину прежнего client HTTP времени. Для 18.169 s run
+union 12 measurement HTTP spans составил 12.297656773 s против 9.456264370 s
+в прежнем 15.0449 s run; spans включают клиентскую диагностику и перекрываются
+с native/observer time, поэтому их нельзя складывать или вычитать из SLA.
+
+По отдельному root grant выполнен **один** временный TTIN1→2 trial в той же
+службе, затем TTOU2→1. Same296e owner получил только архивируемую in-memory
+lifecycle-адаптацию; runtime ECD/4c, actual HEADd11, caller403ad/leaf7a28/
+fixture41d/issuer8b5, full46 tools/43 public roles, семь сообщений, profile,
+Skills, observer writes и fixed-provider leaves сохранены. Stock installer
+применил все три core-файла до app import. Проверка готовности была сервисной:
+два стабильных native child PID и `/health`200 с обычной CA; individual-worker
+health не заявляется, штатные warmups до measurement остались прежними.
+
+Run `c147caeaddfa4b39beffb2279c744bf4` завершился exit0: **299 PASS**,
+три actor cases PASS, strict full-turn wall **10.334188145 s ≤15 s**;
+per-actor completion 10.334187595173717 / 9.64671208197251 /
+9.840284316800535 s. Девять fixed LLM leaves, paid0, 30 analyzer HTTP200;
+32826 text +66 context +834 adHoc =33726 chars. Full-context/SQLite и все
+штатные after-measurement warmup assertions прошли. Это ограниченная
+проверка с fixed LLM, без browser UX или общей product/quality приёмки.
+
+API cgroup после нагрузки: MemoryCurrent947830784 B, peak954863616 B
+при прежнем лимите4GiB; оба workers имели по одному потоку, Swap0, OOM/max
+events0. CPUUsageNSec до TTIN115024527000, после workload130381818000:
+дельта15.357291 CPU-s включает запуск worker и warmups, это не CPU одного
+measurement request. После TTOU подтверждён один worker; master/invocation и unit538/env0a/source3aee/SM838 неизменны.
+MemoryCurrent после restore460709888 B; один worker подтверждён, постоянное
+включение двух workers не выполнялось. 21 local/remote evidence SHA совпали,
+owned stage/auth/containers/network отсутствуют, SSH закрыт; managed Run
+terminal0/cleanup confirmed/active processes0, свежий active[]/pending0.
+
+Первый локальный dispatch `153dc64d91b34989abb7459f477c6a2c` вернул exit0
+до входа в owner из-за Windows `os.execv`. Он сохранён отдельно как native
+UNRUN: managed cleanup подтверждён; адресный API read установил worker1 и
+отсутствие exact-prefix portal stage/containers/network. Root разрешил один
+исправленный synchronous `subprocess.run` dispatch, давший результат выше.
+Других trial/retry не выполнялось. Выбранный source3aee и прежние FAIL/raw
+сохранены; следующий deployment/scaling выбор принадлежит root.
+
+
 ## Что остаётся непроверенным
 
-Исторические18/42-tool срезы сохраняют свои границы. Текущий полный native UI
-имеет46tools/43publicroles; source/body/context/Session/currentSQL и after-measure
-warmup retention подтверждены. Тайминги13,189/12,487s положительны, но последний
-15,044911204s>15 — FAIL. Критерий не округляется и не снимается; новые нагрузочные
-повторы без подтверждённой причины не запускаются. Пороги API2/10s сохраняются.
+Два workers подтвердили 15s на точном native3 trial10,334188145s. Реальный
+сервис возвращён к одному worker; постоянная поставка2 и source622/label3ffe
+ещё не выполнены. Старые15,0449/18,169FAIL сохранены. Пороги API2/10s
+и весь оставшийся пользовательский охват не отменены этим fixed-LLM proof.
 Браузер обычного сотрудника, реальные LLM/Research, безопасные Tool/error/EOF
 эффекты, Office-файлы, оставшиеся мультимодальные/API пути и весь продукт ещё
 не приняты. Text-catalogue/Tasks v1 принят только в описанных выше границах.
