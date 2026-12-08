@@ -1311,8 +1311,18 @@ class CorporateAnonymizer(CustomGuardrail):
                 current = container[key] if isinstance(container, list) else _get(container, key)
                 if protected is False and kind == "text" and isinstance(current, str):
                     # All detector batches have now populated this same Session.
-                    # Close only dynamic string leaves; numeric slots keep their field decision.
-                    changed = state.session.mask_known(changed)
+                    # Actual JSON fields keep the Detector decision for finite numeric text too.
+                    field_number = False
+                    if context is not None:
+                        for number_type in ("jint", "jfloat"):
+                            try:
+                                state.session._json_number(original, number_type)
+                            except ContextUnavailable:
+                                continue
+                            field_number = True
+                            break
+                    if not field_number:
+                        changed = state.session.mask_known(changed)
                 if type(current) in (int, float) and changed == original:
                     continue
                 if isinstance(container, list):
