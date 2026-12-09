@@ -2562,3 +2562,40 @@ Public patch использует native Git U0;SHA
 ee209f5025b9d068e98561fb0135b3c61b68225e5f8ae44ced9dcdaa4888f226,
 apply/reverse-check с --unidiff-zero приняты. Форматирование U0 не меняет
 runtime bytes или принятые6cases. Исходный U3 whitespace FAIL сохранён.
+
+### 09.12: actual ec1 остановлен до worker; проверка переведена на native loader
+
+CI333 дляec1e58d0 SUCCESS:gateway270/rules174/context38 (8 прежних optional
+skips), help74 SUCCESS. Разрешённый actual Runce3a722ba8ad4df29d74d4f6ed27eb77
+(132250) завершился FAIL. В13:26:37UTC Cost.request отклонил
+anonymizer_delegate_response_unqualified на stock next_form до worker dispatch.
+Parent provider3/NN34из34HTTP200; worker provider/child inputs0, Office attempts/
+effects0, DOCX/PNG NOT_CAPTURED, File71/render UNRUN. Все3 parent issuer schema
+rows сохранили полные Office public claims. Это не full runtime PASS по NoNN/CI.
+
+Source replay изолировал ровно отличие compiler flags: native
+plugin.load_tool_module_by_id выполняет exec с future.annotations. Request,
+metadata, Task, cached owner и send-global checks TRUE; co_flags16777347 вместо
+importlib131. Нормализация ASGI origin или ослабление Request authority не нужны.
+Actual native code digest50a6ec15643f8bbabc8eb9bd0858f5c5af587df35d754f90130e212efa5e38e8,
+а первоначальный885f соответствовал importlib. Ранние предположения о Request
+copy/extra_params не подтвердились. Source receipt23f21e972836daab5c13ede03ed964ae0531829b4abf26c4a1bdd28ff1d941a6.
+
+Минимальная поправка8491c33f меняет точный pin и переводит existing NoNN fixture
+на настоящий plugin loader с fixed DB-content leaf. Maintained Tool/patch/
+generated body не меняются, compiler flags не игнорируются. Actual native
+компиляция допускается, importlib-компиляция отклоняется; остальные gates прежние.
+
+Повтор affected6:5 методов прошли; первый метод прошёл native admission, но
+дополнительная negative assertion ошибочно сравнивала итоговый effects1 с0.
+Исправлен только тестовый before/after счётчик, затем повторён только этот метод:
+PASS5.745s без skips. Все6 distinct methods пройдены; оставшиеся5 не повторялись.
+First bookkeeping FAIL c5f08e7d… сохранён. Последний native receipt
+baa494319c6b32975f5631820ac3e1589ac6ef7e60610be0ffab2fea323bf524
+относится к одному методу; scope по-прежнему Chats fixture, не real SQL/Office.
+
+Первый actual run.safe SHA2883865b166bf815146fa21054ecd28eb6e7709adb4b558a9b6e096e49d1a747;
+полная уборкаa1cd99c680bbc614e436c0c52a6b81d77fd2a8fa4629d9b0970c2845075e46f7:
+свои stage/auth/containers/network/proxy/tunnels/listeners отсутствуют, SSH закрыты,
+15 соседей неизменны. Offline NoNN resources также удалены. Новый полный NN-прогон
+не выполнялся; production OFF, actual Office-файл и весь продукт не приняты.
