@@ -698,6 +698,46 @@ class SourceFieldTest(unittest.TestCase):
         self.assertIn(private, SourceFieldContextEnhancer().enhance_using_context(
             text, [self.native_result(text, company), private], None, []))
 
+    def test_inflected_party_before_quoted_company_keeps_value_and_role_bounds(self):
+        company = 'ООО «Новый Причал»'
+        recognizers = self.analyzer.registry.recognizers
+        morph = next(r.morph for r in recognizers if r.name == "NatashaAddressRecognizer")
+        for role in ("Покупателю", "Поставщиком", "Перевозчика"):
+            text = f'🙂 Передано {role} {company}. Позднее {role} подтвердил получение.'
+            with self.subTest(role=role):
+                fields = [f for f in source_fields(text, morph) if f.kind == "ORGANIZATION"]
+                self.assertEqual([(f.start, f.end, f.header, f.declared) for f in fields],
+                    [(text.index(company), text.index(company) + len(company), text.index(role), True)])
+                self.assert_span(text, "ORGANIZATION", company)
+                organization = self.native_result(text, company, "ORGANIZATION", "SpacyRecognizer", .85)
+                labels = [RecognizerResult("PERSON", start, start + len(role), .85,
+                    recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: "SlovnetRecognizer"})
+                    for start in (text.index(role), text.rindex(role))]
+                output = SourceFieldContextEnhancer().enhance_using_context(
+                    text, [organization, *labels], None, recognizers)
+                self.assertIn(organization, output)
+                self.assertFalse(any(label in output for label in labels))
+                self.assertEqual((organization.start, organization.end, organization.score),
+                    (text.index(company), text.index(company) + len(company), .85))
+                known = self.native_result(text, role, "PER", "KnownSession0", 1.0)
+                self.assertIn(known, SourceFieldContextEnhancer().enhance_using_context(
+                    text, [known], None, recognizers))
+
+    def test_inflected_party_inside_private_name_or_without_company_is_not_a_caption(self):
+        company = 'АО «Покупателю ООО "Новый Причал"»'
+        recognizers = self.analyzer.registry.recognizers
+        morph = next(r.morph for r in recognizers if r.name == "NatashaAddressRecognizer")
+        for text in (company, 'Обсудили Покупателю ООО «Новый Причал.',
+                     'Обсудили Покупателю обычную мастерскую.',
+                     'Контакт: Покупателю ООО «Новый Причал»'):
+            with self.subTest(text=text):
+                self.assertFalse(any(f.kind == "ORGANIZATION" and f.declared
+                    for f in source_fields(text, morph)))
+                value = company if text == company else "Покупателю"
+                private = self.native_result(text, value, "ORGANIZATION", "SpacyRecognizer", .85)
+                self.assertIn(private, SourceFieldContextEnhancer().enhance_using_context(
+                    text, [private], None, recognizers))
+
     def test_document_number_exclusion_follows_clipping_of_observed_overgrown_org(self):
         company = "АО «Испытательный прибор»"
         person = "Зотов Пётр Ильич"

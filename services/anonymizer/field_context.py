@@ -194,7 +194,7 @@ def _typed_document_heading(title, morph):
 
 
 def _identifier_fields(text, lines, fields, morph):
-    """Bounded identifier declarations; never infer a product from a noun."""
+    """Bounded source declarations in the existing morphological walk."""
     if morph is None:
         return []
     output = []
@@ -204,6 +204,19 @@ def _identifier_fields(text, lines, fields, morph):
         words = list(re.finditer(r"[^\W\d_]+", body))
         for index, word in enumerate(words):
             role = _word_role(word.group(), morph)[0]
+            if role == "ORGANIZATION" and re.fullmatch(PARTY_ROLE, word.group(), re.I):
+                # An inflected party caption immediately before a complete
+                # quoted company declares that value, like COMPANY_SLOT.
+                # Words inside another private value are never new captions.
+                space = re.match(r"[ \t]+", body[word.end():])
+                company = QUOTED_COMPANY.match(body, word.end() + space.end()) if space else None
+                start = line.start() + word.start()
+                if (company is not None and not any(a <= start < b for a, b in companies)
+                        and not any(f.kind in {"PERSON", "ORGANIZATION", "LOCATION", "SENSITIVE"}
+                                    and f.start <= start < f.end for f in fields)):
+                    output.append(Field("ORGANIZATION", line.start() + company.start(),
+                        line.start() + company.end(), start, declared=True))
+                continue
             if role == "DOCUMENT":
                 # Reuse this existing morphological walk. A document owns only
                 # one immediately following complete lexical ID, not prose.
