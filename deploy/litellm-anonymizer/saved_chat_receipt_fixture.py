@@ -233,7 +233,19 @@ class Boundary(BaseHTTPRequestHandler):
                 advertised = {item.get("function", item).get("name") for item in value.get("tools", [])}
                 if (scope.get("operations", {}).get("api_command", {}).get("operation") == "client_return"
                         and "api_command" in advertised):
-                    tool = "api_command"
+                    messages = value.get("messages", value.get("input", []))
+                    last = messages[-1] if messages else {}
+                    caller_result = (last.get("content") if last.get("role") == "tool" else
+                                     last.get("output") if last.get("type") == "function_call_output" else None)
+                    if caller_result is None:
+                        tool = "api_command"
+                    else:
+                        # Echo the actual protected caller result, not an original/map oracle.
+                        json.loads(caller_result)
+                        if "REJECT_ROUND2" in caller_result:
+                            return self.send_json({"error": {"message": "Fixed isolated second-round refusal",
+                                "type": "server_error"}}, 503)
+                        text = caller_result
             task = scope.get("service_task")
             result_field = {"title_generation": "title", "tags_generation": "tags",
                             "follow_up_generation": "follow_ups", "query_generation": "queries"}.get(task)

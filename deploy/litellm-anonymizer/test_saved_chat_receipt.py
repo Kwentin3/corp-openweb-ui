@@ -206,6 +206,53 @@ def test_responses_fixture_function_events_use_completed_output_index():
             if event["type"] == "response.output_item.done") == call
 
 
+def api_caller_response(public, stream):
+    """Decode the actual caller transport; retain native Responses output whole."""
+    if not stream:
+        response = json.loads(public)
+        return {"id": response["id"], "message": copy.deepcopy(response["choices"][0]["message"])}
+    lines = [line[5:].strip() for line in public.splitlines() if line.startswith("data:")]
+    assert lines and lines[-1] == "[DONE]"
+    packets = [json.loads(line) for line in lines if line != "[DONE]"]
+    completed = [packet["response"] for packet in packets if packet.get("type") == "response.completed"]
+    if completed:
+        assert len(completed) == 1 and completed[0]["status"] == "completed"
+        return {"id": completed[0]["id"],
+                "message": {"role": "assistant", "output": copy.deepcopy(completed[0]["output"])}}
+    message, calls = {"role": "assistant", "content": ""}, {}
+    for packet in packets:
+        for choice in packet.get("choices", []):
+            delta = choice.get("delta", {})
+            message["content"] += delta.get("content") or ""
+            for item in delta.get("tool_calls", []):
+                call = calls.setdefault(item["index"], {"type": "function", "function": {"name": "", "arguments": ""}})
+                if item.get("id"):
+                    assert "id" not in call or call["id"] == item["id"]
+                    call["id"] = item["id"]
+                for key in ("name", "arguments"):
+                    call["function"][key] += item.get("function", {}).get(key) or ""
+    if calls:
+        message["tool_calls"] = [calls[index] for index in sorted(calls)]
+    return {"id": packets[0]["id"], "message": message}
+
+
+def api_caller_continuation(body, response, *, model=None):
+    """Caller supplies its original history and the result of its returned tool."""
+    assistant = response["message"]
+    calls = assistant.get("tool_calls")
+    if calls is None:
+        calls = [{"id": item["call_id"], "type": "function", "function": {
+            "name": item["name"], "arguments": item["arguments"]}}
+            for item in assistant.get("output", []) if item.get("type") == "function_call"]
+    assert len(calls) == 1 and calls[0]["function"]["name"] == "api_command"
+    result = {"result": json.loads(calls[0]["function"]["arguments"])["command"], "count": 623, "ok": True}
+    request = copy.deepcopy(body)
+    request["model"] = model or body["model"]
+    request["messages"] += [copy.deepcopy(assistant), {"role": "tool",
+        "tool_call_id": calls[0]["id"], "content": json.dumps(result, ensure_ascii=False)}]
+    return request, result
+
+
 async def create_catalog_actor(*, actor_id, email, password, name, role):
     """Native Auths actor; only the fixture UUID allocation is deterministic."""
     from types import SimpleNamespace
@@ -1966,7 +2013,10 @@ class SavedChatProof:
     async def api_jwt_http_frontdoor(self):
         await self.api_key_http_frontdoor(jwt=True)
 
-    async def api_key_http_frontdoor(self, *, jwt=False):
+    async def api_jwt_http_continuation(self):
+        await self.api_key_http_frontdoor(jwt=True, continuation=True)
+
+    async def api_key_http_frontdoor(self, *, jwt=False, continuation=False):
         """Real loopback HTTP over the same native app and auth dependencies."""
         import aiohttp
         import socket
@@ -1977,7 +2027,7 @@ class SavedChatProof:
         from employee_budget_provenance import decode_api_call
 
         models = ("deepseek-flash", "gpt-6-luna") if jwt else MODELS
-        report_key = "api_jwt_http_frontdoor" if jwt else "api_key_http_frontdoor"
+        report_key = "api_jwt_http_continuation" if continuation else "api_jwt_http_frontdoor" if jwt else "api_key_http_frontdoor"
         api_key = None
         if jwt:
             from open_webui.utils import filter as native_filter
@@ -2006,6 +2056,7 @@ class SavedChatProof:
         original_request = self.installed.request
         original_response = self.installed.provider_response
         inputs, admissions, records = [], [], []
+        continuations = {}
         self.report[report_key] = {
             "transport": "native uvicorn + loopback TCP + aiohttp; no ASGI transport or dependency override",
             "fixture_policy": policy, "actor": USER, "actor_role": self.user.role,
@@ -2115,6 +2166,9 @@ class SavedChatProof:
                                         "name": "api_command", "arguments": '{"command":"Prior literal argument"}'}}]},
                                 {"role": "tool", "tool_call_id": "prior_api_call", "content": '{"result":"Prior literal output","count":623}'},
                                 body["messages"][2], body["messages"][3]]
+                        followup = continuations.get(name)
+                        if followup:
+                            body = copy.deepcopy(followup["request"])
                         before = await self.observation()
                         initial_inputs, initial_admissions = len(inputs), len(admissions)
                         wire = bytearray()
@@ -2143,6 +2197,23 @@ class SavedChatProof:
                                       admissions=current_admissions, http_body=public)
                         if jwt:
                             record["after_observation"] = copy.deepcopy(after)
+                        if followup:
+                            record["continuation"] = copy.deepcopy(followup)
+                        if followup and followup["outcome"] != "ok":
+                            error = followup["outcome"]
+                            expected_calls = 1 if error == "provider_error" else 0
+                            self.check("continuation failure is explicit before successful caller release",
+                                status >= 400 and len(calls) == expected_calls
+                                and not any(item["response_accepted"] for item in current_admissions)
+                                and "error" in public.lower() and PERSON not in public, case=name, status=status)
+                            if error == "opaque":
+                                self.check("native opaque output rejects full unchanged caller replay",
+                                    "anonymizer_api_opaque_history" in public
+                                    and body["messages"][-2] == followup["request"]["messages"][-2], case=name)
+                            elif error == "previous_response_id":
+                                self.check("stateless previous response ID gives full-history guidance",
+                                    "stateless" in public and "previous_response_id" in public, case=name)
+                            continue
                         if key is None or name == "invalid_key":
                             self.check("native HTTP auth rejects missing or invalid key before Function/provider",
                                 status == 401 and not calls and not current_inputs and not current_admissions
@@ -2167,6 +2238,17 @@ class SavedChatProof:
                         signed_body = current_inputs[-1]["after"]
                         claims = decode_api_call(signed_body["litellm_metadata"]["owui_budget_provenance"],
                                                  SECRET, user_id=USER, model=model)
+                        if continuation:
+                            reads = after["auth_reads"][len(before["auth_reads"]):]
+                            record["auth_reads"] = copy.deepcopy(reads)
+                            assignments = [row for row in reads if row.get("leaf") == "assignment_rows"]
+                            self.check("caller continuation keeps native employee payer and fresh key validation",
+                                claims["sub"] == USER and bool(assignments)
+                                and all(row["query"]["where"]["user_id"] == USER for row in assignments)
+                                and all(row.get("fresh") is True for row in reads if row.get("leaf") == "key_row")
+                                and not any(row.get("payer") == SERVICE_PAYER for row in reads), case=name)
+                            self.check("caller receives originals for each new independent ephemeral map",
+                                not MARKER.search(public), case=name)
                         self.check("frontdoor accepted receipt binds native actor operation call and model",
                             any((item["input"].get("provider_specific_fields") or {}).get("corporate_anonymizer_receipt", {}).get("producer")
                                 == {"call_id": claims["jti"], "model": model, "operation_id": claims["operation_id"]}
@@ -2180,31 +2262,78 @@ class SavedChatProof:
                             if jwt:
                                 self.check("native JSON API keeps ID usage and same-caller command",
                                     bool(value.get("id")) and value.get("usage", {}).get("total_tokens") == 15
-                                    and json.loads(value["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"])["command"]
-                                        == "Принято: " + PERSON + ' "quoted" \\folder\nline')
+                                    and (followup is not None or json.loads(value["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"])["command"]
+                                        == "Принято: " + PERSON + ' "quoted" \\folder\nline'))
                         else:
                             lines = [line[5:].strip() for line in public.splitlines() if line.startswith("data:")]
                             self.check("native HTTP stream reaches its terminal", bool(lines) and lines[-1] == "[DONE]")
-                            chunks = []
-                            for line in lines:
-                                if line == "[DONE]":
-                                    continue
-                                value = json.loads(line)
-                                if value.get("type") == "response.function_call_arguments.delta":
-                                    chunks.append(value["delta"])
-                                for choice in value.get("choices", []):
-                                    chunks += [call.get("function", {}).get("arguments", "")
-                                               for call in choice.get("delta", {}).get("tool_calls", [])]
-                            command = json.loads("".join(chunks))["command"]
-                            self.check("real SSE API consumer preserves command JSON quotes slash newline",
-                                command == "Принято: " + PERSON + ' "quoted" \\folder\nline')
-                            record["consumer_command"] = command
+                            if not followup:
+                                chunks = []
+                                for line in lines:
+                                    if line == "[DONE]":
+                                        continue
+                                    value = json.loads(line)
+                                    if value.get("type") == "response.function_call_arguments.delta":
+                                        chunks.append(value["delta"])
+                                    for choice in value.get("choices", []):
+                                        chunks += [call.get("function", {}).get("arguments", "")
+                                                   for call in choice.get("delta", {}).get("tool_calls", [])]
+                                command = json.loads("".join(chunks))["command"]
+                                self.check("real SSE API consumer preserves command JSON quotes slash newline",
+                                    command == "Принято: " + PERSON + ' "quoted" \\folder\nline')
+                                record["consumer_command"] = command
                             if jwt:
                                 packets = [json.loads(line) for line in lines if line != "[DONE]"]
                                 self.check("native SSE API keeps ID and mode-appropriate usage",
                                     any(packet.get("id") or (packet.get("response") or {}).get("id") for packet in packets)
                                     and any((packet.get("usage") or (packet.get("response") or {}).get("usage") or {}).get("total_tokens") == 15
                                             for packet in packets))
+                        if continuation:
+                            consumer = api_caller_response(public, stream)
+                            record["consumer"] = copy.deepcopy(consumer)
+                            if followup:
+                                message = consumer["message"]
+                                text = message.get("content") or "".join(
+                                    part.get("text", "") for item in message.get("output", [])
+                                    if item.get("type") == "message" for part in item.get("content", []))
+                                source_record = next(row for row in records if row["case"] == followup["source_case"])
+                                self.check("caller continuation retains complete original history tools and parameters",
+                                    body["messages"][:-2] == source_record["request"]["messages"]
+                                    and body["messages"][-2] == source_record["consumer"]["message"]
+                                    and {key: value for key, value in body.items() if key not in ("messages", "model")}
+                                        == {key: value for key, value in source_record["request"].items()
+                                            if key not in ("messages", "model")}, case=name)
+                                self.check("round2 returns exact original typed caller result without another Tool",
+                                    json.loads(text) == followup["result"] and not message.get("tool_calls")
+                                    and not any(item.get("type") == "function_call" for item in message.get("output", [])),
+                                    case=name)
+                                tool_id = body["messages"][-1]["tool_call_id"]
+                                self.check("round2 provider preserves actual caller protocol call ID",
+                                    any(item.get("tool_call_id", item.get("call_id")) == tool_id
+                                        for item in catalog_objects(calls[0]["body"])), case=name)
+                            else:
+                                request, result = api_caller_continuation(body, consumer)
+                                opaque = any(item.get("encrypted_content") for item in consumer["message"].get("output", []))
+                                def add_case(suffix, request, result, outcome="ok"):
+                                    label = name + suffix
+                                    continuations[label] = {"source_case": name, "request": copy.deepcopy(request),
+                                        "result": copy.deepcopy(result), "outcome": outcome}
+                                    cases.append((label, key, request["model"], request["stream"], True))
+                                add_case("_opaque" if opaque else "_continue", request, result,
+                                         "opaque" if opaque else "ok")
+                                if not stream:
+                                    switched = copy.deepcopy(request)
+                                    switched["model"] = next(value for value in models if value != model)
+                                    add_case("_switch", switched, result)
+                                    if model == models[1]:
+                                        previous = copy.deepcopy(request)
+                                        previous["previous_response_id"] = consumer["id"]
+                                        add_case("_previous", previous, result, "previous_response_id")
+                                    else:
+                                        rejected = copy.deepcopy(request)
+                                        result = {**result, "mode": "REJECT_ROUND2"}
+                                        rejected["messages"][-1]["content"] = json.dumps(result, ensure_ascii=False)
+                                        add_case("_provider_error", rejected, result, "provider_error")
                         if jwt:
                             protections = after["protection_observations"][len(before["protection_observations"]):]
                             self.check("unsaved JWT keeps complete native context and one ephemeral actor scope",
@@ -2216,8 +2345,15 @@ class SavedChatProof:
                             record["protection"] = copy.deepcopy(protections)
                             record["operation_id"] = claims["operation_id"]
                     if jwt:
-                        self.check("four native JWT requests have distinct unsaved operations",
-                            len(records) == 4 and len({row["operation_id"] for row in records}) == 4)
+                        successful = [row for row in records if row.get("operation_id")]
+                        expected = 9 if continuation else 4
+                        self.check("native JWT requests have distinct unsaved operations",
+                            len(successful) == expected
+                            and len({row["operation_id"] for row in successful}) == expected)
+                        if continuation:
+                            self.check("bounded continuation matrix completes all expected outcomes",
+                                len(records) == 12 and len(continuations) == 8
+                                and sum(len(row.get("provider_requests", [])) for row in records) == 10)
             with sqlite3.connect(Path(os.environ["DATA_DIR"]) / "webui.db") as sql:
                 self.check("frontdoor unsaved requests do not create or mutate chats",
                     sql.execute("SELECT id, chat FROM chat ORDER BY id").fetchall() == chats_before)
@@ -2864,8 +3000,8 @@ if __name__ == "__main__":
     parser.add_argument("--catalog-fixture", type=Path)
     parser.add_argument("--catalog-cases", choices=("all", "tasks"), default="all")
     args = parser.parse_args()
-    if bool(args.catalog_fixture) != (args.phases in ("catalog_all", "api_jwt_http_frontdoor")):
-        parser.error("catalog_all and api_jwt_http_frontdoor require their pinned fixture as separate bounded phases")
+    if bool(args.catalog_fixture) != (args.phases in ("catalog_all", "api_jwt_http_frontdoor", "api_jwt_http_continuation")):
+        parser.error("catalog and JWT HTTP phases require their pinned fixture as separate bounded phases")
     args.output.mkdir(parents=True, exist_ok=True)
     if any(phase in ("research_native", "research_native_remaining", "research_native_legacy") for phase in args.phases.split(",")):
         # Match the observed native policy; fixed transport is not a local-fetch bypass.
