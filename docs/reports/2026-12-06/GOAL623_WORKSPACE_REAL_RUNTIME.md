@@ -2838,3 +2838,181 @@ log SHAf76e91c0e9d396e8ffff7faad89fc353a4e590aa26393c9c51d83627c6d333a0.
 API fixture и Office local-scalar candidate интегрированы вместе; их затронутые
 файлы совпали с проверенными исходными commits. Следующий обязательный CI
 проверяет общий кандидат; native API/Office окна пока не запускались.
+
+### 09.12: общий CI338 и полный bounded API continuation
+
+Опубликованный4ac71dea прошёл обязательный CI338, run48347173485,
+job148457360227; логи прочитаны. Gateway275, detector rules174,
+budget context38 с8 optional skips, receipts25 и все7 CostFilter tests прошли;
+help79 также SUCCESS. Файлы обеих интегрированных правок совпадают с проверенными
+isolated commits. Последующие native окна использовали этот неизменный source.
+
+R6, RunId4d0f025559a848e0ac05b96a2e01e008/tag163010, завершил весь
+подготовленный API continuation срез:12 records,8 continuations,10 fixed
+provider requests,9 разных успешных ephemeral operations,174 checks.
+Все пять положительных продолжений (3 того же режима,2 со сменой модели)
+сохранили полные9 исходных сообщений, tool schema, text/typed JSON и реальные
+call IDs первого ответа; фактический вход guard восстановлен полностью.
+Opaque HTTP400 с точным кодом отказал до issuer/provider0/admissions0:
+исходные9 сообщений/1 encrypted item против normalized8/0. Все12 Request.body
+были cached до наблюдателя и совпали с фактическим запросом caller.
+
+Теперь выполнены и финальные assertions: independent Chat SQL не изменён,
+server Tool artifact отсутствует, API-key policy и строки ключей неизменны,
+HTTP task/listener/port закрыты, shutdown_error=null. Native и managed exit0,
+cleanup confirmed, end processes0. Supervisor сохранил и сверил все12 evidence
+files, stage/auth/containers/network отсутствуют, SSH закрыты. Свежие15 соседей
+сохранили IDs, images, state, StartedAt и RestartCount; agy оставался Exited.
+
+Outcome SHA2b1fd5968d9487ede2e1029108b442d860a1b72eecd7aa5970a9d5645217cbaa;
+run SHA780848a12daf91bb826d97fd2cd144f5deac7148989581db6580eb785abb29b3;
+native report SHA32f0268d187ed95f20cad1bb3338e42c4b3ecbeee049e431e9f5a28b37c73d9e;
+12file JSON/noNUL/SHA readback manifest
+8f743c5adca29a15f84e00d24df0533d5223cd29a6029f84320939e315e8f086.
+R1–R5 FAIL/UNKNOWN сохраняются. Это native JWT HTTP с fixed provider/Detector,
+а не paid/vendor/browser/licensed1C/quality/SLA acceptance всего продукта.
+
+### 09.12: полный Office4ac — публичный command verb ошибочно стал ORG
+
+После API cleanup запущено одно full Office окно, RunId
+cafc86a235e944beb73c2ac7292c0c2e/tag163738. Оно завершилось FAIL без повтора:
+6 provider calls (3 parent/3 worker),6 завершённых контекстов reconstructed
+equal,74 real NN requests. Выполнены только load guide и inspect; перед/после
+двух effects сохранены4 root SQL snapshots. Mutation effect, итоговый File,
+DOCX/PNG и визуальная приёмка не достигнуты.
+
+Точная первая причина: новый ответ apply_office_batch/call_workerfirst2,
+arguments.commands[0].command="raw-set". Session.mask_known находит
+[[ORG:7:QITBIVQWTBM2Y]]. Эта метка уже была в checkpoint151 до текущего
+inspect; впервые её выдал NN3/row0/context command/span0:7/score0.85.
+Отказ возник в post_call_success→_record_protocol→record_call до binding/effect,
+а не при восстановлении старого потерянного protocol. SDK действительно получил
+plaintext raw-set. Existing fixed leaf вывел его из actual served public Tool
+spec, где явно описан exact raw-set /document action=replace и поля
+command/part/xpath/action/xml; private originals map не использовался.
+Все64 выданные команды совпали с существующим public projection.
+
+Это подтверждённая коллизия публичного протокольного синтаксиса с ошибкой NER,
+а не новая утечка бизнес-реквизита. Raw-history guard не отключён. Следующий
+source шаг — проверить штатного владельца command schema/registry и передать
+его проверенную публичную семантику через существующего owner. Списки слов,
+разбор свободного prose ради trust и blanket skip аргументов не допускаются;
+xml/text/path/пользовательские значения не становятся статикой.
+
+Actual outcome SHA683f7719b3746663f60b5a25650ece4084fda1ea5b9470c3692443dad01905cb;
+firstcause SHAdc700d1dbfd4999ea3cf80e074fc51646e393abb0bb17335d84822caf45b3ee6;
+cleanup SHA7358da26b8ca3c7aef654a14c25ede99e0ceca5a77c800145ab7c15f69270cb9.
+Все30 evidence SHA сверены,35,602,832 bytes сохранены; свои containers/network,
+stage/auth/proxy/tunnels/listeners отсутствуют.15 соседей сохранили IDs/image,
+StartedAt/RestartCount/lifecycle/current health; изменились только rolling
+Health.Log у4 контейнеров, что сохранено явно. Source File удалён после чтения,
+own Chat delete200; финального пользовательского файла нет. Production privacy
+не включалась. Качество2.567% extra остаётся FAIL.
+
+### 09.12: native POS и фактические ветви NER — новые данные, фильтр не принят
+
+После уборки Office выполнен один bounded real NN capture на прежнем native6,
+том же frozen10/7778 input, моделях и scorer. Observer снимает уже вычисленный
+spaCy Doc и фактические constructors SlovnetRecognizer для neural/full_names/
+completion; дополнительных NLP/grammar вызовов нет. Pinned installed
+SpacyNlpEngine действительно имеет get_nlp(); в detector.py ровно3 затронутых
+constructor sites. Shared caller, production source/config и модели не менялись.
+
+Две ошибки до NN сохранены: PowerShell transport испортил python-c; следующий
+admission сравнил Windows CRLF source hash с Linux LF. Полное LF-равенство
+c0b57b06278c25091720f740f3f2fc51532ccc9d9644d5b598bb2580eb83a8de
+подтвердило отсутствие code drift. Исправлены только UTF-8 file transport и
+runtime LF pin; на этих попытках NN0. Source observer/candidate не менялся.
+
+Actual RunIda959cd5acff044208d56cc0d967f11b8 завершился exit0:
+10 texts/7778 characters,131 constructors (53 neural/39 full_names/39 completion),
+1485 tokens; у всех10 Doc есть POS/MORPH. Business DTO hash280352… совпал
+с прежним source-equivalent baseline. Native result SHA
+15d3580a5a446e9e08cf2fef294ff3fd056077c10c29ac3f8d6daa936cddca4d;
+window SHA237757d5d8d30807696c9029c9807c9ab80e3d8dd9b5675145dec9c215e4c576.
+Свои unit/PID/cgroup/stage очищены, permanent API identity не менялась,
+SSH закрыты. Temporary entry/pyc убраны после сохранения exact launch source.
+
+Простой POS filter опровергнут: роли и некоторые заголовки сами получили PROPN.
+Название full_names/completion также не означает достоверное полное ФИО:
+salutation9 extra происходят из этих ветвей. Условный selection pool с native
+grammar/структурными witnesses и corroboration уменьшает b89 extra до30/3895
+(0.770218%) при покрытии121/121. Это не scorer/Session/native candidate PASS.
+Он теряет положительный пример independent-v5-08: АНО «Центр практики Маячный»
+имеет единственного Spacy ORG owner и не проходит имеющиеся структурные anchors.
+Добавление точечного исключения АНО ради этого примера не предлагается.
+
+Таким образом, conditional улучшение на SEEN не принято как исправление:
+обоснованного общего selection policy без потери recall пока нет. Дубликаты
+не считались независимыми голосами, source candidate не внедрён, baseline
+100extra/2.567% FAIL сохраняется. Подробный closeout SHA
+785f0505f81a8f6888d1973ba6569927c855ca899c4d54ce56f47ca0d653b9bb.
+Подготовка предложения сравнения других готовых моделей не разрешает их
+скачивание/NN/включение; отдельные полномочия на это ещё не получены.
+
+### 09.12: native batch schema — исходники готовы, новый image ещё нужен
+
+Local35f30c2a публикует полную native batch vocabulary из pinned OfficeCLI
+ExecuteBatchItem:14 verbs, aliases command/op, native case handling и исходный
+extra JSON сохраняются. Existing approved-schema owner проецирует только
+подтверждённые позиции verb values; XML, text, path и find/replace остаются
+динамическими. Session admission получает owner-attested finite literals,
+сохраняемый raw descriptor и checkpoint schema1 не расширяются. Две карты
+архитектуры обновлены вместе с этим потоком.52 affected boundary и114 HTTP
+tests прошли в доступной локальной среде.
+
+Generated14 schemas и actual native converter проверены на точном SDK output
+упавшего окна: все64 команды и raw checkpoint replay неизменны. Proof SHA
+3a74abfe7529a088a3310006ba5a0e26b50eb183391b5bd1f8cda7910339157b.
+На review было предположено, что typed Word union отклоняет прежний const;
+оно не подтвердилось: actual const="set" входит в14 verbs. Runtime-код ради
+предположения не меняли. Test-only f09b0612 добавляет ordinary typed Word и
+actual finalfill через _arguments→record_call, отрицательные PII find/replace;
+12 public-command tests PASS. Evidence SHA
+f81584c5737b218bbd066e1ca272c314dc3928274a39618169f90a0051357f68.
+
+Единственный NoNN runtime preview, RunId53d64d7f4efa41a79fc7464c95d2c92e,
+остановился до app import: old Office image381d не содержит sibling
+word_text_response.py. Readonly app-only overlay соответствовал exact source,
+но не составлял полный пакет. Никакие дополнительные overlays/PYTHONPATH
+обходы и повторы не применялись. Receipt SHA
+7a09f232b7dea9cc8f15678a66044b93a839fae0443c727974c40f1f47ca932e;
+STOP JSON SHA98ac458ca4afc08522a3dd721f428d18a316bcd6bc1987676c3b3008eabbcbec.
+Container/stage отсутствуют, SSH закрыт, все15 lifecycle/current-health
+сохранены. Нативных NN/CLI/document calls в этом preview не было.
+
+Следующий existing CI export (source276941db) сохраняет actual app.openapi
+canonical JSON, runtime-schema.json, версии и native module path/SHA из
+полного candidate image в прежний OfficeCLI runtime artifact. Source/YAML
+проверены, actual runtime qualification ещё не выполнена. Используется
+штатный workflow_dispatch/export_officecli_image=true; обычный PR run сам
+по себе deployment image не экспортирует. Public schema pin пока прежний;
+новый допустим только после actual rebuilt-image export и source conversion
+qualification. Source overlay старого381d не выдаётся за этот результат.
+
+### 09.12: отдельное разрешение на один GLiNER shadow experiment
+
+После рассмотрения конкретного плана владелец ответил в рабочем чате:
+«Да, провести один эксперимент». Разрешён один isolated home Linux trial
+имеющегося GLiNER UINT8 вместо только SpacyRecognizer, с сохранением
+Slovnet/FIO/RF/field/Session, переносом existing pinned assets и подготовкой
+изолированной среды. Не разрешены покупки/Vast, изменение рабочего портала,
+production selector и подбор порогов/повторы после провала.
+
+Source freeze private010214bf, config SHA
+d2376d36335a686ccb727656c129600cf23f349354fd87c31f3d6c394ca0f903,
+patch SHA65fc867d789504ce7e8c7c1fc6b97d7e09e5e237cf00a673bc56e235731257b2;
+changed-composition/label-scope fixture PASS
+bb7c60a9925ac5ecca43bdf2c744706b5cf488c8bf704ae235fb1d87c870245e.
+Actual old independent-v5-08 ANO input/gold доступен, frozen SHA
+5ca94bd07f5c2cc0f6906cd256ec26d6107409fdc08f88aa16980271f7f9f9ae.
+Max13 native inputs:10b89, ANO slot11, затем до двух5k/25k controls только
+после успешного quality/regression gate.3GiB/2CPU/PIDs128/swap0, прежний
+home reserve576MiB и admission3648MiB. OOM/cap/quality regression — stop,
+без автоматического расширения. Изолированная среда/transport до фактического
+setup остаются неподтверждёнными; venv не объявляется переносимой.
+
+Home setup начат после свежих4016MiB available/5736MiB total и15-neighbor
+baseline, без остановки соседей. Это разрешение на bounded сравнение,
+а не новый semantic PASS, p95 acceptance или deployment. Все прежние FAIL,
+исторические GLiNER42/45 и медленный X5670 сохраняются.
