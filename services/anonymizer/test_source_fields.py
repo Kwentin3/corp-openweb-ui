@@ -731,12 +731,56 @@ class SourceFieldTest(unittest.TestCase):
                      'Обсудили Покупателю обычную мастерскую.',
                      'Контакт: Покупателю ООО «Новый Причал»'):
             with self.subTest(text=text):
-                self.assertFalse(any(f.kind == "ORGANIZATION" and f.declared
-                    for f in source_fields(text, morph)))
+                declared = [f for f in source_fields(text, morph) if f.kind == "ORGANIZATION" and f.declared]
+                self.assertEqual([(f.start, f.end, f.header) for f in declared],
+                                 [(0, len(company), 0)] if text == company else [])
                 value = company if text == company else "Покупателю"
                 private = self.native_result(text, value, "ORGANIZATION", "SpacyRecognizer", .85)
                 self.assertIn(private, SourceFieldContextEnhancer().enhance_using_context(
                     text, [private], None, recognizers))
+
+    def test_complete_quoted_company_declares_exact_value_without_a_field_caption(self):
+        recognizers = self.analyzer.registry.recognizers
+        morph = next(r.morph for r in recognizers if r.name == "NatashaAddressRecognizer")
+        for prefix, company in (("от", 'ООО «Ладометр Снабжение»'),
+                                ("с", 'АО «Перевал Контур»'),
+                                ("к", 'ПАО "Нативный Банк"'),
+                                ("для", 'ЗАО «Учебного Поставщика»')):
+            text = f"🙂 Документы получены {prefix} {company}. Срок ответа — завтра."
+            with self.subTest(company=company, prefix=prefix):
+                start = text.index(company)
+                fields = [f for f in source_fields(text, morph) if f.kind == "ORGANIZATION"]
+                self.assertEqual([(f.start, f.end, f.header, f.declared) for f in fields],
+                                 [(start, start + len(company), start, True)])
+                self.assert_span(text, "ORGANIZATION", company)
+        for value in ('«Нативный Банк»', '"Нативный Банк"',
+                      'АО Нативный Банк', 'ООО «Незакрытое название'):
+            with self.subTest(unsigned=value):
+                self.assertFalse(any(r.entity_type == "ORGANIZATION" for r in self.analyze(value)))
+
+    def test_quoted_company_does_not_replace_nested_signed_or_known_private_values(self):
+        recognizers = self.analyzer.registry.recognizers
+        morph = next(r.morph for r in recognizers if r.name == "NatashaAddressRecognizer")
+        company = 'АО «Отдел ООО "Учебный Поставщик"»'
+        self.assert_span(company, "ORGANIZATION", company)
+        self.assertEqual([(f.start, f.end) for f in source_fields(company, morph)
+                          if f.kind == "ORGANIZATION"], [(0, len(company))])
+        for heading, entity in (("Контакт", "PERSON"), ("Адрес", "LOCATION"),
+                                ("ИНН", "INN_RU"), ("Организация", "ORGANIZATION")):
+            text = f"{heading}: {company}"
+            with self.subTest(heading=heading):
+                fields = [f for f in source_fields(text, morph)
+                          if f.kind in {"PERSON", "ORGANIZATION", "LOCATION", "SENSITIVE"}]
+                self.assertEqual([(f.start, f.end, f.header) for f in fields],
+                                 [(text.index(company), len(text), 0)])
+                private = self.native_result(text, company, entity, "SpacyRecognizer", .85)
+                known = self.native_result(text, company, "PER", "KnownSession0", 1.0)
+                output = SourceFieldContextEnhancer().enhance_using_context(
+                    text, [private, known], None, recognizers)
+                self.assertIn(private, output)
+                self.assertIn(known, output)
+                self.assertEqual((private.start, private.end, private.entity_type, private.score),
+                                 (text.index(company), len(text), entity, .85))
 
     def test_document_number_exclusion_follows_clipping_of_observed_overgrown_org(self):
         company = "АО «Испытательный прибор»"

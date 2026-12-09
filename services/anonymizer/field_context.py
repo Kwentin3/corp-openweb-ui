@@ -275,6 +275,13 @@ def _identifier_fields(text, lines, fields, morph):
                 continue
             kind = "BUSINESS" if explicit_product or nominal_mark or qualified_id else "PHONE_ID"
             output.append(Field(kind, start, stop, start))
+    # The complete legal/quoted syntax already declares a company. Reuse its
+    # collected bounds without replacing a surrounding signed private value
+    # or a more specific party caption found by this same walk.
+    for start, stop in companies:
+        if not any(f.kind in {"PERSON", "ORGANIZATION", "LOCATION", "SENSITIVE"}
+                   and f.start < stop and start < f.end for f in [*fields, *output]):
+            output.append(Field("ORGANIZATION", start, stop, start, declared=True))
     return output
 
 
