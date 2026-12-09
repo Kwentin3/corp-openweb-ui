@@ -2405,3 +2405,160 @@ windowSHA4cd44f0f3a98b19f941d766aeb3b0d475d00cbfdfb81a147b24eca2b35f32f5a.
 Все десять corpus texts не содержат JSON delimiters; новый index-context fix
 не затрагивает этот plaintext путь. SEEN остаётся измерением3f, не новым grade
 для последующего кандидата и не независимым PASS.
+
+### 09.12: actual stock child и разрыв допуска ответа перед командами
+
+CI332 для14d31949 SUCCESS:270 gateway tests,174 detector-rule tests,
+38 context unit methods (включая три новых request-copy); help73 SUCCESS.
+Изолированный native Run6a522fdf2e304b53adb6b92197ec1cd0 на этом кандидате
+завершился FAIL. Три настоящих worker dispatches сохранили все14 Office tools,
+полный14941-character guide,71 исходную команду и native File UUID/URI;
+все шесть полных contexts reconstruction equal.59/59NN HTTP200,
+167510chars, batches7/12/7/8/10/15. Первый worker использовал7POST вместо78:
+numeric-index изменение подтверждено на actual native input.
+
+Первый сбой — KeyError(chat_id) в private real_office_effect перед вызовом
+исходного исполнителя. Проверка ожидала top-level utility chat_id/id и один
+child, тогда как stock Tool использует metadata и несколько utility sends.
+Последующее переполнение bounded socket capture — вторичный сбой, не причина
+первого отказа и не NER outage. OfficeCLI effects0; готовые DOCX/PNG не captured,
+71-file checks и render UNRUN. OutcomeSHA
+058a159cdfe09f867e5f15a153d867f88c0747ff2bbb6644674ec36e54f158f7.
+
+Исправить только QA lookup недостаточно. Stock generate_chat_completion с
+bypass_filter=True возвращает choices/tool calls напрямую, обходя существующий
+provider_response consumer #630. Cost Filter поэтому исключает sub_agent из
+saved_checkpoint. В SQL retained run есть только parent receipts/protocol calls;
+неизменный office_protocol_committed для child возвращает False. Gateway recorder
+зависит от checkpoint producer, а raw_sdk снимается до guardrail: отсутствие
+child в этих записях само по себе не доказывает отсутствия carrier в served ответе.
+Его terminal/checkpoint/receipt пока не captured. Actor/root/model/14-schema
+scope worker сохранены; upstream scope loss не установлен.
+
+Следующее изменение готовится в maintained community Tool source на закреплённом
+63310704483845c46b9ddbb65885f70938ac909e с обычным release builder: вызвать те же
+#630 filter-selection/response helpers после utility response до возврата choices.
+SQL admission остаётся у существующего Cost Filter/native receipt owner.
+Saved checkpoint разрешается только для реально установленного квалифицированного
+consumer; caller flag не является полномочием. Новый parser/writer/protocol/core
+package не добавляется. Это направление реализации, ещё не принятый runtime.
+
+Cleanup подтвердил отсутствие собственных stage/auth/трёх containers/network/
+proxy/tunnels/listeners;15 соседних containers сохранены. Первая raw comparison
+с различием порядка Mounts сохранена, нормализованная сверка использует те же
+снимки. CleanupSHA337a632208042aa71558ef22ba7ed4478141a021ddb38303b1386b5c1639103d.
+Полный продукт, Office-файл и обычная пользовательская приёмка остаются открытыми;
+рабочий портал и production privacy не менялись.
+
+### 09.12: источник оставшихся лишних замен — raw recognizers
+
+Read-only разбор тех же retained SEEN intervals не нашёл расширяющего бага
+coordinator. Из100 лишних букв/цифр91 уже покрыты raw spaCy/Slovnet spans:
+51 — подписи сторон,40 — заголовки. SourceFieldContextEnhancer их не расширял.
+В d08 модель вернула «Перевозчика Ольхову»; разбиение на границе полного ФИО
+не добавило покрытых позиций. Сохранённые scores0.85 — default/constant adapters,
+не neural probabilities. Повышать порог как будто это вероятности не обосновано.
+
+Остальные9 — обращение: Natasha1.6.0 MAYBE_LAST/FIRST/MIDDLE принимает
+capitalized обращение как сам Name.last. Extractor использует match.span,
+completion лишь сдвигает окно; доказанной более узкой готовой границы нет.
+Исторический strict-LAST сохранял ошибку и терял unknown surnames. Словарные
+исключения, удаление recognizers и новая source adaptation по этому разбору
+не внедрялись; новых grammar/NN прогонов не было. ≤1% остаётся открытым.
+
+Старый результат10.693883s относится к GLiNER UINT8.
+Существующий [отчёт04.12](../2026-12-04/GOAL623_READY_UINT8_RESOURCE_GATE.md)
+фиксирует42/45 на трёх seen-docs,0/3 пропущенных aliases исправлены. На X5670
+без AVX/AVX2 даже CPU4 дал медианы5k/25k6.154/31.659s (не p95); текущий b89
+не измерен. Artifact615a7a36… и historical factory сохранены; текущее remote
+наличие assets не проверялось. Это не готовое решение precision или API SLA.
+
+### 09.12: конечный native paid-plan — известные пределы и остаток
+
+Bounded readonly GET/source inspection связал Terra/Luna с прямым официальным
+OpenAI Responses endpoint; retries0/fallbacks absent, compaction off. В текущих
+profiles parallel_tool_calls=false ещё не установлен. Source stock6331070
+допускает12 loop requests, final request и optional tools=None fallback:
+14 completions на child в этой ветке. MAX_PARALLEL_AGENTS1 ограничивает batch,
+а не общее число children. Условный native candidate parent iterationsN6
+с parallel_tool_calls=false у parent/worker даёт максимум91primary completions
+и588000output tokens при прежних12000/6000 limits; параметры не применены.
+Ordinary41 emitted input ещё требует rehearsal; technical71 его не заменяет.
+
+Native failclosed reservations и per-key max_budget существуют. Однако success
+settlement LiteLLM1.105.1 выполняется через background logging queue после ответа;
+serial provider execution не ограничивает число незавершённых settlements одним.
+Поэтому «balanceB плюс один запрос» не доказан. Optional cache-write cost-map
+entry не доказывает включения такой опции. Employee Terra, service Luna и
+возможные search/retrieval charges требуют совместной явно согласованной границы.
+Нового wallet/controller не добавлено; model calls/paid/config changes0,
+SSH закрыты. Исторический$1 не является новыми расходными полномочиями.
+Private refreshed planSHA39a6fe8f… и overshoot source assessmentSHA9a19ca32…
+сохраняются в existing finite-plan record; whole-task quote и полезные настоящие
+Office/Research ответы остаются открытыми.
+
+### 09.12: changed stock consumer — NoNN и найденная обязанность checkpoint
+
+Maintained-source adaptation добавляет17строк/убирает2 против6331070 и
+собирается прежним release builder; generated Tool вручную не поддерживается.
+PatchSHA721c99a4c591f211d693a94f94d27f41d959bc0bad8fd4c4869edbede872c429,
+maintained result GitLF6adbafa7ab0c5a3de5ef5efa5181aa15587eb488130a95d7e77fc47422e699ff.
+Native helper квалифицирует cached original Tool/send code, передаёт фактические
+mutated sent_body/metadata/UserModel тем же #630 helpers и допускает choices
+после existing receipt/checkpoint writer. Явный native protected=False при
+globalON и полный OFF сохраняют прежний response object. Неизвестный consumer
+не получает saved checkpoint; caller flags полномочий не добавляют.
+
+Первый meaningful native NoNN7ef4f8c24c9d4135ac597558056d6f4c выявил дефект:
+подписанный terminal без packet и checkpoint digest принимался, хотя проверенный
+исходящий запрос требовал saved_checkpoint. Пять из шести методов прошли,
+именно checkpoint_absent FAIL дошёл до условного следующего effect-step.
+Обязанность теперь удерживает existing bind/persist owner из verified issued
+claims: входная квитанция не может снять её отсутствием обоих полей.
+Server-side execution receipts продолжают использовать прежний progress writer.
+Нового receipt parser/SQL writer/core patch не добавлено.
+
+После исправления source package
+d31235e28858ddb8099e3837d608d6c884b3c32ae6247712eef1c229c0f394b1
+в exact WUI22da/no-network container прошёл6методов за6.491s, без skips.
+Сценарии: actual maintained send→те же metadata/dispatched body/UserModel→
+#630 helper source→реальные Cost/native HMAC/checkpoint functions; JSONResponse
+type/status/headers/background; OFF/native skip; missing filter/scope;
+foreign actor/root/call; terminal/checkpoint/SQL failure и prior progress.
+Хранилище Chats — existing CompletionContract fixture: это не real SQL,
+JWT auth, Office executor или full worker acceptance. Provider/NN/HTTP/paid0.
+
+Receipt53e757b612766df326970facc20ce8983fabc246b7caee8aa7dd43b2374873b3;
+пределы1GiB/1CPU/PIDs32/tmp128MiB/native120+5/absolute150/managed180.
+Own unit inactive/MainPID0/empty cgroup, container/stage absent,15neighbors
+сохранены, SSH закрыты. Оба ранних setup FAIL (синтетический test key и readonly
+AgentRequests property) и первый meaningful checkpoint FAIL сохранены.
+Принятые шесть NoNN cases повторно не запускались. Перед полным Office-прогоном
+остаётся привязать private observer к настоящему producer и аутентифицированному
+Request; protocol-commit gate сохраняется. Рабочий портал не переключался.
+
+Дополнительный source review выявил границу первоначальной квалификации:
+наличие patched Tool в общем cache не доказывало, что текущий sub_agent вызвал
+именно его send. Финальный кандидат475482d3 добавляет request-local lifetime
+binding фактических Request/metadata/send-function/current Task на время
+существующего send; finally удаляет привязку. Cost preflight требует её перед
+dispatch. Новый registry/protocol/state owner не создаётся; OFF не требует
+квалификации. Нет active send, copied чужой Request, другая metadata/Task
+с тем же cache не получают допуск. Verified root/call/producer checks сохраняются.
+
+Changed6 NoNN methods на package895611fc4f5c292bf8f51c134e22739fc199243e0182e4f85f89dea736d00cb1
+прошли4.301s без skips; receipt81d1cefc37cd6fd2b24da9b4957ceda52f54d470bff92f5dfb73ca70dc04f2c1.
+Это тот же explicit Chats-fixture scope; реальные SQL/Office/HTTP/NN/paid не
+заявляются. После send binding отсутствует; все свои ресурсы удалены,15 соседей
+сохранены, SSH закрыты. Два focused checkpoint units отдельно проверили
+missing obligation и настоящий valid checkpoint→admission→execution receipt
+merge с сохранением packet/prior progress (2PASS,0.058s). Первые неверные fixture
+ожидания сохранены; дополнительного общего тестового контура нет.
+
+Финальный maintained result GitLF650478c24806a394f3e5baf52498e827b72d2ffc370dd450856727e46b60422f,
+generated GitLF9d183fb037bd7f7a7b527c79fce7e51512ed73133e090cf4209d45e07a54515d;
+code pin885fbdd7add2a354198f17c9c0e69ae910068cd34538a7fd6867a221a6ba4469.
+Public patch использует native Git U0;SHA
+ee209f5025b9d068e98561fb0135b3c61b68225e5f8ae44ced9dcdaa4888f226,
+apply/reverse-check с --unidiff-zero приняты. Форматирование U0 не меняет
+runtime bytes или принятые6cases. Исходный U3 whitespace FAIL сохранён.

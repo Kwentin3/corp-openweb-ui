@@ -388,6 +388,24 @@ Native Workspace profile владеет builtin settings; legacy ENABLE_* Tool v
 LLM/detector/financial/Office IO leaves; реальный Office-артефакт остаётся phase 2. См.
 [активацию и границы кандидата](infra-ops/corporate-template-library.md#generic-native-child-candidate).
 
+В текущей изолированной приёмке09.12 используется исходный community loop
+на6331070, а не предыдущая ветвь native delegate. Actual worker сохраняет
+полные инструкции,14941-character guide,71commands и14Office schemas.
+Выявлен разрыв: utility completion обходит response consumer #630; одних
+signed actor/root claims недостаточно перед выполнением команды.
+Минимальный source-кандидат
+[`sub-agent-provider-response.patch`](../deploy/openwebui-tools/sub-agent-provider-response.patch)
+добавляет в maintained Tool вызов существующих #630 response helpers до возврата
+choices. Cost Filter разрешает saved checkpoint только квалифицированному
+cached Tool consumer в активном контексте того же Request/metadata/Task/send;
+привязка снимается finally. Native receipt owner проверяет terminal/checkpoint
+и сохраняет их через штатный Chats SQL до effects. Нет нового протокола,
+writer, service, DB или core patch. Maintained source собирается upstream
+release builder; generated Tool вручную не поддерживается.
+Этот путь ещё не квалифицирован полным Office-прогоном; production OFF,
+предыдущие native-child proofs относятся к своей отдельной ветви. См.
+[границы stock-кандидата](infra-ops/corporate-template-library.md#stock-community-response-candidate).
+
 ## Зона апгрейда (все патчи ядра)
 
 Полные условия снятия и хэши ведутся в [`docs/infra-ops/patch-registry.md`](infra-ops/patch-registry.md).

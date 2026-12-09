@@ -429,6 +429,58 @@ native сущностей требует согласованного решен
 
 ## Приёмка, диагностика и обновление
 
+### Stock community response candidate
+
+Приёмка09.12 использует community loop из закреплённого6331070; предыдущий
+native-delegate кандидат ниже остаётся отдельной выключенной ветвью.
+Непатченный stock Tool790de1a0 вызывает utility completion с bypass_filter
+и не запускает #630 provider_response перед чтением choices/tool calls.
+Поэтому рабочую защиту для этого пути включать до квалификации нельзя.
+
+Минимальный [maintained-source patch](../../deploy/openwebui-tools/sub-agent-provider-response.patch)
+вызывает существующий native response consumer после utility response и до
+возврата choices. Receipt/checkpoint/terminal и SQL admission принадлежат прежнему
+Cost Filter/native owner; Tool не подписывает и не разбирает квитанцию самостоятельно.
+Saved checkpoint включается только для квалифицированного cached callable/code
+с активной привязкой тех же Request/metadata/send-function/async Task.
+Привязка существует во время send и снимается finally; наличие Tool в cache
+само по себе не даёт допуска. Клиентский флаг полномочий не добавляет.
+OFF возвращает прежний response object.
+Ошибка/чужой producer/отсутствующий consumer/SQL failure должны остановить текущие
+команды; прежний принятый progress сохраняется. Streaming этой адаптацией не
+квалифицирован.
+
+Патч относится к maintained src/owui_ext/tools/sub_agent.py, а generated
+tools/sub_agent.py создаёт штатный upstream scripts/build_release.py. Не править
+generated файл вручную и не накатывать patch на другой upstream revision.
+Закреплённый upstream commit указан выше; patch SHA-256
+`ee209f5025b9d068e98561fb0135b3c61b68225e5f8ae44ced9dcdaa4888f226`,
+результат maintained source в Git LF —
+`650478c24806a394f3e5baf52498e827b72d2ffc370dd450856727e46b60422f`.
+В отдельном checkout6331070 использовать штатные команды из корня upstream:
+
+```bash
+git apply --unidiff-zero --check /path/to/sub-agent-provider-response.patch
+git apply --unidiff-zero /path/to/sub-agent-provider-response.patch
+uv run python scripts/build_release.py --target sub_agent
+```
+
+Шесть route units используют exact rebuilt Tool через
+`GOAL623_DELEGATE_SOURCE=/path/to/tools/sub_agent.py`; без этой переменной они
+явно пропускаются. Запускать в изолированной среде закреплённого OpenWebUI
+с временным DATA_DIR и синтетическим WEBUI_SECRET_KEY, network=none;
+`PYTHONPATH=deploy/openwebui-budgets/tests:deploy/openwebui-budgets:deploy/litellm-anonymizer
+python -m unittest -v test_native_delegate_response.NativeDelegateResponse`.
+Это real UserModel/helper/Cost/HMAC code с Chats storage fixture; полноценную
+SQL/Office/пользовательскую приёмку этот запуск не заменяет.
+
+Импорт candidate и обновление native helper выполняются согласованным комплектом
+только после проверки точных source/result pins; baseline import790de1a0 выше
+не объявляется обновлённым. Откат сохраняет прежний Tool и helper вместе.
+Full worker→OfficeCLI→пригодный DOCX/PNG ещё не принят; production privacy OFF.
+Патч подлежит удалению после upstream native response-hook support и проверки
+того же actor/root/terminal/checkpoint/SQL-before-effects контракта.
+
 ### Generic native child candidate
 
 Кандидат остаётся выключен: существующий Filter valve
