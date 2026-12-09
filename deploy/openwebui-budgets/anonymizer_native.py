@@ -64,7 +64,8 @@ def bind_native_anonymizer_producer(request, metadata, claims, secret, user):
 
 # Exact maintained6331070 Tool send adaptation, compiled for the qualified
 # Python3.11 runtime. File/line-table presentation is not executable authority.
-DELEGATE_RESPONSE_SEND_CODE_SHA256 = "885fbdd7add2a354198f17c9c0e69ae910068cd34538a7fd6867a221a6ba4469"
+# Native v0.12.2 plugin exec inherits its annotations compiler flag.
+DELEGATE_RESPONSE_SEND_CODE_SHA256 = "50a6ec15643f8bbabc8eb9bd0858f5c5af587df35d754f90130e212efa5e38e8"
 
 
 def _community_delegate_executor(request, function, name):

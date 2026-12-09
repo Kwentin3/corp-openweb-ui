@@ -32,7 +32,7 @@ TOOL_SOURCE = os.environ.get("GOAL623_DELEGATE_SOURCE")
 class NativeDelegateResponse(unittest.IsolatedAsyncioTestCase):
     signed = CompletionContract.signed
 
-    def setUp(self):
+    async def asyncSetUp(self):
         from open_webui.models.users import UserModel
         from open_webui.models.functions import Functions
         from open_webui.utils import plugin
@@ -58,12 +58,12 @@ class NativeDelegateResponse(unittest.IsolatedAsyncioTestCase):
         self.metadata[cost.ISSUED_SCOPE] = self.scope
         self.decision = {"metadata": self.metadata, "protected": True, "scope": self.scope, "token": "initial-token"}
         setattr(self.request.state, cost.RESPONSE_SCOPES, {id(self.metadata): self.decision})
-        spec = importlib.util.spec_from_file_location("qualified_delegate_route_unit", TOOL_SOURCE)
-        self.tool = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = self.tool
-        spec.loader.exec_module(self.tool)
-        self.owner = self.tool.Tools()
-        self.addCleanup(sys.modules.pop, spec.name, None)
+        from open_webui.models.tools import Tools as NativeTools
+        # Use the actual native loader, whose exec inherits future annotations.
+        # A file import compiles different flags and cannot qualify this route.
+        with patch.object(NativeTools, "get_tool_by_id", AsyncMock(
+                return_value=types.SimpleNamespace(content=Path(TOOL_SOURCE).read_text(encoding="utf-8")))):
+            self.owner, _, self.tool = await plugin.load_tool_module_by_id("corporate_document_delegation")
         self.patches = [
             patch.object(Functions, "get_function_valves_by_id",
                 AsyncMock(return_value={"anonymizer_response_barrier": True})),
@@ -195,6 +195,27 @@ class NativeDelegateResponse(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(hasattr(self.request.state, "_corp_anonymizer_delegate_consumer"))
         self.assertNotIn("corporate_anonymizer_receipt", response["provider_specific_fields"])
         self.assertEqual(self.agent.base["litellm_metadata"]["owui_budget_provenance"], "initial-token")
+        before_negative = (self.effects, list(self.provider_seen))
+        self.assertFalse(native.native_delegate_response_qualified(self.request))
+        send = self.tool._send_loop_request
+        with native.native_delegate_response_context(self.request, self.metadata, send):
+            self.assertTrue(native.native_delegate_response_qualified(self.request, send))
+        spec = importlib.util.spec_from_file_location("file_import_is_not_native_plugin", TOOL_SOURCE)
+        imported = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = imported
+        try:
+            spec.loader.exec_module(imported)
+            from open_webui.utils import plugin
+            owner = imported.Tools()
+            with patch.object(plugin, "get_tools_cache",
+                              lambda request: {"corporate_document_delegation": owner}):
+                with native.native_delegate_response_context(
+                        self.request, self.metadata, imported._send_loop_request):
+                    self.assertFalse(native.native_delegate_response_qualified(self.request))
+        finally:
+            sys.modules.pop(spec.name, None)
+        self.assertEqual((self.effects, self.provider_seen), before_negative)
+
 
     async def test_jsonresponse_preserves_same_type_status_headers_background(self):
         marker = object()
