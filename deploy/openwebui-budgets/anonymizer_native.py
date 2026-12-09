@@ -1225,12 +1225,14 @@ async def native_api_return_permissions(body, metadata, request, user, event_emi
                 "chat_id", "message_id", "session_id", "user_message_id", "assistant_message_id")),
             "anonymizer_api_return_context")
     if response_barrier:
-        opaque_error = ("Этот API-путь пока не может продолжить непроверенный скрытый контекст; "
+        opaque_error = ("Этот API-путь не хранит историю и не может продолжить непроверенный скрытый контекст. "
+                        "Для продолжения нужна полная исходная история обычных сообщений; "
                         "запрос модели не отправлен (anonymizer_api_opaque_history).")
         # Admit the original native history before message-to-Responses conversion
         # can omit provider opaque items. Only server Valves enables this gate.
         for message in body.get("messages") or []:
-            for item in [*(message.get("reasoning_items") or []), *(message.get("thinking_blocks") or [])]:
+            for item in [*(message.get("output") or []), *(message.get("reasoning_items") or []),
+                         *(message.get("thinking_blocks") or [])]:
                 if (isinstance(item, dict) and item.get("type") in ("reasoning", "thinking", "redacted_thinking")
                         and any(item.get(field) for field in ("encrypted_content", "signature", "thought_signature"))):
                     raise ValueError(opaque_error)

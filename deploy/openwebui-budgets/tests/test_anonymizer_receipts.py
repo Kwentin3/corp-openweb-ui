@@ -330,6 +330,8 @@ class NativeApiReceiptTests(unittest.IsolatedAsyncioTestCase):
         config.Config = SimpleNamespace(get=AsyncMock(return_value=False))
         cases = [
             {"input": [{"type": "reasoning", "encrypted_content": "opaque-exact-bytes"}]},
+            {"messages": [{"role": "assistant", "output": [{"type": "reasoning", "id": "rs-native",
+                "summary": [], "encrypted_content": "opaque-exact-bytes", "status": "completed"}]}]},
             {"messages": [{"role": "assistant", "reasoning_items": [{"type": "reasoning", "encrypted_content": "opaque-exact-bytes"}]}]},
             {"messages": [{"role": "assistant", "thinking_blocks": [{"type": "thinking", "thinking": "keep", "signature": "opaque-exact-bytes"}]}]},
             {"messages": [{"role": "assistant", "provider_specific_fields": {"server_side_tool_invocations": [{"args": {}, "thought_signature": "opaque-exact-bytes"}]}}]},
@@ -337,8 +339,9 @@ class NativeApiReceiptTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(sys.modules, {"open_webui.models.config": config}):
             for value in cases:
                 before = deepcopy(value)
-                with self.subTest(value=value), self.assertRaisesRegex(ValueError, "anonymizer_api_opaque_history"):
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, "anonymizer_api_opaque_history") as rejected:
                     await issuer.native_api_return_permissions(value, self.metadata, self.request, self.user, response_barrier=True)
+                self.assertIn("полная исходная история", str(rejected.exception))
                 self.assertEqual(value, before)
                 # Neither client metadata nor the request callback enables ON.
                 self.metadata["anonymizer_response_barrier"] = True
@@ -346,7 +349,11 @@ class NativeApiReceiptTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(value, before)
             ordinary = {"input": [{"type": "message", "signature": "ordinary data", "content": []}],
                 "metadata": {"signature": "ordinary JSON"},
-                "messages": [{"role": "user", "content": '{"signature":"ordinary JSON"}'}]}
+                "messages": [{"role": "user", "content": '{"signature":"ordinary JSON"}'},
+                    {"role": "assistant", "reasoning_content": "Plain prior reasoning", "output": [
+                        {"type": "reasoning", "summary": [{"type": "summary_text", "text": "Plain prior reasoning"}]},
+                        {"type": "message", "role": "assistant", "content": [
+                            {"type": "refusal", "refusal": "Plain prior refusal"}]}]}]}
             before = deepcopy(ordinary)
             await issuer.native_api_return_permissions(ordinary, self.metadata, self.request, self.user, response_barrier=True)
             self.assertEqual(ordinary, before)

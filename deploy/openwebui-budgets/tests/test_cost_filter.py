@@ -163,10 +163,13 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
     async def test_api_opaque_admission_uses_trusted_server_barrier_flag_before_signing(self):
         load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")
         self.api_context()
+        self.request.state.auth_type = "jwt"
         self.filter.valves.anonymizer_response_barrier = True
         body = self.body()
-        body["messages"].insert(1, {"role": "assistant", "content": "prior answer", "reasoning_items": [
-            {"type": "reasoning", "encrypted_content": "opaque-exact-bytes"}]})
+        # Native Responses SSE returns these output items; the same-model
+        # history converter keeps encrypted reasoning in assistant.output.
+        body["messages"].insert(1, {"role": "assistant", "content": "prior answer", "output": [
+            {"type": "reasoning", "id": "rs-native", "summary": [], "encrypted_content": "opaque-exact-bytes"}]})
         before = copy.deepcopy(body)
         with self.assertRaisesRegex(ValueError, "anonymizer_api_opaque_history"):
             await self.sign(body)
