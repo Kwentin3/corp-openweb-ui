@@ -1234,22 +1234,17 @@ class CorporateAnonymizer(CustomGuardrail):
         result = dict(inputs)
         if state.scope.get("service_operation") == "document_ocr":
             return result
-        argument_texts = {
-            _get(_get(call, "function"), "arguments")
-            for message in inputs.get("structured_messages", [])
-            for call in _get(message, "tool_calls", []) or []
-            if isinstance(_get(_get(call, "function"), "arguments"), str)
-        }
-        argument_names = {
-            _get(_get(call, "function"), "arguments"): _get(_get(call, "function"), "name")
-            for message in inputs.get("structured_messages", [])
-            for call in _get(message, "tool_calls", []) or []
-            if isinstance(_get(_get(call, "function"), "arguments"), str)
-        }
+        argument_names = {}
+        for message in inputs.get("structured_messages", []):
+            for call in _get(message, "tool_calls", []) or []:
+                function = _get(call, "function")
+                raw = _get(function, "arguments")
+                if isinstance(raw, str):
+                    argument_names.setdefault(raw, set()).add(_get(function, "name"))
         for item in request_data.get("input", []) if isinstance(request_data.get("input"), list) else []:
             if _get(item, "type") == "function_call" and isinstance(_get(item, "arguments"), str):
-                argument_names[_get(item, "arguments")] = _get(item, "name")
-                argument_texts.add(_get(item, "arguments"))
+                argument_names.setdefault(_get(item, "arguments"), set()).add(_get(item, "name"))
+        argument_texts = set(argument_names)
         # Native tool results can be JSON strings. Decode that representation
         # before exact-known matching, so escaped quotes/unicode do not cause
         # a previously detected company to depend on a second NER success.
@@ -1284,7 +1279,11 @@ class CorporateAnonymizer(CustomGuardrail):
                 elif text in argument_texts:
                     holder = [json.loads(text)]
                     arguments.append((result["texts"], index, holder))
-                    self._argument_strings(holder, slots, state, argument_names.get(text), arguments,
+                    # A raw JSON string is not a unique native call identity.
+                    # Ambiguous historical names retain the generic data path.
+                    names = argument_names.get(text, ())
+                    name = next(iter(names)) if len(names) == 1 else None
+                    self._argument_strings(holder, slots, state, name, arguments,
                                            content_json, trusted=index in trusted_texts)
                 else:
                     parts, encoded = _json_text_parts(text)

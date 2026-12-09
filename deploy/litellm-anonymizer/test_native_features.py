@@ -731,3 +731,37 @@ def test_delegate_codec_does_not_reinterpret_private_or_unknown_data_fields():
     protocol = []
     CorporateAnonymizer._strings([private], 0, protocol, protocol=True)
     assert protocol[0][2:4] == (private, "protocol")
+
+
+@pytest.mark.parametrize("surface", ["chat_history", "responses_history"])
+def test_delegate_json_collision_never_selects_the_last_native_tool_name(surface):
+    async def run():
+        prompt = "До 😀\n" + json.dumps([{"public": "Полный контекст", "person": PERSON}], ensure_ascii=False) + "\nПосле"
+        encoded = json.dumps({"prompt": prompt}, ensure_ascii=False)
+        for names in (("delegate", "other"), ("other", "delegate")):
+            guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+            data = {"litellm_logging_obj": request_owner()}
+            bind_component_context(guardrail, data)
+            state = data["litellm_logging_obj"]._corp_anonymizer_request
+            state.scope["operations"]["delegate"] = {"operation": "delegate"}
+            inputs = {"texts": [encoded, encoded]}
+            if surface == "chat_history":
+                inputs["structured_messages"] = [{"role": "assistant", "tool_calls": [
+                    {"id": "call" + str(index), "type": "function", "function": {"name": name, "arguments": encoded}}
+                    for index, name in enumerate(names)]}]
+            else:
+                data["input"] = [{"type": "function_call", "call_id": "call" + str(index),
+                                  "name": name, "arguments": encoded} for index, name in enumerate(names)]
+            observed = []
+            detect = guardrail.detect_many
+            async def recording(texts, **kwargs):
+                observed.extend(texts)
+                return await detect(texts, **kwargs)
+            guardrail.detect_many = recording
+            changed = await guardrail.apply_guardrail(inputs, data, "request")
+            assert prompt in observed  # Conservative old whole-value path.
+            assert "Полный контекст" not in observed
+            assert len(changed["texts"]) == 2
+            assert changed["texts"][0] == changed["texts"][1]
+            assert all(json.loads(text)["prompt"].startswith("До 😀\n") for text in changed["texts"])
+    asyncio.run(run())
