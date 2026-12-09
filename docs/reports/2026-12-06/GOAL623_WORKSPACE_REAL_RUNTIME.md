@@ -1979,7 +1979,7 @@ Focused regression сначала воспроизвёл исходный `Value
 native middleware4e5586d7, router3f9b13e3 и installed misc9098c447:
 семь исходных сообщений превратились в девять native history messages, opaque
 item сохранился; прежний issuer допускал его, новый отказал до подписания.
-Payload byte/content unchanged, plain reasoning/refusal и OFF controls сохранены.
+Payload content unchanged, plain reasoning/refusal и OFF controls сохранены.
 
 Это source/component admission evidence, **не новый HTTP-прогон**, не проверка
 model switch или полезности полного raw-history continuation. Прежний API57
@@ -1991,3 +1991,156 @@ model switch или полезности полного raw-history continuation
 | `opaque-output-replay.safe.json` | `afe7fd5a0c078ef3294d808eb709884d4fb9b65f69648ad14abff11a8edd3c21` |
 | существующий SSE specimen receipt | `837b5e132c9a5328ad5f3e2bb98ecec575c0a4bd4e546e011b87dfdc1c492e9b` |
 | native encrypted reasoning item | `50a78373d381882b702c45b4eb873d108f25164269ca6561a95d225a34a8ddd6` |
+
+### 09.12: причина отказа Office по памяти и граница следующего действия
+
+Read-only диагноз различил два хоста. Полный Office preflight относится
+к порталу: total7941,88MiB, MemAvailable2620,16MiB на диагностическом снимке
+против floor3136. Основные потребители — рабочие OpenWebUI (anonymous3222,52MiB)
+и Google gateway (anonymous792,29MiB). Все десять контейнеров принадлежат
+штатному Compose; оставшихся QA-контейнеров нет. Cache уже учитывается
+в MemAvailable; низкая CPU-нагрузка не доказывает свободную RAM. Причина роста
+резидентной памяти/утечка не устанавливалась.
+
+На отдельном API VPS доступны6416,36MiB, но Docker/Podman/nerdctl отсутствуют,
+закреплённого контейнерного окружения нет; публичный TLS handshake из этого
+хоста не подтвердился. Перенос нельзя назвать готовым штатным запуском прежнего
+стенда без подготовки инфраструктуры и маршрута. API source622/SM838/env0a/unit681
+совпали; процесс был перезапущен09.12 (новые PID/Invocation, причина неизвестна).
+Прежнюю identity процесса не выдаём за текущую. Наша диагностика API не меняла.
+
+Исторические пики WUI/GW/Office относятся к неполным Office-ходам. Старый
+WUI peak832MiB достигал ровно прежнего cap; без memory.events это не доказывает
+OOM и не даёт верхней границы для полного71/edit/render. Full3 PASS не сохранял
+peak telemetry. Поэтому снижение суммарных caps на необходимые≈530MiB
+не обосновано. В старом prepare-resource2560 подписи739/712/95 ошибочно называли
+десятичные MB как MiB: первичные bytes соответствуют705,15/679,82/90,71MiB.
+Это поправка представления, действующие caps1152/896/512 не менялись.
+
+Остановка рабочего gateway могла бы освободить память, но прервала бы обращения
+сотрудников к моделям. Она не выполнялась и не разрешена этим техническим шагом.
+У владельца запрошен выбор ресурса/отдельной подготовки maintenance; независимая
+финальная оценка качества продолжается. Повторных Office sampling/run loops нет.
+Новых сервисов/образов/конфигов/платных вызовов, prune или чужих stop не было,
+SSH закрыты. Private evidence в том же каталоге Office09.12:
+
+| Артефакт | SHA256 |
+| --- | --- |
+| `resource-diagnosis.safe.json` | `f726afbcc8cd3f9be0cca7c80e1fef74cd4c4e94eab03467c4a50250800ac07f` |
+| `current-api-identity-resource.safe.json` | `f88710f34b1bc6168fe7f178a6ffad68aa5488d33f6506a498203a65c511049c` |
+| `retained-stack-resource-peaks.safe.json` | `83fe783f2b21758e6eda810935ea03b36b30cb2998b90bfe8b9072a4cc421486` |
+
+Пользователь разрешил проверить управление RAM и добавить память из имеющегося
+свободного резерва. Адресное чтение установило владельца VM: Selectel/OpenStack,
+KVM, `ai-corp`, pool ru-3b. Все64 блока по128MiB online (8GiB); offline0B,
+auto_online_blocks=online. Наличие virtio_balloon не доказывает свободную память
+за пределами гостевой ОС. Внутри VM нет уже выделенного offline-резерва для
+самостоятельного подключения; доступность/оплата резерва у провайдера неизвестны.
+
+Стандартный Selectel resize8→10GiB остаётся вариантом, а не выполненным действием:
+[смена конфигурации](https://docs.selectel.ru/cloud-servers/manage/change-server-configuration/)
+требует Save and Reboot с недоступностью сервера;
+[RAM тарифицируется как платный ресурс](https://docs.selectel.ru/cloud-servers/about/payment/).
+Свободная квота сама по себе не является заранее оплаченным бесплатным резервом.
+В проектных настройках доступ Selectel/OpenStack не найден; у владельца запрошен
+существующий panel/admin access без передачи секретов в чат. Условия разрешённого
+free hot-add не подтверждены; resize/reboot/stop не выполнялись. SSH закрыты.
+Private `portal-RAM-control-outcome.safe.json` SHA256:
+`22db18c39a64cba5b12bcc3cfc2e8077229d16a5755a82fe57649caf91f1dbf8`.
+
+### 09.12: новый независимый final quality — FAIL
+
+Корпус `b89dfd61bc5b4e028fc1aaf12c450e340547480dd9d8c34a659138ef1036d0b9`
+подготовлен независимым автором без реализации/старых gold/outputs:10 связанных
+вымышленных документов,7778chars,121gold (78identity/43реквизита и контакта),
+70negative. Авторский manifest81817c7a…; root прочёл все10 исходных bodies.
+После freeze source/gold/scorer/model/критерии не менялись; нового корпуса
+после результата не создавали.
+
+Run `d1b12775759747398c28b3e20e4724e3`, source372ce08f:
+existing capture→native Flask SM838+Slovnet→typed Session replay, scorer e964.
+Три фазы exit0, но фактический quality_pass=false, whole-run exit1.
+Первый pre-entry52c6af1e FAIL по локальному argv unpack сохранён отдельно;
+он завершился до SSH/capture/NN. После terminal cleanup исправлен только
+`sys.argv[2:]`; содержательный d1b127 — первый независимый quality result.
+
+| Критерий | Первый результат b89 |
+| --- | --- |
+| Полностью скрытые значения |120/121|
+| Identity |78/78 =100%|
+| Все подписанные реквизиты/контакты |42/43 — **FAIL**|
+| Лишние обычные буквы/цифры |159/3895 =4,082156611% — **FAIL** против≤1%|
+| Изменённые negative |4/70|
+| Полностью пропущенные участники / cross-subject markers |0 /0|
+| Точное восстановление исходного текста |10/10|
+
+Сравнение полных исходных и masked bodies подтвердило настоящие ошибки:
+
+- В `Паспорт: серия9217, номер638492` серия закрыта вместе с публичной подписью,
+  номер открыт. Существующий source-field owner обрезает значение по запятой,
+  не связывая sibling series/number. Исправление должно оставаться в этом поле,
+  без общего распознавания произвольных шестизначных чисел.
+- Четыре появления номера договора ошибочно приняты spaCy за ORG; один повтор
+  затем закрыт штатным Session.mask_known без нового NER. Остальные extra:
+  роли81alnum, заголовки40, обращения9 и слово«серия»5; contract references24.
+- Полное ФИО получателя одновременно имеет Slovnet PERSON0.85 и spaCy ORG0.85
+  на одном интервале. Source enhancer сохраняет оба; gateway при равной длине
+  и score выбирает ORG по алфавиту. Coverage/roundtrip это не обнаруживают как
+  потерю, но тип и промежуточная семантика неверны. Совместимых типов119/121.
+
+Равные0.85 назначены правильным и ложным результатам, это не калиброванная
+вероятность. Повышение порога или простой отказ от одной модели не является
+подтверждённым решением. Offline contribution по retained observations:
+без spaCy отсутствует покрытие21ORG, без Slovnet даже candidate pool теряет8PERSON.
+Это условный разбор сохранённых spans, не повторный inference/factory/replay.
+Новые blacklists служебных слов, повышение разрешённой extra или объявление
+динамических role labels доверенной серверной статикой не применялись.
+
+Свежий admission проверил source622/SM838/env/unit и текущую identity процесса,
+модели/исходники/scorer/callers; старый PID не выдан за неизменный. Source/model
+hashes совпали, runtime caps прежние. Native10 projected requests исполнены
+на настоящих моделях; public HTTP/provider/production service/paid0.
+Время capture/native/replay не является замером API p95.
+
+Все три owner receipts подтвердили удаление своих stages; capture/replay
+exact-name containers отсутствуют. Native unit MainPID0/ControlGroupempty/
+inactive/dead, SSH finally closed, managed terminal cleanupconfirmed.
+Ни исправления, ни повторного inference после этого FAIL не было.
+
+Private evidence относительно `local/goal623-stage1/`, prefix
+`quality-native-final-independent-20261209-b89dfd61-`:
+
+| Артефакт | SHA256 |
+| --- | --- |
+| `window-result.safe.json` | `3420c516b881b60ebec5fbfca04e7c36821e0dcfdff3be1f925cc87180c9610b` |
+| `admission.safe.json` | `6e92f7c5f33898b28603f754f5a3b9645cdf13e758c8f0b9e6377f20e5bb34ac` |
+| `native-analysis-result.json` | `bd130a1d5454deded208a2420a308a4659320ab181554c9361b7385ffe422701` |
+| `replay-role-result.json` | `5ec288491777d861c86cbc49ff1ead64d45bfd681f7dace8a78ef0695ef781ef` |
+| `owner-diagnostic.private.json` | `5a545a85142b4f6b8bee30fa222fb5a8e9a9535ba059f0e53cbf5c5ede9b25f6` |
+| `conditional-owner-contribution.private.json` | `89d91cb3a57c4b828cae78788f18dcf8e4a25418d904defe0f1dda210d9b2724` |
+
+Работа разделена по реальным причинам: passport field boundary — отдельная
+адресная правка existing owner; прочие statistical/source-boundary ошибки
+и конфликт типов требуют решения у существующего native source owner.
+Полезность внешней LLM и сохранение бизнес-смысла ролей пока UNRUN.
+Исходный FAIL остаётся первым результатом; будущий прогон после исправления
+этого же набора будет SEEN, не новой независимой приёмкой.
+
+### 09.12: решение пользователя о домашнем Office-полигоне
+
+После уточнения RAM пользователь предложил домашний Linux R&D вместо
+расширения Selectel VM; root принял этот путь. Существующий RAMresize request
+больше не является следующим действием. Домашний `roman@192.168.7.64` проверен
+с актуальным host key/identity: Docker28.5.1/Compose2.40.3,4CPU,
+RAMtotal5736,09MiB/available4427,29MiB, disk38,96GiB. Прежние QA2560+reserve576
+помещаются без снижения caps или добавления памяти. Сохранён baseline15
+соседних контейнеров; 1С/AGY mounts/networks/data не переиспользуются.
+
+Домашний стенд подготавливается из тех же трёх закреплённых образов и source
+snapshot; домашняя ёмкость не названа безлимитной. Для реального API остаётся
+ограничение доступа из портала: временный штатный SSH transport сохраняет
+конечного TLS hostname/SNI/CA, но это другой транспорт и он требует отдельного
+readback. Новых GATE/public ports/платных вызовов/prod config changes нет.
+Готовый Office workflow/workerinput/DOCX ещё **UNRUN**. Capacity receipt
+`office-complete-contract-preparation/home-office-capacity.initial.safe.json`
+SHA256 `19d4f0f9abb9bffda8e8f9c2dd93089bf36c14b2a3f8a2aea77b8f4f9c79114d`.
