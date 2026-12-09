@@ -2319,3 +2319,89 @@ neural span начинается правильно после обращени�
 сохраняют владение; regex, model paths, scores, vocabulary и число NLP passes
 не менялись. Четыре новых source methods пока требуют mandatory CI.
 Оставшиеся precision FP и PERSON/ORG conflict не закрыты, ≤1% не заявляется.
+
+### 09.12: полный первый stock worker input и numeric-index batching
+
+CI331 на3f959bf6 SUCCESS:174 detector-rule tests,256 gateway tests и новые
+три request-copy methods OK; help72 SUCCESS. Native ea92d927486b4a9797f58bbdaa88b2f4
+на этом кандидате подтвердил14/14 Office public claims. Первый полный worker
+input captured: guide14941chars один раз, selected worker system один раз,
+71 исходная команда совпала с frozen source (canonicalSHA32cd3d13…);
+14 Office schemas before/after равны, все четыре contexts reconstruction equal.
+Это actual input, в отличие от прежних source-only реконструкций.
+
+Прогон остановил fixed QA provider: native_office_source_file требовал
+неизменные English display labels «Original native File ID» и «Download original
+DOCX». NER заменил слова native/DOCX, а actual UUID и native content URI сохранил
+(четыре occurrences). AssertionError вызвал последующий disconnect/500;
+это не потеря контекста или NER outage.1workerdispatch/3parentdispatch,
+OfficeCLIeffects0/DOCXnotcaptured/71filechecks/renderUNRUN. Все112NN вернули200,
+108194chars,total54,827s/max6,602s; это не15sSLA acceptance. Cleanup подтвердил
+own stage/auth/3containers/network/proxy/tunnels absent,15neighbors unchanged.
+OutcomeSHA e69177524443e4562dff0df3ad5b49fc061649fa8d195545f7005298850dea8f.
+
+Разложение112POST:7parent1+12parent2+78worker1+15parentdrain.71workerPOST
+соответствуют отдельным XPath values с contexts1…71 из guide JSON map.
+API622 field-role owner не придаёт числовым индексам семантики поля.
+128HTTP cap не повышен; guide, команды и значения не сокращены.
+
+В01f53e24(sourcef132fba4) существующий _strings сохраняет ближайший semantic
+context через numeric object indices и arrays. Настоящие text fields по-прежнему
+задают свой context; key PII scan и value NER сохранены.14 source-only cases
+проверяют в том числе INN/address/bank/order ancestors, PII в XPath и restore.
+На actual worker payload baseline точно воспроизводит78retainedgroups;
+candidate даёт7real DetectorClient MockTransport jobs, сохраняя52retained deny
+values, весь body/guide/71commands+XPath/14Office schemas и exact reconstruction
+по retained actual spans. Это component evidence без новых NN/HTTP.
+Projection/reassemblySHA20689cf5bba0ab677a4ef8d2cf561b264281414ef4d4e4bf5e55544bffbbaf2e;
+candidate receipt8792dcaa855383a7d3c29753939236650cd7b19587b581d49acd041f6f203498.
+
+Private QA parser теперь выбирает unique typed UUID/native-content-URI pair
+в actual native Skill frame, с foreign/ambiguous denial; mutable display labels
+не являются authority, secret Session map не читается. Actual payload и11
+negative cases прошли source rehearsal; File owner/blob/template checks сохраняются.
+Privateproof1846da7d/parsediff97f3cda3 остаются в local/, не в repo.
+Полные восемь worker iterations, реальный файл и render ещё не приняты.
+
+### 09.12: SEEN b89 после source fixes — качество всё ещё FAIL
+
+На3f959bf6/native6manifest4246a7411ef214e3e12d5c59b1a4beea5e3b260913752d2342bde9cae19d9fe0
+тот же frozen b89 прошёл capture→nativeSM838+Slovnet→replay, все phasecodes0.
+Ordered десять capture bodies совпали с FIRST. Scorer/gold/weights/thresholds
+не менялись, selected API622 не обновлён; isolated Flask/test_client не является
+HTTPS/SLA/employee acceptance. Whole controller exit1 означает actual gradeFAIL.
+
+| Тот же frozen набор | FIRST372 | SEEN3f |
+| --- | --- | --- |
+| Полностью скрытые значения |120/121|121/121|
+| Явно подписанные |42/43|43/43|
+| Identity |78/78|78/78|
+| Extra alnum из3895 |159=4,082%|100=2,567394%|
+| Изменённые negatives из70 |4|0|
+| Exact restore |10/10|10/10|
+| Compatible marker type |119/121|120/121|
+
+Все11subjects покрыты/no crosses; все30ORG+41PERSON имеют полные целые markers.
+Оставшиеся100extra — subset FIRST159, новых extra positions нет:
+51role-caption+40heading+9salutation. PERSONd08[304:333] всё ещё имеетORG marker
+(27alnum). Это не доказательство понимания ролей внешней LLM. Порог≤1% не пройден;
+модели не отключались, residual words не объявлены trusted/allowlist.
+
+Первый SEEN capture завершился143/SIGTERM60s без stdout/stderr и не дошёл доNN;
+место timeout неизвестно. Попытка r2 включить существующий timeout-stack
+остановилась до native на replay-only admission assert. Разрешённая однострочная
+правка existing caller997dd865→490d207210846101ddf455bbdcc360b263eb38d9aa4feeb54daadd60b3e4f48f
+допускает flag для capture, сохраняя60/90/90/shared270/caps/core0/ABRT.
+origin_components=False, shell-chain ветка не менялась. r3capture52,015s и
+replay75,406s завершились безABRT. Это observability change, не установленная
+причина первого timeout. Все первые FAIL/raw сохранены, нового scorer/model
+тюнинга после результата и новых повторов нет; own resources cleanupPASS.
+
+Private prefix quality-native-seen-b89-3f959bf6-20261209-r3-:
+replay-role-resultSHA695fa352c86b90e8990f520f71f0868cbd3aa3cbbaa1c501abc400b01c6fa2aa;
+nativeanalysisSHAff85f4c05d20fb3a9cd33df13cd0a10f4fcf1568505f06f9ad4653aced47f0cb;
+sourcecomparisonSHA620332ff744744d29f51443cd06a033f134ba000ebb64c6f0cc58396f7e67b38;
+windowSHA4cd44f0f3a98b19f941d766aeb3b0d475d00cbfdfb81a147b24eca2b35f32f5a.
+Все десять corpus texts не содержат JSON delimiters; новый index-context fix
+не затрагивает этот plaintext путь. SEEN остаётся измерением3f, не новым grade
+для последующего кандидата и не независимым PASS.
