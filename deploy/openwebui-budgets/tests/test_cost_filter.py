@@ -103,8 +103,20 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
                 "stream": True, "max_tokens": 5}
 
     async def sign(self, body=None):
-        return await self.filter.request(self.body() if body is None else body,
-            __user__=self.actor, __metadata__=self.metadata, __request__=self.request, __model__=self.model)
+        body = self.body() if body is None else body
+        request = self.request
+        if self.metadata.get("chat_id") == "":
+            from starlette.requests import Request
+            # Freeze the caller's HTTP bytes before the filter can mutate body.
+            raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            async def receive():
+                return {"type": "http.request", "body": raw, "more_body": False}
+            request = Request({"type": "http", "method": "POST", "path": "/api/chat/completions",
+                "headers": [(b"content-type", b"application/json")], "app": self.request.app,
+                "state": vars(self.request.state)}, receive)
+            await request.body()
+        return await self.filter.request(body,
+            __user__=self.actor, __metadata__=self.metadata, __request__=request, __model__=self.model)
 
     async def test_response_barrier_flag_is_separate_and_binds_each_signed_round(self):
         load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")
