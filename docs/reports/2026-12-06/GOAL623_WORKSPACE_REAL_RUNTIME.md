@@ -1853,3 +1853,107 @@ network/stage/auth отсутствуют, SSH закрыт, managed cleanup п�
 | `webui/saved-chat-receipt.safe.json` | `84a243853c31d7544e6270244cda7fbee4f7c0cd66f5a92d3a5d8cd5346cf33c` |
 | `webui/two-employee-isolation.private.json` | `21174f639d0801a3c591a86f1d8fdbc1411e6498f111e362103c14f707a38277` |
 | `response-barrier-isolated/two-employee-isolation-current-preparation/retained-d222-prefix.safe.json` — отдельный bounded verdict | `ad37853828d31a2b41f99819305d3052fa9c1316bac7c24770b609d8d5b92da8` |
+
+## 08.12: изоляция двух сотрудников, общего service payer и параллельных чатов
+
+Адресный Run `03757ca4a2964190b189451ef72d9916` на candidate `2a7bd0f9…`
+завершён **native/managed exit0, success true, 46 checks**. Exact a621/760,
+stock COW core4e5586d7/main551/router3f9, Costaa683963 и guard e11691ad
+(working bytes e32a3cd1) подтверждены source/admission и native receipt.
+Canonical, production Config и runtime в ходе проверки не менялись.
+
+Два ordinary пользователя прошли настоящие Auth/SID и создали два owned Chats.
+Первые native ходы реально перекрывались; затем каждый продолжил свой чат с
+privacy ON. Выполнены **6 fixed provider calls**: четыре personal с отдельными
+actor payers и два genuine `follow_up_generation` с общим отдельным platform
+payer. Это actor/root/call, проверенные native signer/auth owners, а не вывод из
+общего provider API key. Current raw/effective payer ранее совпал как valid UUID,
+native User COUNT0 подтвердил, что это не сотрудник. В этом окне переиспользован
+неизменный private admitted snapshot; нового RO/GET/COUNT не было, ID не публикуется.
+
+Оба сотрудника получили собственные разные восстановленные ФИО в initial и
+следующем ON-ответе: native SQL done=true/error=null, usage, receipt и checkpoint.
+Native Task followUps сохранены в Chat history и совпали с Socket; чужих значений
+нет ни в собственных результатах, ни в Session inventories. Все **6 полных
+BEFORE↔Session AFTER↔protected wire** сравнений положительны, исходные семь
+сообщений, применимый профиль, Skill metadata и порядок контекста сохранены.
+Actor/root/context/call IDs не схлопнулись при общем service payer.
+
+Оба cross-employee GET чужого Chat отклонены штатным **401/NOT_FOUND**; чужие
+данные не выданы и provider delta0. Перед GET оба исходных native Tasks terminal,
+поэтому legitimate background calls не приписываются чтению чужого чата.
+Actual native Chat router SHA `510269b6…` совпал с источником отказа.
+Foreign receipt/checkpoint/token component и history13/30 proofs переиспользуются
+в своих принятых границах; новая SQL-corruption или token-attack матрица не запускалась.
+
+Первый `d222f9f9…` остаётся **exit1 / 16 passed checks**: private QA ожидал403/404,
+тогда как pinned native Chat GET возвращает401/NOT_FOUND при отсутствии доступа.
+В его retained prefix прошли два personal и два service вызова; отдельная оценка
+`ad378538…` не переименовывала whole-run FAIL. Для адресного окна исправлен только
+predicate по native source и сохранена проверка quiescence/delta0; остальные
+payload/leaf/current payer/роль/контекст не менялись. Параллельно исправленный
+guard CI326 regression — отдельная runtime доработка, а не причина этого QA FAIL.
+
+Fake NER: **12 HTTP / 24 946 text chars**, реальные API/NN/LLM и paid0, новых tool
+effects0. Это COW candidate с actual-current payer/Taskmodel configuration и
+фиксированными model/Detector/finance leaves. Source Function overlay отличается
+от production code; actual spend, бюджетная бизнес-доступность, реальная LLM,
+браузер и SLA здесь не квалифицируются. Оба Chats удалены DELETE200; **13
+remote/local SHA** совпали, owned containers/network/stage/auth отсутствуют,
+SSH закрыт, managed cleanup и fresh active=[]/pending0 подтверждены.
+Полный GOAL открыт, production privacy OFF, numeric policy HOLD.
+
+Приватный raw root относительно `local/goal623-stage1/`:
+`full-ui-buffered-three-preparation/current-combined-preparation/goal623-two-employee-isolation-20261208-154839/`.
+
+| Артефакт | SHA256 |
+| --- | --- |
+| `run.safe.json` — exit0 и exact cleanup | `ec2ecc2b10166c733ccbebce46717b392a40bf9f85c242714253c6705d1a6227` |
+| `webui/saved-chat-receipt.safe.json` | `9ed98091b77778fabf95e7f29741ad32d25aa5fafa7bf25092952120cec94003` |
+| `webui/two-employee-isolation.private.json` | `201a5b67df16715f592ea2fb7f95505739a19f44fba10432da79445911b89bf1` |
+| `response-barrier-isolated/two-employee-isolation-current-preparation/outcome.safe.json` | `65451187e23cff4fc704e046c91334ff29e8a9c2b202c8990568f5a314b0600c` |
+
+### Office71 addressed window: resource admission refused (2026-12-08)
+
+The single authorised addressed attempt 742a6cbf2d154d2daa691c2678c91e03 / goal623-office71-addressed-20261208-161658 ended exit1 at the unchanged native owner resource preflight. Actual host MemAvailable was 3267137536bytes (3115.78515625MiB), below the approved 3136MiB floor by 21196800bytes (20.21484375MiB). Disk free 19268071424bytes passed. No reason for the lower available memory was established; no external provider or model causality is claimed.
+
+The preflight stopped before image inspection, API identity/token read, stage/auth upload, container/app/native-child/NER/LLM/CLI/File/Chat work. Whole worker input, actual final DOCX and render remain UNRUN. This is an admission refusal, not a product/NER/Office failure. The first receipt and secondary collector ENOENT for the never-created stage are preserved; no automatic retry, threshold change, cache prune or service action followed.
+
+The existing owned-resource remaining list returned code0/empty, the owner finally closed SSH and returned its receipt, and managed cleanup confirmed zero child processes. Fresh managed status was active[]/pending0. The stage was not created by this attempt; a separate live full-stage absence probe was not run and is not claimed. Persistent API622/unit681/two workers remained outside the task ownership and was not probed or changed in this attempt. Further execution needs root resource admission using the same frozen preparation; no actual artifact or worker-context qualification is added to the accepted source readiness.
+
+### 09.12: возобновление Office с исходным бюджетом ресурсов
+
+Сохранён и второй preflight от08.12 — `e6ba01a744ab4adcbb2aa25167bd3d8a`:
+3122,42578125MiB при том же floor3136, дефицит13,57421875MiB; disk PASS.
+Он также завершился до запуска приложения, stage и всех продуктовых действий;
+remaining empty, SSH closed, managed cleanup confirmed. Его run SHA256
+`85809551eb58d574daa624f95596cddf9c12d57d3d25281dc2846f3e104add3a`
+сохранён. Снижение floor до3104 обсуждалось как вариант, но не применялось.
+
+После возобновления GOAL выполнена одна новая попытка
+`b2f02c7ceccc4540a898e34863cd9315`, tag
+`goal623-office71-addressed-20261209-060739`. HEAD2a7bd0f9 и82 исходника совпали;
+исходные caps WUI1152/GW896/Office512MiB и host floor3136 не менялись.
+Native preflight отказал: MemAvailable2733105152bytes =2606,4921875MiB,
+дефицит529,5078125MiB; disk19201540096bytes PASS. Причина дефицита памяти этим
+измерением не установлена. Это отказ допуска ресурсов, не ошибка NER/Office.
+
+До image/API identity/secret/stage/app не дошло: NER, модель, OfficeCLI,
+Files и Chats —0. Целый фактический worker input, готовый DOCX,71 проверка
+и четыре локальных render остаются **UNRUN**. Native remaining empty,
+SSH finally closed; managed exit1/exited, cleanup confirmed, processes0;
+fresh status active=[]/pending0. Secondary collector ENOENT для не созданного
+stage сохранён; отдельный live stage-absence probe не заявлен. Повтора,
+снижения floor, prune или остановки чужих сервисов не было.
+
+Приватные материалы относительно `local/goal623-stage1/office-complete-contract-preparation/`:
+
+| Артефакт | SHA256 |
+| --- | --- |
+| `goal623-office71-addressed-20261209-060739/resumed-preflight-outcome.safe.json` | `bc663abd0359b226a041b1243bc5340b9956a35b252a6d9f2cc00c8f5f720c9d` |
+| run receipt | `40e559e7000ddc5794b2fe14e0e30ae3cd6e590fe211c036ca2cc5ef69f1f345` |
+| terminal status | `1ec7ebfea2a436bca7edc63c6d0c4ed3083e61fba6769a0832906461ef31266c` |
+
+Следующий технический шаг — один read-only диагноз текущих владельцев памяти
+и доступного способа выполнить прежний Office workflow. Полный продукт #623
+остаётся открыт, production privacy OFF.
