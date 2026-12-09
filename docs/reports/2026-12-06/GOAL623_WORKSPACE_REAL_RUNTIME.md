@@ -2601,3 +2601,55 @@ baa494319c6b32975f5631820ac3e1589ac6ef7e60610be0ffab2fea323bf524
 свои stage/auth/containers/network/proxy/tunnels/listeners отсутствуют, SSH закрыты,
 15 соседей неизменны. Offline NoNN resources также удалены. Новый полный NN-прогон
 не выполнялся; production OFF, actual Office-файл и весь продукт не приняты.
+
+### 09.12: первые реальные Office effects и роли typed live result
+
+После CI335 SUCCESS на85fffddb actual Run1cf84e0bcefb47e382da83023f21c340
+(134938) выполнил load_officecli_skill и inspect_office_document. Перед каждым
+effect прошли current producer/actor/root/auth/callID, gateway binding и native
+SQL receipt/checkpoint checks. Child14defs выданы в3 непустых issuer rows;
+guide1def — отдельно. Parentdefs0 в эти результаты не включены. Provider5=
+parent3+worker2, childdispatch3. Пять завершённых contexts reconstructed equal;
+у failed pre третьего worker нет after/provider dispatch.
+
+Первый отказ: API622 NN39 распознал literal JSON keys totalElements[0:13] и
+formFields[0:10] как ORGANIZATION, score0.85; recognizer name не captured.
+Raw spans впервые появились на этом json_key запросе. Это технические поля
+actual inspect result и следующего input[5].output. Machine-key guard остановил
+отправку; apply/CLI workflow/DOCX/PNG/File71/render UNRUN. Run.safe
+352939862c86e2e28c4288fad01ddadea84526a8733048cefb9899bd14213a2a;
+firstcausece270a96c668e750266719f3ce1510c1b83b17d5cf8f014494eb6c3172daf732.
+Cleanupf8849e805076b008eaf1e52ce1d8a770c9a564593af6cf84c0e53fdd886744b8:
+owned0,15neighbors unchanged, SSH closed.
+
+Existing OpenAPI DocumentInspectionResponse уже содержит typed
+OfficeCliWordTextEnvelope, $id urn:officecli:1.0.152:word:view:text. Existing
+guard/record/HMAC/response_roles owner не требует нового DTO или словаря ключей.
+Однако native_history_context искал signed execution только через saved child
+output slot; stock loop хранит этот результат в live messages. Postinspect
+execution SQL не был captured: его сохранение в134938 не приписывается.
+
+Кандидат2ec8e6a3 добавляет17строк в тот же history owner: только active qualified
+stock consumer, verified actor/root/producer receipt, unique live call/result,
+exact name/served arguments digest/result text SHA и protocol binding.
+Существующие File owner/blob/stage/source/schema checks сохраняются. Затем
+используются прежние signed response_roles. Другая/повреждённая/неоднозначная
+пара не получает доверенных ролей. Lazy imports перенесены после уже имеющегося
+no-active earlyFalse; authority не расширяется. Full messages не меняются,
+word/key exceptions, новые parser/state/writer/protocol не добавлены.
+
+Scoped NoNN4 пройдены раздельно:2existing methods в143950, negative method в144211,
+positive method в144454 (16.476s, no skips). Actual Core get_tools/get_updated
+используется с исходным namespace/code7f1, fixed external leaves; настоящие
+guard→record/HMAC/native Chat storage methods работают с fixture storage.
+Typed roles восстанавливаются для actual retained inspect result; inactive
+caller denied, все messages неизменны. Keys totalElements/formFields отсутствуют
+в key-NER, все непустые actual element.text по-прежнему присутствуют в text-NER.
+Это source/component evidence, не real SQL/File/auth/NN acceptance.
+
+Setup/import/layout/SQLite ошибки и неверный test вызов _strings сохранены;
+source/authority/ожидаемая защита ради них не ослаблялись. Принятые методы не
+повторялись. Final positive receipt
+e5d25f56de78e207afa3d1f5c54159cdd0a71171a63adf8de7b902e39ee3239a:
+свои unit/cgroup/container/stage отсутствуют,15 соседей сохранены, SSH closed.
+Production OFF; новый полный NN-прогон и готовый Office-файл ещё впереди.
