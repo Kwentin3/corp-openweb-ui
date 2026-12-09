@@ -251,6 +251,48 @@ def test_ambiguous_case_inverse_requires_original_protocol_instead_of_guessing()
     assert session.mask_known(second + " " + variant) == second + " " + variant
 
 
+def test_fresh_scalar_uses_only_its_unique_issued_type_for_an_exact_repeat():
+    session = Session(SECRET, "actor", "root")
+    person = session.token("Вершина", "PERSON")
+    location = session.token("Вершина", "LOCATION")
+    before = dict(session.values)
+    scalar = "Повтор Вершина; уже определено " + person
+    with pytest.raises(ContextUnavailable, match="нескольким"):
+        session.mask_known(scalar)
+    masked = session.mask_known(scalar, local_markers=True)
+    assert masked == "Повтор " + person + "; уже определено " + person
+    assert session.restore(masked) == "Повтор Вершина; уже определено Вершина"
+    assert session.values == before
+    for unresolved in ("Вершина", "Вершина " + person + " " + location):
+        with pytest.raises(ContextUnavailable, match="нескольким"):
+            session.mask_known(unresolved, local_markers=True)
+
+
+def test_prepared_source_marker_does_not_authorize_a_type_for_an_ambiguous_form():
+    session = Session(SECRET, "actor", "root")
+    person = session.token("Вершина", "PERSON")
+    session.token("Вершина", "LOCATION")
+    original = "Вершина " + person
+    prepared = session.prepare(original)
+    assert person not in prepared
+    assert session.restore(prepared) == original
+    with pytest.raises(ContextUnavailable, match="нескольким"):
+        session.mask_known(prepared, local_markers=True)
+
+
+@pytest.mark.parametrize("value,tag,number_type", [("1234", "jint", int), ("1234.5", "jfloat", float)])
+def test_local_numeric_variants_resolve_only_their_owned_base_without_type_loss(value, tag, number_type):
+    session = Session(SECRET, "actor", "root")
+    typed = session.token(value, "INN_RU", json_type=tag)
+    session.token(value, "LOCATION")
+    base = typed.replace("|" + tag, "")
+    masked = session.mask_known(value + " " + typed, local_markers=True)
+    assert masked == base + " " + typed
+    assert session.restore(masked) == value + " " + value
+    assert type(session.restore(typed, json_value=True)) is number_type
+    assert session.mask_known(typed, local_markers=True) == typed
+
+
 def test_ram_loss_with_full_original_history_exposes_reconstruction_gap():
     # A reproducible limitation, not a recovery acceptance claim. The available
     # history is complete and unchanged; the new detector can miss this value.

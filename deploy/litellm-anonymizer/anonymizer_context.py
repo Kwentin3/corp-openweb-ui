@@ -146,7 +146,7 @@ class Session:
             return [{"supported_entity": kind, "supported_language": "ru", "deny_list": sorted(values)}
                     for kind, values in sorted(grouped.items())]
 
-    def mask_known(self, text, *, json_type=None):
+    def mask_known(self, text, *, json_type=None, local_markers=False):
         """Close exact known values without treating output markers as source literals."""
         with self._lock:
             candidates = {}
@@ -164,8 +164,19 @@ class Session:
                     + (r"(?!\w)" if value[-1].isalnum() else "")
                     for value in sorted(candidates, key=len, reverse=True) if value
                 ))
+            # Only prepared, freshly masked source scalars may resolve a repeat
+            # through their own issued occurrence. Other callers still need
+            # exact original protocol when the inverse mapping is ambiguous.
+            local = set()
+            if local_markers:
+                for parsed in MARKER.finditer(text):
+                    if parsed.group() in self.values and self.kinds[parsed.group()] != "LIT":
+                        local.add("[[" + parsed["kind"] + ":" + parsed["size"] + ":" + parsed["proof"] + "]]"
+                                  if parsed["json_type"] else parsed.group())
             def canonical(match):
                 markers = candidates[match.group()]
+                if len(markers) != 1 and local_markers:
+                    markers = markers & local
                 if len(markers) != 1:
                     raise ContextUnavailable("Исходная форма соответствует нескольким меткам; точное состояние вызова должно быть восстановлено из источника.")
                 return next(iter(markers))

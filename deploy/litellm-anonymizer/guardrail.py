@@ -1364,7 +1364,9 @@ class CorporateAnonymizer(CustomGuardrail):
                             field_number = True
                             break
                     if not field_number:
-                        changed = state.session.mask_known(changed)
+                        # _mask_many prepared source lookalikes before issuing
+                        # these local markers; only this fresh text slot opts in.
+                        changed = state.session.mask_known(changed, local_markers=True)
                 if type(current) in (int, float) and changed == original:
                     continue
                 if isinstance(container, list):
