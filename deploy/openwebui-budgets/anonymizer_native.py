@@ -1378,6 +1378,28 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
     return operations
 
 
+def _reject_native_api_opaque_history(body):
+    opaque_error = ("Этот API-путь не хранит историю и не может продолжить непроверенный скрытый контекст. "
+                    "Для продолжения нужна полная исходная история обычных сообщений; "
+                    "запрос модели не отправлен (anonymizer_api_opaque_history).")
+    # Both original HTTP history and the effective native body use this rule.
+    for message in body.get("messages") or []:
+        for item in [*(message.get("output") or []), *(message.get("reasoning_items") or []),
+                     *(message.get("thinking_blocks") or [])]:
+            if (isinstance(item, dict) and item.get("type") in ("reasoning", "thinking", "redacted_thinking")
+                    and any(item.get(field) for field in ("encrypted_content", "signature", "thought_signature"))):
+                raise ValueError(opaque_error)
+        provider = message.get("provider_specific_fields") or {}
+        for invocation in provider.get("server_side_tool_invocations") or []:
+            if isinstance(invocation, dict) and any(invocation.get(field)
+                    for field in ("thought_signature", "response_thought_signature")):
+                raise ValueError(opaque_error)
+    for item in body.get("input") or [] if isinstance(body.get("input"), list) else []:
+        if (isinstance(item, dict) and item.get("type") in ("reasoning", "thinking", "redacted_thinking")
+                and any(item.get(field) for field in ("encrypted_content", "signature", "thought_signature"))):
+            raise ValueError(opaque_error)
+
+
 async def native_api_return_permissions(body, metadata, request, user, event_emitter=None, *, response_barrier=False):
     """Attest delivery to the same native API principal, never tool execution.
 
@@ -1397,26 +1419,16 @@ async def native_api_return_permissions(body, metadata, request, user, event_emi
                 "chat_id", "message_id", "session_id", "user_message_id", "assistant_message_id")),
             "anonymizer_api_return_context")
     if response_barrier:
-        opaque_error = ("Этот API-путь не хранит историю и не может продолжить непроверенный скрытый контекст. "
-                        "Для продолжения нужна полная исходная история обычных сообщений; "
-                        "запрос модели не отправлен (anonymizer_api_opaque_history).")
-        # Admit the original native history before message-to-Responses conversion
-        # can omit provider opaque items. Only server Valves enables this gate.
-        for message in body.get("messages") or []:
-            for item in [*(message.get("output") or []), *(message.get("reasoning_items") or []),
-                         *(message.get("thinking_blocks") or [])]:
-                if (isinstance(item, dict) and item.get("type") in ("reasoning", "thinking", "redacted_thinking")
-                        and any(item.get(field) for field in ("encrypted_content", "signature", "thought_signature"))):
-                    raise ValueError(opaque_error)
-            provider = message.get("provider_specific_fields") or {}
-            for invocation in provider.get("server_side_tool_invocations") or []:
-                if isinstance(invocation, dict) and any(invocation.get(field)
-                        for field in ("thought_signature", "response_thought_signature")):
-                    raise ValueError(opaque_error)
-        for item in body.get("input") or [] if isinstance(body.get("input"), list) else []:
-            if (isinstance(item, dict) and item.get("type") in ("reasoning", "thinking", "redacted_thinking")
-                    and any(item.get(field) for field in ("encrypted_content", "signature", "thought_signature"))):
-                raise ValueError(opaque_error)
+        # Native output normalization can erase opaque fields before this callback.
+        # The validated Request retains the authoritative HTTP bytes; its mutable
+        # json() cache can already alias the normalized form_data.
+        try:
+            original = json.loads(await request.body())
+        except Exception:
+            raise ValueError("anonymizer_api_return_context: original HTTP body unavailable; model request not sent") from None
+        require(isinstance(original, dict), "anonymizer_api_return_context")
+        _reject_native_api_opaque_history(original)
+        _reject_native_api_opaque_history(body)
     # The ordinary API response handler does not execute these schemas. Native
     # deferred tool-search dispatch is a distinct branch; do not let a later
     # server setting silently widen the same-caller delivery permission.

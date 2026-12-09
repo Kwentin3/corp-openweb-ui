@@ -2121,6 +2121,22 @@ class SavedChatProof:
                                   "client_host": __request__.client.host,
                                   "same_metadata": getattr(__request__.state, "metadata", None) is __metadata__}}
             inputs.append(record)
+            if continuation:
+                import inspect
+                import importlib.metadata
+                cached = hasattr(__request__, "_body")
+                self.check("native API original HTTP body is cached before permission admission", cached)
+                raw = await __request__.body()
+                original_http = json.loads(raw)
+                source = Path(inspect.getsourcefile(__request__.body))
+                record["original_http"] = {"body": original_http, "sha256": hashlib.sha256(raw).hexdigest(),
+                    "cached_before_observation": cached,
+                    "request_class": type(__request__).__module__ + "." + type(__request__).__name__,
+                    "body_owner_source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+                    "body_owner_source": str(source),
+                    "starlette_version": importlib.metadata.version("starlette")}
+                self.check("native cached HTTP source matches the actual complete caller request",
+                    original_http == records[-1]["request"])
             result = await original_request(body, __user__, __metadata__, __request__, __model__, __event_emitter__)
             record["after"] = copy.deepcopy(result)
             return result

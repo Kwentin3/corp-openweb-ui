@@ -237,6 +237,20 @@ class NativeApiReceiptTests(unittest.IsolatedAsyncioTestCase):
         issuer.bind_native_anonymizer_producer(self.request, self.metadata, self.claims, SECRET, self.user)
         self.payload = deepcopy(self.request.state._corp_anonymizer_native_producers[id(self.metadata)]["receipt"])
 
+    def api_http_request(self, payload=None, *, raw=None):
+        from starlette.requests import Request
+        if raw is None and payload is not None:
+            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        async def receive():
+            return {"type": "http.request", "body": raw, "more_body": False}
+        scope = {"type": "http", "method": "POST", "path": "/api/chat/completions",
+                 "headers": [(b"content-type", b"application/json")]}
+        request = Request(scope, receive) if raw is not None else Request(scope)
+        request.state.metadata = self.metadata
+        request.state.auth_type = self.request.state.auth_type
+        request.state.user = self.user
+        return request
+
     async def test_api_exact_binding_strips_carrier_without_importing_native_storage(self):
         # No open_webui.models.chats module is installed by this test.
         scope = auth._anonymizer_context(self.claims, {}, validate=protocol.validate_anonymizer_context,
@@ -340,7 +354,7 @@ class NativeApiReceiptTests(unittest.IsolatedAsyncioTestCase):
             for value in cases:
                 before = deepcopy(value)
                 with self.subTest(value=value), self.assertRaisesRegex(ValueError, "anonymizer_api_opaque_history") as rejected:
-                    await issuer.native_api_return_permissions(value, self.metadata, self.request, self.user, response_barrier=True)
+                    await issuer.native_api_return_permissions(value, self.metadata, self.api_http_request(value), self.user, response_barrier=True)
                 self.assertIn("полная исходная история", str(rejected.exception))
                 self.assertEqual(value, before)
                 # Neither client metadata nor the request callback enables ON.
@@ -355,8 +369,85 @@ class NativeApiReceiptTests(unittest.IsolatedAsyncioTestCase):
                         {"type": "message", "role": "assistant", "content": [
                             {"type": "refusal", "refusal": "Plain prior refusal"}]}]}]}
             before = deepcopy(ordinary)
-            await issuer.native_api_return_permissions(ordinary, self.metadata, self.request, self.user, response_barrier=True)
+            await issuer.native_api_return_permissions(ordinary, self.metadata, self.api_http_request(ordinary), self.user, response_barrier=True)
             self.assertEqual(ordinary, before)
+
+    async def test_api_original_http_opaque_rejects_after_normalized_history_lost_it(self):
+        config = ModuleType("open_webui.models.config")
+        config.Config = SimpleNamespace(get=AsyncMock(return_value=False))
+        self.request.state.auth_type = "jwt"
+        with patch.dict(sys.modules, {"open_webui.models.config": config}):
+            for source_model in (None, MODEL, "other-model"):
+                original = {"model": MODEL, "messages": [{"role": "assistant", "output": [
+                    {"type": "reasoning", "summary": [], "encrypted_content": "opaque-exact-bytes"},
+                    {"type": "message", "role": "assistant", "content": [
+                        {"type": "output_text", "text": "Visible prior answer"}]},
+                    {"type": "function_call", "call_id": "returned-call", "name": "client_tool",
+                     "arguments": "{}"}]},
+                    {"role": "tool", "tool_call_id": "returned-call", "content": '{"count":623,"ok":true}'}]}
+                if source_model is not None:
+                    original["messages"][0]["model"] = source_model
+                request = self.api_http_request(original)
+                cached_json = await request.json()
+                normalized = {"model": MODEL, "messages": [{"role": "assistant", "content": "Visible prior answer"}]}
+                # Native normalization may mutate the same parsed JSON object.
+                cached_json["messages"] = deepcopy(normalized["messages"])
+                before = deepcopy(normalized)
+                original_bytes = await request.body()
+                with self.subTest(source_model=source_model), self.assertRaisesRegex(
+                        ValueError, "anonymizer_api_opaque_history"):
+                    await issuer.native_api_return_permissions(normalized, self.metadata, request, self.user,
+                                                               response_barrier=True)
+                self.assertEqual(normalized, before)
+                self.assertEqual(await request.body(), original_bytes)
+                self.assertEqual(json.loads(original_bytes), original)
+
+    async def test_api_original_http_nonopaque_and_effective_payload_are_preserved(self):
+        config = ModuleType("open_webui.models.config")
+        config.Config = SimpleNamespace(get=AsyncMock(return_value=False))
+        original = {"messages": [{"role": "user", "content": '{"signature":"ordinary JSON"}'},
+            {"role": "assistant", "reasoning_content": "Plain prior reasoning", "output": [
+                {"type": "reasoning", "summary": [{"type": "summary_text", "text": "Plain reasoning"}]},
+                {"type": "message", "content": [{"type": "refusal", "refusal": "Plain refusal"}]}]}]}
+        request = self.api_http_request(original)
+        effective = {"messages": [{"role": "assistant", "content": "Native normalized visible answer"}]}
+        before = deepcopy(effective)
+        with patch.dict(sys.modules, {"open_webui.models.config": config}):
+            await issuer.native_api_return_permissions(effective, self.metadata, request, self.user,
+                                                       response_barrier=True)
+            self.assertEqual(effective, before)
+            self.assertEqual(json.loads(await request.body()), original)
+            effective["messages"][0]["reasoning_items"] = [
+                {"type": "reasoning", "encrypted_content": "effective-opaque"}]
+            with self.assertRaisesRegex(ValueError, "anonymizer_api_opaque_history"):
+                await issuer.native_api_return_permissions(effective, self.metadata, request, self.user,
+                                                           response_barrier=True)
+
+    async def test_api_original_http_source_unavailable_or_invalid_fails_closed(self):
+        config = ModuleType("open_webui.models.config")
+        config.Config = SimpleNamespace(get=AsyncMock(return_value=False))
+        body = {"messages": [{"role": "user", "content": "Ordinary visible request"}]}
+        before = deepcopy(body)
+        with patch.dict(sys.modules, {"open_webui.models.config": config}):
+            for raw in (None, b"not-json", b"[]"):
+                request = self.api_http_request(raw=raw)
+                with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, "anonymizer_api_return_context"):
+                    await issuer.native_api_return_permissions(body, self.metadata, request, self.user,
+                                                               response_barrier=True)
+                self.assertEqual(body, before)
+
+    async def test_api_privacy_off_does_not_read_original_http_body(self):
+        config = ModuleType("open_webui.models.config")
+        config.Config = SimpleNamespace(get=AsyncMock(return_value=False))
+        request = self.api_http_request()  # Real Request without a receive channel.
+        body = {"messages": [{"role": "assistant", "output": [
+            {"type": "reasoning", "encrypted_content": "opaque-exact-bytes"}]}]}
+        before = deepcopy(body)
+        self.metadata["anonymizer_response_barrier"] = True  # Caller metadata cannot enable ON.
+        with patch.dict(sys.modules, {"open_webui.models.config": config}):
+            await issuer.native_api_return_permissions(body, self.metadata, request, self.user)
+        self.assertFalse(hasattr(request, "_body"))
+        self.assertEqual(body, before)
 
     async def test_api_rejects_signed_foreign_actor_operation_call_model_and_forged_signature(self):
         variants = []
