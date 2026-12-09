@@ -394,11 +394,18 @@ def _metadata_fields(text, lines, fields, table_rows, morph=None):
             if any(f.kind == "SENSITIVE" and end <= f.header and not text[end:f.header].strip()
                    for f in fields):
                 output.append(Field("METADATA", line.start() + header.start(), end, line.start() + header.start()))
-        for order in ORDER_SLOT.finditer(body):
-            token = re.match(r"[^\s;:,!?]+", body[order.end():])
+        references = list(ORDER_SLOT.finditer(body))
+        if morph is not None:
+            # The existing document concept declares only its immediately
+            # following lexical ID. Inflection does not change that role.
+            references.extend(match for match in re.finditer(
+                r"(?<!\w)(?P<label>[^\W\d_]+)(?!\w)[ \t]+(?:№[ \t]*)?", body)
+                if _word_role(match.group("label"), morph)[0] == "DOCUMENT")
+        for reference in references:
+            token = re.match(r"[^\s;:,!?]+", body[reference.end():])
             value = token.group().rstrip(".") if token else ""
             if value and re.fullmatch(IDENTIFIER, value) and any(c.isdecimal() for c in value):
-                start = line.start() + order.end()
+                start = line.start() + reference.end()
                 output.append(Field("BUSINESS_ID", start, start + len(value), start))
     # A printed role belongs to business grammar only after this document has
     # declared it beside an actual company. This establishes no subject identity.
@@ -454,10 +461,13 @@ def source_fields(text, morph=None):
         for business in BUSINESS_HEADER.finditer(body):
             if not any(h.start() <= business.start() < h.end() for h in headers):
                 headers.append(business)
-        # A dash inside a name or narrative is not a field delimiter. Reuse
-        # the existing explicit-address boundary: line/sentence start only.
+        # An immediately following complete legal/quoted company also proves
+        # an inline company field. A dash inside that private name does not.
+        quoted_companies = list(QUOTED_COMPANY.finditer(body))
         headers = [h for h in headers if not re.search(r"[—–]", h.group()) or _kind(h.group("label")) == "SENSITIVE"
-                   or _starts_field(text, line.start() + h.start(), sentences)]
+                   or _starts_field(text, line.start() + h.start(), sentences)
+                   or (_kind(h.group("label")) == "ORGANIZATION" and QUOTED_COMPANY.match(body, h.end())
+                       and not any(company.start() < h.start() < company.end() for company in quoted_companies))]
         # A document ID introducer must start a native sentence. A wrapped
         # company name is not a new document merely because its next line
         # starts with the same word.

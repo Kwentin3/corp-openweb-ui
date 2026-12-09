@@ -664,6 +664,40 @@ class SourceFieldTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(source_fields(text), [])
 
+    def test_inline_dash_company_declaration_keeps_value_and_local_role_context(self):
+        company = 'ООО «Новый Причал»'
+        text = f'Документы сверены, и Покупатель — {company}. Позднее Покупателю передан комплект.'
+        field = next(f for f in source_fields(text) if f.kind == "ORGANIZATION")
+        self.assertEqual((text[field.start:field.end], field.declared), (company, True))
+        organization = self.native_result(text, company, "ORGANIZATION", "SpacyRecognizer", .85)
+        label = self.native_result(text, "Покупатель", "LOCATION", "SpacyRecognizer", .85)
+        later_role = self.native_result(text, "Покупателю", "PERSON", "SlovnetRecognizer", .85)
+        output = SourceFieldContextEnhancer().enhance_using_context(
+            text, [organization, label, later_role], None, [])
+        self.assertIn(organization, output)
+        self.assertNotIn(label, output)
+        self.assertNotIn(later_role, output)
+        known = self.native_result(text, "Покупателю", "PER", "KnownSession0", 1.0)
+        self.assertIn(known, SourceFieldContextEnhancer().enhance_using_context(
+            text, [organization, known], None, []))
+
+    def test_inline_dash_exception_does_not_trust_unsigned_or_quoted_role_names(self):
+        for text in ('Обсудили Покупатель — обычная мастерская.',
+                     'Обсудили Покупатель — ООО «Новый Причал.',
+                     'АО «Покупатель — ООО "Новый Причал"»'):
+            with self.subTest(text=text):
+                self.assertEqual(source_fields(text), [])
+                private = self.native_result(text, "Покупатель", "PERSON", "SpacyRecognizer", .85)
+                self.assertIn(private, SourceFieldContextEnhancer().enhance_using_context(
+                    text, [private], None, []))
+        company = 'АО «Покупатель»'
+        text = f'{company} подтвердило запрос. Покупатель ответил.'
+        private = RecognizerResult("ORGANIZATION", text.rindex("Покупатель"),
+            text.rindex("Покупатель") + len("Покупатель"), .85,
+            recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: "SpacyRecognizer"})
+        self.assertIn(private, SourceFieldContextEnhancer().enhance_using_context(
+            text, [self.native_result(text, company), private], None, []))
+
     def test_document_number_exclusion_follows_clipping_of_observed_overgrown_org(self):
         company = "АО «Испытательный прибор»"
         person = "Зотов Пётр Ильич"
@@ -952,6 +986,44 @@ class SourceFieldTest(unittest.TestCase):
             with self.subTest(value=value):
                 text = f"Передано по заказу {value}."
                 self.assertFalse(any(f.kind == "BUSINESS_ID" for f in source_fields(text)))
+
+    def test_inflected_document_reference_owns_only_its_following_lexical_id(self):
+        value = "MR-285/31"
+        recognizers = self.analyzer.registry.recognizers
+        morph = next(r.morph for r in recognizers if r.name == "NatashaAddressRecognizer")
+        for heading in ("к договору", "по акту", "из отчёта", "в документе"):
+            text = f"Материалы сверены {heading} {value}. Позднее {value} упомянуто без контекста."
+            first = self.native_result(text, value, "ORGANIZATION", "SpacyRecognizer", .85)
+            later = RecognizerResult("ORGANIZATION", text.rindex(value), text.rindex(value) + len(value), .85,
+                recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: "SpacyRecognizer"})
+            with self.subTest(heading=heading):
+                fields = [f for f in source_fields(text, morph) if f.kind == "BUSINESS_ID"]
+                self.assertEqual([(f.start, f.end) for f in fields], [(first.start, first.end)])
+                self.assertEqual(SourceFieldContextEnhancer().enhance_using_context(
+                    text, [first, later], None, recognizers), [later])
+                self.assertEqual((later.entity_type, later.score), ("ORGANIZATION", .85))
+        for value in ("Иванов", "Учебная мастерская", "MR-285/31_private", "MR-"):
+            with self.subTest(value=value):
+                self.assertFalse(any(f.kind == "BUSINESS_ID" for f in source_fields(
+                    f"Материалы сверены по договору {value}.", morph)))
+
+    def test_document_reference_does_not_override_private_fields_names_or_known_values(self):
+        value = "MR-285/31"
+        recognizers = self.analyzer.registry.recognizers
+        morph = next(r.morph for r in recognizers if r.name == "NatashaAddressRecognizer")
+        for text in (f'АО «Договор {value}»', f"Организация: по договору {value}.",
+                     f"Контактное лицо: по акту {value}.", f"Адрес: по документу {value}."):
+            with self.subTest(text=text):
+                self.assertFalse(any(f.kind == "BUSINESS_ID" for f in source_fields(text, morph)))
+                private = self.native_result(text, value, "ORGANIZATION", "SpacyRecognizer", .85)
+                self.assertIn(private, SourceFieldContextEnhancer().enhance_using_context(
+                    text, [private], None, recognizers))
+        text = f"Материалы сверены по договору {value}."
+        for entity, owner in (("PER", "KnownSession0"), ("LITERAL", "KnownSourceValues"), ("INN_RU", "InnRecognizer")):
+            with self.subTest(entity=entity, owner=owner):
+                private = self.native_result(text, value, entity, owner, 1.0)
+                self.assertIn(private, SourceFieldContextEnhancer().enhance_using_context(
+                    text, [private], None, recognizers))
 
     def test_public_metadata_preserves_known_literals_and_rf_results(self):
         from field_context import known_value_recognizer
