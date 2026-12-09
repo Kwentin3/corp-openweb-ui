@@ -203,7 +203,20 @@ def _identifier_fields(text, lines, fields, morph):
         body = line.group().rstrip("\r\n")
         words = list(re.finditer(r"[^\W\d_]+", body))
         for index, word in enumerate(words):
-            if _word_role(word.group(), morph)[0] != "IDENTIFIER":
+            role = _word_role(word.group(), morph)[0]
+            if role == "DOCUMENT":
+                # Reuse this existing morphological walk. A document owns only
+                # one immediately following complete lexical ID, not prose.
+                reference = re.match(r"[ \t]+(?:№[ \t]*)?(?P<id>[^\s;:,!?]+)", body[word.end():])
+                value = reference.group("id").rstrip(".") if reference else ""
+                if value and re.fullmatch(IDENTIFIER, value) and any(c.isdecimal() for c in value):
+                    start = line.start() + word.end() + reference.start("id")
+                    stop = start + len(value)
+                    if (not any(a <= start < stop <= b for a, b in companies)
+                            and not any(f.start == start and f.end == stop for f in fields)):
+                        output.append(Field("BUSINESS_ID", start, stop, start))
+                continue
+            if role != "IDENTIFIER":
                 continue
             lemma = morph.parse(word.group())[0].normal_form
             previous = words[index - 1] if index else None
@@ -395,18 +408,11 @@ def _metadata_fields(text, lines, fields, table_rows, morph=None):
             if any(f.kind == "SENSITIVE" and end <= f.header and not text[end:f.header].strip()
                    for f in fields):
                 output.append(Field("METADATA", line.start() + header.start(), end, line.start() + header.start()))
-        references = list(ORDER_SLOT.finditer(body))
-        if morph is not None:
-            # The existing document concept declares only its immediately
-            # following lexical ID. Inflection does not change that role.
-            references.extend(match for match in re.finditer(
-                r"(?<!\w)(?P<label>[^\W\d_]+)(?!\w)[ \t]+(?:№[ \t]*)?", body)
-                if _word_role(match.group("label"), morph)[0] == "DOCUMENT")
-        for reference in references:
-            token = re.match(r"[^\s;:,!?]+", body[reference.end():])
+        for order in ORDER_SLOT.finditer(body):
+            token = re.match(r"[^\s;:,!?]+", body[order.end():])
             value = token.group().rstrip(".") if token else ""
             if value and re.fullmatch(IDENTIFIER, value) and any(c.isdecimal() for c in value):
-                start = line.start() + reference.end()
+                start = line.start() + order.end()
                 output.append(Field("BUSINESS_ID", start, start + len(value), start))
     # A printed role belongs to business grammar only after this document has
     # declared it beside an actual company. This establishes no subject identity.
@@ -641,7 +647,7 @@ def source_fields(text, morph=None):
     fields.extend(_identifier_fields(text, lines, fields, morph))
     fields.extend(_metadata_fields(text, lines, fields, table_rows, morph))
     typed = [f for f in fields if f.kind in {"PERSON", "ORGANIZATION", "LOCATION", "SENSITIVE"}]
-    return [f for f in fields if f.kind not in {"BUSINESS", "PHONE_ID"} or not any(
+    return [f for f in fields if f.kind not in {"BUSINESS", "BUSINESS_ID", "PHONE_ID"} or not any(
         owner.header < f.header and owner.start <= f.header and f.end <= owner.end
         for owner in typed
     )]

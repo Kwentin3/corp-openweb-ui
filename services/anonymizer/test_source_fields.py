@@ -1002,7 +1002,7 @@ class SourceFieldTest(unittest.TestCase):
                 self.assertEqual(SourceFieldContextEnhancer().enhance_using_context(
                     text, [first, later], None, recognizers), [later])
                 self.assertEqual((later.entity_type, later.score), ("ORGANIZATION", .85))
-        for value in ("Иванов", "Учебная мастерская", "MR-285/31_private", "MR-"):
+        for value in ("Иванов", "Учебная мастерская", "MR-285/31_private", "285-31_private", "MR-"):
             with self.subTest(value=value):
                 self.assertFalse(any(f.kind == "BUSINESS_ID" for f in source_fields(
                     f"Материалы сверены по договору {value}.", morph)))
