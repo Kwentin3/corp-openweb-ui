@@ -2144,3 +2144,77 @@ readback. Новых GATE/public ports/платных вызовов/prod config
 Готовый Office workflow/workerinput/DOCX ещё **UNRUN**. Capacity receipt
 `office-complete-contract-preparation/home-office-capacity.initial.safe.json`
 SHA256 `19d4f0f9abb9bffda8e8f9c2dd93089bf36c14b2a3f8a2aea77b8f4f9c79114d`.
+
+### 09.12: домашний полигон поднят; первый Office workflow — FAIL
+
+Три закреплённых образа перенесены штатным Docker archive:11 частей/2,516GiB,
+SOURCE/LOCAL/HOME SHA совпали. Containerd manifest IDs источника связаны через
+native metadata с classic config IDs дома:GW760→9328,WUIa621→22da,Officeb4a→381d;
+RootFS/platform совпали. Первый неверный precheck Config==Docker.Id сохранён,
+архивы/daemon не переделывались. QA2560MiB+proxy64+reserve576=3200MiB помещается
+в домашнюю RAM. Actual Gateway container прошёл HTTPS/SNI/CA через временный
+SSH transport и портал; источник API622/SM838/unit681/env0a не менялся.
+
+Run `aaaa6c1383b242c3a0e4f050a6fddad0`, native owner
+`goal623-home-office71-20261209-082018`, завершился **FAIL**. Первый native
+provider input сохранился полностью. Fixed parent вызвал run_sub_agent раньше
+view_skill, и штатный owner отказал: сначала нужен published template Skill.
+Worker не запускался. Затем parent follow-up остановился в обезличивании:
+15 запросов NER вернули HTTP200, для16 ответ не captured. Текст16 содержит
+23422 символа, context6 и denylist478; всего16 запросов/55534 символа,
+один fixed provider call, paid0. Точный клиентский exception не сохранился.
+
+Ограниченный журнал API показал worker8050 timeout08:23:28UTC в
+Natasha/Yargy address enhancement. Это наблюдаемый processing timeout;
+нет request-ID для строгой привязки к16 и доказательства KernelOOM/сетевой
+причины. Контейнеры OOM0/oom_kill0; WUI peak1152,50MiB/maxevents214,
+GW733,27MiB,Office61,91MiB. Причина не объявлена нехваткой RAM.
+
+Собственные containers/network/stage/auth/proxy/tunnels удалены, File+Chat
+DELETE200. Images/mounts/limits/restartcount15 соседей сохранены; StartedAt
+одного1C-reference изменился ещё до app-run, причина неизвестна, наш stop
+не выполнялся. Образы и архивы намеренно сохранены. Итоговый DOCX не captured;
+71values/Filechecks/workerinput/render **UNRUN**. Это не готовый Office.
+
+QA parent адресно исправлен: actual view_skill с полным успешным результатом
+14941 символ, затем прежние prompt/71commands. Тайм-ауты и вход не сокращены.
+Существующая диагностика включит error_class при следующем разрешённом запуске.
+Source-only разбор выявил другую границу: top-level текст разбирает embedded
+JSON, а тот же prompt в native delegate arguments уходил целиком в NER.
+Исправление переиспользует прежний codec только для штатных delegate carriers;
+native acceptance и повтор Office на момент этой записи ещё не выполнены.
+
+Private evidence под `office-complete-contract-preparation/`:
+
+| Артефакт | SHA256 |
+| --- | --- |
+| `home-office-qualified-image-identity.safe.json` | `5d0241d0696e676575b78d9b297fe8c8b1428500557b95c10a0d13e374868888` |
+| `goal623-home-office71-20261209-082018/actual-home-outcome.safe.json` | `7bad5d7803fe112b229bd9df36698fafaa4fb7214d0f449e4040ceab840f63f3` |
+| `goal623-home-office71-20261209-082018/ner16-critical-diagnosis.safe.json` | `b3b83c606271989e50c16d92f331f117e74cba3502bbdd4f5b1168096951b156` |
+
+### 09.12: адресные source fixes и delegate JSON codec
+
+В delivery branch перенесены sourcefield fixes8cf0/79ef/bbe9: явно подписанные
+компоненты паспорта (включая OCR), inline company value и document reference
+используют прежних владельцев и существующий morphology scan. Нового NLP-pass
+нет. Sourcecandidate d586 прошёл native10 без skips/0,805s; native exit0.
+Контроллер7359 ошибочно требовал OK последней строкой после systemd footer,
+его exit1/raw сохранён; root прочёл10ok/nativeexit0/cleanup, повтор не запускал.
+Это не финальное качество и не установленная версия постоянного API622.
+
+Delegate codec b787/f5e3 использует тот же selector/validator для projection
+и restore. Prompt/task/context/tasks[].prompt/description получают существующий
+embedded-JSON разбор; private/unknown datafields сохраняют whole-value owner.
+Одинаковые arguments у разных toolnames не выбирают последнее имя: при
+неоднозначности действует generic path. На retained prompt sourceproof сохранил
+712 исходных частей и точное восстановление carrier; downstream7 batches,
+116 active strings, максимум4823 символа/965 в строке, без целого23422 prompt.
+Реальное устранение worker timeout пока не доказано.
+
+Две домашние попытки NoNN32 не исполнили тестов:385cea — SFTP absolute-path
+ошибка подготовки,48aa — в runtime image нет pytest. Обе terminal/cleanupconfirmed,
+tests0, NN/paid0. Вместо второго testenv используется существующий mandatory
+active-ci: закреплённые LiteLLM1.105.1/pytest8.4.2/pytest-asyncio1.2.0 и
+`python -m pytest -q deploy/litellm-anonymizer`. Это проверка кандидата, не PASS
+по факту публикации. Следующий workload — ограниченная candidate projection
+через тот же реальный API, затем full Office с исправленным QA parent.
