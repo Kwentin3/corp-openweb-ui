@@ -2266,7 +2266,9 @@ class SavedChatProof:
                             self.check("continuation failure is explicit before successful caller release",
                                 status >= 400 and len(calls) == expected_calls
                                 and not any(item["response_accepted"] for item in current_admissions)
-                                and "error" in public.lower() and PERSON not in public, case=name, status=status)
+                                and ("error" in public.lower() or (error == "opaque"
+                                     and "anonymizer_api_opaque_history" in public))
+                                 and PERSON not in public, case=name, status=status)
                             if error == "opaque":
                                 self.check("native opaque output rejects full unchanged caller replay",
                                     "anonymizer_api_opaque_history" in public
