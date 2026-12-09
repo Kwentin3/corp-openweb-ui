@@ -1957,3 +1957,37 @@ stage сохранён; отдельный live stage-absence probe не зая�
 Следующий технический шаг — один read-only диагноз текущих владельцев памяти
 и доступного способа выполнить прежний Office workflow. Полный продукт #623
 остаётся открыт, production privacy OFF.
+
+### 09.12: native opaque output в API history
+
+В сохранённом успешном SSE-примере Run52821 зашифрованный reasoning присутствует
+в `response.output_item.added`, `response.output_item.done` и `response.completed`.
+Штатное продолжение той же моделью сохраняет его через `messages[].output`.
+Существующий `native_api_return_permissions` проверял `reasoning_items`,
+`thinking_blocks` и `input`, но пропускал этот настоящий native shape.
+
+Минимальная правка1da91cb9→canonical9513639e добавила `output` в тот же typed
+walker до provenance signing. Неизвестный encrypted/signature context теперь
+отклоняется до отправки провайдеру; обычные reasoning summary/refusal сохраняются.
+Текст ошибки объясняет отсутствие истории на stateless API и необходимость
+полной исходной истории обычных сообщений. История не удаляется/не переписывается;
+нового continuity envelope, БД, сервиса или core diff нет.
+
+Focused regression сначала воспроизвёл исходный `ValueError not raised`.
+После исправления четыре focused tests PASS без skips на существующем offline
+окружении, без установки зависимостей. Exact retained-specimen replay исполнил
+native middleware4e5586d7, router3f9b13e3 и installed misc9098c447:
+семь исходных сообщений превратились в девять native history messages, opaque
+item сохранился; прежний issuer допускал его, новый отказал до подписания.
+Payload byte/content unchanged, plain reasoning/refusal и OFF controls сохранены.
+
+Это source/component admission evidence, **не новый HTTP-прогон**, не проверка
+model switch или полезности полного raw-history continuation. Прежний API57
+сохраняет свою область. Provider/HTTP/NER/paid0. Приватные материалы относительно
+`local/goal623-stage1/office-complete-contract-preparation/unsaved-jwt-native-preparation/`:
+
+| Артефакт | SHA256 |
+| --- | --- |
+| `opaque-output-replay.safe.json` | `afe7fd5a0c078ef3294d808eb709884d4fb9b65f69648ad14abff11a8edd3c21` |
+| существующий SSE specimen receipt | `837b5e132c9a5328ad5f3e2bb98ecec575c0a4bd4e546e011b87dfdc1c492e9b` |
+| native encrypted reasoning item | `50a78373d381882b702c45b4eb873d108f25164269ca6561a95d225a34a8ddd6` |
