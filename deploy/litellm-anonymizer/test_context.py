@@ -479,3 +479,35 @@ def test_saved_call_office_value_collision_remains_denied(original, value):
     with pytest.raises(ContextUnavailable, match="исходное"):
         session.record_call(producer, "call", "apply", raw, raw, key_positions={("commands",)})
     assert session.raw_calls == {}
+
+
+def test_saved_call_finite_literals_are_exact_position_values_and_survive_checkpoint():
+    session = Session(SECRET, "actor", "root")
+    session.token("raw-set", "ORG")
+    producer = {"call_id": "dispatch", "model": "test", "chat_id": "root", "message_id": "answer"}
+    raw = json.dumps({"commands": [{"command": "raw-set"}]}, indent=2)
+    literal = {("commands", 0, "command"): "raw-set"}
+    session.record_call(producer, "call", "apply", raw, raw,
+                        key_positions={("commands",), *literal}, literal_values=literal)
+    resumed = Session(SECRET, "actor", "root")
+    sources = resumed.import_checkpoint(session.checkpoint(producer), producer)
+    assert resumed.replay_arguments("call", "apply", raw, sources=sources) == raw
+    for value in ({"commands": [{"command": "raw-set", "xml": "raw-set"}]},
+                  {"commands": [{"command": "raw-set", "path": "raw-set"}]},
+                  {"commands": [{"command": "raw-set"}], "raw-set": "data"}):
+        with pytest.raises(ContextUnavailable, match="исходное"):
+            session.record_call(producer, "bad", "apply", json.dumps(value), json.dumps(value),
+                                key_positions={("commands",), *literal}, literal_values=literal)
+    assert len(session.raw_calls) == 1
+
+
+def test_saved_call_literal_mismatch_or_marker_is_refused():
+    session = Session(SECRET, "actor", "root")
+    marker = session.token("raw-set", "ORG")
+    producer = {"call_id": "dispatch", "model": "test", "chat_id": "root", "message_id": "answer"}
+    for value, expected in (("raw-set", "set"), (marker, marker)):
+        raw = json.dumps({"commands": [{"command": value}]})
+        with pytest.raises(ContextUnavailable, match="литерал"):
+            session.record_call(producer, "bad", "apply", raw, raw,
+                                literal_values={("commands", 0, "command"): expected})
+    assert session.raw_calls == {}

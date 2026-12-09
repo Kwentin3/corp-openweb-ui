@@ -314,6 +314,52 @@ class InspectPresentationRequest(NativePptxReference):
     command_payload: InspectPresentationCommandPayload
 
 
+class NativeBatchVerb(StrEnum):
+    """Thin representation of the pinned CLI's complete batch dispatcher.
+
+    OfficeCLI 1.0.152, ffa8a0afbe2e9686abd636368e3da38c50f22131,
+    CommandBuilder.cs / ExecuteBatchItem (Git blob 7159f758b61ef737a067100dcc94105c7187a4d5).
+    The CLI remains the executor; this enum publishes its existing vocabulary.
+    """
+    META = "meta"
+    GET = "get"
+    QUERY = "query"
+    SET = "set"
+    ADD = "add"
+    IMPORT = "import"
+    REMOVE = "remove"
+    MOVE = "move"
+    SWAP = "swap"
+    VIEW = "view"
+    RAW = "raw"
+    RAW_SET = "raw-set"
+    ADD_PART = "add-part"
+    VALIDATE = "validate"
+
+
+class NativeBatchCommand(BaseModel):
+    """Native command/op aliases; all sibling fields retain their original JSON."""
+    model_config = ConfigDict(extra="allow", json_schema_extra={
+        "$id": "urn:officecli:1.0.152:batch:item",
+        "anyOf": [{"required": ["command"]}, {"required": ["op"]}],
+    })
+    command: NativeBatchVerb | None = None
+    op: NativeBatchVerb | None = None
+
+    @field_validator("command", "op", mode="before")
+    @classmethod
+    def native_case(cls, value):
+        # ExecuteBatchItem uses ToLowerInvariant; retain-raw below preserves
+        # the actual spelling and alias/order supplied to the native executor.
+        return value.lower() if isinstance(value, str) else value
+
+    @model_validator(mode="after")
+    def native_verb_required(self):
+        if self.command is None and self.op is None:
+            raise ValueError("A native batch command or op is required")
+        return self
+
+
 class WordBodyFindReplaceProps(BaseModel):
     model_config = ConfigDict(strict=True, extra="allow")
     find: StrictStr
@@ -339,7 +385,7 @@ def _retain_batch_item_json(value, handler):
 
 
 NativeWordBatchItem = SerializeAsAny[Annotated[
-    WordBodyFindReplaceCommand | dict[str, Any], WrapValidator(_retain_batch_item_json)
+    WordBodyFindReplaceCommand | NativeBatchCommand, WrapValidator(_retain_batch_item_json)
 ]]
 
 

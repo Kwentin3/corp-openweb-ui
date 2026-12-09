@@ -512,6 +512,7 @@ class CorporateAnonymizer(CustomGuardrail):
             raise ContextUnavailable("Превышен лимит привязок инструментов.")
         if state.checkpoint_producer is not None:
             keys = frozenset()
+            literals = self._public_command_values(raw, state, name)
             schema = state.tool_schemas.get(name)
             role = state.scope.get("schema_roles", {}).get(name, {})
             if schema is not None and role.get("name") is True:
@@ -526,7 +527,7 @@ class CorporateAnonymizer(CustomGuardrail):
                     keys = frozenset((key,) for key in raw if key in properties)
             served = self._arguments(raw_arguments, state, name=name)
             state.session.record_call(state.checkpoint_producer, call_id, name, raw_arguments, served,
-                                      key_positions=keys)
+                                      key_positions=keys | frozenset(literals), literal_values=literals)
         # A rejected raw source must never acquire a published protocol binding.
         state.protocol_calls[call_id] = descriptor
 
@@ -1075,8 +1076,66 @@ class CorporateAnonymizer(CustomGuardrail):
                     carriers.append((parsed, key))
         return fields, carriers, encoded_tasks
 
+    @staticmethod
+    def _public_command_values(value, state, name):
+        """Project only the pinned CLI DTO's finite verb fields, never source data."""
+        role = state.scope.get("schema_roles", {}).get(name, {})
+        if (role.get("public_schema") is not True or role.get("name") is not True
+                or getattr(state, "checkpoint_producer", None) is None):
+            return {}
+        schema = state.tool_schemas.get(name)
+        digest = getattr(state.auth_owner, "anonymizer_tool_digest", None)
+        if schema is None or not callable(digest) or digest(schema) != role.get("schema_digest"):
+            raise ContextUnavailable("Схема проверенного инструмента изменилась; раскрытие запрещено.")
+        literals = {}
+        def finite(node):
+            if not isinstance(node, dict):
+                return set()
+            values = {item for item in node.get("enum", []) if isinstance(item, str)}
+            if isinstance(node.get("const"), str):
+                values.add(node["const"])
+            for keyword in ("allOf", "anyOf", "oneOf"):
+                for branch in node.get(keyword, []):
+                    values.update(finite(branch))
+            return values
+        def visit(node, current, path):
+            if not isinstance(node, dict):
+                return
+            if isinstance(current, dict):
+                properties = node.get("properties", {})
+                if node.get("$id") == "urn:officecli:1.0.152:batch:item":
+                    if not any(current.get(field) is not None for field in ("command", "op")):
+                        raise ContextUnavailable("Не задана команда проверенной схемы OfficeCLI.")
+                    for field in ("command", "op"):
+                        actual = current.get(field)
+                        if actual is None:
+                            continue
+                        # The native batch DTO and ExecuteBatchItem accept the
+                        # same case-insensitive command/op aliases. Keep wire spelling.
+                        if not isinstance(actual, str) or actual.lower() not in finite(properties.get(field)):
+                            raise ContextUnavailable("Команда не соответствует проверенной схеме OfficeCLI.")
+                        literals[path + (field,)] = actual
+                for field in current.keys() & properties.keys():
+                    visit(properties[field], current[field], path + (field,))
+            elif isinstance(current, list):
+                for index, item in enumerate(current):
+                    visit(node.get("items"), item, path + (index,))
+            for keyword in ("allOf", "anyOf", "oneOf"):
+                for branch in node.get(keyword, []):
+                    visit(branch, current, path)
+        visit(_get(_get(schema, "function", schema), "parameters"), value, ())
+        return literals
+
     def _argument_strings(self, holder, slots, state, name, arguments, content_json, *, trusted=False):
         text_fields = {}
+        roles = {}
+        for path in self._public_command_values(holder[0], state, name):
+            container = holder[0]
+            for step in path[:-1]:
+                container = container[step]
+            role = roles.setdefault(id(container), {"keys": set(), "values": set()})
+            role["keys"].add(path[-1])
+            role["values"].add(path[-1])
         if (state.scope.get("operations", {}).get(name, {}).get("operation") == "delegate"
                 and isinstance(holder[0], dict)):
             _, carriers, encoded_tasks = self._delegate_text_fields(holder[0])
@@ -1084,7 +1143,7 @@ class CorporateAnonymizer(CustomGuardrail):
                 text_fields.setdefault(id(container), set()).add(key)
             arguments.extend(encoded_tasks)
         self._strings(holder, 0, slots, trusted=trusted, json_context=True,
-                      text_fields=text_fields, content_json=content_json)
+                      text_fields=text_fields, content_json=content_json, schema_roles=roles)
 
     def _arguments(self, raw, state, *, name):
         try:
@@ -1093,7 +1152,10 @@ class CorporateAnonymizer(CustomGuardrail):
             if MARKER_LIKE.search(raw) or state.session.mask_known(raw) != raw:
                 raise ContextUnavailable("Неполные JSON-аргументы содержат защищённые значения; выполнение остановлено.") from None
             return raw
-        def known(value):
+        literals = self._public_command_values(parsed, state, name)
+        def known(value, path=()):
+            if path in literals and value == literals[path]:
+                return value
             if isinstance(value, str):
                 return state.session.mask_known(value)
             if type(value) in (int, float):
@@ -1101,9 +1163,9 @@ class CorporateAnonymizer(CustomGuardrail):
                 masked = state.session.mask_known(candidate, json_type="jint" if type(value) is int else "jfloat")
                 return masked if masked != candidate else value
             if isinstance(value, list):
-                return [known(item) for item in value]
+                return [known(item, path + (index,)) for index, item in enumerate(value)]
             if isinstance(value, dict):
-                return {key: known(item) for key, item in value.items()}
+                return {key: known(item, path + (key,)) for key, item in value.items()}
             return value
         parsed = known(parsed)
         encoded = json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))

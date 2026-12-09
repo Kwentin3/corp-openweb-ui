@@ -250,15 +250,20 @@ class Session:
                 self.urls[masked] = original
                 self.revision += 1
 
-    def record_call(self, producer, call_id, name, raw_arguments, served_arguments, *, key_positions=()):
-        """Retain masked JSON; the protocol owner may attest exact machine keys."""
+    def record_call(self, producer, call_id, name, raw_arguments, served_arguments, *, key_positions=(), literal_values=None):
+        """Retain exact JSON with owner-attested keys and finite schema literals."""
         if self.closed:
             raise ContextUnavailable("Контекст обезличивания утрачен.")
         raw, served = json.loads(raw_arguments), json.loads(served_arguments)
         if not isinstance(raw, dict) or not isinstance(served, dict):
             raise ContextUnavailable("Неизвестная форма аргументов сохранённого вызова.")
         checked_keys = frozenset(key_positions)
+        literals = dict(literal_values or {})
         def protected(value, path=()):
+            if path in literals:
+                if not isinstance(value, str) or value != literals[path] or MARKER_LIKE.search(value):
+                    raise ContextUnavailable("Публичный литерал не соответствует проверенной схеме вызова.")
+                return
             if isinstance(value, str):
                 self.validate_markers(value)
                 if self.mask_known(value) != value:

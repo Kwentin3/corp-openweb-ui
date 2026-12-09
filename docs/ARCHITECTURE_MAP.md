@@ -314,14 +314,24 @@ Guardrail освобождает только доказанные позици�
 размер схемы, не числа элементов документа; anyOf/oneOf дают только общие позиции.
 Это изолированный кандидат, actual child→готовый Office-файл ещё не принят.
 При сохранении модельного tool call тот же проверенный native owner/full-schema
-digest подтверждает только объявленные корневые ключи аргументов. Session хранит
-прежний encrypted raw call; вложенные/неизвестные ключи и все значения проверяются
-как раньше. Protocol descriptor публикуется после успешного приёма raw call.
+digest подтверждает объявленные корневые ключи аргументов. Source-кандидат HTTP DTO
+публикует все 14 batch-глаголов pinned OfficeCLI1.0.152, включая штатный alias `op`
+и исходный регистр, через стандартный enum. Это тонкое представление существующего
+`ExecuteBatchItem`, а не второй исполнитель или словарь исключений NER.
+Тот же signed `public_schema`/digest и текущий checkpoint producer разрешают
+Guardrail вывести только конечные значения `command`/`op` из versioned batch DTO.
+Эти точные позиции сохраняются при request projection, выдаче аргументов и raw-call
+admission. Пользовательский JSON, XML/text/path и неизвестные поля остаются под NER;
+неизвестный verb, foreign source и drift схемы разрешения не получают. Session хранит
+прежний encrypted raw call без нового состояния разрешений. Protocol descriptor
+публикуется после успешного приёма raw call. Новый DTO требует квалифицированного
+Office image/OpenAPI export; старый image/schema pin не разрешает новую схему.
 Existing Word batch API дополнительно описывает уже поддерживаемый body find/replace
 типизированным вариантом с public `$id`, const и эквивалентным singleton enum;
 Literal validation/legacy JSON сохраняются. Google Schema теряет const, но
 сохраняет enum; новый producer не требует патча provider adapter. Это ещё
-не разрешение обхода для command/path values и не новый исполнитель.
+не разрешение обхода для path values и не новый исполнитель; конечные verb values
+имеют отдельную описанную выше привязку к approved batch DTO.
 Новый Office-кандидат резервирует только точную DOCX batch-форму raw-set/plain-w:t
 для существующих FORMTEXT cached nodes. Actual source targets и сохранение
 метаданных/других Word parts проверяет прежний docx_text owner до публикации File.
