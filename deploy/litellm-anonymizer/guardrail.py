@@ -816,8 +816,18 @@ class CorporateAnonymizer(CustomGuardrail):
         return rewritten
 
     @staticmethod
-    def _strings(container, key, slots, *, schema=False, trusted=False, protocol=False, json_context=False, context=None, schema_roles=None, machine_value=False):
+    def _strings(container, key, slots, *, schema=False, trusted=False, protocol=False, json_context=False, context=None, schema_roles=None, machine_value=False, text_fields=None, content_json=None):
         value = _get(container, key) if not isinstance(container, list) else container[key]
+        if isinstance(value, str) and key in (text_fields or {}).get(id(container), ()):
+            # Only the native delegate's declared text carriers share the
+            # top-level prose/embedded-JSON codec. Data fields stay whole.
+            parts, encoded = _json_text_parts(value)
+            if encoded:
+                content_json.append((container, key, parts, encoded))
+                for index in range(len(parts)):
+                    CorporateAnonymizer._strings(parts, index, slots, trusted=trusted,
+                                                 json_context=index in encoded)
+                return
         if isinstance(value, str) or type(value) in (int, float):
             machine = machine_value or schema and key in ("name", "type", "$ref", "format", "model", "role", "id", "call_id", "tool_call_id", "item_id", "previous_response_id")
             slots.append((container, key, str(value), True if machine else "protocol" if protocol else "trusted" if trusted else False, context, "text"))
@@ -825,7 +835,8 @@ class CorporateAnonymizer(CustomGuardrail):
             for index in range(len(value)):
                 CorporateAnonymizer._strings(value, index, slots, schema=schema, trusted=trusted, protocol=protocol,
                                              json_context=json_context, schema_roles=schema_roles,
-                                             machine_value=machine_value or schema and key == "type")
+                                             machine_value=machine_value or schema and key == "type",
+                                             text_fields=text_fields, content_json=content_json)
         elif isinstance(value, dict):
             role = (schema_roles or {}).get(id(value), {})
             for field in value:
@@ -840,7 +851,7 @@ class CorporateAnonymizer(CustomGuardrail):
                 # surfaces/bindings outside this generic schema traversal.
                 CorporateAnonymizer._strings(value, field, slots, schema=schema, trusted=trusted, protocol=protocol,
                                              json_context=json_context, context=field if json_context and field else None,
-                                             schema_roles=schema_roles)
+                                             schema_roles=schema_roles, text_fields=text_fields, content_json=content_json)
 
     @staticmethod
     def _native_text_mapping(inputs, data, state):
@@ -1027,6 +1038,51 @@ class CorporateAnonymizer(CustomGuardrail):
                           json.dumps(changed, ensure_ascii=False, separators=(",", ":")))
         return "".join(output)
 
+    @staticmethod
+    def _delegate_text_fields(parsed):
+        """The existing delegate contract, shared by projection and restore."""
+        fields = ("tasks",) if "tasks" in parsed else ("prompt",) if "prompt" in parsed else ("task", "context")
+        carriers, encoded_tasks = [], []
+        if fields == ("tasks",):
+            if not isinstance(parsed["tasks"], list):
+                raise ContextUnavailable("Проверенным дочерним заданиям нужен список tasks.")
+            for index, task in enumerate(parsed["tasks"]):
+                try:
+                    item = json.loads(task) if isinstance(task, str) else task
+                except (ValueError, TypeError):
+                    raise ContextUnavailable("Неизвестный формат дочернего задания.") from None
+                if not isinstance(item, dict) or not isinstance(item.get("prompt"), str):
+                    raise ContextUnavailable("Проверенному дочернему заданию нужен prompt.")
+                if "description" in item and not isinstance(item["description"], str):
+                    raise ContextUnavailable("Неизвестный формат метки дочернего задания.")
+                other = {key: value for key, value in item.items() if key not in {"prompt", "description"}}
+                if MARKER_LIKE.search(json.dumps(other, ensure_ascii=False)):
+                    raise ContextUnavailable("Раскрытие метки вне текста дочернего задания не разрешено.")
+                if isinstance(task, str):
+                    parsed["tasks"][index] = item
+                    encoded_tasks.append((parsed["tasks"], index, [item]))
+                carriers.extend((item, key) for key in ("prompt", "description") if key in item)
+        else:
+            if not any(isinstance(parsed.get(key), str) for key in fields):
+                raise ContextUnavailable("Проверенному дочернему заданию нужен task/context или prompt.")
+            for key in fields:
+                if key in parsed:
+                    if not isinstance(parsed[key], str):
+                        raise ContextUnavailable("Неизвестный формат контекста дочернего задания.")
+                    carriers.append((parsed, key))
+        return fields, carriers, encoded_tasks
+
+    def _argument_strings(self, holder, slots, state, name, arguments, content_json, *, trusted=False):
+        text_fields = {}
+        if (state.scope.get("operations", {}).get(name, {}).get("operation") == "delegate"
+                and isinstance(holder[0], dict)):
+            _, carriers, encoded_tasks = self._delegate_text_fields(holder[0])
+            for container, key in carriers:
+                text_fields.setdefault(id(container), set()).add(key)
+            arguments.extend(encoded_tasks)
+        self._strings(holder, 0, slots, trusted=trusted, json_context=True,
+                      text_fields=text_fields, content_json=content_json)
+
     def _arguments(self, raw, state, *, name):
         try:
             parsed = json.loads(raw)
@@ -1068,38 +1124,11 @@ class CorporateAnonymizer(CustomGuardrail):
                 raise ContextUnavailable("Нельзя раскрыть данные в изменённом или непроверенном URL.")
             parsed[field] = original
         elif operation == "delegate":
-            fields = ("tasks",) if "tasks" in parsed else ("prompt",) if "prompt" in parsed else ("task", "context")
-            if fields == ("tasks",):
-                if not isinstance(parsed["tasks"], list):
-                    raise ContextUnavailable("Проверенным дочерним заданиям нужен список tasks.")
-                restored = []
-                for task in parsed["tasks"]:
-                    try:
-                        item = json.loads(task) if isinstance(task, str) else task
-                    except (ValueError, TypeError):
-                        raise ContextUnavailable("Неизвестный формат дочернего задания.") from None
-                    if not isinstance(item, dict) or not isinstance(item.get("prompt"), str):
-                        raise ContextUnavailable("Проверенному дочернему заданию нужен prompt.")
-                    # The installed task schema's description is a local
-                    # human label (status/result); only prompt reaches child
-                    # inference. Neither text slot selects model/files/tools.
-                    if "description" in item and not isinstance(item["description"], str):
-                        raise ContextUnavailable("Неизвестный формат метки дочернего задания.")
-                    other = {key: value for key, value in item.items() if key not in {"prompt", "description"}}
-                    if MARKER_LIKE.search(json.dumps(other, ensure_ascii=False)):
-                        raise ContextUnavailable("Раскрытие метки вне текста дочернего задания не разрешено.")
-                    item = {**item, **{key: state.restore(item[key]) for key in ("prompt", "description") if key in item}}
-                    restored.append(json.dumps(item, ensure_ascii=False, separators=(",", ":"))
-                                    if isinstance(task, str) else item)
-                parsed["tasks"] = restored
-            else:
-                if not any(isinstance(parsed.get(key), str) for key in fields):
-                    raise ContextUnavailable("Проверенному дочернему заданию нужен task/context или prompt.")
-                for key in fields:
-                    if key in parsed:
-                        if not isinstance(parsed[key], str):
-                            raise ContextUnavailable("Неизвестный формат контекста дочернего задания.")
-                        parsed[key] = state.restore(parsed[key])
+            fields, carriers, encoded_tasks = self._delegate_text_fields(parsed)
+            for container, key in carriers:
+                container[key] = self._restore_text(container[key], state)
+            for container, key, holder in encoded_tasks:
+                container[key] = json.dumps(holder[0], ensure_ascii=False, separators=(",", ":"))
             field = None
         elif operation == "client_return":
             if state.scope.get("category") != "api" or state.scope.get("root_chat_id") is not None:
@@ -1211,6 +1240,16 @@ class CorporateAnonymizer(CustomGuardrail):
             for call in _get(message, "tool_calls", []) or []
             if isinstance(_get(_get(call, "function"), "arguments"), str)
         }
+        argument_names = {
+            _get(_get(call, "function"), "arguments"): _get(_get(call, "function"), "name")
+            for message in inputs.get("structured_messages", [])
+            for call in _get(message, "tool_calls", []) or []
+            if isinstance(_get(_get(call, "function"), "arguments"), str)
+        }
+        for item in request_data.get("input", []) if isinstance(request_data.get("input"), list) else []:
+            if _get(item, "type") == "function_call" and isinstance(_get(item, "arguments"), str):
+                argument_names[_get(item, "arguments")] = _get(item, "name")
+                argument_texts.add(_get(item, "arguments"))
         # Native tool results can be JSON strings. Decode that representation
         # before exact-known matching, so escaped quotes/unicode do not cause
         # a previously detected company to depend on a second NER success.
@@ -1245,7 +1284,8 @@ class CorporateAnonymizer(CustomGuardrail):
                 elif text in argument_texts:
                     holder = [json.loads(text)]
                     arguments.append((result["texts"], index, holder))
-                    self._strings(holder, 0, slots, trusted=index in trusted_texts, json_context=True)
+                    self._argument_strings(holder, slots, state, argument_names.get(text), arguments,
+                                           content_json, trusted=index in trusted_texts)
                 else:
                     parts, encoded = _json_text_parts(text)
                     if encoded:
@@ -1288,7 +1328,7 @@ class CorporateAnonymizer(CustomGuardrail):
             if masking:
                 holder = [json.loads(raw)]
                 arguments.append((function, "arguments", holder))
-                self._strings(holder, 0, slots, json_context=True)
+                self._argument_strings(holder, slots, state, _get(function, "name"), arguments, content_json)
             else:
                 self._record_protocol(state, _get(call, "id"), _get(function, "name"), raw)
                 _set(function, "arguments", self._arguments(raw, state, name=_get(function, "name")))
@@ -1332,17 +1372,17 @@ class CorporateAnonymizer(CustomGuardrail):
             if public_piece is not None:
                 index, parts = public_piece
                 result["texts"][index] = "".join(parts)
-            for container, key, holder in arguments:
-                changed = json.dumps(holder[0], ensure_ascii=False, separators=(",", ":"))
-                if isinstance(container, list):
-                    container[key] = changed
-                else:
-                    _set(container, key, changed)
             for container, key, parts, encoded in content_json:
                 container[key] = "".join((encoded[index] if part == json.loads(encoded[index]) else
                                           json.dumps(part, ensure_ascii=False, separators=(",", ":")))
                                          if index in encoded else part
                                          for index, part in enumerate(parts))
+            for container, key, holder in reversed(arguments):
+                changed = json.dumps(holder[0], ensure_ascii=False, separators=(",", ":"))
+                if isinstance(container, list):
+                    container[key] = changed
+                else:
+                    _set(container, key, changed)
         return result
 
     async def async_post_call_streaming_iterator_hook(self, user_api_key_dict, response, request_data):

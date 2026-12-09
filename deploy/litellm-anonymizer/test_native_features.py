@@ -628,3 +628,106 @@ def test_pptx_finalization_whole_shape_and_legacy_run_contract(path, original, a
             bad['commands'][0]['command'] = 'remove'
         with pytest.raises(ContextUnavailable):
             FixedDetector._office_arguments(bad, capability, 'office_finalize_pptx', state)
+
+
+@pytest.mark.parametrize("form", ["prompt", "task_context", "tasks_dict", "tasks_string"])
+@pytest.mark.parametrize("surface", ["tool_calls", "responses_history"])
+def test_delegate_embedded_json_uses_complete_native_text_projection(form, surface):
+    async def run():
+        # One long physical JSON line, Unicode before values, quoted company,
+        # typed numbers, prose on both sides and a real multiline address.
+        body = [{"props": {"name": COMPANY, "person": PERSON, "amount": 123,
+                           "address": "г. Москва,\nул. Мира, д. 7", "public": "Текст 😀"}}
+                for _ in range(80)]
+        prompt = "До 😀 " + PERSON + "\n" + json.dumps(body, ensure_ascii=False) + "\nПосле " + PERSON
+        assert len(prompt) > 10000
+        if form == "prompt":
+            raw = {"prompt": prompt, "background": True}
+        elif form == "task_context":
+            raw = {"task": prompt, "context": "Сохранить весь контекст", "background": True}
+        else:
+            task = {"prompt": prompt, "description": "Дочернее задание", "model": "local"}
+            raw = {"tasks": [json.dumps(task, ensure_ascii=False) if form == "tasks_string" else task]}
+        projected = []
+        async def mask(inputs, data):
+            guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+            bind_component_context(guardrail, data)
+            state = data["litellm_logging_obj"]._corp_anonymizer_request
+            state.scope["operations"]["delegate"] = {"operation": "delegate"}
+            observed = []
+            detect = guardrail.detect_many
+            async def recording(texts, **kwargs):
+                observed.extend(texts)
+                return await detect(texts, **kwargs)
+            guardrail.detect_many = recording
+            changed = await guardrail.apply_guardrail(inputs, data, "request")
+            projected.append(observed)
+            return guardrail, state, changed
+
+        _, top_state, top = await mask({"texts": [prompt]}, {"litellm_logging_obj": request_owner()})
+        encoded = json.dumps(raw, ensure_ascii=False)
+        messages = [{"role": "user", "content": "Продолжить с исходным контекстом"}]
+        inputs = {"texts": [], "structured_messages": messages, "tools": [], "params": {"temperature": 0}}
+        data = {"litellm_logging_obj": request_owner()}
+        if surface == "tool_calls":
+            inputs["tool_calls"] = [{"id": "call1", "type": "function",
+                "function": {"name": "delegate", "arguments": encoded}}]
+        else:
+            inputs["texts"] = [encoded]
+            data["input"] = [{"type": "function_call", "call_id": "call1",
+                              "name": "delegate", "arguments": encoded}]
+        guardrail, state, changed = await mask(inputs, data)
+        assert changed["structured_messages"] is messages
+        assert changed["params"] is inputs["params"] and changed["tools"] == []
+        assert inputs.get("tool_calls", [{}])[0].get("function", {}).get("arguments", encoded) == encoded
+        masked = (changed["tool_calls"][0]["function"]["arguments"] if surface == "tool_calls" else changed["texts"][0])
+        delegated = json.loads(guardrail._arguments(masked, state, name="delegate"))
+        value = delegated.get("prompt", delegated.get("task"))
+        if "tasks" in delegated:
+            task = delegated["tasks"][0]
+            assert isinstance(task, str) == (form == "tasks_string")
+            task = json.loads(task) if isinstance(task, str) else task
+            assert task["model"] == "local" and task["description"] == "Дочернее задание"
+            value = task["prompt"]
+        else:
+            assert delegated["background"] is True
+            if form == "task_context":
+                assert delegated["context"] == raw["context"]
+        # Both native representations project every top-level NER part, never
+        # the entire JSON-bearing prompt. Extra slots are argument keys/labels.
+        assert prompt not in projected[0] and prompt not in projected[1]
+        for text in set(projected[0]):
+            assert projected[1].count(text) >= projected[0].count(text)
+        top_restored = guardrail._restore_text(top["texts"][0], top_state)
+        assert value == top_restored
+        assert value.startswith("До 😀 " + PERSON + "\n") and value.endswith("\nПосле " + PERSON)
+        assert json.loads(value.split("\n", 1)[1].rsplit("\n", 1)[0]) == body
+    asyncio.run(run())
+
+
+def test_delegate_codec_does_not_reinterpret_private_or_unknown_data_fields():
+    from types import SimpleNamespace
+    from guardrail import CorporateAnonymizer
+    guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+    private = '{"public": "Пользовательское значение 😀", "amount": 123}'
+    state = SimpleNamespace(scope={"operations": {"delegate": {"operation": "delegate"}}})
+    holder = [{"prompt": "Полный контекст", "ИНН": private, "адрес": private,
+               "data": {"prompt": private}, "number": 123}]
+    slots, arguments, embedded = [], [], []
+    guardrail._argument_strings(holder, slots, state, "delegate", arguments, embedded)
+    for key in ("ИНН", "адрес"):
+        assert [(slot[2], slot[4]) for slot in slots if slot[0] is holder[0] and slot[1] == key] == [(private, key)]
+    assert any(slot[0] is holder[0]["data"] and slot[2] == private and slot[4] == "prompt" for slot in slots)
+    assert holder[0]["number"] == 123 and type(holder[0]["number"]) is int
+    assert not embedded
+    unknown, arguments, embedded = [], [], []
+    guardrail._argument_strings([{"prompt": private}], unknown, state, "unbound_lookalike", arguments, embedded)
+    assert any(slot[2] == private and slot[4] == "prompt" for slot in unknown)
+    assert not embedded
+    # Existing protected schema/protocol slots keep their old ownership.
+    protected = []
+    CorporateAnonymizer._strings({"name": private}, "name", protected, schema=True)
+    assert protected[0][2:4] == (private, True)
+    protocol = []
+    CorporateAnonymizer._strings([private], 0, protocol, protocol=True)
+    assert protocol[0][2:4] == (private, "protocol")
