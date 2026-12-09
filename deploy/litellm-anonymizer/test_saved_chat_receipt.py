@@ -2025,6 +2025,7 @@ class SavedChatProof:
         from open_webui.models.users import Users
         from open_webui.utils import auth as native_auth
         from employee_budget_provenance import decode_api_call
+        from anonymizer_context import MARKER
 
         models = ("deepseek-flash", "gpt-6-luna") if jwt else MODELS
         report_key = "api_jwt_http_continuation" if continuation else "api_jwt_http_frontdoor" if jwt else "api_key_http_frontdoor"
