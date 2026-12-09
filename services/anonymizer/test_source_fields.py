@@ -1693,6 +1693,42 @@ class SourceFieldTest(unittest.TestCase):
         self.assert_span(text, "PASSPORT_RF", "56 19")
         self.assertFalse(any("Документ" in text[r.start:r.end] for r in self.analyze(text)))
 
+    def test_passport_parent_declares_only_its_component_values(self):
+        for body, values in (("серия 9217, номер 638492", ("9217", "638492")),
+                             ("серия: 92О7, номер № 63849І", ("92О7", "63849І")),
+                             ("серия 9217, номер ООOООО", ("9217", "ООOООО")),
+                             ("серия 9217, номер 638B92", ("9217", "638B92")),
+                             ("\n   серия 9217, номер 638492", ("9217", "638492")),
+                             ("номер 638492, серия 92 17", ("638492", "92 17"))):
+            separator = "\n" if body.startswith("\n") else "; "
+            text = "🙂\nПаспорт: " + body + separator + "Номер заказа: 784321"
+            with self.subTest(body=body):
+                expected = {(text.index(value), text.index(value) + len(value)) for value in values}
+                fields = [f for f in source_fields(text) if f.entity == "PASSPORT_RF"]
+                self.assertEqual({(f.start, f.end) for f in fields}, expected)
+                hits = [r for r in self.analyze(text) if r.entity_type == "PASSPORT_RF"]
+                self.assertEqual({(r.start, r.end) for r in hits}, expected)
+                captions = [self.native_result(text, value) for value in ("серия", "номер")]
+                self.assertEqual(SourceFieldContextEnhancer().enhance_using_context(
+                    text, captions, None, []), [])
+                session = self.actual_session()
+                masked = text
+                for result in sorted(hits, key=lambda r: r.start, reverse=True):
+                    marker = session.token(text[result.start:result.end], result.entity_type)
+                    self.assertEqual(session.kinds[marker], "PAS")
+                    masked = masked[:result.start] + marker + masked[result.end:]
+                self.assertIn("серия", masked)
+                self.assertIn("номер", masked)
+                self.assertIn("Номер заказа: 784321", masked)
+                self.assertEqual(session.restore(masked), text)
+
+    def test_passport_components_do_not_grant_context_to_ordinary_numbers(self):
+        for text in ("Номер заказа: 638492", "Серия 9217, номер 638492",
+                     "Паспорт: серия 9217, номер заказа: 638492"):
+            with self.subTest(text=text):
+                hits = [r for r in self.analyze(text) if r.entity_type == "PASSPORT_RF"]
+                self.assertFalse(any(r.start <= text.index("638492") < r.end for r in hits))
+
     def test_native_email_caption_beats_only_a_proven_statistical_extension(self):
         value = "engineer@sample.example"
         # Exercise the existing registry's native-pattern owner, including its

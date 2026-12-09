@@ -66,6 +66,7 @@ BANK_SLOT = re.compile(rf"(?i)(?<!\w)(?P<label>{BANK_CONTEXT})(?!\w)[ \t]+[^:\r\
 # A printed number sign is internal grouping only when followed by another
 # numeric/OCR group; it never consumes a word or repairs source characters.
 RAW_NUMBER = re.compile(r"[+0-9ОоOoІіIlLЗз]+(?:[ \t\r\n()/№.-]+[0-9ОоOoІіIlLЗз]+)*")
+PASSPORT_PART = re.compile(r"(?i)(?:серия|номер)(?!\w)[ \t]*(?:[:№][ \t]*)?")
 NEXT_VALUE_HEADER = re.compile(r"[^\W\d_]+(?:[ \t]+[^\W\d_]+){0,4}[ \t]*:")
 SEPARATOR = r"[:№—–]"
 HEADER = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS}|{CITY}|{ORG}|{PERSON}|{BUSINESS}|{SENSITIVE}|{BANK_CONTEXT})(?!\w)[ \t]*(?P<sep>{SEPARATOR})[ \t]*")
@@ -527,6 +528,37 @@ def source_fields(text, morph=None):
                 elif kind == "BANK_CONTEXT":
                     continue
             if kind == "SENSITIVE" and entity:
+                # A passport parent can declare comma-separated components.
+                # Their captions stay public. Like other signed RF fields, each
+                # complete original value is private, including arbitrary OCR.
+                if entity == "PASSPORT_RF":
+                    cursor = start
+                    components = []
+                    while cursor < end and text[cursor].isspace():
+                        cursor += 1
+                    while part := PASSPORT_PART.match(text, cursor, end):
+                        value_start = part.end()
+                        delimiter = re.search(r"[,;]", text[value_start:end])
+                        value_end = value_start + delimiter.start() if delimiter else end
+                        following = next((m for m in NEXT_VALUE_HEADER.finditer(text, value_start, value_end)
+                            if m.start() > value_start and text[m.start() - 1].isspace()), None)
+                        if following is not None:
+                            value_end = following.start()
+                        while value_start < value_end and text[value_start].isspace():
+                            value_start += 1
+                        while value_end > value_start and (text[value_end - 1].isspace() or text[value_end - 1] in ".,"):
+                            value_end -= 1
+                        if value_start == value_end:
+                            break
+                        components.append(Field(kind, value_start, value_end,
+                            line.start() + header.start() if not components else part.start(), entity))
+                        comma = re.match(r"[ \t]*,[ \t]*", text[value_end:end])
+                        if comma is None:
+                            break
+                        cursor = value_end + comma.end()
+                    if components:
+                        fields.extend(components)
+                        continue
                 # Explicitly separated fields are complete declared values; a
                 # bare prose introducer owns only its following numeric run.
                 # Grouping is unbounded by digit counts and is never repaired.
