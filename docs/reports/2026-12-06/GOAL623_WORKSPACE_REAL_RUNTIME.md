@@ -3016,3 +3016,89 @@ Home setup начат после свежих4016MiB available/5736MiB total и1
 baseline, без остановки соседей. Это разрешение на bounded сравнение,
 а не новый semantic PASS, p95 acceptance или deployment. Все прежние FAIL,
 исторические GLiNER42/45 и медленный X5670 сохраняются.
+
+### 09.12: полный Office image экспортирован, перенос ещё не завершён
+
+На source0bdea363 CI339 workflow_dispatch/export_officecli_image=true
+завершился SUCCESS (run48367310215/job148529666932). PR CI340
+run48367317089 и help80 также SUCCESS. Фактические counts: Office594,
+gateway289/rules174/budgetcontext38 (8 optional skips)/receipts25/CostFilter7.
+Полный rebuilt Office image прошёл installed-package import и native CLI;
+actual canonical OpenAPI SHA
+54c8a4de8229b325455c119165151d2598ec1f2603bec7507fa97a5fd75f9c8b.
+Artifact16316301014 содержит image, source commit, OpenAPI, runtime metadata
+и SHA256SUMS; ZIP393947516B/SHA
+c001c137d1b2c59d225b3aeb83634c6d29ef36e7b9665dff21efc8d643118b5f.
+
+Один native curl transfer с принудительным direct route дал0B за20s и был
+адресно остановлен. Managed4e522ce4f10149e39e18916d1225f697 terminal1,
+cleanupconfirmed; процессы, config и parts удалены, HOME не затронут.
+Receipt SHA3ae780aa6b4e85d91bd0b793227b5d9e289a1375b1e1eba8c6a1c8be34a3b3b4.
+Причина transport failure неизвестна; это не отказ содержимого image.
+Actual artifact readback/native conversion/import и новый public-schema pin
+ещё не выполнены. Большой перенос сериализован с разрешённым model window.
+
+Existing15 model assets перенесены:594179996B за131.39s через4native
+resumable SFTP channels, все destination SHA точны. Manageda8f0b477… exit0,
+native assembly PID0/inactive/cgroup empty/parts absent/SSHclosed. Первое
+venv setup остановилось до NN: HOME не имеет ensurepip/python3.12-venv.
+Apt/global install не применяли. Исправление подготовки использует штатные
+venv --without-pip и официальный pip24.0 --python с прежними92pins,
+3GiB/2CPU/PIDs128/swap0/600s/disk4GiB. NN trial пока не запускался;
+это подготовка среды, не новый результат качества.
+
+Native setup repair завершился: managedf6274b9ba0a54a838ae03e05667229d9
+exit0/cleanupconfirmed, unit MainPID0/inactive/dead/cgroup empty. Все92pins
+установлены, pip check/freeze завершены, размер isolated runtime1838MiB.
+Receipt SHA d7d8f34b36a860b60d67ba35bed282895694f2249af2ce325eb98828e88a51bf.
+Системные Python/packages не изменялись, на этой границе NN0.
+
+Небольшая диагностика Office уточнила причину первого transport отказа:
+connector download URL получает native DNS resolving timeout до TCP/TLS;
+активных env/WinHTTP proxy нет. Native GitHub CLI artifact HEAD проходит:
+HTTP200/Content-Length393947516. Это наблюдение не доказывает сбой VPS.
+Один последующий native GH stream927aeac0922c4317b068d189d7f6b82f передал
+25,509,888B; при early20s недостаточный rate не укладывался в остаток180s
+окна, поэтому exact child остановлен/waited, terminal1/cleanupconfirmed.
+Своя partial сохранена, ZIP/schema PASS не заявлен. Новый перенос требует
+реалистичного времени по измеренному rate и освобождения model window;
+второй одновременный transfer/runtime не запускался.
+
+### 09.12: единственный GLiNER experiment отклонён по потере организации
+
+После native package identity pass и fresh4044MiB admission запущена ровно
+одна попытка NN: managede774d6fb281b4b2398726d8e5c900789,
+native goal623-gliner-shadow-20261209.service. Source010214bf/configd237,
+GLiNER3labels/0.30/ORT2:1 sequential,3GiB/2CPU/P128/swap0, AF_UNIX и
+readonly inputs сохранены. Обработаны10b89+exact old ANO,11из13inputs;
+conditional latency не запускалась, inference повторов не было.
+
+Сохранённые10 результатов прошли прежний e964 scorer с actual Session:
+121/121gold,43/43labels,78/78identity,29/3895extra=0.7445442875%,
+negatives0/70, wholly missed subjects0/cross0, exactrestore10/10.
+Это development на SEEN b89, не независимая приёмка и не wholecandidate PASS.
+Mandatory ANO regression FAIL: exact866char input, target[68,96) содержит
+23alnum; raw GLiNER target spans отсутствуют, final target coverage0/23.
+Другая unrelated ООО[121,144) распознана; это не сохранение нужной АНО.
+Таким образом, кандидат теряет ранее скрытую организацию и отклонён.
+
+Native elapsed24.072s включает startup4.954s; process maximum RSS1720292KiB
+(около1.64GiB). Это process RSS одного прогона, не whole-cgroup peak и не
+минимальное требование RAM/SLA. Systemd peak512KiB здесь недостоверен.
+Фактический spaCy pipeline всё ещё содержит ner, хотя SpacyRecognizer как
+output owner отсутствует; этот опыт не измеряет полное устранение вычислений
+spaCy NER. Model unit MainPID0/inactive/dead/cgroup empty, managed terminal1
+cleanupconfirmed. Owned stage/runtime/model copies удалены; все свои units
+dead/MainPID0/cgroup empty,15neighbor IDs/images/state/StartedAt/restarts/
+limits/mount records неизменны, active units/cgroups0/base absent. Original
+anonymizer assets/production не менялись. Подбор порогов, новый
+candidate, условные тайминги и повтор после этого FAIL не разрешены.
+
+Root прочитал actual native result и e964 summary. Native result SHA
+8f4f90d350302c274fef2f768841d79e398435d9cfc4e900310a554ef36fafa5;
+e964 result SHA8d6d2e2efda1eda632ef618a93af12d8e02bc1ff4538ff0fe351459862d3547b.
+Cleanup receipt SHA8d19a10c46468818af19ca23e4733d5b6c6a712063667603b8e798a273eef0e0,
+final neighbor lifecycle SHA
+e4eb7bf2910ad2879459da6904d33b60593d07bd462f8985650fc78a6d605a1d.
+Ресурсы освобождены для следующего Office artifact window; model experiment
+завершён как FAIL, весь GOAL остаётся активным.
