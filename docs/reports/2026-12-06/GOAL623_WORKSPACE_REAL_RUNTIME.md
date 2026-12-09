@@ -2778,3 +2778,63 @@ assertions не доказаны. Восстановленные provider10/logg
 QA b64f1a2f. Все четыре затронутых source/test файла совпадают с изолированным
 fdb01d05. Основание runtime-исправления — scoped R4 и9 focused units;
 whole-phase API, качество, готовый Office-файл и весь продукт не объявлены PASS.
+
+### 09.12: точное происхождение Office ambiguity и локальный кандидат
+
+Сохранённый failed pre воспроизведён без внешних вызовов на тех же22 payloads
+и raw responses (batches38–59). Checkpoint до запроса содержит151 значение и
+4 raw calls, неоднозначностей в нём нет. NN55 впервые выдаёт словам «Заказчику»
+и «Сторон» разные LOCATION/PERSON spans. Score0.85 задан detector.py как
+техническая константа, а не вероятность правильного распознавания.
+
+Первый отказ относится к свежему результату inspect_office_document,
+call_workerfirst1, officecli_result.data.elements[18].text. В параграфе4.4
+два вхождения «Заказчику»: второе уже заменено на PER, первое пропущено NER.
+Закрытие известных значений на первом вхождении встречает глобальные LOC и PER.
+Это новый текстовый scalar, а не восстановление прежнего provider wire:
+повтор signed protocol сам по себе его не исправляет. Обе исходные пары меток
+и первые setup/replay FAIL сохранены в приватных материалах.
+
+Source candidate70fe0a90 меняет13 строк Session и4 строки guardrail. Только
+закрытие свежего protected=False/kind=text поля после prepare opts in:
+при нескольких глобальных кандидатах пересекает их с уже выданными тому же
+scalar метками. Нужна ровно одна метка для того же точного исходного значения;
+при нуле или нескольких обработка отказывает. Старые типы/значения/метки
+не удаляются. Default, protocol, raw_calls и URL callers сохраняют прежний
+отказ. Маркеры, пришедшие как исходный пользовательский текст, prepare превращает
+в literal и они не дают права выбора. Списков исключённых слов и приоритета
+entity types нет.
+
+34 context tests PASS. Повтор всего ранее упавшего pre завершился на тех же
+22/22 payloads/raw responses без расхождений: свежий Office JSON восстановился
+точно, checkpoint151 и4 raw calls неизменны, все32 выданные NER метки сохранены.
+Output SHA6e5c6dba334daadfe3603f795bf8f7b6c999418748d566c9c1e73130a5dcf8b6;
+retained-ambiguity-candidate.safe SHA
+c6b15b0ea52e5567f175fd8a1318f023617416b09c30b7ae376be5f4552a351d.
+Две глобальные неоднозначности и ложные semantic NER types остаются: это
+обработка повторов свежего текста, не precision PASS. Numeric integration
+локально не собрался без litellm; установки/NN/native launches не выполнялись.
+Нужны интеграция, обязательный CI и последующий полный Office результат.
+
+### 09.12: CI337 выявил старые Cost Filter HTTP fixtures
+
+Обязательный CI337 на3174dcf6 завершился FAIL в job148446426850. Три старых
+CostFilter API tests передавали SimpleNamespace Request без body getter.
+Защита закономерно отказала с anonymizer_api_return_context; ожидаемая ими
+положительная выдача или opaque error не достигалась. Предыдущие gateway270,
+rules174, context38 (8 optional skips), receipts25 и другие выбранные suites
+прошли. Runtime не ослабляется: исправляется форма входного запроса этих
+существующих tests. R6 preparation остаётся HOLD до зелёного обязательного CI.
+
+Fixture fix2038aa76 меняет только test_cost_filter.py (14+/2-): API invocation
+получает настоящий Starlette Request с байтами, закешированными до Filter;
+прежние app/state/auth/metadata/producers сохранены. Те же7 выбранных обязательным
+CI методов прошли локально,0 skips,0.200s, в существующем provenance venv с
+настоящим native model_ids helper. Runtime/ожидания тестов не менялись.
+Первая import-only попытка глобальным Python без jwt сохранена; установки
+пакетов и повтор9 ранее принятых API units не выполнялись. Receipt SHA
+17f36564862701d086ee297cde6b0456b6537d76b51ef850433658a9aff69a18;
+log SHAf76e91c0e9d396e8ffff7faad89fc353a4e590aa26393c9c51d83627c6d333a0.
+API fixture и Office local-scalar candidate интегрированы вместе; их затронутые
+файлы совпали с проверенными исходными commits. Следующий обязательный CI
+проверяет общий кандидат; native API/Office окна пока не запускались.
