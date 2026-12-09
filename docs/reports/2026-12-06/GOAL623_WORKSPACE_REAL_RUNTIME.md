@@ -2218,3 +2218,104 @@ active-ci: закреплённые LiteLLM1.105.1/pytest8.4.2/pytest-asyncio1.2
 `python -m pytest -q deploy/litellm-anonymizer`. Это проверка кандидата, не PASS
 по факту публикации. Следующий workload — ограниченная candidate projection
 через тот же реальный API, затем full Office с исправленным QA parent.
+
+### 09.12: API после delegate codec и второй Office workflow
+
+На опубликованном a1ef32e mandatory CI330 SUCCESS: gateway256PASS,
+detector rules170PASS; новые delegate/collision cases включены. Help71 SUCCESS.
+Job148190886664/Run48271690114 сохраняет полные логи.
+
+Реальная candidate projection через прежний DetectorClient/portalnetwork/GATE
+к постоянному API622:7/7HTTPS200/TLS1.3/validspans,116 текстов, всего
+7,975460182s, максимум2,892793595s. Read20/connect5/retries0/pool4/CA прежние,
+whole23422 не отправлялся;7 тел/bodyhashes совпали с source rehearsal.
+API source622/SM838/unit681/env0a/Main8038/Invocation8b4/два workers стабильны.
+Controller отдельно прочёл SM filemanifest385631/Slovnet16c334/Navecf072708;
+probe retained modeltree label не выдаётся за новую полную runtime attestation.
+Второй Flask/modelprocess не запускался, paid0/prodconfig0.
+Это completion этой работы после codec, не full Office/качество/общийSLA.
+
+Managed e8a9d2bbaa82426c89b62f50336493b2 сохранил whole ABORTED:
+docker rm вернул timeout8s уже после successful workload. Daemon завершил
+removal; addressed read подтвердил exact container/stage/auth absent,
+unitMainPID0/CGempty/inactive/dead, SSHclosed; дополнительныхNN/HTTP0.
+
+Следующий full Office4d80215727d948a8b2fa73d05e8ec6bd,
+nativegoal623-home-office71-20261209-094541, canonicala1ef/binding982ee304:
+FAIL в child request-filter. Полный view_skill result прошёл, stock
+run_sub_agent loop достиг native_anonymizer_permissions. QA observed_schema_roles
+assert о claim каждой advertised approved Office definition остановил путь до
+native_main/provider hook. Все3fixedprovider — parent, childprovider/input0,
+OfficeCLIeffects0. Три parent before/after fullcontext_equalTrue.
+34NNstarts/34HTTP200/78362allchars, total33,33394/max4,41532s,
+error_classNone. Это не доказательство общего15sSLA.
+
+Проблемная строка child не captured: observer assert стоял до append/write;
+pipelineobserver также писал только после успешного await. Установить exact
+missingtool по этому raw нельзя. Исправление capture order сохраняет assertion;
+source-only реконструкция не объявляется actualcapture.
+
+Private evidence B/ner16-candidate-api622-5d0c313a-projected-:
+result.safe.json b8ee503c340de69d43ac9c14fc045c1b174afb32f24f4c613c78e58340d29789
+run.safe.json ec739568dc38d1bc2475fadd607c039a6bae76994c7378b003d4bc59406046bd
+cleanup.safe.json 62a38e645b55b38b2d26c187afae33a5e2b6f0e33cfc9ac091a13942643b2a97
+
+### 09.12: actual child source-claim failure и native request-copy fix
+
+Повтор eead54554b51408bab427a2d47488edd на том же a1ef с исправленным
+capture-order повторил отказ. Теперь actual issuer row записан:14/14 Office
+definitions не получили public claims. У всех совпадают native get_tools
+closure/source, actor, chat/message, server/operation IDs. Разница flat
+resolved schema и advertised function wrapper исчезает при существующей native
+нормализации: контракт одинаков. Reject происходит в request identity gate.
+
+Frozen stock isolate_request_state265–281 делает copy.copy(request), копию
+scope и отдельный state; ModelRequestState545 использует новый Request.
+Native get_tools closures уже связаны с исходным Request. Условие
+bound.request is request поэтому отклоняло штатного ребёнка. RowSHA
+afb3ece96be1ca677f8cae58cc1c531fed87f77c50fae75ccf16ff708adfe549,
+outcomeSHA6d9cd18eb9a9fbe3f65dd06188e4e7f6b72fcd8b263305da24684e11726c2240.
+Второй run также34/34HTTP200/3parent/workerprovider0/CLI0; cleanup подтвердил
+stage/auth/3containers/network/tunnels gone и15neighbors без изменений.
+Full pre-filter body по этому run не captured: stock pipeline['process']
+держал раннюю utils.filter ссылку, которую middleware alias patch не заменил.
+
+В delivery branch03b11825 (source3ebb9d77) исправлен только существующий
+request gate: тот же Request либо exact Starlette Request copy с теми же
+объектами non-state ASGI scope, ключами и transport callbacks. Совпадения
+caller IDs/header bytes/application недостаточно. Native code, actor,
+chat/message, derived schema и approved OpenAPI проверки сохранены.
+Нового handoff token/registry/cache/core patch нет.
+
+Targeted native NoNN на qualified home GW9328: nativeexit0, три новых и
+десять прежних normal methods OK. Unittest Ran15/OK(skipped8): семь optional
+converter subtests и один optional method не имеют трёх archived fixtures;
+они не считаются PASS. Отдельно исполнен actual frozen isolate_request_state
+fragment907847b5 над настоящим Starlette Request: полный native claim равен
+исходному. Issuerraw30281015, package3cbd7a01, stocksource790de1a0.
+Receipt SHA2ad392ada0eae16e38799aec4596798e7b9d16d41c87b97cb7937d952adefc6f
+в office-complete-contract-preparation/goal623-request-copy-nonn-20261209-102230/.
+Networknone/read-only/512MiB/CPU1/PIDs16/tmp64/native120; NN/API/LLM/effects0.
+Owned container/stage absent, SSHclosed. Первоначальный local PyJWT missing
+setup сохранён; пакет или отдельная среда не устанавливались.
+Это component evidence, не исправленный full Office результат.
+
+### 09.12: уточнение ablation и повторное использование company grammar
+
+Предыдущая conditional ablation исключала весь SlovnetRecognizer вместе с
+уже работающим независимым full_names блоком. По source append order и retained
+ordered spans все восемь потерянных full PERSON имеются в grammar блоке;
+это не доказательство необходимости neural Slovnet для этих восьми.
+Все21 потерянное ORG употребление соответствует существующей полной
+LEGAL_FORM+paired QUOTED_COMPANY грамматике. Ранее она сама не создавала result
+без подписи, а document repeats требовал native ORG anchor.
+
+Отключение neural компонентов всё равно не обосновано: unquoted/short names
+вне b89 не покрыты; «Уважаемая Алевтина Игоревна» — также grammar/completion FP,
+neural span начинается правильно после обращения. Нового grade/NN прогона нет.
+В delivery branch0a8f75df/da5da6cf (sourcee79/8be5) существующий morphology walk
+сохраняет inflected party caption и выдаёт обычный declared company field из
+уже найденных quoted-company bounds. Подписанные private/outer values и Known
+сохраняют владение; regex, model paths, scores, vocabulary и число NLP passes
+не менялись. Четыре новых source methods пока требуют mandatory CI.
+Оставшиеся precision FP и PERSON/ORG conflict не закрыты, ≤1% не заявляется.
