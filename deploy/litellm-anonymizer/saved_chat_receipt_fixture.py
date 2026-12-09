@@ -234,7 +234,9 @@ class Boundary(BaseHTTPRequestHandler):
                 if (scope.get("operations", {}).get("api_command", {}).get("operation") == "client_return"
                         and "api_command" in advertised):
                     messages = value.get("messages", value.get("input", []))
-                    last = messages[-1] if messages else {}
+                    last = next((message for message in reversed(messages)
+                                 if message.get("role") in ("user", "assistant", "tool")
+                                 or message.get("type") in ("function_call", "function_call_output")), {})
                     caller_result = (last.get("content") if last.get("role") == "tool" else
                                      last.get("output") if last.get("type") == "function_call_output" else None)
                     if caller_result is None:

@@ -206,6 +206,50 @@ def test_responses_fixture_function_events_use_completed_output_index():
             if event["type"] == "response.output_item.done") == call
 
 
+def test_api_fixed_leaf_uses_conversation_tail_without_dropping_instructions():
+    """Only the external model leaf is fixed; native trailing system rules remain."""
+    import io
+    from types import SimpleNamespace
+    from saved_chat_receipt_fixture import Boundary
+    marker = "[[PER:B:AAAAAAAAAAAAA]]"
+    result = json.dumps({"result": marker + ' "quoted" \\folder\nline', "count": 623, "ok": True})
+    for responses in (False, True):
+        for newer_user in (False, True):
+            with tempfile.TemporaryDirectory() as temporary:
+                messages = ([{"type": "function_call_output", "call_id": "returned-call", "output": result}]
+                            if responses else [{"role": "tool", "tool_call_id": "returned-call", "content": result}])
+                if newer_user:
+                    messages.append({"role": "user", "content": "A newer request " + marker})
+                messages.append({"role": "system", "content": "Keep every privacy rule and source instruction."})
+                payload = {"model": "gpt-6-luna" if responses else "deepseek-flash",
+                    "input" if responses else "messages": messages,
+                    "tools": [{"type": "function", "function": {"name": "api_command"}}], "stream": False}
+                raw = json.dumps(payload).encode()
+                boundary = object.__new__(Boundary)
+                boundary.path = "/v1/responses" if responses else "/v1/chat/completions"
+                boundary.headers = {"Content-Length": str(len(raw))}
+                boundary.rfile = io.BytesIO(raw)
+                boundary.server = SimpleNamespace(catalog={"provider_call_cap": 1}, native_child=None,
+                    recovery=False, requests=[], evidence=Path(temporary) / "requests.json",
+                    protection_observations=[{"scope": {"category": "api", "operations": {
+                        "api_command": {"operation": "client_return"}}}}])
+                served = []
+                boundary.send_json = lambda value, status=200: served.append((status, value))
+                boundary.do_POST()
+                status, reply = served[0]
+                assert status == 200 and boundary.server.requests[0]["body"] == payload
+                if responses:
+                    output = reply["output"]
+                    text = next(item["content"][0]["text"] for item in output if item["type"] == "message")
+                    has_call = any(item["type"] == "function_call" for item in output)
+                else:
+                    message = reply["choices"][0]["message"]
+                    text, has_call = message["content"], bool(message.get("tool_calls"))
+                assert has_call == newer_user
+                if not newer_user:
+                    assert text == result and json.loads(text)["count"] == 623
+
+
 def api_caller_response(public, stream):
     """Decode the actual caller transport; retain native Responses output whole."""
     if not stream:
