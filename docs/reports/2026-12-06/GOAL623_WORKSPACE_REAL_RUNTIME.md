@@ -2653,3 +2653,128 @@ source/authority/ожидаемая защита ради них не ослаб
 e5d25f56de78e207afa3d1f5c54159cdd0a71171a63adf8de7b902e39ee3239a:
 свои unit/cgroup/container/stage отсутствуют,15 соседей сохранены, SSH closed.
 Production OFF; новый полный NN-прогон и готовый Office-файл ещё впереди.
+
+### 09.12: проверка typed Office result на полном ходе
+
+Следующий полный запуск на опубликованном543dbce1, RunId
+3cfdaf6344ac4345b4fdc50d2026b0b4 (150010), подтвердил исправление live history
+на фактическом пути. Выполнены load_officecli_skill и inspect_office_document;
+перед каждым прошли текущие actor/root/producer/auth/callID и сохранение
+receipt/checkpoint. Четыре SQL snapshots до/после двух выполнений подтвердили
+signed office_response, response_roles и schema_id. Следующий worker получил
+inspect trusted_inputs с точными File, source48b, textSHA и схемой
+urn:officecli:1.0.152:word:view:text. NN39 больше не содержал totalElements и
+formFields. Это новое наблюдение не заполняет отсутствующий postinspect SQL
+старого134938.
+
+Child получил14 Office definitions в3 непустых issuer rows; guide1definition
+проверен отдельно. Provider5: parent3 и worker2; пять завершённых контекстов
+восстановлены полностью. Записано74 NN обращения. Следующий pre остановился
+в Session.mask_known: одной исходной форме соответствуют несколько меток.
+Failed context начинается с4027d5e1; точная форма и происхождение соответствий
+ещё разбираются по сохранённому состоянию. Произвольный выбор одной метки или
+исключение слова не применялись. Apply, CLI workflow, итоговые DOCX/PNG,
+File71, локальный render и Word F9 остаются UNRUN.
+
+Запуск завершился с отказом, повтор не выдавался. Run.safe SHA
+3f0d80d9e425dbceb9454bfb304a86e8a6a8587200955aee67b0f43387910cdd;
+final-neighbors-cleanup.safe SHA
+520b46dc09f8bc2a56afb2b0d6232f27bb3e27ee039968645f4d12455ad5bc19.
+Свои контейнеры, сеть, staging, proxy, tunnels и listeners убраны;15 соседних
+сервисов сохранены, SSH закрыты. Production OFF; готового Office-файла нет.
+
+### 09.12: продолжение обычного API и исходное HTTP body
+
+Новый срез использует настоящие ответы первого запроса как историю второго:
+текст, typed Tool JSON и возвращённые call IDs. Он дополняет прежние57 проверок
+четырёх независимых one-shot запросов, которые продолжение не доказывали.
+Существующие fixture и phase расширены без нового runner или runtime route.
+
+R1 (b697e10f947444f89d3e8606484ba14b) остановился после первого HTTP200 на
+отсутствующем QA import MARKER. R2 (620b07b801ba4afcb7a1e47d175f52c1)
+дошёл до первого round2 HTTP200 с полным контекстом, но fixed provider принял
+последнюю служебную system-инструкцию за последнее сообщение сотрудника.
+Исправлен только выбор последнего conversational/tool item в существующем
+fixed leaf; все system/developer инструкции сохранены. Эти первые ошибки
+измерения не переименованы в ошибки продукта.
+
+R3 (52a60891c6254cb4a9756a93b9894e86) выполнил4 seeds и5 продолжений
+(3 того же режима,2 со сменой модели), сохранив typed result, IDs и полную
+историю. Provider503 и previous_response_id отказали. Однако opaque history
+дошла до11-й попытки provider и была остановлена cap10. Пустая запись этой
+отклонённой попытки не означала provider0. Исходный caller body содержал9
+сообщений и encrypted reasoning; к первому Cost.request уже осталось8
+сообщений без opaque output и tool result. Native middleware вызывает
+strip_reasoning_details до Filter при отсутствующем/другом assistant.model.
+
+Изолированный runtime candidate5427569f на543dbce1 меняет существующего
+владельца API permissions. После прежних auth/context checks, только при
+response_barrier, он декодирует cached bytes того же native Request.body()
+и применяет прежний opaque walker к исходному и effective body. Request.json()
+не подходит: его mutable cache уже связан с изменённым form_data. Ошибка
+чтения/декодирования закрывает отправку; OFF не читает body. Новых core patches,
+middleware, state, model или преобразования истории нет. Девять focused tests
+на настоящем локальном Starlette Request прошли; локальные версии сами по себе
+не выдавались за доказательство установленного native getter.
+
+R4, RunId6b9a1425caa04717a50a5ce92e4094e0 (150924), подтвердил native путь:
+12 HTTP cases,10 provider calls,9 успешных операций. Пять actual continuations
+сохранили все9 caller messages, полную tool schema, тексты и typed JSON;
+штатная privacy system-инструкция добавлена отдельно. Все пять сопоставлений
+с фактическим входом guard прошли. Opaque replay получил HTTP400 с точным
+anonymizer_api_opaque_history до issuer/provider: original9/opaque1 совпал
+с caller, effective8/opaque0, provider0, response admissions0, issuer-after
+отсутствует. Actual Starlette1.8.0 Request._body существовал до наблюдателя
+во всех12 случаях; getter source SHA
+86da15ffa9b425831728bde97a8d56f5f80156dfa701ff1aff891e0882820454.
+
+При этом whole wrapper остался FAIL/exit1: QA требовал literal error,
+а штатный HTTP400 использует detail. QA-only fdb01d05 принимает exact opaque
+code только в opaque-ветке; status, provider count, отсутствие admission и
+оригинала, последующая exact history/code проверка сохранены. Replay изменённого
+существующего блока на трёх сохранённых отказах дал5 assertions PASS.
+Нативного повтора не было. After-loop final Chat SQL, отсутствие server Tool
+artifacts и aggregate assertions не выполнены: whole-phase PASS не заявляется.
+
+R4 outcome SHA1c013c9ea64a88d3c71aa081a3153d9b146bd44171bb91a7ae13639d6d7d38fe;
+observer replay SHAca5fb5da1e96fbacd0547ebaf52085fe8a296c0b70a708feeb712fe2d6cdd6fa;
+raw run SHA3b0f36204a644554c00802dff15bd9881fe2dd9f3f3ac156f4dba269e0ee92a6;
+native report SHAf707336889eb0d21065c8457b7d69ebe4f5b243aa3d56c5487fccff5ec2b7c78.
+Исходные R1–R4 FAIL сохранены. Свои native участники и stage/auth удалены,
+12 evidence SHA совпали, listeners/tasks закрыты, API-key rows неизменны,
+15 соседей сохранены, SSH закрыты, managed active/pending0. Real NN, embeddings
+и расходы0. Это изолированный кандидат: рабочий API622 и production не менялись.
+
+R5 на том же runtime и QA-only fdb01d05 был запущен для оставшихся final SQL,
+artifact и aggregate assertions: RunId6149516af0f9401f99001b7f221e670b,
+tag151735, prepared5e9580c3/argv3df5c2ba, deadline15:24:45UTC. После смены
+сеанса в15:57UTC локальные run.safe, native report и provider capture обнаружены
+с NUL bytes. Результат и завершение участников на этой точке неизвестны;
+истечение deadline само по себе не считается завершением. Исходные повреждённые
+файлы сохраняются. Восстанавливаем состояние того же запуска через native
+owners, повтор не выдан. R4 и прежние scoped результаты этим не заменяются.
+
+Восстановление R5 завершено без повтора. Exact Windows Job object отсутствует
+(OpenJobObject/GetLastError2), active handle и python/ssh процессы отсутствуют;
+Windows LastBoot15:49:40 позже запуска. На HOME также зафиксирован новый boot,
+своих R5 containers/network/processes нет. Причина перезагрузок не установлена.
+У15 соседних контейнеров сохранены IDs, но StartedAt изменились: историческая
+неизменность не заявляется, соседние сервисы при восстановлении не менялись.
+
+Удалось сохранить10 удалённых evidence files и61 source file в новый закрытый
+recovery-каталог; повреждённые локальные оригиналы не переписывались. Existing
+supervisor owner сверил полный текущий remote/local SHA map, отсутствие auth
+и удалил только exact own R5 stage. Remaining0, stage/auth отсутствуют,
+SSH закрыты. Outcome SHA
+ce331970d8726244c0cbf1899a4aedfb90e5b24929702b78118ef3c0fadecb68;
+recovery manifest SHA
+b71c772e6f47a88a0e7e50ed17af4d8f54e5753f1957b8248913fab2c8821e7e;
+finish receipt SHA
+d1431e36058142725f4428d7dff06b18221993e60efe061d247ef4dceed05cfc.
+Исторический результат R5 остаётся UNKNOWN: final SQL и native aggregate
+assertions не доказаны. Восстановленные provider10/logging9 не заменяют их.
+
+Пять API source commits интегрированы в каноническую ветку: runtime0066771f,
+QA b64f1a2f. Все четыре затронутых source/test файла совпадают с изолированным
+fdb01d05. Основание runtime-исправления — scoped R4 и9 focused units;
+whole-phase API, качество, готовый Office-файл и весь продукт не объявлены PASS.
