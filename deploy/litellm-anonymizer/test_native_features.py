@@ -765,3 +765,69 @@ def test_delegate_json_collision_never_selects_the_last_native_tool_name(surface
             assert changed["texts"][0] == changed["texts"][1]
             assert all(json.loads(text)["prompt"].startswith("До 😀\n") for text in changed["texts"])
     asyncio.run(run())
+
+
+
+@pytest.mark.parametrize("ancestor", [None, "ИНН", "адрес", "банк", "Код заказа", "order_id"])
+@pytest.mark.parametrize("sequence", ["object", "array"])
+def test_json_indices_keep_semantic_ancestor_without_renaming_fields(ancestor, sequence):
+    from guardrail import CorporateAnonymizer
+    values = ["Значение 😀", PERSON, COMPANY]
+    indexed = {str(index): value for index, value in enumerate(values, 1)} if sequence == "object" else values
+    body = indexed if ancestor is None else {ancestor: indexed}
+    slots = []
+    CorporateAnonymizer._strings([body], 0, slots, json_context=True)
+    assert [(slot[2], slot[4]) for slot in slots if slot[5] == "text"] == [
+        (value, ancestor) for value in values]
+    # Every numeric key still goes through the existing protected key PII scan.
+    keys = ([ancestor] if ancestor else []) + (["1", "2", "3"] if sequence == "object" else [])
+    assert [slot[2] for slot in slots if slot[5] == "json_key"] == keys
+    assert all(slot[3] is True and slot[4] is None for slot in slots if slot[5] == "json_key")
+    assert indexed == ({str(index): value for index, value in enumerate(values, 1)}
+                       if sequence == "object" else values)
+
+
+def test_json_index_context_does_not_collapse_actual_text_fields():
+    from guardrail import CorporateAnonymizer
+    body = {"ИНН": {"1": {"адрес": {"2": "Москва"}, "банк": ["Банк"], "order_id": "A-12"}},
+            "value": {"71": "Иное значение"}, PERSON: {"3": "Ключ тоже проверяется"}}
+    slots = []
+    CorporateAnonymizer._strings([body], 0, slots, json_context=True)
+    assert [(slot[2], slot[4]) for slot in slots if slot[5] == "text"] == [
+        ("Москва", "адрес"), ("Банк", "банк"), ("A-12", "order_id"),
+        ("Иное значение", "value"), ("Ключ тоже проверяется", PERSON)]
+    assert any(slot[2] == PERSON and slot[3] is True and slot[5] == "json_key" for slot in slots)
+
+
+def test_json_index_batches_all_values_and_preserves_context_privacy_and_restore():
+    from guardrail import CorporateAnonymizer
+    async def run():
+        paths = {str(index): "/w:document/w:body/w:p[" + str(index) + "]/w:r[" + PERSON + "]"
+                 for index in range(1, 72)}
+        body = {"paths": paths, "ИНН": {"1": "77ОО 1234 56"},
+                "Код заказа": [{"2": KNOWN_INN}, {"3": PERSON}]}
+        source = copy.deepcopy(body)
+        slots = []
+        CorporateAnonymizer._strings([body], 0, slots, json_context=True)
+        session = Session(b"test-server-secret-at-least-32-bytes", "native-test-user", "native-root")
+        state = SimpleNamespace(session=session, token=session.token, scope={})
+        guardrail = object.__new__(CorporateAnonymizer)
+        calls = []
+        async def detect(texts, *, ad_hoc_recognizers=(), context=(), source_kind="text"):
+            calls.append((list(texts), list(context), source_kind))
+            return [fixture_detector_spans(text, ad_hoc_recognizers=ad_hoc_recognizers,
+                                           context=context) for text in texts]
+        guardrail.detect_many = detect
+        changed = await guardrail._mask_many([slot[2] for slot in slots], state,
+            contexts=[slot[4] for slot in slots], source_kinds=[slot[5] for slot in slots])
+        assert [text for texts, context, kind in calls if context == ["paths"] for text in texts] == list(paths.values())
+        assert all(not any(label.isdecimal() for label in context) for _, context, _ in calls)
+        values = [(slot, value) for slot, value in zip(slots, changed) if slot[5] == "text"]
+        assert all(PERSON not in value and MARKER.search(value) for slot, value in values[:71])
+        assert MARKER.search(values[71][1])  # Inherited ИНН still protects the OCR/invalid value.
+        assert values[72][1] == KNOWN_INN  # Existing business-context negative remains exact.
+        assert PERSON not in values[73][1] and MARKER.search(values[73][1])
+        assert all(session.restore(value) == slot[2] for slot, value in values)
+        assert body == source  # Projection/masking does not mutate its source.
+        assert len(calls) == 4  # Key scan plus three distinct semantic value contexts.
+    asyncio.run(run())

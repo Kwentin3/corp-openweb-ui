@@ -834,7 +834,7 @@ class CorporateAnonymizer(CustomGuardrail):
         elif isinstance(value, list):
             for index in range(len(value)):
                 CorporateAnonymizer._strings(value, index, slots, schema=schema, trusted=trusted, protocol=protocol,
-                                             json_context=json_context, schema_roles=schema_roles,
+                                             json_context=json_context, context=context, schema_roles=schema_roles,
                                              machine_value=machine_value or schema and key == "type",
                                              text_fields=text_fields, content_json=content_json)
         elif isinstance(value, dict):
@@ -849,8 +849,11 @@ class CorporateAnonymizer(CustomGuardrail):
                 # A schema/extra object spelling a provider protocol type is
                 # still data. Native opaque items have their own exact owner
                 # surfaces/bindings outside this generic schema traversal.
+                # Numeric object indices, like array positions, do not name
+                # fields. Keep the nearest actual field context for their values.
+                field_context = context if isinstance(field, str) and field.isdecimal() else field
                 CorporateAnonymizer._strings(value, field, slots, schema=schema, trusted=trusted, protocol=protocol,
-                                             json_context=json_context, context=field if json_context and field else None,
+                                             json_context=json_context, context=field_context if json_context and field else None,
                                              schema_roles=schema_roles, text_fields=text_fields, content_json=content_json)
 
     @staticmethod
