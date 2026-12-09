@@ -3102,3 +3102,36 @@ final neighbor lifecycle SHA
 e4eb7bf2910ad2879459da6904d33b60593d07bd462f8985650fc78a6d605a1d.
 Ресурсы освобождены для следующего Office artifact window; model experiment
 завершён как FAIL, весь GOAL остаётся активным.
+
+### 09.12: native GH перенос Office artifact завершён
+
+RunIde3b1bb20ce654bb0a18813e36e1a8245 terminal0/cleanupconfirmed за156.094s:
+полный ZIP393947516B, SHA c001c137…118b5f совпал. Native zipfile извлёк только
+5metadata files, tar в память не распаковывался. Source0b, SHA256SUMS,
+OpenAPI54c8a4de…f9c8b, appSHA7dccfc89…d73b93 и все locked package versions
+совпали; rebuilt image ID
+436b500d175b4204d295c0e9a1e53c4cb1055c19787a5504e0d6a1f26948f46f.
+Root прочитал actual OpenAPI: NativeBatchVerb14, NativeBatchCommand
+command/op nullable refs/anyOf/extra и прежний Word const=set сохранены.
+Receipt SHA37f33dbc9ca6930ad51e4d06df9de9446d944e3c759d2d07d0b694a453d9e8ab.
+Own native child/scripts/partials отсутствуют, старый25MBprefix убран
+только после проверки полного ZIP; archiveKEEP и оба первых FAIL сохранены.
+HOME import/native converter/new schema pin ещё не приняты на этой границе.
+
+Actual54c8 OpenAPI проверена pinned native converter в существующем
+GW932 image с его настоящими зависимостями:14converted schemas/current
+public roles, signed schema-role roundtrip; old pin/foreign дают0roles,
+schema drift отклонён. Prefix183924 дошёл до этих проверок, затем сама
+диагностика отказала на deepcopy(Session RLock); весь этот script не PASS.
+Restore/Session/product code ради диагностики не менялись. Унаследованные
+64commands/default guard уже проверены на этом guard source; новых gates
+ради повторения checkpoint не добавляем. Первые localJWT/DAC/setup FAIL
+и отдельный поздний184032 result сохранены в private evidence.
+
+Minimal sourcec81f2f6f меняет только PUBLIC_OFFICE_OPENAPI_SHA256 и пояснение
+происхождения:54c8 из CI339/source0b/image436b. Root diff принял; прежний
+a5f9 остаётся в комментарии для rollback. Нового core patch, Session owner,
+состояния или runtime исключения для динамических значений нет. Границы
+архитектуры остаются ранее опубликованными в57034f92/обеих картах.
+Этот pin ещё требует обязательного CI и exact HOME runtime binding перед
+следующим full Office; production privacy по-прежнему выключена.

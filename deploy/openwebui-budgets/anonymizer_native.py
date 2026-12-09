@@ -29,13 +29,15 @@ OFFICE_TOOL_ID = "server:" + OFFICE_SERVER_ID
 # A different release keeps ordinary protection until its content is qualified.
 # This pin grants no permission to runtime user values or rendered instructions.
 PUBLIC_BUILTIN_SOURCE_SHA256 = "e090238724bb955847f7d14dfa0c27b4d91a413dc0987ae81595bd46b86747f9"
-# OfficeCLI 1.0.152 / producer 3fb45cd9, approved public four-field tool
-# contracts from raw Config connection.spec export d44b8d73 (canonical JSON
-# digest below). Native loader display-info edits do not identify a release;
+# OfficeCLI 1.0.152 / CI339 source 0bdea363, qualified image 436b500d:
+# actual runtime app.openapi() export, canonical UTF-8 JSON digest below.
+# Includes the pinned CLI's formal batch command/op enum and typed Word route.
+# Previous approved schema for rollback: a5f90273b7ade007173df10d506f8cbf48c160a530a972712b06082b4ff62241.
+# Native loader display-info edits do not identify a release;
 # its converted operation must separately match the approved raw operation.
 # Requalify on producer/schema updates or retain NER.
 # OpenAPI info/servers and execution args/results receive no disclosure grant.
-PUBLIC_OFFICE_OPENAPI_SHA256 = 'a5f90273b7ade007173df10d506f8cbf48c160a530a972712b06082b4ff62241'
+PUBLIC_OFFICE_OPENAPI_SHA256 = '54c8a4de8229b325455c119165151d2598ec1f2603bec7507fa97a5fd75f9c8b'
 
 
 def bind_native_anonymizer_producer(request, metadata, claims, secret, user):
