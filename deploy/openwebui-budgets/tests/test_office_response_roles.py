@@ -246,10 +246,16 @@ class OfficeResponseRoleTests(unittest.TestCase):
 
 class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        try:
+            from open_webui.utils import tools as installed_tools
+            self.installed_tools = installed_tools
+        except ImportError:
+            self.installed_tools = None
         await storage_owner.NativeStorageTests.asyncSetUp(self)
         c = OfficeResponseRoleTests()
         c.setUp()
         self.addCleanup(c.doCleanups)
+        self.role_fixture = c
         self.contract = c.contract
         self.body = result_body()
         self.params = {"file_id": ROOT_CHAT, "command_payload": {"command": "view", "mode": "text"}}
@@ -277,6 +283,163 @@ class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):
             {"role": "assistant", "tool_calls": [{"id": "inspect-call", "function": {
                 "name": "inspect_office_document", "arguments": json.dumps(self.params)}}]},
             {"role": "tool", "tool_call_id": "inspect-call", "content": self.text}]}
+
+    async def recorded_live_inspection(self):
+        """Actual guard + Core rebinding + record/HMAC/storage owners; fixed HTTP/File leaves."""
+        retained = os.environ.get("GOAL623_RETAINED_INSPECT_RESULT")
+        if retained:
+            self.body = json.loads(Path(retained).read_text(encoding="utf-8"))
+            self.params["file_id"] = self.body["file_id"]
+        self.snapshot = self.body["source_sha256"]
+        source = storage_owner.grammar_owner().Session(
+            b"synthetic-mapping-secret-at-least-32-bytes", USER, CHAT)
+        own = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]["receipt"]
+        packet = source.checkpoint(own["producer"])
+        signed = protocol.sign_anonymizer_receipt(SECRET, {**own,
+            "checkpoint_sha256": protocol.anonymizer_checkpoint_digest(packet),
+            "protocol_calls": {"inspect-call": {"name": "inspect_office_document",
+                "arguments_sha256": protocol.execution_arguments_digest(self.params)}}})
+        await source_owner.issuer.accept_native_anonymizer_receipt(
+            {"choices": [], "provider_specific_fields": {"corporate_anonymizer_receipt": signed,
+                protocol.ANONYMIZER_CHECKPOINT_FIELD: packet}},
+            self.metadata, self.request, required=True)
+        c = self.role_fixture.base
+        native = self.installed_tools
+        if native is None:
+            self.skipTest("Installed native utils.tools module required for the record-owner proof")
+        self.assertEqual(hashlib.sha256(Path(native.__file__).read_bytes()).hexdigest(),
+            "7f1ab18422adbd1443bbb47bcc9f25433503cd0e91d7f0ee7d212bf1e4022f1b")
+        server = {**c.server, "url": "http://fixed-http-leaf.invalid",
+            "specs": native.convert_openapi_to_tool_payload(deepcopy(c.openapi))}
+        connection = {**c.connection, "spec": json.dumps(server["openapi"], ensure_ascii=False)}
+        self.metadata.update(chat_id=CHAT, message_id=ANSWER, user_id=USER)
+        file = AsyncMock(return_value=(None, self.snapshot,
+            {"stage": "approved_baseline", "format": "docx", "sha256": self.snapshot}))
+        fixed_groups = SimpleNamespace(get_groups_by_member_id=AsyncMock(return_value=[]))
+        fixed_config = SimpleNamespace(get=AsyncMock(return_value=[connection]))
+        with patch.dict(sys.modules, {"open_webui.utils.tools": native}), \
+                patch.object(sys.modules["open_webui.utils"], "tools", native), \
+                patch.object(native, "Groups", fixed_groups), patch.object(native, "Config", fixed_config), \
+                patch.object(native, "get_tool_servers", AsyncMock(return_value=[server])), \
+                patch.object(native, "has_connection_access", AsyncMock(return_value=True)), \
+                patch.object(native, "build_tool_server_headers", AsyncMock(return_value=({}, {}))), \
+                patch.object(native, "execute_tool_server", AsyncMock(return_value=(deepcopy(self.body), {}))), \
+                patch.object(source_owner.issuer, "_office_file", file):
+            tools = await native.get_tools(self.request, ["server:officecli"], self.user,
+                {"__metadata__": self.metadata, "__user__": {"id": USER}})
+            self.metadata["tools"] = tools
+            advertised = {name: {"type": "function", "function": deepcopy(tool["spec"])}
+                for name, tool in tools.items()}
+            await source_owner.issuer._office_permissions({}, self.metadata, self.request,
+                self.user, CHAT, SECRET, advertised)
+            guarded = tools["inspect_office_document"]["callable"]
+            rebound = await native.get_updated_tool_function(guarded, {"__metadata__": self.metadata})
+            self.assertIs(rebound, guarded)
+            self.assertIs(source_owner.issuer._executor_original(rebound).__globals__, native.__dict__)
+            returned = await rebound(**self.params)
+        self.text = source_owner.issuer._native_tool_text(returned)
+        receipts = self.normalized[(CHAT, ANSWER)]["meta"][source_owner.issuer.RECEIPT_META_KEY]
+        verified = [protocol.verify_anonymizer_receipt(SECRET, value, actor_id=USER, root_chat_id=CHAT)
+                    for value in receipts]
+        executions = [value for receipt in verified for value in receipt["executions"].values()]
+        self.assertEqual(len(executions), 1)
+        self.assertEqual(executions[0]["response_roles"], self.roles)
+        self.assertEqual(executions[0]["text_sha256"], hashlib.sha256(self.text.encode()).hexdigest())
+        self.assertEqual(self.normalized[(CHAT, ANSWER)]["output"], [])
+        return {"messages": [
+            {"role": "assistant", "tool_calls": [{"id": "inspect-call", "function": {
+                "name": "inspect_office_document", "arguments": json.dumps(self.params)}}]},
+            {"role": "tool", "tool_call_id": "inspect-call", "content": self.text}]}
+
+    async def live_history(self, body, *, active=True):
+        if not active:
+            return await source_owner.issuer.native_history_context(
+                body, self.request, self.user, CHAT, SECRET)
+        location = os.environ.get("GOAL623_DELEGATE_SOURCE")
+        if not location:
+            self.skipTest("Exact maintained Tool source required for active stock send")
+        import __future__
+        import types
+        module = types.ModuleType("office_live_stock_test")
+        sys.modules[module.__name__] = module
+        self.addCleanup(sys.modules.pop, module.__name__, None)
+        # Exact native plugin exec compilation mode (separately qualified).
+        exec(compile(Path(location).read_text(encoding="utf-8"), str(location), "exec",
+            flags=__future__.annotations.compiler_flag, dont_inherit=True), module.__dict__)
+        plugin = types.ModuleType("open_webui.utils.plugin")
+        owner = module.Tools()
+        plugin.get_tools_cache = lambda request: {"corporate_document_delegation": owner}
+        middleware = types.ModuleType("open_webui.utils.middleware")
+        # Presence-only framework leaves are not response admission in this test.
+        middleware.get_provider_response_filters = lambda *args: None
+        middleware.provider_response_filter_handler = lambda *args: None
+        class HistoryReached(BaseException):
+            pass
+        captured = {}
+        async def next_form(*args, **kwargs):
+            self.assertTrue(source_owner.issuer.native_delegate_response_qualified(self.request))
+            captured["history"] = await source_owner.issuer.native_history_context(
+                body, self.request, self.user, CHAT, SECRET)
+            raise HistoryReached()
+        agent = SimpleNamespace(chat_request=self.request, metadata=self.metadata, next_form=next_form,
+            tools_param=None)
+        run = module._LoopRunState(compaction=module.LoopCompactionOptions(enabled=False),
+            large_results=module.LargeToolResultOptions(mode="raw"),
+            encoder=None, encoder_ready=False, filter_identity=None)
+        with patch.dict(sys.modules, {"open_webui.utils.plugin": plugin,
+                                     "open_webui.utils.middleware": middleware}), \
+                patch.object(sys.modules["open_webui.utils"], "middleware", middleware, create=True):
+            with self.assertRaises(HistoryReached):
+                await module._send_loop_request(run, generate_chat_completion=None, request=self.request,
+                    user_obj=self.user, model_id="worker", agent_requests=agent, filter_pipeline=None,
+                    current_messages=body["messages"], trailing_message=None,
+                    merge_trailing_into_last_user=False, metadata={},
+                    check_reader=False, neutralize_tool_choice=False)
+        self.assertFalse(hasattr(self.request.state, "_corp_anonymizer_delegate_consumer"))
+        return captured["history"]
+
+    async def test_stock_live_typed_result_requires_real_record_and_active_consumer(self):
+        body = await self.recorded_live_inspection()
+        original = deepcopy(body)
+        with patch.object(source_owner.issuer, "_office_file",
+                          AsyncMock(return_value=(None, self.snapshot, None))):
+            inactive = await self.live_history(deepcopy(body), active=False)
+            self.assertEqual(inactive["trusted_inputs"], {})
+            resumed = await self.live_history(body)
+        self.assertEqual(resumed["trusted_inputs"]["inspect-call"]["response_roles"], self.roles)
+        self.assertEqual(body["messages"], original["messages"])
+        guard = consumer()
+        holder, slots = [json.loads(self.text)], []
+        guard._strings(holder, 0, slots, json_context=True,
+            schema_roles=guard._response_key_roles(holder[0], self.roles))
+        # Follow the existing key-selection owner: public keys are omitted
+        # from key NER, while the original human field values still enter it.
+        machine = [slot[2] for slot in slots if slot[5] == "json_key"]
+        values = [slot[2] for slot in slots if slot[5] == "text"]
+        self.assertNotIn("totalElements", machine)
+        self.assertNotIn("formFields", machine)
+        text = [item["text"] for item in holder[0]["officecli_result"]["data"]["elements"]
+            if isinstance(item.get("text"), str) and item["text"]]
+        self.assertTrue(text)
+        self.assertTrue(all(item in values for item in text))
+
+    async def test_stock_live_result_mutation_foreign_call_and_ambiguity_never_get_roles(self):
+        body = await self.recorded_live_inspection()
+        cases = []
+        changed = deepcopy(body); changed["messages"][1]["content"] += " "; cases.append(changed)
+        changed = deepcopy(body); changed["messages"][0]["tool_calls"][0]["function"]["name"] = "foreign"; cases.append(changed)
+        changed = deepcopy(body); changed["messages"][0]["tool_calls"][0]["function"]["arguments"] = "{}"; cases.append(changed)
+        changed = deepcopy(body)
+        changed["messages"][0]["tool_calls"][0]["id"] = "foreign"
+        changed["messages"][1]["tool_call_id"] = "foreign"; cases.append(changed)
+        changed = deepcopy(body); changed["messages"][0]["tool_calls"] *= 2; cases.append(changed)
+        changed = deepcopy(body); changed["messages"].append(deepcopy(changed["messages"][1])); cases.append(changed)
+        for index, changed in enumerate(cases):
+            with self.subTest(case=index), patch.object(source_owner.issuer, "_office_file",
+                    AsyncMock(return_value=(None, self.snapshot, None))):
+                self.assertEqual((await self.live_history(changed))["trusted_inputs"], {})
+        with patch.object(source_owner.issuer, "_office_file", AsyncMock(return_value=(None, "f" * 64, None))):
+            self.assertEqual((await self.live_history(body))["trusted_inputs"], {})
 
     async def test_office_response_next_turn_fresh_owner_recovers_only_matching_result(self):
         body = await self.saved_inspection()

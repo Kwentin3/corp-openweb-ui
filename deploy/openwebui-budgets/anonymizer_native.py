@@ -97,15 +97,15 @@ def native_delegate_response_context(request, metadata, consumer):
 
 
 def native_delegate_response_qualified(request, consumer=None):
-    from open_webui.utils.plugin import get_tools_cache
-    from open_webui.utils import middleware
-
     binding = getattr(request.state, "_corp_anonymizer_delegate_consumer", None)
     if (not isinstance(binding, tuple) or len(binding) != 4
             or binding[0] is not request
             or binding[1] is not getattr(request.state, "metadata", None)
             or binding[3] is not asyncio.current_task()):
         return False
+    from open_webui.utils.plugin import get_tools_cache
+    from open_webui.utils import middleware
+
     owner = get_tools_cache(request).get("corporate_document_delegation")
     original = getattr(owner, "run_sub_agent", None)
     if _community_delegate_executor(request, original, "run_sub_agent") is None:
@@ -537,6 +537,9 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
     messages = await Chats.get_messages_map_by_chat_id(root_chat_id)
     require(isinstance(messages, dict), "anonymizer_history_messages")
     prepared = {}
+    call_ids = []
+    result_ids = [message.get("tool_call_id") for message in body.get("messages") or []
+        if isinstance(message, dict) and message.get("role") == "tool" and isinstance(message.get("content"), str)]
     texts = {message.get("tool_call_id"): hashlib.sha256(message["content"].encode()).hexdigest()
         for message in body.get("messages") or [] if isinstance(message, dict)
         and message.get("role") == "tool" and isinstance(message.get("content"), str)}
@@ -544,6 +547,7 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
         if not isinstance(message, dict) or message.get("role") != "assistant":
             continue
         for call in message.get("tool_calls") or []:
+            call_ids.append(call.get("id") if isinstance(call, dict) else None)
             try:
                 function = call["function"]
                 prepared[call["id"]] = (function["name"], execution_arguments_digest(json.loads(function["arguments"])))
@@ -590,6 +594,19 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
             for execution in receipt["executions"].values():
                 matches = {call_id for call_id, values in slots.items() if values == (
                     execution["name"], execution["arguments_sha256"], execution["text_sha256"])}
+                if (not matches and execution["kind"] in {"masked_office", "office_response"}
+                        and native_delegate_response_qualified(request)):
+                    # The stock utility loop retains live call/results without
+                    # saving a separate child output. Only the same signed
+                    # native execution can bind that exact live pair.
+                    matches = {call_id for call_id, (name, arguments_sha256) in prepared.items()
+                        if call_ids.count(call_id) == result_ids.count(call_id) == 1
+                        and (name, arguments_sha256, texts.get(call_id)) == (
+                            execution["name"], execution["arguments_sha256"], execution["text_sha256"])
+                        and receipt["protocol_calls"].get(call_id) == {
+                            "name": name, "arguments_sha256": arguments_sha256}}
+                    if len(matches) != 1:
+                        matches = set()
                 if not matches:
                     continue
                 if execution["kind"] not in {"masked_office", "office_response"}:
