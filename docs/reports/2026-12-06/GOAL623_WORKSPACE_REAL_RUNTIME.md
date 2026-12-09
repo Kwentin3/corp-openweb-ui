@@ -2570,8 +2570,10 @@ skips), help74 SUCCESS. Разрешённый actual Runce3a722ba8ad4df29d74d4f
 (132250) завершился FAIL. В13:26:37UTC Cost.request отклонил
 anonymizer_delegate_response_unqualified на stock next_form до worker dispatch.
 Parent provider3/NN34из34HTTP200; worker provider/child inputs0, Office attempts/
-effects0, DOCX/PNG NOT_CAPTURED, File71/render UNRUN. Все3 parent issuer schema
-rows сохранили полные Office public claims. Это не full runtime PASS по NoNN/CI.
+effects0, DOCX/PNG NOT_CAPTURED, File71/render UNRUN. Три parent issuer rows
+имеют office_definitions0: их missing=[] не доказывает14 Office claims.
+Child issuer до проверки14schemas не дошёл; прежний114714 child PASS относится
+к своему запуску. Это не full runtime PASS по NoNN/CI.
 
 Source replay изолировал ровно отличие compiler flags: native
 plugin.load_tool_module_by_id выполняет exec с future.annotations. Request,
