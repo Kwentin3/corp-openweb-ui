@@ -102,6 +102,56 @@ class CompletionContract(unittest.IsolatedAsyncioTestCase):
         return {"__body__": body, "__metadata__": self.metadata, "__request__": self.request,
                 "__provider_response_streaming__": True, "__provider_response_completion__": "server-tools-v1"}
 
+    async def test_issued_checkpoint_obligation_cannot_be_removed_by_response_omission(self):
+        self.claims["anonymizer"] = {"saved_checkpoint": True}
+        native.bind_native_anonymizer_producer(self.request, self.metadata, self.claims, self.secret, self.user)
+        self.context = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]
+        self.value = copy.deepcopy(self.context["receipt"])
+        self.Chats.message["meta"]["prior_admitted_progress"] = {"native": "kept"}
+        before = copy.deepcopy(self.Chats.message)
+        with self.assertRaisesRegex(ValueError, "anonymizer_checkpoint_required"):
+            await native.accept_native_anonymizer_receipt(self.frame(), self.metadata,
+                                                         self.request, required=True, streaming=True)
+        self.assertEqual(self.Chats.message, before)
+        self.assertEqual(self.Chats.calls, [])
+        self.assertFalse(self.context.get("response_accepted", False))
+        # A fresh producer first admits a real Session checkpoint. Its later
+        # native execution receipt need not repeat the already stored packet.
+        self.claims["jti"] = str(uuid4())
+        native.bind_native_anonymizer_producer(self.request, self.metadata, self.claims, self.secret, self.user)
+        self.context = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]
+        self.value = copy.deepcopy(self.context["receipt"])
+        session_source = load_source("checkpoint_progress_session",
+            SOURCE.parent / "litellm-anonymizer/anonymizer_context.py")
+        session = session_source.Session(self.secret.encode(), self.user.id, self.claims["root_chat_id"])
+        session.token("Native unit owner", "PERSON")
+        packet = session.checkpoint(self.value["producer"])
+        frame = self.frame()
+        frame["provider_specific_fields"] = {
+            "corporate_anonymizer_checkpoint": packet,
+            "corporate_anonymizer_receipt": self.signed(
+                response_terminal=self.terminal, checkpoint_sha256=hashlib.sha256(packet.encode()).hexdigest(),
+                request_sha256="a" * 64, native_api="aresponses", opaque_protocol=[])}
+        await native.accept_native_anonymizer_receipt(frame, self.metadata, self.request,
+                                                     required=True, streaming=True)
+        self.assertTrue(self.context["terminal_accepted"])
+        stored_packets = copy.deepcopy(self.Chats.message["meta"][native.CHECKPOINT_META_KEY])
+        self.assertTrue(stored_packets)
+        execution = {str(uuid4()): {"name": "search_web", "kind": "research_search",
+            "arguments_sha256": "1" * 64, "text_sha256": "2" * 64, "url_hashes": []}}
+        await native.persist_native_anonymizer_receipt(self.request, self.metadata,
+                                                       self.signed(executions=execution))
+        self.assertEqual(self.Chats.message["meta"][native.CHECKPOINT_META_KEY], stored_packets)
+        self.assertEqual(self.Chats.message["meta"]["prior_admitted_progress"], {"native": "kept"})
+        self.assertTrue(any(row["executions"] == execution
+            for row in self.Chats.message["meta"][native.RECEIPT_META_KEY]))
+
+    async def test_unissued_checkpoint_obligation_keeps_existing_native_terminal_contract(self):
+        self.assertFalse(self.context.get("saved_checkpoint_required", False))
+        await native.accept_native_anonymizer_receipt(self.frame(), self.metadata,
+                                                     self.request, required=True, streaming=True)
+        self.assertTrue(self.context["terminal_accepted"])
+
     async def test_verified_terminal_bound_before_store_and_repeat_is_not_admitted(self):
         with self.assertRaises(ValueError):
             await native.accept_native_anonymizer_receipt(self.frame(id="resp_other"), self.metadata,

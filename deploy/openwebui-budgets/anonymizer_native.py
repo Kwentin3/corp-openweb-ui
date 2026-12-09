@@ -10,6 +10,7 @@ No provider client, financial policy, PII map, or second receipt registry lives 
 
 import asyncio
 import copy
+from contextlib import contextmanager
 import hashlib
 import inspect
 import json
@@ -54,10 +55,139 @@ def bind_native_anonymizer_producer(request, metadata, claims, secret, user):
                 "inventory": [], "url_hashes": [], "protocol_calls": {}, "executions": {}}}
         return
     producers[id(metadata)] = {"secret": secret, "user": user, **outcome, "root_message_id": claims["root_answer_id"],
+        "saved_checkpoint_required": (claims.get("anonymizer") or {}).get("saved_checkpoint") is True,
         "receipt": {"schema": 1, "actor_id": claims["sub"], "root_chat_id": claims["root_chat_id"],
             "context_id": claims["root_chat_id"], "producer": {"call_id": claims["jti"], "model": claims["model"],
                 "chat_id": claims["chat_id"], "message_id": claims["answer_id"]},
             "inventory": [], "url_hashes": [], "protocol_calls": {}, "executions": {}}}
+
+
+# Exact maintained6331070 Tool send adaptation, compiled for the qualified
+# Python3.11 runtime. File/line-table presentation is not executable authority.
+DELEGATE_RESPONSE_SEND_CODE_SHA256 = "885fbdd7add2a354198f17c9c0e69ae910068cd34538a7fd6867a221a6ba4469"
+
+
+def _community_delegate_executor(request, function, name):
+    from open_webui.utils.plugin import get_tools_cache
+
+    owner = get_tools_cache(request).get("corporate_document_delegation")
+    if (owner is not None and name in {"run_sub_agent", "run_parallel_sub_agents"}
+            and getattr(function, "__self__", None) is owner
+            and getattr(function, "__func__", None) is getattr(type(owner), name, None)):
+        return owner
+    return None
+
+
+@contextmanager
+def native_delegate_response_context(request, metadata, consumer):
+    """Bind only the currently executing server Python send, for this task."""
+    task = asyncio.current_task()
+    previous = getattr(request.state, "_corp_anonymizer_delegate_consumer", None)
+    binding = (request, metadata, consumer, task)
+    request.state._corp_anonymizer_delegate_consumer = binding
+    try:
+        yield
+    finally:
+        if (isinstance(previous, tuple) and len(previous) == 4
+                and previous[0] is request and previous[3] is task):
+            request.state._corp_anonymizer_delegate_consumer = previous
+        else:
+            delattr(request.state, "_corp_anonymizer_delegate_consumer")
+
+
+def native_delegate_response_qualified(request, consumer=None):
+    from open_webui.utils.plugin import get_tools_cache
+    from open_webui.utils import middleware
+
+    binding = getattr(request.state, "_corp_anonymizer_delegate_consumer", None)
+    if (not isinstance(binding, tuple) or len(binding) != 4
+            or binding[0] is not request
+            or binding[1] is not getattr(request.state, "metadata", None)
+            or binding[3] is not asyncio.current_task()):
+        return False
+    owner = get_tools_cache(request).get("corporate_document_delegation")
+    original = getattr(owner, "run_sub_agent", None)
+    if _community_delegate_executor(request, original, "run_sub_agent") is None:
+        return False
+    globals_ = original.__func__.__globals__
+    send = globals_.get("_send_loop_request")
+    if (not inspect.isfunction(send) or send.__globals__ is not globals_
+            or binding[2] is not send or consumer is not None and consumer is not send
+            or not callable(getattr(middleware, "get_provider_response_filters", None))
+            or not callable(getattr(middleware, "provider_response_filter_handler", None))):
+        return False
+    code = send.__code__
+    # This qualified send has no nested executable constants. Do not silently
+    # admit a changed source/compiler or normalize executable constant content.
+    if any(inspect.iscode(value) for value in code.co_consts):
+        return False
+    fields = ("co_argcount", "co_posonlyargcount", "co_kwonlyargcount", "co_nlocals",
+              "co_stacksize", "co_flags", "co_code", "co_consts", "co_names", "co_varnames",
+              "co_freevars", "co_cellvars", "co_name", "co_qualname", "co_exceptiontable")
+    identity = tuple(getattr(code, field) for field in fields)
+    return hashlib.sha256(repr(identity).encode()).hexdigest() == DELEGATE_RESPONSE_SEND_CODE_SHA256
+
+
+async def admit_native_delegate_response(response, *, request, metadata, body, user,
+                                         consumer, pipeline, extra_params):
+    """Use the existing native nonstream barrier before the stock loop consumes."""
+    from open_webui.models.functions import Functions
+    from open_webui.models.users import UserModel
+    from open_webui.utils.middleware import (
+        get_provider_response_filters, provider_response_filter_handler, get_response_data,
+    )
+    from starlette.responses import JSONResponse, StreamingResponse
+
+    decisions = getattr(request.state, "_corp_anonymizer_response_scopes", {})
+    decision = decisions.get(id(metadata))
+    if (isinstance(decision, dict) and decision.get("metadata") is metadata
+            and decision.get("protected") is False):
+        return response  # The actual native request owner explicitly skipped this route.
+    valves = await Functions.get_function_valves_by_id("employee_budget_cost") or {}
+    required = valves.get("anonymizer_response_barrier") is True or (
+        isinstance(decision, dict) and decision.get("protected") is True)
+    if not required:
+        return response  # OFF preserves the original object, headers and kwargs.
+    require(isinstance(decision, dict) and decision.get("metadata") is metadata
+            and decision.get("protected") is True, "anonymizer_delegate_response_scope")
+    require(native_delegate_response_qualified(request, consumer),
+            "anonymizer_delegate_response_owner")
+    require(isinstance(user, UserModel) and isinstance(body, dict)
+            and body.get("stream") is False and not isinstance(response, StreamingResponse)
+            and getattr(request.state, "metadata", None) is metadata
+            and extra_params.get("__metadata__") is metadata
+            and metadata.get("task") == "sub_agent"
+            and metadata.get("user_id") == user.id, "anonymizer_delegate_response_context")
+    context = getattr(request.state, "_corp_anonymizer_native_producers", {}).get(id(metadata))
+    scope = metadata.get("_owui_budget_current_scope")
+    require(isinstance(context, dict) and isinstance(scope, dict)
+            and context["user"].id == user.id
+            and context["receipt"]["producer"]["call_id"] == scope.get("call_id")
+            and context["receipt"]["root_chat_id"] == scope.get("root_chat_id") == metadata.get("chat_id")
+            and context["receipt"]["producer"]["message_id"] == metadata.get("message_id"),
+            "anonymizer_delegate_response_producer")
+    require(isinstance(pipeline, dict), "anonymizer_delegate_response_filters")
+    params = {**extra_params, "__body__": body, "__metadata__": metadata,
+              "__request__": request, "__model__": pipeline["model"],
+              "__response_status__": getattr(response, "status_code", 200)}
+    barriers = await get_provider_response_filters(
+        response, request, pipeline["functions"], pipeline["context"], params)
+    require(bool(barriers), "anonymizer_delegate_response_filter_required")
+    original, data = get_response_data(response)
+    if isinstance(original, JSONResponse):
+        data = json.loads(original.body)
+    admitted = await provider_response_filter_handler(
+        original, data, request, barriers, pipeline["context"], params)
+    # This is a complete nonstream response, not a synthetic streaming EOF.
+    # The existing consumer validates signed terminal/checkpoint and commits SQL.
+    require(context.get("response_accepted") is True and context.get("terminal_accepted") is True
+            and not context.get("round_rejected") and context.get("provider_error") is None,
+            "anonymizer_delegate_response_terminal")
+    if isinstance(original, JSONResponse):
+        original.body = original.render(admitted)
+        original.headers["content-length"] = str(len(original.body))
+        return original
+    return admitted
 
 
 async def persist_native_anonymizer_receipt(request, metadata, receipt, checkpoint=None, *,
@@ -72,6 +202,11 @@ async def persist_native_anonymizer_receipt(request, metadata, receipt, checkpoi
     require(verified["producer"] == own["producer"] and verified["context_id"] == own["context_id"],
             "anonymizer_receipt_producer")
     incoming = verified
+    if response_event is not None and context.get("saved_checkpoint_required") is True:
+        # The verified request owner imposes this obligation. An incoming
+        # receipt cannot remove it by omitting BOTH packet and signed digest.
+        require(checkpoint is not None and "checkpoint_sha256" in verified,
+                "anonymizer_checkpoint_required")
     if response_event is not None and "response_terminal" in verified:
         require(type(streaming) is bool, "anonymizer_response_actual_mode")
         require(not context["terminal_seen"] and not context["round_rejected"]
@@ -1429,10 +1564,7 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
             operation = "delegate"
         elif (tool.get("tool_id") == "corporate_document_delegation"
               and (tool.get("spec") or {}).get("name") in {"run_sub_agent", "run_parallel_sub_agents"}):
-            from open_webui.utils.plugin import get_tools_cache
-            owner = get_tools_cache(request).get("corporate_document_delegation")
-            if (owner is not None and getattr(original, "__self__", None) is owner
-                    and getattr(original, "__func__", None) is getattr(type(owner), tool["spec"]["name"], None)):
+            if _community_delegate_executor(request, original, tool["spec"]["name"]) is not None:
                 operation = "delegate"
         if operation is None:
             continue

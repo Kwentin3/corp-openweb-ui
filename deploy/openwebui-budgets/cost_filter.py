@@ -349,9 +349,11 @@ class Filter:
 
         # Replace client-carried scope. Existing model messages/tools/params stay untouched.
         permissions = None
-        # The community inner loop does not invoke this response consumer.
-        # Its existing receipt gap does not authorize a new opaque bulk wire.
-        saved_checkpoint = self.valves.anonymizer_response_barrier and metadata.get("task") != "sub_agent"
+        saved_checkpoint = self.valves.anonymizer_response_barrier
+        if saved_checkpoint and metadata.get("task") == "sub_agent":
+            from employee_budget_anonymizer_native import native_delegate_response_qualified
+            require(native_delegate_response_qualified(__request__),
+                    "anonymizer_delegate_response_unqualified")
         if self.valves.anonymizer_operations:
             from employee_budget_anonymizer_native import native_anonymizer_permissions
             permissions = await native_anonymizer_permissions(body, metadata, __request__, user, root_chat_id,
@@ -376,7 +378,7 @@ class Filter:
         metadata[ISSUED_SCOPE] = {"user_id": user_id, "root_chat_id": root_chat_id,
                                   "root_answer_id": root_answer_id, "call_id": claims["jti"],
                                   "model": body["model"], "nonstream": body.get("stream") is False}
-        response_scopes[id(metadata)] = {"metadata": metadata, "protected": True,
+        response_scopes[id(metadata)] = {"metadata": metadata, "protected": self.valves.anonymizer_response_barrier,
             "scope": metadata[ISSUED_SCOPE], "token": token}
         return body
 
