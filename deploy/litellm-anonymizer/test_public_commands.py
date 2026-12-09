@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 from pathlib import Path
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -15,7 +16,7 @@ def owners():
     source = Path(__file__).with_name("guardrail.py")
     tree = ast.parse(source.read_text(encoding="utf-8"))
     functions = {"_get", "_set", "_json_text_parts"}
-    methods = {"_public_command_values", "_argument_strings", "_strings", "_arguments", "_record_protocol"}
+    methods = {"_public_command_values", "_argument_strings", "_strings", "_arguments", "_record_protocol", "_office_arguments"}
     nodes = []
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name in functions:
@@ -127,3 +128,49 @@ def test_schema_path_constants_and_same_word_in_source_json_stay_dynamic():
     value = {"commands": [{"command": "raw-set"}]}
     guard._strings([value], 0, slots, json_context=True)
     assert any(slot[1] == "command" and slot[2] == "raw-set" for slot in slots)
+
+
+def test_existing_typed_word_find_replace_survives_union_without_granting_its_text_values():
+    guard, protocol = owners()
+    state = bound_state(protocol)
+    state.session = Session(b"synthetic-typed-word-secret-at-least32", "actor", "root")
+    state.session.token("set", "ORG")
+    person = state.session.token("Иванов", "PER")
+    parameters = state.tool_schemas["apply_office_batch"]["parameters"]
+    batch = parameters["properties"]["commands"]["items"]
+    word = {"$id": "urn:officecli:1.0.152:word:set:body:find-replace",
+            "type": "object", "properties": {
+                "command": {"type": "string", "const": "set", "enum": ["set"]},
+                "path": {"type": "string", "const": "/body", "enum": ["/body"]},
+                "props": {"type": "object", "properties": {
+                    "find": {"type": "string"}, "replace": {"type": "string"}},
+                    "required": ["find", "replace"], "additionalProperties": True}},
+            "required": ["command", "path", "props"], "additionalProperties": True}
+    parameters["properties"]["commands"]["items"] = {"anyOf": [word, batch]}
+    state.scope["schema_roles"]["apply_office_batch"]["schema_digest"] = protocol.tool_schema_digest(
+        state.tool_schemas["apply_office_batch"])
+    arguments = {"commands": [{"command": "set", "path": "/body",
+                              "props": {"find": person, "replace": person}}]}
+    raw = json.dumps(arguments, ensure_ascii=False)
+    served = guard._arguments(raw, state, name="apply_office_batch")
+    assert json.loads(served) == arguments
+    guard._record_protocol(state, "typed", "apply_office_batch", raw)
+    assert state.session.replay_arguments("typed", "apply_office_batch", served) == raw
+    state.restore = state.session.restore
+    state.scope["operations"]["apply_office_batch"]["files"] = {"masked-file": "a" * 64}
+    final = {**arguments, "file_id": "masked-file", "expected_source_sha256": "a" * 64,
+             "anonymizer_finalize": True, "output_name": "final.docx"}
+    final_raw = json.dumps(final, ensure_ascii=False)
+    final_served = guard._arguments(final_raw, state, name="apply_office_batch")
+    restored = json.loads(final_served)["commands"][0]
+    assert restored == {"command": "set", "path": "/body",
+                        "props": {"find": person, "replace": "Иванов"}}
+    guard._record_protocol(state, "typed-final", "apply_office_batch", final_raw)
+    assert state.session.replay_arguments("typed-final", "apply_office_batch", final_served) == final_raw
+    # The same formal Word shape grants no authority to source find/replace data.
+    for field in ("find", "replace"):
+        private = copy.deepcopy(arguments)
+        private["commands"][0]["props"][field] = "Иванов"
+        with pytest.raises(ContextUnavailable, match="исходное"):
+            guard._record_protocol(state, "private", "apply_office_batch", json.dumps(private))
+    assert set(state.protocol_calls) == {"typed", "typed-final"}
