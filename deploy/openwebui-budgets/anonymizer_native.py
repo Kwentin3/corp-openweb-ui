@@ -643,6 +643,25 @@ def _executor_original(function):
     return function
 
 
+def _same_native_request(source, request):
+    """Accept the stock isolated-state copy of the same authenticated ASGI request."""
+    if source is request:
+        return True
+    from starlette.requests import Request
+    if type(source) is not Request or type(request) is not Request:
+        return False
+    origin, current = source.scope, request.scope
+    # isolate_request_state shallow-copies Request and scope, replacing state.
+    # All connection/auth scope objects and transport callbacks remain original;
+    # matching caller IDs, header bytes or application alone is insufficient.
+    return (origin.get("type") == "http"
+            and {"app", "headers", "method", "path"} <= origin.keys()
+            and origin.keys() == current.keys()
+            and all(origin[key] is current[key] for key in origin if key != "state")
+            and source._receive is request._receive
+            and source._send is request._send)
+
+
 def _native_schema_roles(resolved, advertised, request, user, metadata):
     """Bind dispatch/header roles and separately qualified public documentation."""
     from types import CodeType
@@ -700,7 +719,7 @@ def _native_schema_roles(resolved, advertised, request, user, metadata):
             if id(getattr(original, "__code__", None)) not in codes:
                 continue
             bound = inspect.getclosurevars(original).nonlocals
-            if (bound.get("request") is not request
+            if (not _same_native_request(bound.get("request"), request)
                     or getattr(bound.get("user"), "id", None) != user.id):
                 continue
             source_metadata = bound.get("metadata")

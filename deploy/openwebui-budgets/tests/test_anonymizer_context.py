@@ -96,6 +96,70 @@ class NativeSchemaRoleTests(unittest.TestCase):
                 item["in"] = "query"
         self.assertEqual(self.roles(), name_only)
 
+    def office_request_copy(self):
+        from starlette.requests import Request
+        from starlette.datastructures import State
+        self.request = Request({"type": "http", "method": "POST",
+            "path": "/api/chat/completions", "headers": [(b"authorization", b"Bearer synthetic")],
+            "app": object(), "state": {"metadata": self.metadata}})
+        self.function = self.native.get_tools(self.request, self.user, copy.deepcopy(self.metadata),
+            self.server, "native_tool", "officecli", self.connection)
+        self.tool["callable"] = self.function
+        # The stock isolate_request_state algorithm: independent per-call state
+        # over the original ASGI scope/transport, not a second HTTP request.
+        isolated = copy.copy(self.request)
+        state = dict(self.request.scope["state"])
+        state["metadata"] = copy.deepcopy(self.metadata)
+        isolated.scope = {**self.request.scope, "state": state}
+        isolated._state = State(state)
+        return isolated
+
+    def test_stock_request_state_copy_keeps_exact_native_office_claim(self):
+        isolated = self.office_request_copy()
+        digest = hashlib.sha256(json.dumps(self.openapi, ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+        with patch.object(issuer, "PUBLIC_OFFICE_OPENAPI_SHA256", digest):
+            original = self.roles()
+            self.assertTrue(original["native_tool"]["public_schema"])
+            self.assertIsNot(isolated, self.request)
+            self.assertIsNot(isolated.scope["state"], self.request.scope["state"])
+            self.assertEqual(self.roles(request=isolated), original)
+
+    def test_request_copy_never_grants_foreign_asgi_scope_or_transport(self):
+        isolated = self.office_request_copy()
+        # Equal IDs/app/header contents do not prove the same ASGI request.
+        for field, value in (("headers", list(self.request.scope["headers"])),
+                             ("app", object()), ("path", "/foreign")):
+            foreign = copy.copy(isolated)
+            foreign.scope = {**isolated.scope, field: value}
+            with self.subTest(field=field):
+                self.assertEqual(self.roles(request=foreign), {})
+        foreign = copy.copy(isolated)
+        foreign._receive = lambda: None
+        self.assertEqual(self.roles(request=foreign), {})
+        foreign = copy.copy(isolated)
+        foreign.scope = {**isolated.scope, "foreign": True}
+        self.assertEqual(self.roles(request=foreign), {})
+
+    def test_request_copy_keeps_actor_chat_code_and_schema_denials(self):
+        isolated = self.office_request_copy()
+        self.assertTrue(self.roles(request=isolated))
+        self.assertEqual(self.roles(request=isolated, user=SimpleNamespace(id=OTHER)), {})
+        self.metadata["chat_id"] = "foreign-chat"
+        self.assertEqual(self.roles(request=isolated), {})
+        self.metadata["chat_id"] = CHAT
+        self.metadata["message_id"] = "foreign-message"
+        self.assertEqual(self.roles(request=isolated), {})
+        self.metadata["message_id"] = ANSWER
+        changed = copy.deepcopy(self.advertised)
+        changed["native_tool"]["function"]["description"] = "changed"
+        changed_tool = self.tool | {"spec": copy.deepcopy(changed["native_tool"]["function"])}
+        self.assertEqual(self.roles(request=isolated, tool=changed_tool, advertised=changed), {})
+        async def fake(**kwargs):
+            return kwargs
+        fake.__module__, fake.__qualname__ = self.function.__module__, self.function.__qualname__
+        self.assertEqual(self.roles(request=isolated, tool=self.tool | {"callable": fake}), {})
+
     def test_dispatch_name_requires_native_owner_and_original_canonical_schema(self):
         expected = {"native_tool": {"schema_digest": protocol.tool_schema_digest(self.spec),
                                    "properties": ["X-Native-Chat", "X-Native-Message"], "name": True}}
