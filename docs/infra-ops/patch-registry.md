@@ -94,6 +94,35 @@ SHA256 обоих установленных файлов совпали с кв
 старого image; повтор с увеличенным окном успешно завершён. Сохранённый rollback:
 `sha256:39f3fd9c25c2529767a0f4d5a99991216b3eda0d8891b3fcd49c2fd80ba7540a`.
 
+### Web File/user handoff — подготовлен в исходниках, 10.12.2026
+
+Пользователь отдельно разрешил собственный
+[web-file-handoff-v0.12.2](../../deploy/openwebui-patches/web-file-handoff-v0.12.2/README.md)
+поверх принятого #32523. **Production и обычная пользовательская приёмка пока
+не подтверждены:** в реестре пять действующих OpenWebUI overlays и один
+подготовленный. Идентичность двух изменяемых файлов (`tools/builtin.py`,
+`retrieval/utils.py`) принадлежит
+[manifest](../../deploy/openwebui-patches/web-file-handoff-v0.12.2/manifest.json).
+`fetch_url` передаёт доверенного пользователя; существующий HTTP owner скачивает
+бинарный документ, затем native `upload_file_handler` создаёт File и запускает
+существующее извлечение с File ID/user. Возвращается только перечитанный completed
+content. Узкий guard отклоняет сырой заголовок `%PDF-` в HTML/fallback-тексте;
+отдельного загрузчика или парсера нет.
+
+Согласованный lifecycle: native Files/Storage сохраняет исходник и полный текст
+до удаления пользователем, включая записи неудачной обработки; OCR оплачивает
+текущий platform service payer. Luna сохраняет свои лимиты: 50 страниц, 20 MiB
+**до внешнего OCR-вызова**, 300 секунд, один активный запрос. Глобальный
+`rag.file.max_size=null` не меняется: 20 MiB не объявляется лимитом веб-скачивания.
+Планируемый native `web.fetch.max_content_length=32768` обрезает только tool
+output с `[Content truncated...]`, а не OCR-расход или сохранённый полный текст.
+URL-кэша, дедупликации и автоматического вложения File в чат нет.
+
+**Условие снятия собственного handoff:** квалифицированный upstream обеспечивает
+эквивалентные native Files/user, обработку, lifecycle и пользовательский результат.
+Наличие #32523 в 0.12.3 само по себе его не заменяет. Установка, реальная
+source-to-OCR сверка и least-privileged пользовательский маршрут остаются открыты.
+
 12.11 пользователь разрешил **один новый frontend patch** для пользовательского
 биллинга: [status-position-v0.12.2](../../deploy/openwebui-patches/status-position-v0.12.2/README.md).
 Он добавляет необязательный `status.data.position = "after_content"` в одном

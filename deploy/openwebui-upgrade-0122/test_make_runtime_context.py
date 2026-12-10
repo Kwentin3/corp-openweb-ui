@@ -18,6 +18,7 @@ REPO = HERE.parents[1]
 PROVIDER_BUNDLE = REPO / 'deploy/openwebui-patches/provider-context-v0.12.2'
 STATUS_MANIFEST = REPO / 'deploy/openwebui-patches/status-position-v0.12.2/manifest.json'
 PDF_PROBE_BUNDLE = REPO / 'deploy/openwebui-patches/web-pdf-probe-v0.12.2'
+FILE_HANDOFF_BUNDLE = REPO / 'deploy/openwebui-patches/web-file-handoff-v0.12.2'
 OBSERVER_FILES = {
     'provider_context_capture.py', 'capture_control.py', 'apply_capture.py', 'verify_capture.py',
 }
@@ -116,6 +117,10 @@ class RuntimeContextPackaging(unittest.TestCase):
         for path in PDF_PROBE_BUNDLE.iterdir():
             if path.is_file() and path.suffix in {'.py', '.json', '.patch', '.sha256'}:
                 self.assertEqual((self.output / 'web-pdf-probe' / path.name).read_bytes(),
+                                 path.read_bytes())
+        for path in FILE_HANDOFF_BUNDLE.iterdir():
+            if path.is_file() and path.suffix in {'.py', '.json', '.patch', '.sha256'}:
+                self.assertEqual((self.output / 'web-file-handoff' / path.name).read_bytes(),
                                  path.read_bytes())
 
     def test_failed_frontend_binding_leaves_no_runtime_context(self):

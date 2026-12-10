@@ -30,6 +30,31 @@ The deployed Function source SHA-256 is
 The dated acceptance sections below distinguish the initial ordinary-user upload
 from the later administrator reprocessing check.
 
+## Web PDFs: source-prepared handoff, 2026-12-10
+
+The manual file-upload route above remains unchanged. The separately authorized
+[web-file-handoff-v0.12.2](../../deploy/openwebui-patches/web-file-handoff-v0.12.2/README.md)
+core patch is prepared in source, with production and ordinary-user acceptance
+still pending. It passes the trusted `fetch_url` user and downloaded binary to
+native Files/upload/processing, then rereads completed content. The existing
+Luna loader receives the real File ID, stored bytes and requester; no second
+OCR client, storage or cache is added. A narrow fallback guard rejects raw
+`%PDF-` text instead of passing it to the chat model.
+
+The approved lifecycle keeps original bytes and complete extracted content in
+native Files/Storage until user deletion, including failed-file records. Each
+fetch may create a new File; no URL reuse, deduplication or automatic chat
+attachment is promised. OCR retains the platform service payer and the existing
+50-page, 20 MiB, 300-second and one-active-request limits. The 20 MiB admission
+check occurs before external OCR; it is not a web-download limit, and global
+`rag.file.max_size=null` remains unchanged.
+
+The planned native `web.fetch.max_content_length=32768` limits returned tool text
+with the existing `[Content truncated...]` marker. It neither limits OCR cost nor
+truncates stored File content. Deployment identity and removal criteria belong
+to the [patch registry](patch-registry.md): upstream #32523, already native in
+0.12.3, fixes the HTTP probe but does not replace the File/user handoff.
+
 ## Original diagnosis, 2026-10-29
 
 - Base: `7c759316cd50656071c09bffd7f7c2fe5d9751f9`, branch
