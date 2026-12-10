@@ -195,7 +195,8 @@ class Proof:
                        if getattr(self.args, "gateway", None) else {})}},
             "tool_server.connections": [{"url": getattr(self.args, "office_url", None) or "http://synthetic-office.invalid", "info": {"id": "officecli"},
                 "auth_type": "session" if getattr(self.args, "office_url", None) else "none", "config": {"enable": True, "access_grants": READ},
-                "spec_type": "json", "spec": json.dumps(office_spec)}],
+                "spec_type": "url" if getattr(self.args, "office_url", None) else "json",
+                **({} if getattr(self.args, "office_url", None) else {"spec": json.dumps(office_spec)})}],
             "subagents.max_iterations": 12 if getattr(self.args, "gateway", None) else 3,
             "subagents.max_output": 30000, "subagents.max_concurrent": 2 if getattr(self.args, "gateway", None) else 1})
         if getattr(self.args, "gateway", None):
@@ -266,7 +267,8 @@ class Proof:
             "inspect_office_spreadsheet", "apply_office_spreadsheet_batch", "create_office_presentation",
             "inspect_office_presentation", "apply_office_presentation_batch", "render_office_file"} <= self.office_names)
         connection = next(copy.deepcopy(row) for row in catalog["config"]["tool_server.connections"] if row.get("info", {}).get("id") == "officecli")
-        connection.update(url=self.args.office_url, auth_type="session", spec_type="json", spec=json.dumps(office_spec))
+        connection.update(url=self.args.office_url, auth_type="session", spec_type="url")
+        connection.pop("spec", None)
         config = await seed_native_catalog(fixture=catalog, actors=self.actors, budget_source=self.args.source,
             gateway=self.args.gateway, tool_server_connections=[connection], function_sources={
                 "officecli_auto_attach_filter": self.args.source / "officecli_auto_attach_filter.py"},

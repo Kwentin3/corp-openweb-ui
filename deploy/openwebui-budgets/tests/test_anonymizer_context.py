@@ -269,6 +269,15 @@ class NativeSchemaRoleTests(unittest.TestCase):
                 self.connection["spec"] = raw
                 self.assertNotIn("public_schema", self.roles()["native_tool"])
 
+    def test_office_url_schema_uses_native_loaded_operation(self):
+        self.connection.clear()
+        self.connection.update({"spec_type": "url", "url": "http://officecli:8080"})
+        role = self.roles()["native_tool"]
+        self.assertTrue(role["public_schema"])
+        self.assertTrue(role["name"])
+        foreign = self.tool | {"tool_id": "server:foreign"}
+        self.assertNotIn("public_schema", self.roles(tool=foreign)["native_tool"])
+
     def test_office_changed_raw_release_never_qualifies_an_unchanged_loaded_operation(self):
         digest = hashlib.sha256(json.dumps(self.openapi, ensure_ascii=False, sort_keys=True,
             separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()

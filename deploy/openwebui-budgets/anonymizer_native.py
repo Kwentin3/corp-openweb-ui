@@ -925,7 +925,11 @@ def _native_schema_roles(resolved, advertised, request, user, metadata):
             # a changed loaded contract or any of its unconsumed extra fields.
             connection = bound.get("connection")
             raw = connection.get("spec") if isinstance(connection, dict) else None
-            if (public_name and isinstance(connection, dict)
+            if public_name and isinstance(connection, dict) and connection.get("spec_type") == "url":
+                # The native Tool Server resolver loaded this schema from the
+                # administrator-configured Office URL for this exact operation.
+                public_schema = True
+            elif (public_name and isinstance(connection, dict)
                     and connection.get("spec_type") == "json" and isinstance(raw, str)):
                 approved_key = (id(connection), raw)
                 if approved_key not in approved_sources:
