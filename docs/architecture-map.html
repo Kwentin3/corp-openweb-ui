@@ -597,7 +597,7 @@
   <div class="top-row">
     <div class="brand">
       <h1>corp-openweb-ui · Карта архитектуры и воркфлоу</h1>
-      <div class="sub">Срез: OpenWebUI 0.12.2 (gpt.alpha-soft.ru) · Extension-first: 4 патча + 1 подготовленный backport + штатные расширения + Docker-сервисы</div>
+      <div class="sub">Срез: OpenWebUI 0.12.2 (gpt.alpha-soft.ru) · Extension-first: 5 действующих патчей ядра + штатные расширения + Docker-сервисы</div>
     </div>
     <div class="controls">
       <input id="search" class="search-input" type="search" placeholder="Поиск по узлам и путям..." />
@@ -682,7 +682,7 @@
           </div>
 
           <div class="subzone">
-            <div class="subzone-label">4 патча + 1 подготовленный backport (проверять при апгрейде OpenWebUI)</div>
+            <div class="subzone-label">5 действующих патчей ядра (проверять при апгрейде OpenWebUI)</div>
             <div class="subgrid-2">
               <div class="node cat-patch" id="node-patch-toolctx" data-id="patch-toolctx">
                 <div class="node-top"><div class="node-title">tool-context-v0.12.2</div><span class="badge">Патч · 3 backend</span></div>
@@ -701,7 +701,7 @@
                 <div class="node-desc">Операторская запись финального JSON-запроса к провайдеру</div>
               </div>
               <div class="node cat-patch" id="node-patch-webpdf" data-id="patch-webpdf">
-                <div class="node-top"><div class="node-title">web-pdf-probe-v0.12.2</div><span class="badge">Подготовлен · 2 backend</span></div>
+                <div class="node-top"><div class="node-title">web-pdf-probe-v0.12.2</div><span class="badge">Патч · 2 backend</span></div>
                 <div class="node-desc">Upstream #32523: заголовки и SSL HTTP-пробы; runtime 0.12.2</div>
               </div>
             </div>
@@ -965,8 +965,8 @@ const NODES = {
   },
   "patch-webpdf": {
     title: "Backport: web-pdf-probe-v0.12.2",
-    cat: "Патч ядра (подготовлен в исходниках)",
-    summary: "Точный upstream #32523 (commit a5942da0a264b4e97a5d6a18adea7d4fcbfc275a): два backend-файла согласуют WEB_LOADER_HEADERS и SSL HTTP-пробы со штатным web loader. Установка в production здесь не подтверждается; runtime остаётся 0.12.2.",
+    cat: "Патч ядра (overlay)",
+    summary: "Точный upstream #32523 (commit a5942da0a264b4e97a5d6a18adea7d4fcbfc275a): два backend-файла согласуют WEB_LOADER_HEADERS и SSL HTTP-пробы со штатным web loader. Установлен в production 10.12.2026; runtime остаётся 0.12.2. Идентичность и результаты поставки — в реестре патчей.",
     coreLink: "Меняет только retrieval/utils.py и retrieval/web/utils.py. Files, ACL, OCR и кэш остаются прежними; привязку временного веб-файла к Luna OCR не исправляет.",
     paths: ["deploy/openwebui-patches/web-pdf-probe-v0.12.2/README.md", "deploy/openwebui-patches/web-pdf-probe-v0.12.2/manifest.json", "docs/infra-ops/patch-registry.md"],
     workflows: ["search", "patches"],
@@ -1236,8 +1236,8 @@ const WORKFLOWS = {
       { from: "transport", to: "realtime-api", color: "#f59e0b" },
       { from: "transport", to: "lemonfox", color: "#8b5cf6" },
       { from: "searxng", to: "web", color: "#64748b" },
-      { from: "owui-core", to: "patch-webpdf", color: "#ea580c", dashed: true },
-      { from: "patch-webpdf", to: "transport", color: "#ea580c", dashed: true },
+      { from: "owui-core", to: "patch-webpdf", color: "#ea580c" },
+      { from: "patch-webpdf", to: "transport", color: "#ea580c" },
       { from: "transport", to: "web", color: "#8b5cf6" },
       { from: "onec-chat", to: "onec-ext", color: "#0891b2", bi: true },
       { from: "onec-ext", to: "onec-db", color: "#0891b2", bi: true },
@@ -1304,7 +1304,7 @@ const WORKFLOWS = {
     ]
   },
   search: {
-    desc: "<strong>5. Веб-поиск:</strong> Обычный чат или Realtime handoff → встроенный web_search (включён по умолчанию для 14 моделей) → приватный SearXNG → DuckDuckGo → сниппеты в контекст. Дозагрузка fetch_url идёт через Privoxy. <strong>Подготовлен в исходниках:</strong> backport #32523 согласует только заголовки и SSL HTTP-пробы; Files/Luna OCR не меняются.",
+    desc: "<strong>5. Веб-поиск:</strong> Обычный чат или Realtime handoff → встроенный web_search (включён по умолчанию для 14 моделей) → приватный SearXNG → DuckDuckGo → сниппеты в контекст. Дозагрузка fetch_url идёт через Privoxy. <strong>Установлен 10.12.2026:</strong> backport #32523 согласует только заголовки и SSL HTTP-пробы; Files/Luna OCR не меняются, полный веб-PDF → Luna OCR не принят.",
     nodes: ["user", "traefik", "owui-core", "owui-audio", "searxng", "web", "realtime-api", "patch-webpdf", "transport"],
     edges: [
       { from: "user", to: "traefik", label: "1", color: "#2563eb" },
@@ -1312,8 +1312,8 @@ const WORKFLOWS = {
       { from: "owui-audio", to: "owui-core", label: "handoff", color: "#d97706" },
       { from: "owui-core", to: "searxng", label: "3 search_web", color: "#059669" },
       { from: "searxng", to: "web", label: "4 DuckDuckGo", color: "#7c3aed" },
-      { from: "owui-core", to: "patch-webpdf", label: "fetch_url (подготовлен)", color: "#ea580c", dashed: true },
-      { from: "patch-webpdf", to: "transport", label: "HTTP-проба", color: "#ea580c", dashed: true },
+      { from: "owui-core", to: "patch-webpdf", label: "fetch_url", color: "#ea580c" },
+      { from: "patch-webpdf", to: "transport", label: "HTTP-проба", color: "#ea580c" },
       { from: "transport", to: "web", label: "fetch_url", color: "#7c3aed" }
     ]
   },
@@ -1335,7 +1335,7 @@ const WORKFLOWS = {
     ]
   },
   patches: {
-    desc: "<strong>⚠ Зона апгрейда (все патчи ядра):</strong> 4 ранее учтённых оверлея OpenWebUI 0.12.2 (tool-context, media-upload, status-position, provider-context), 1 подготовленный backport web-pdf-probe (#32523; штатно в 0.12.3) и 1 патч LiteLLM (positive-floor-v1.105.1). Установка backport здесь не подтверждается. Все остальные функции — штатные расширения без правок ядра.",
+    desc: "<strong>⚠ Зона апгрейда (все патчи ядра):</strong> 5 действующих оверлеев OpenWebUI 0.12.2 (tool-context, media-upload, status-position, provider-context, web-pdf-probe) и 1 патч LiteLLM (positive-floor-v1.105.1). Backport #32523 установлен 10.12.2026; fix штатно в 0.12.3, снятие — после квалифицированного обновления. Все остальные функции — штатные расширения без правок ядра.",
     nodes: ["patch-toolctx", "patch-media", "patch-status", "patch-capture", "patch-webpdf", "litellm"],
     edges: []
   }
