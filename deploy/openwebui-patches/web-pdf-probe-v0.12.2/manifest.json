@@ -1,0 +1,26 @@
+{
+  "version": "0.12.2",
+  "upstream_commit": "6a18585ff4c2e5f6805f682222cfbc46dc669ef8",
+  "upstream_fix_pr": "https://github.com/open-webui/open-webui/pull/32523",
+  "upstream_fix_commit": "a5942da0a264b4e97a5d6a18adea7d4fcbfc275a",
+  "upstream_fix_head_commit": "54b69b18a202ed65a149bd8cb1666b0efb6875d6",
+  "upstream_license": "https://github.com/open-webui/open-webui/blob/6a18585ff4c2e5f6805f682222cfbc46dc669ef8/LICENSE",
+  "patch": "upstream-32523.patch",
+  "patch_sha256": "921bb037ff257324a7194178643fc6753be4dc319a280c15f9d351d174182923",
+  "files": {
+    "backend/open_webui/retrieval/utils.py": {
+      "upstream_sha256": "cc8e553f9ea98eee90cc45df88210c6b452e9c9eb5459e722abc2f125d68de27",
+      "candidate_sha256": "6b828e9d61ccc5db3fb2e3ce8be80a89c3b6f4c42e00902aed8469a762f5c0be"
+    },
+    "backend/open_webui/retrieval/web/utils.py": {
+      "upstream_sha256": "cdb73fac7fa1e7aadb03e035d022f19b72958189112f6be8c647335bd8fe34a0",
+      "candidate_sha256": "859ca42e0488a4e9ed876ec978e7250014ad4a23b523cdcb3867af873c7287f8"
+    }
+  },
+  "scope": "Exact upstream #32523 only: shared web-loader headers and SSL verification for the SSRF-safe Content-Type probe.",
+  "removal_condition": "Remove this backport on a qualified upstream upgrade that contains #32523 and passes probe/header/SSL and ordinary-user PDF workflow acceptance while preserving the other accepted overlays.",
+  "limitations": [
+    "Probe errors and unknown Content-Type still fall back to the configured web loader; this is not a general binary-output barrier.",
+    "No native File/user binding, persistent web-PDF cache, OCR policy, or saved chat-history repair is added."
+  ]
+}

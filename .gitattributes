@@ -64,3 +64,6 @@ deploy/transport/* text eol=lf
 deploy/openwebui-knowledge/portal-help/*.md text eol=lf
 deploy/openwebui-skills/portal-help* text eol=lf
 scripts/sync-portal-help.py text eol=lf
+
+deploy/openwebui-patches/web-pdf-probe-v0.12.2/* text eol=lf
+deploy/openwebui-patches/web-pdf-probe-v0.12.2/upstream-32523.patch whitespace=-trailing-space,-space-before-tab

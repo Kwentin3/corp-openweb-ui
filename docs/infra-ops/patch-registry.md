@@ -61,6 +61,24 @@ blob SHA `f330d7fc6d4716e82b8de9c0e756683a735de77f` и
 
 ## Существующие OpenWebUI 0.12.2 overlays
 
+10.12.2026 пользователь разрешил точный backport upstream
+[PR #32523](https://github.com/open-webui/open-webui/pull/32523), commit
+`a5942da0a264b4e97a5d6a18adea7d4fcbfc275a`:
+[web-pdf-probe-v0.12.2](../../deploy/openwebui-patches/web-pdf-probe-v0.12.2/README.md).
+Это source-поставка для OpenWebUI **0.12.2**, не подтверждение установки в
+production. Два backend-файла (`retrieval/utils.py`, `retrieval/web/utils.py`)
+согласуют HTTP-заголовки через `WEB_LOADER_HEADERS` и SSL-настройку пробы типа
+содержимого со штатным web loader. Loader, File ID, ACL, OCR и кэш не меняются;
+разрыв привязки временного веб-файла к Luna OCR этим backport не закрывается.
+Точные исходные/итоговые hashes и provenance принадлежат
+[manifest](../../deploy/openwebui-patches/web-pdf-probe-v0.12.2/manifest.json).
+Исправление штатно выпущено в
+[OpenWebUI 0.12.3](https://github.com/open-webui/open-webui/releases/tag/v0.12.3).
+**Условие снятия:** выбранный для обновления upstream release содержит этот fix,
+а реальный сценарий веб-PDF прошёл квалификацию; после этого удалить bundle и его
+подключение к сборке. Наличие fix в более новой версии не разрешает автоматически
+обновлять текущий runtime и не доказывает совместимость Luna OCR.
+
 12.11 пользователь разрешил **один новый frontend patch** для пользовательского
 биллинга: [status-position-v0.12.2](../../deploy/openwebui-patches/status-position-v0.12.2/README.md).
 Он добавляет необязательный `status.data.position = "after_content"` в одном

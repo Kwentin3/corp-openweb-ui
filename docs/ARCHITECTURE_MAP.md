@@ -4,7 +4,7 @@
 
 > **Интерактивная карта на одном листе:** [открыть в браузере (GitHub Pages)](https://kwentin3.github.io/corp-openweb-ui/architecture-map.html) или локально [`docs/architecture-map.html`](architecture-map.html) — там можно переключать 6 потоков данных (включая внешний контур 1С «Нейро-помощник»), подсвечивать зону патчей перед апгрейдом и кликать по любому узлу, чтобы увидеть точные пути в репозитории, внешние ссылки и границы с ядром.
 
-Проект построен по принципу **extension-first**: вместо глубокого форка OpenWebUI поверх ванильного `0.12.2` применяются всего **4 узких патча ядра** (плюс **1 патч в LiteLLM**), а вся остальная корпоративная логика вынесена в штатные расширения OpenWebUI и соседние Docker-сервисы. Интеграция с 1С («Нейро-помощник») работает как отдельный внешний контур через публичный API портала (`POST /api/chat/completions`) без правок ядра OpenWebUI.
+Проект построен по принципу **extension-first**: поверх ванильного `0.12.2` учтены **4 узких патча ядра и 1 подготовленный backport web-pdf-probe** (плюс **1 патч в LiteLLM**), а вся остальная корпоративная логика вынесена в штатные расширения OpenWebUI и соседние Docker-сервисы. Backport #32523 подготовлен в исходниках; его установка здесь не подтверждается, runtime остаётся **0.12.2**. Интеграция с 1С («Нейро-помощник») работает как отдельный внешний контур через публичный API портала (`POST /api/chat/completions`) без правок ядра OpenWebUI.
 
 ## Общая схема на одном листе
 
@@ -25,11 +25,12 @@ flowchart LR
     Core["Ядро: Chat / Files / RAG / ACL\n(SQLite + ChromaDB)"]
     Audio["Ядро: Audio STT & Realtime WS"]
 
-    subgraph Patches["4 патча ядра (зона апгрейда)"]
+    subgraph Patches["4 патча + 1 подготовленный backport (зона апгрейда)"]
       P1["tool-context-v0.12.2\n(3 backend)"]
       P2["media-upload-v0.12.2\n(2 backend + 2 frontend)"]
       P3["status-position-v0.12.2\n(1 Svelte)"]
       P4["provider-context-v0.12.2\n(default-off debug)"]
+      P5["web-pdf-probe-v0.12.2\n(2 backend · подготовлен)"]
     end
 
     subgraph Ext["Штатные расширения (без правок ядра)"]
@@ -81,6 +82,8 @@ flowchart LR
   Proxy --> RT
   Proxy --> LF
   Core --> SearXNG -->|"прямой выход"| Web
+  Core -.->|"fetch_url: backport подготовлен"| P5 -.->|"заголовки + SSL пробы"| Proxy
+  Proxy -->|"fetch_url"| Web
 ```
 
 ## 6 ключевых потоков данных (воркфлоу)
@@ -91,7 +94,7 @@ flowchart LR
 | **2. Офис и корп-шаблоны** | `Запрос + файл → Skills (artifact-workflow / corporate-template) + Knowledge → LiteLLM → Privoxy → LLM → officecli_auto_attach_filter → OfficeCLI (DOCX/XLSX/PPTX) или Open Terminal (terminal_file_transfer) → готовый файл вложением` | [`services/officecli-openapi-proof/`](../services/officecli-openapi-proof), [`deploy/openwebui-tools/`](../deploy/openwebui-tools), [`docs/infra-ops/officecli-openapi-docx-release.md`](infra-ops/officecli-openapi-docx-release.md) |
 | **3. PDF OCR (Luna)** | `Загрузка PDF → OpenWebUI Files → External Document Extraction → Event Function luna_pdf_ocr (/process) → native Responses (gpt-6-luna) через LiteLLM и Privoxy → текст в штатный File/RAG кэш` | [`deploy/openwebui-functions/luna_pdf_ocr.py`](../deploy/openwebui-functions/luna_pdf_ocr.py), [`docs/infra-ops/luna-ocr.md`](infra-ops/luna-ocr.md) |
 | **4. Голос и аудио (3 пути, все через Privoxy)** | **A (Файлы):** `media-upload → stage2_media_intake → stage2-stt → Privoxy → Lemonfox`. **B (Микрофон / TTS):** `Audio → Privoxy → Lemonfox / OpenAI tts-1` (мимо sidecar). **C (Realtime):** `Voice Mode WS → Privoxy (WSS_PROXY) → OpenAI gpt-realtime-2.1` *(мимо LiteLLM-бюджетов!)* | [`services/stage2-stt/`](../services/stage2-stt), [`docs/infra-ops/microphone-stt.md`](infra-ops/microphone-stt.md), [`docs/infra-ops/realtime-voice.md`](infra-ops/realtime-voice.md) |
-| **5. Веб-поиск** | `Чат / Realtime handoff → native web_search (по умолчанию на 14 моделях) → приватный SearXNG (+ Valkey) → прямой выход в DuckDuckGo → контекст модели` *(дозагрузка страниц `fetch_url` идёт из OpenWebUI через Privoxy)* | [`compose/searxng.private.compose.yml`](../compose/searxng.private.compose.yml), [`docs/infra-ops/web-search-defaults.md`](infra-ops/web-search-defaults.md) |
+| **5. Веб-поиск** | `Чат / Realtime handoff → native web_search (по умолчанию на 14 моделях) → приватный SearXNG (+ Valkey) → прямой выход в DuckDuckGo → контекст модели` *(дозагрузка страниц `fetch_url` идёт из OpenWebUI через Privoxy; подготовленный backport #32523 согласует только заголовки и SSL HTTP-пробы, без изменения Files/Luna OCR)* | [`compose/searxng.private.compose.yml`](../compose/searxng.private.compose.yml), [`docs/infra-ops/web-search-defaults.md`](infra-ops/web-search-defaults.md), [`web-pdf-probe-v0.12.2`](../deploy/openwebui-patches/web-pdf-probe-v0.12.2/README.md) |
 | **6. 1С: «Нейро-помощник» (внешний контур · пилот)** | **Основной путь (чат внутри 1С):** `Пользователь 1С → HTML-чат → Расширение НейроИнтеграция ↔ HTTPS ↔ Сервер-посредник (лицензии и рабочие места) ↔ API портала (POST /api/chat/completions) ↔ Traefik → OpenWebUI → LiteLLM (общий бюджет владельца токена лицензии) → Privoxy → LLM`. Обмен циклический: модель запрашивает метаданные/данные, расширение исполняет разрешённые операции в БД 1С (создание и проведение — только после подтверждения пользователя). **Отдельная ветка:** `OpenWebUI Tool → посредник → исполнитель в 1С` *(пилот / требует сверки актуального Tool; веб-публикация без сеанса — в планах)*. | [Документация пилота интеграции 1С (внешняя справка)](https://github.com/Severus56/alfinator-demo/blob/main/docs/1c-integration.md), [`docs/commercial/COMPLETED_WORK_2026-11-12_EMPLOYEE_BUDGETS.md`](commercial/COMPLETED_WORK_2026-11-12_EMPLOYEE_BUDGETS.md), [`docs/commercial/planning/DATA_ANONYMIZATION_CUSTOMER_PROPOSAL_2026-11-21.md`](commercial/planning/DATA_ANONYMIZATION_CUSTOMER_PROPOSAL_2026-11-21.md) |
 
 ### Границы внешнего контура 1С
@@ -108,7 +111,8 @@ flowchart LR
 2. **OpenWebUI `media-upload-v0.12.2`** (2 backend + 2 frontend-файла) — лимит вложений на сообщение и same-ID media handoff в UI.
 3. **OpenWebUI `status-position-v0.12.2`** (1 Svelte-файл) — позиция статуса `after_content` под ответом.
 4. **OpenWebUI `provider-context-v0.12.2`** (1 router seam, выключен по умолчанию) — операторская запись финального JSON-запроса к провайдеру.
-5. **LiteLLM `positive-floor-v1.105.1`** (`floor.patch`) — защита месячного сброса счётчика от старого cached DB floor.
+5. **OpenWebUI `web-pdf-probe-v0.12.2`** (2 backend-файла, подготовлен в исходниках) — точный backport [upstream #32523](https://github.com/open-webui/open-webui/pull/32523), commit `a5942da0a264b4e97a5d6a18adea7d4fcbfc275a`: заголовки `WEB_LOADER_HEADERS` и SSL пробы; штатно в 0.12.3. Снять после выбора upstream release с fix и квалификации реального веб-PDF. Привязку веб-файла к Luna OCR не меняет.
+6. **LiteLLM `positive-floor-v1.105.1`** (`floor.patch`) — защита месячного сброса счётчика от старого cached DB floor.
 
 ## Что на хосте и что заморожено
 
