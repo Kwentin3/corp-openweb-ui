@@ -1,0 +1,44 @@
+[Unit]
+Description=Corporate text detector (authenticated HTTPS, no mapping storage)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=anonymizer
+Group=anonymizer
+WorkingDirectory=/opt/corp-anonymizer/current
+EnvironmentFile=/etc/corp-anonymizer/analyzer.env
+Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 REGEX_TIMEOUT_SECONDS=60
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ExecStart=/opt/corp-anonymizer/venv/bin/python -m gunicorn --workers 2 --threads 1 --worker-class sync --bind 0.0.0.0:8443 --certfile /etc/corp-anonymizer/tls/server.pem --keyfile /etc/corp-anonymizer/tls/server.key --timeout 30 --graceful-timeout 5 --access-logfile /dev/null --error-logfile - --log-level warning app:create_app()
+Restart=on-failure
+RestartSec=3
+TimeoutStartSec=120
+TimeoutStopSec=15
+KillMode=control-group
+MemoryMax=4G
+CPUQuota=200%
+TasksMax=96
+LimitCORE=0
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+StandardOutput=null
+StandardError=journal
+SyslogIdentifier=corp-anonymizer
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=30
+
+[Install]
+WantedBy=multi-user.target

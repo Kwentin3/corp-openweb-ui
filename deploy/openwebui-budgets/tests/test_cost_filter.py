@@ -2,6 +2,7 @@
 
 import ast
 import copy
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from dataclasses import replace
 from decimal import Decimal
@@ -76,7 +77,10 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
                          (CHAT, NEXT_ANSWER): {"id": NEXT_ANSWER, "role": "assistant", "model": MODEL},
                          (CHILD_CHAT, CHILD_ANSWER): {"id": CHILD_ANSWER, "role": "assistant", "model": MODEL}}
         self.chats = SimpleNamespace(get_accessible_chat_by_id=AsyncMock(return_value=SimpleNamespace(user_id=USER)),
-            get_message_by_id_and_message_id=AsyncMock(side_effect=lambda chat, answer: self.messages.get((chat, answer))))
+            get_message_by_id_and_message_id=AsyncMock(side_effect=lambda chat, answer: self.messages.get((chat, answer))),
+            get_chat_by_id_and_user_id=AsyncMock(return_value=SimpleNamespace(user_id=USER, chat={"history": {"messages": {}}})),
+            get_messages_map_by_chat_id=AsyncMock(side_effect=lambda chat: {
+                mid: value for (cid, mid), value in self.messages.items() if cid == chat}))
         self.models = SimpleNamespace(get_model_by_id=AsyncMock(return_value=SimpleNamespace(base_model_id=None)))
         self.connection = AsyncMock(return_value=("http://proxy:4000/v1", SECRET, {}))
         modules = {name: module() for name in ("open_webui", "open_webui.models", "open_webui.routers", "open_webui.utils")}
@@ -84,6 +88,7 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
             "open_webui.env": module(VERSION="0.12.2"),
             "open_webui.models.chats": module(Chats=self.chats),
             "open_webui.models.models": module(Models=self.models),
+            "open_webui.models.config": module(Config=SimpleNamespace(get=AsyncMock(return_value=False))),
             "open_webui.routers.openai": module(get_openai_connection=self.connection),
             "open_webui.utils.model_ids": prefix_owner})
         self.patch = patch.dict(sys.modules, modules)
@@ -98,8 +103,181 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
                 "stream": True, "max_tokens": 5}
 
     async def sign(self, body=None):
-        return await self.filter.request(self.body() if body is None else body,
-            __user__=self.actor, __metadata__=self.metadata, __request__=self.request, __model__=self.model)
+        body = self.body() if body is None else body
+        request = self.request
+        if self.metadata.get("chat_id") == "":
+            from starlette.requests import Request
+            # Freeze the caller's HTTP bytes before the filter can mutate body.
+            raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            async def receive():
+                return {"type": "http.request", "body": raw, "more_body": False}
+            request = Request({"type": "http", "method": "POST", "path": "/api/chat/completions",
+                "headers": [(b"content-type", b"application/json")], "app": self.request.app,
+                "state": vars(self.request.state)}, receive)
+            await request.body()
+        return await self.filter.request(body,
+            __user__=self.actor, __metadata__=self.metadata, __request__=request, __model__=self.model)
+
+    async def test_response_barrier_flag_is_separate_and_binds_each_signed_round(self):
+        load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")
+        self.filter.valves.anonymizer_response_barrier = True
+        self.assertFalse(self.filter.valves.anonymizer_operations)
+        prepared = await self.sign()
+        self.assertTrue(await self.filter.provider_response_enabled(prepared, self.metadata, self.request, __provider_response_streaming__=False, __provider_response_completion__=None))
+        before = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]
+        before["response_accepted"] = True
+        await self.sign(prepared)
+        after = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]
+        self.assertNotEqual(before["receipt"]["producer"]["call_id"], after["receipt"]["producer"]["call_id"])
+        self.assertNotIn("response_accepted", after)
+
+    async def test_response_barrier_on_unsaved_api_binds_native_operation_and_preserves_input(self):
+        load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")
+        self.api_context()
+        self.filter.valves.anonymizer_response_barrier = True
+        for stream in (False, True):
+            body = self.body()
+            body["stream"] = stream
+            before = copy.deepcopy(body)
+            prepared = await self.sign(body)
+            self.assertEqual({key: value for key, value in prepared.items() if key != "litellm_metadata"}, before)
+            self.assertTrue(await self.filter.provider_response_enabled(prepared, self.metadata, self.request, __provider_response_streaming__=False, __provider_response_completion__=None))
+            claims = protocol.decode_api_call(prepared["litellm_metadata"]["owui_budget_provenance"], SECRET,
+                user_id=USER, model=MODEL)
+            self.assertEqual(claims["anonymizer"]["continuity"], "new")
+            self.assertEqual(claims["anonymizer"]["operations"]["fixture"]["operation"], "client_return")
+            private = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]
+            self.assertEqual(private["receipt"]["producer"], {"call_id": claims["jti"], "model": MODEL,
+                "operation_id": claims["operation_id"]})
+            self.assertIsNone(private["receipt"]["root_chat_id"])
+            self.assertNotIn("root_message_id", private)
+            self.assertNotIn("response_accepted", private)
+            event = {"choices": [{"message": {"content": "accepted"}}], "provider_specific_fields": {
+                "corporate_anonymizer_receipt": protocol.sign_anonymizer_receipt(SECRET, private["receipt"])}}
+            admitted = await self.filter.provider_response(event, prepared, self.metadata, self.request, __provider_response_streaming__=False, __provider_response_completion__=None)
+            self.assertEqual(admitted["choices"][0]["message"]["content"], "accepted")
+            self.assertNotIn("corporate_anonymizer_receipt", admitted["provider_specific_fields"])
+            self.chats.get_chat_by_id_and_user_id.assert_not_called()
+            self.chats.get_message_by_id_and_message_id.assert_not_called()
+
+    async def test_response_barrier_api_refuses_missing_receipt_and_resolved_executor(self):
+        load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")
+        self.api_context()
+        self.filter.valves.anonymizer_response_barrier = True
+        prepared = await self.sign()
+        with self.assertRaisesRegex(ValueError, "anonymizer_response_receipt_required"):
+            await self.filter.provider_response({"choices": [{"message": {"content": "withheld"}}]},
+                prepared, self.metadata, self.request, __provider_response_streaming__=False, __provider_response_completion__=None)
+        self.metadata["tools"] = {"fixture": {"callable": lambda: None}}
+        with self.assertRaisesRegex(ValueError, "anonymizer_api_return_context"):
+            await self.sign()
+
+    async def test_api_opaque_admission_uses_trusted_server_barrier_flag_before_signing(self):
+        load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")
+        self.api_context()
+        self.request.state.auth_type = "jwt"
+        self.filter.valves.anonymizer_response_barrier = True
+        body = self.body()
+        # Native Responses SSE returns these output items; the same-model
+        # history converter keeps encrypted reasoning in assistant.output.
+        body["messages"].insert(1, {"role": "assistant", "content": "prior answer", "output": [
+            {"type": "reasoning", "id": "rs-native", "summary": [], "encrypted_content": "opaque-exact-bytes"}]})
+        before = copy.deepcopy(body)
+        with self.assertRaisesRegex(ValueError, "anonymizer_api_opaque_history"):
+            await self.sign(body)
+        self.assertEqual(body, before)
+        self.assertNotIn(extension.ISSUED_SCOPE, self.metadata)
+        self.filter.valves.anonymizer_response_barrier = False
+        self.filter.valves.anonymizer_operations = True
+        self.metadata["anonymizer_response_barrier"] = True
+        signed = await self.sign(body)
+        self.assertEqual(signed["messages"], before["messages"])
+        claims = protocol.decode_api_call(signed["litellm_metadata"]["owui_budget_provenance"], SECRET,
+            user_id=USER, model=MODEL)
+        self.assertNotIn("continuity", claims["anonymizer"])
+
+    async def test_response_barrier_saved_chat_api_principal_keeps_chat_contract(self):
+        load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")
+        self.request.state.auth_type = "api_key"
+        self.request.state.user = self.user
+        self.request.state.metadata = self.metadata
+        self.filter.valves.anonymizer_response_barrier = True
+        prepared = await self.sign()
+        self.assertNotEqual(self.metadata[extension.ISSUED_SCOPE].get("category"), "api")
+        self.assertTrue(await self.filter.provider_response_enabled(prepared, self.metadata, self.request, __provider_response_streaming__=False, __provider_response_completion__=None))
+
+    async def test_response_barrier_on_other_native_connection_refuses_instead_of_exempting(self):
+        self.connection.return_value = ("https://unqualified-provider.invalid/v1", "synthetic-other-key", {})
+        prepared = await self.sign()
+        self.assertTrue(self.metadata[extension.SKIPPED_SCOPE])
+        self.assertNotIn("litellm_metadata", prepared)
+        self.filter.valves.anonymizer_response_barrier = True
+        with self.assertRaisesRegex(ValueError, "connection_not_qualified"):
+            await self.sign()
+        self.assertNotIn(extension.ISSUED_SCOPE, self.metadata)
+
+    async def test_native_anonymizer_peer_composes_with_existing_personal_signing(self):
+        load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")
+        tools = module(builtin=SimpleNamespace(search_web=lambda: None, fetch_url=lambda: None))
+        self.request.state.metadata = self.metadata
+        self.filter.valves.anonymizer_operations = True
+        with patch.dict(sys.modules, {"open_webui.tools": tools}):
+            prepared = await self.sign()
+        claims = protocol.decode_call(prepared["litellm_metadata"]["owui_budget_provenance"], SECRET,
+                                      user_id=USER, model=MODEL)
+        self.assertEqual((claims["sub"], claims["root_chat_id"]), (USER, CHAT))
+        self.assertEqual(claims["anonymizer"]["operations"], {})
+        self.assertEqual(prepared["messages"], self.body()["messages"])
+
+    async def test_native_followup_replaces_body_proof_and_verified_private_producer(self):
+        peer = load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")
+        source = native_root / "utils/middleware.py"
+        if not source.is_file():
+            self.skipTest("Exact native middleware source required for followup constructor")
+        self.assertEqual(__import__("hashlib").sha256(source.read_bytes()).hexdigest(),
+            "d0c6eb1d111db4f977da98d14f2f0f668b828729f304469cebb9d11d8cf35201")
+        url = "https://example.org/company"
+        async def search_web(query):
+            return json.dumps([{"link": url}])
+        builtin = module(builtin=SimpleNamespace(search_web=search_web, fetch_url=lambda: None))
+        spec = {"name": "search_web", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}}}
+        self.metadata["tools"] = {"search_web": {"tool_id": "builtin:search_web", "type": "builtin", "callable": search_web, "spec": spec}}
+        self.request.state.metadata = self.metadata
+        self.filter.valves.anonymizer_operations = True
+        body = self.body()
+        body["tools"] = [{"type": "function", "function": spec}]
+        with patch.dict(sys.modules, {"open_webui.tools": builtin}), \
+                patch.object(peer, "_record_native_execution", AsyncMock()):
+            first = await self.sign(body)
+            original_token = first["litellm_metadata"]["owui_budget_provenance"]
+            before = protocol.decode_call(original_token, SECRET, user_id=USER, model=MODEL)
+            result = await self.metadata["tools"]["search_web"]["callable"](query="example")
+            # Execute the exact normal native tool-loop shallow constructor.
+            tree = ast.parse(source.read_text(encoding="utf-8"))
+            assignment = next(node for node in ast.walk(tree) if isinstance(node, ast.Assign)
+                and any(isinstance(target, ast.Name) and target.id == "new_form_data" for target in node.targets)
+                and isinstance(node.value, ast.Dict) and {"model", "stream", "metadata"} <= {
+                    key.value for key in node.value.keys if isinstance(key, ast.Constant)})
+            namespace = {"form_data": first, "model_id": MODEL, "metadata": self.metadata}
+            exec(compile(ast.Module(body=[assignment], type_ignores=[]), str(source), "exec"), namespace)
+            following = namespace["new_form_data"]
+            following["messages"] = [*first["messages"], {"role": "assistant", "tool_calls": [{"id": "search-call",
+                "function": {"name": "search_web", "arguments": '{"query":"example"}'}}]},
+                {"role": "tool", "tool_call_id": "search-call", "content": result}]
+            expected_messages = copy.deepcopy(following["messages"])
+            self.assertEqual(following["litellm_metadata"]["owui_budget_provenance"], original_token)
+            self.assertIs(self.request.state.metadata, self.metadata)
+            self.assertIsNone(getattr(self.request.state, "litellm_metadata", None))
+            signed = await self.sign(following)
+            after = protocol.decode_call(signed["litellm_metadata"]["owui_budget_provenance"], SECRET, user_id=USER, model=MODEL)
+        self.assertNotEqual(before["jti"], after["jti"])
+        self.assertEqual(before["root_chat_id"], after["root_chat_id"])
+        self.assertEqual(before["anonymizer"]["url_hashes"], [])
+        self.assertEqual(after["anonymizer"]["url_hashes"], [__import__("hashlib").sha256(url.encode()).hexdigest()])
+        self.assertEqual(signed["messages"], expected_messages)
+        private = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]
+        self.assertEqual(private["receipt"]["producer"]["call_id"], after["jti"])
+        self.assertIsNone(getattr(self.request.state, "litellm_metadata", None))
 
     def api_context(self):
         self.metadata.update(chat_id="", message_id=None)
@@ -107,10 +285,28 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
         self.request.state.user = self.user
         self.request.state.metadata = self.metadata
 
+    async def test_api_supplied_schemas_are_same_caller_returns_without_server_executor(self):
+        load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")
+        self.api_context()
+        self.filter.valves.anonymizer_operations = True
+        for streaming in (False, True):
+            body = self.body()
+            body["stream"] = streaming
+            signed = await self.sign(body)
+            claims = protocol.decode_api_call(signed["litellm_metadata"]["owui_budget_provenance"], SECRET,
+                user_id=USER, model=MODEL)
+            self.assertEqual(claims["anonymizer"]["operations"], {"fixture": {
+                "operation": "client_return", "tool_id": "api:client_return",
+                "schema_digest": protocol.tool_schema_digest(body["tools"][0])}})
+        self.metadata["tools"] = {"fixture": {"callable": lambda: None}}
+        with self.assertRaisesRegex(ValueError, "anonymizer_api_return_context"):
+            await self.sign()
+
     async def test_api_signs_shared_account_preserves_complete_input_and_never_displays_chat_cost(self):
         self.api_context()
         operations, nonces = [], []
-        for streaming in (False, True):
+        for auth_type, streaming in ((kind, stream) for kind in ("api_key", "jwt") for stream in (False, True)):
+            self.request.state.auth_type = auth_type
             body = self.body()
             body.update(stream=streaming, temperature=0.2, tool_choice="auto")
             body["messages"] = [
@@ -145,8 +341,8 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
             self.assertIs(await self.filter.outlet(signed, __user__=self.actor, __metadata__=self.metadata,
                 __request__=self.request, __event_emitter__=emitter, __model__=self.model), signed)
             emitter.assert_not_called()
-        self.assertEqual(operations[0], operations[1])
-        self.assertNotEqual(nonces[0], nonces[1])
+        self.assertEqual(len(set(operations)), 1)
+        self.assertEqual(len(set(nonces)), 4)
         self.chats.get_accessible_chat_by_id.assert_not_called()
         self.chats.get_message_by_id_and_message_id.assert_not_called()
         previous = operations[-1]
@@ -158,7 +354,7 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
     async def test_api_signing_requires_native_auth_identity_metadata_and_no_partial_chat_or_task(self):
         self.api_context()
         native = self.request.state
-        cases = [(native, "auth_type", "jwt"), (native, "user", SimpleNamespace(id=OTHER)),
+        cases = [(native, "auth_type", "bearer"), (native, "user", SimpleNamespace(id=OTHER)),
             (native, "metadata", dict(self.metadata)), (native, "internal", True),
             (native, "direct", True), (native, extension.API_OPERATION, "not-a-uuid")]
         for target, name, value in cases:
@@ -250,6 +446,42 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(await self.filter.outlet(body, __metadata__=self.metadata,
             __user__=self.actor, __event_emitter__=emitter), body)
         emitter.assert_not_called()
+
+    async def test_privacy_barrier_rejects_direct_before_client_route_skip(self):
+        self.filter.valves.anonymizer_response_barrier = True
+        for model in ({"id": MODEL, "owned_by": "openai"},
+                      {"id": MODEL, "owned_by": "ollama"},
+                      {"id": MODEL, "owned_by": "arena"},
+                      {"id": MODEL, "owned_by": "openai", "pipe": {"id": "client-pipe"}}):
+            self.model = model
+            for server_direct, metadata_direct in ((True, False), (False, True)):
+                self.request.state.direct = server_direct
+                self.metadata["direct"] = metadata_direct
+                body = self.body()
+                before = copy.deepcopy(body)
+                with self.subTest(model=model, server_direct=server_direct):
+                    with self.assertRaisesRegex(ValueError, "unsupported_task_or_direct"):
+                        await self.sign(body)
+                    self.assertEqual(body, before)
+        self.connection.assert_not_awaited()
+        self.models.get_model_by_id.assert_not_awaited()
+        self.chats.get_accessible_chat_by_id.assert_not_awaited()
+
+    async def test_privacy_barrier_off_preserves_direct_nonprovider_and_pipe_skip(self):
+        self.filter.valves.anonymizer_response_barrier = False
+        self.request.state.direct = True
+        self.metadata["direct"] = True
+        self.metadata["anonymizer_response_barrier"] = True
+        for model in ({"id": MODEL, "owned_by": "ollama"},
+                      {"id": MODEL, "owned_by": "openai", "pipe": {"id": "client-pipe"}}):
+            self.model = model
+            body = self.body()
+            before = copy.deepcopy(body)
+            with self.subTest(model=model):
+                self.assertIs(await self.sign(body), body)
+                self.assertEqual(body, before)
+                self.assertTrue(self.metadata[extension.SKIPPED_SCOPE])
+        self.connection.assert_not_awaited()
 
     async def test_global_scope_skips_native_nonopenai_and_pipe_routes_without_changing_context(self):
         for model in ({"id": MODEL, "owned_by": "ollama"},
@@ -373,6 +605,7 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
         claims = protocol.decode_call(signed["litellm_metadata"]["owui_budget_provenance"], SECRET, user_id=USER, model=MODEL)
         self.assertEqual((claims["chat_id"], claims["answer_id"]), (CHILD_CHAT, CHILD_ANSWER))
         self.assertEqual((claims["root_chat_id"], claims["root_answer_id"]), (CHAT, ANSWER))
+        self.assertEqual(getattr(self.request.state, extension.ROOT_STATE, None), capsule)
         self.metadata["chat_context"][extension.ROOT_CAPSULE] = "imported-fake-root"
         # Reader tests also load the real module under its deployed alias.
         # Assert the class used by the Filter's native import, not an old load.
@@ -472,6 +705,133 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):await self.sign(body)
         self.assertEqual(parent_request.base_model_id, "gpt-6.1-sol")
         self.assertNotIn("litellm_metadata", body)
+
+    def arena_context(self):
+        wrapper = {"id": "arena-model", "owned_by": "arena"}
+        self.messages[(CHAT, ANSWER)]["model"] = wrapper["id"]
+        self.metadata.update(model=wrapper, selected_model_id=MODEL)
+        self.request.app.state.MODELS = {wrapper["id"]: wrapper, MODEL: self.model}
+        self.request.state.metadata = self.metadata
+        self.request.state.model_id = wrapper["id"]
+        return wrapper
+
+    async def test_native_arena_control_never_unlocks_content_before_the_signed_receipt(self):
+        load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")
+        self.arena_context()
+        self.filter.valves.anonymizer_response_barrier = True
+        prepared = await self.sign()
+        # Match native utils.chat: selection is removed from metadata before
+        # its local control prelude is prefixed to the real provider stream.
+        self.metadata.pop("selected_model_id")
+        producer = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]
+        writes = []
+
+        @asynccontextmanager
+        async def edit_message(chat_id, message_id):
+            writes.append((chat_id, message_id))
+            yield self.messages[(chat_id, message_id)]
+
+        self.chats.edit_message_output = edit_message
+        control = {"selected_model_id": MODEL}
+        self.assertIs(await self.filter.provider_response(control, prepared, self.metadata, self.request, __provider_response_streaming__=True, __provider_response_completion__='server-tools-v1'), control)
+        self.assertNotIn("response_accepted", producer)
+        self.assertEqual(writes, [])
+        with self.assertRaisesRegex(ValueError, "anonymizer_response_receipt_required"):
+            await self.filter.provider_response({"choices": [{"delta": {"content": "withheld"}}]},
+                prepared, self.metadata, self.request, __provider_response_streaming__=True, __provider_response_completion__='server-tools-v1')
+        self.assertNotIn("response_accepted", producer)
+        self.assertEqual(writes, [])
+        event = {"choices": [{"delta": {"content": "accepted"}}], "provider_specific_fields": {
+            "corporate_anonymizer_receipt": protocol.sign_anonymizer_receipt(SECRET, producer["receipt"])}}
+        admitted = await self.filter.provider_response(event, prepared, self.metadata, self.request, __provider_response_streaming__=True, __provider_response_completion__='server-tools-v1')
+        self.assertEqual(admitted["choices"][0]["delta"]["content"], "accepted")
+        self.assertTrue(producer["response_accepted"])
+        self.assertEqual(writes, [(CHAT, ANSWER)])
+        self.assertEqual(len(self.messages[(CHAT, ANSWER)]["meta"]["owui_anonymizer"]), 1)
+        self.assertNotIn("corporate_anonymizer_receipt", admitted["provider_specific_fields"])
+
+    async def test_native_arena_control_rejects_spoofed_scope_and_mixed_content(self):
+        load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")
+        for case in ("wrong_selection", "malformed_selection", "mixed_content", "client_wrapper", "stale_wrapper",
+                     "wrong_selected_cache", "wrong_request_model", "wrong_actor", "wrong_chat", "wrong_answer",
+                     "foreign_producer", "internal", "nonstream"):
+            with self.subTest(case=case):
+                self.metadata.update(user_id=USER, chat_id=CHAT, message_id=ANSWER, task=None, internal=False)
+                self.request.state.internal = False
+                wrapper = self.arena_context()
+                self.filter.valves.anonymizer_response_barrier = True
+                prepared = await self.sign()
+                self.metadata.pop("selected_model_id")
+                producer = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]
+                control = {"selected_model_id": MODEL}
+                if case == "wrong_selection": control["selected_model_id"] = "another-model"
+                elif case == "malformed_selection": control["selected_model_id"] = [MODEL]
+                elif case == "mixed_content": control["choices"] = [{"delta": {"content": "withheld"}}]
+                elif case == "client_wrapper": self.metadata["model"] = copy.deepcopy(wrapper)
+                elif case == "stale_wrapper": self.request.app.state.MODELS[wrapper["id"]] = copy.deepcopy(wrapper)
+                elif case == "wrong_selected_cache": self.request.app.state.MODELS[MODEL] = {"id": "foreign", "owned_by": "openai"}
+                elif case == "wrong_request_model": self.request.state.model_id = MODEL
+                elif case == "wrong_actor": self.metadata["user_id"] = OTHER
+                elif case == "wrong_chat": self.metadata["chat_id"] = CHILD_CHAT
+                elif case == "wrong_answer": self.metadata["message_id"] = NEXT_ANSWER
+                elif case == "foreign_producer": producer["receipt"]["actor_id"] = OTHER
+                elif case == "internal": self.request.state.internal = True
+                elif case == "nonstream": prepared["stream"] = False
+                with self.assertRaises(ValueError):
+                    await self.filter.provider_response(control, prepared, self.metadata, self.request, __provider_response_streaming__=True, __provider_response_completion__='server-tools-v1')
+                self.assertNotIn("response_accepted", producer)
+                self.assertNotIn("meta", self.messages[(CHAT, ANSWER)])
+
+    async def test_native_arena_control_does_not_select_the_response_barrier_when_off(self):
+        self.arena_context()
+        self.filter.valves.anonymizer_response_barrier = False
+        prepared = await self.sign()
+        self.assertFalse(await self.filter.provider_response_enabled(prepared, self.metadata, self.request, __provider_response_streaming__=True, __provider_response_completion__='server-tools-v1'))
+        self.assertFalse(hasattr(self.request.state, "_corp_anonymizer_native_producers"))
+
+    async def test_native_arena_signs_selected_provider_without_rewriting_saved_wrapper(self):
+        self.arena_context()
+        # The native saved-session branch shallow-copies per-answer metadata.
+        self.request.state.metadata = dict(self.metadata)
+        body = self.body()
+        before = copy.deepcopy(body)
+        prepared = await self.sign(body)
+        claims = protocol.decode_call(prepared["litellm_metadata"]["owui_budget_provenance"], SECRET,
+            user_id=USER, model=MODEL)
+        self.assertEqual(claims["answer_id"], ANSWER)
+        self.assertEqual(claims["root_chat_id"], CHAT)
+        self.assertEqual(self.messages[(CHAT, ANSWER)]["model"], "arena-model")
+        self.assertEqual({key: value for key, value in body.items() if key != "litellm_metadata"}, before)
+
+    async def test_arena_selection_requires_native_cached_objects_and_request_context(self):
+        for case in ("client_wrapper", "client_selection", "wrong_selection", "missing_selection",
+                     "wrong_request_model", "wrong_server_wrapper", "wrong_server_actor", "wrong_server_chat",
+                     "foreign_answer", "ordinary_wrapper", "nested_arena"):
+            with self.subTest(case=case):
+                wrapper = self.arena_context()
+                self.request.state.metadata = dict(self.metadata)
+                self.model["owned_by"] = "openai"
+                self.messages[(CHAT, ANSWER)].pop("user_id", None)
+                body = self.body()
+                if case == "client_wrapper": self.metadata["model"] = copy.deepcopy(wrapper)
+                elif case == "client_selection": self.request.app.state.MODELS[MODEL] = copy.deepcopy(self.model)
+                elif case == "wrong_selection": self.metadata["selected_model_id"] = "another-model"
+                elif case == "missing_selection": self.metadata.pop("selected_model_id")
+                elif case == "wrong_request_model": self.request.state.model_id = MODEL
+                elif case == "wrong_server_wrapper": self.request.state.metadata["model"] = copy.deepcopy(wrapper)
+                elif case == "wrong_server_actor": self.request.state.metadata["user_id"] = OTHER
+                elif case == "wrong_server_chat": self.request.state.metadata["chat_id"] = CHILD_CHAT
+                elif case == "foreign_answer": self.messages[(CHAT, ANSWER)]["user_id"] = OTHER
+                elif case == "ordinary_wrapper": wrapper["owned_by"] = "openai"
+                elif case == "nested_arena": self.model["owned_by"] = "arena"
+                # Non-provider models retain their existing early skip; exercise
+                # the new predicate directly for a nested Arena object.
+                if case == "nested_arena":
+                    self.assertFalse(extension.native_arena_answer(self.messages[(CHAT, ANSWER)], body,
+                        self.metadata, self.request, self.model))
+                else:
+                    with self.assertRaises(ValueError): await self.sign(body)
+                self.assertNotIn("litellm_metadata", body)
 
     async def test_ordinary_request_still_requires_its_saved_answer_model(self):
         body, _, _ = await self.community_worker(inherited_base="gpt-6.1-sol")

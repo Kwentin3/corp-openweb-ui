@@ -1,0 +1,76 @@
+[
+  {
+    "id": "mail",
+    "text": "Коллеги, направьте договор Иванову Ивану Ивановичу из ООО «Ромашка». Ответьте на ivan.petrov@example.org или позвоните +7 (495) 123-45-67.",
+    "expected": [
+      {"entity_type": "PERSON", "text": "Иванову Ивану Ивановичу"},
+      {"entity_type": "ORGANIZATION", "text": "ООО «Ромашка»"},
+      {"entity_type": "EMAIL_ADDRESS", "text": "ivan.petrov@example.org"},
+      {"entity_type": "PHONE_RF", "text": "+7 (495) 123-45-67"}
+    ]
+  },
+  {
+    "id": "contract",
+    "text": "Договор № 34/2026. Заказчик ООО «Вектор», ИНН 7707083893, ОГРН 1027700132195, КПП 770701001. Директор Петрова Анна Сергеевна действует на основании устава. Паспорт 45 05 678901. СНИЛС 112-233-445 95.",
+    "expected": [
+      {"entity_type": "ORGANIZATION", "text": "ООО «Вектор»"},
+      {"entity_type": "INN_RU", "text": "7707083893"},
+      {"entity_type": "OGRN", "text": "1027700132195"},
+      {"entity_type": "KPP_RU", "text": "770701001"},
+      {"entity_type": "PERSON", "text": "Петрова Анна Сергеевна"},
+      {"entity_type": "PASSPORT_RF", "text": "45 05 678901"},
+      {"entity_type": "SNILS", "text": "112-233-445 95"}
+    ]
+  },
+  {
+    "id": "table",
+    "text": "Контрагент\tСотрудник\tРеквизиты\nООО «Север»\tСидоров Пётр Алексеевич\tИНН 500100732259\nр/с 40702810900000000001; БИК: 044525225; к/с 30101810400000000225\nКарта Visa 4111 1111 1111 1111. Карта Мир 2200 0000 0000 0004.",
+    "expected": [
+      {"entity_type": "ORGANIZATION", "text": "ООО «Север»"},
+      {"entity_type": "PERSON", "text": "Сидоров Пётр Алексеевич"},
+      {"entity_type": "INN_RU", "text": "500100732259"},
+      {"entity_type": "BANK_ACCOUNT_RF", "text": "40702810900000000001"},
+      {"entity_type": "BIK_RU", "text": "044525225"},
+      {"entity_type": "BANK_ACCOUNT_RF", "text": "30101810400000000225"},
+      {"entity_type": "CREDIT_CARD", "text": "4111 1111 1111 1111"},
+      {"entity_type": "CREDIT_CARD", "text": "2200 0000 0000 0004"}
+    ]
+  },
+  {
+    "id": "ocr_text",
+    "text": "АКТ\nПолучатель: ИП Кузнецов Алексей Павлович\nОГРНИП 304500116000157\nСерия паспорта: 4505 678901\nТел.: 8 916 123 45 67\nПочта: alexey.kuznetsov@example.org",
+    "expected": [
+      {"entity_type": "PERSON", "text": "Кузнецов Алексей Павлович"},
+      {"entity_type": "OGRNIP", "text": "304500116000157"},
+      {"entity_type": "PASSPORT_RF", "text": "4505 678901"},
+      {"entity_type": "PHONE_RF", "text": "8 916 123 45 67"},
+      {"entity_type": "EMAIL_ADDRESS", "text": "alexey.kuznetsov@example.org"}
+    ]
+  },
+  {
+    "id": "hard_names_and_ocr_errors",
+    "text": "Согласовать с И. И. Ивановым и Смирновой Марией\nВикторовной. ООО РОМАШКА-СЕРВИС: ИНН 77О7О83893. Паспорт 45O5 6789O1. Адрес: г. Москва, ул. Лесная, д. 7, кв. 12.",
+    "expected": [
+      {"entity_type": "PERSON", "text": "И. И. Ивановым"},
+      {"entity_type": "PERSON", "text": "Смирновой Марией\nВикторовной"},
+      {"entity_type": "ORGANIZATION", "text": "ООО РОМАШКА-СЕРВИС"},
+      {"entity_type": "INN_RU", "text": "77О7О83893"},
+      {"entity_type": "PASSPORT_RF", "text": "45O5 6789O1"},
+      {"entity_type": "LOCATION", "text": "г. Москва, ул. Лесная, д. 7, кв. 12"}
+    ]
+  },
+  {
+    "id": "negative_business_numbers",
+    "text": "Заказ 2026120201, версия 1.2.3, сумма 150000 рублей, срок 30 дней. Код партии 1234567890. Показатель 0.85. ИНН с ошибкой: 7707083892.",
+    "expected": [{"entity_type": "INN_RU", "text": "7707083892"}]
+  },
+  {
+    "id": "unicode_offsets_and_repeated_person",
+    "text": "🙂 Иван Иванов сообщил: Иван Иванов подписал акт. Контакт user+tag@example.org.",
+    "expected": [
+      {"entity_type": "PERSON", "text": "Иван Иванов", "occurrence": 1},
+      {"entity_type": "PERSON", "text": "Иван Иванов", "occurrence": 2},
+      {"entity_type": "EMAIL_ADDRESS", "text": "user+tag@example.org"}
+    ]
+  }
+]

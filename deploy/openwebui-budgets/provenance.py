@@ -9,6 +9,10 @@ scope from the existing server owners. They are not replay/payment receipts.
 from __future__ import annotations
 
 import time
+import hashlib
+import hmac
+import json
+import re
 from uuid import UUID, uuid4
 
 import jwt
@@ -25,7 +29,472 @@ _COMMON = {"schema", "iss", "aud", "sub", "jti", "iat", "exp"}
 _ROOT_IDS = {"root_chat_id", "root_answer_id"}
 _CALL_IDS = {"chat_id", "answer_id", *_ROOT_IDS}
 _SERVICE_IDS = {"payer_id", "chat_id"}
-SERVICE_TASKS = frozenset({"title_generation", "tags_generation", "follow_up_generation"})
+SERVICE_TASKS = frozenset({"title_generation", "tags_generation", "follow_up_generation", "query_generation"})
+ANONYMIZER_OPERATIONS = frozenset({"research_search", "research_fetch", "office_finalize_docx",
+    "office_finalize_xlsx", "office_finalize_pptx", "delegate", "client_return"})
+ANONYMIZER_MAX_URL_HASHES = 512
+MAX_PROVENANCE_TOKEN_BYTES = 65536
+ANONYMIZER_RECEIPT_MAX_MARKERS = 4096
+ANONYMIZER_CHECKPOINT_MAX_BYTES = 6 * 1024 * 1024
+ANONYMIZER_CHECKPOINT_FIELD = "corporate_anonymizer_checkpoint"
+ANONYMIZER_CHECKPOINT_INPUT = "owui_anonymizer_checkpoints"
+
+# Explicit disclosure approval, GOAL623 / 7 Dec 2026: this reviewed operational
+# Skill body only. ACL, server origin and a caller's recalculated hash are not
+# disclosure permission. Retire/requalify when its content changes. Wrapper
+# metadata, resource hints and surrounding instructions always remain data.
+PUBLIC_SKILL_ID = "artifact-workflow"
+PUBLIC_SKILL_CONTENT_SHA256 = "c3abf17750e03a943e1b98c6ae0efd24e0d8b297e5b3b1bb6953181723c6a14d"
+
+
+def public_skill_release(descriptor: dict) -> bool:
+    return (descriptor.get("id") == PUBLIC_SKILL_ID
+        and descriptor.get("content_sha256") == PUBLIC_SKILL_CONTENT_SHA256)
+
+
+def anonymizer_checkpoint_digest(checkpoint: str) -> str:
+    """Bind an opaque native Fernet token without giving the portal its key."""
+    _check(isinstance(checkpoint, str) and 0 < len(checkpoint) <= ANONYMIZER_CHECKPOINT_MAX_BYTES
+           and checkpoint.isascii())
+    return hashlib.sha256(checkpoint.encode("ascii")).hexdigest()
+
+
+def anonymizer_checkpoint_bundle_digest(bundle: list) -> str:
+    """One bounded internal bulk field; JWT/receipt still carry only digests."""
+    _check(isinstance(bundle, list))
+    total = 2
+    for item in bundle:
+        _check(isinstance(item, dict) and set(item) == {"receipt", "checkpoint"}
+               and isinstance(item["receipt"], dict))
+        _check(anonymizer_checkpoint_digest(item["checkpoint"]) == item["receipt"].get("checkpoint_sha256"))
+        receipt_bytes = len(json.dumps(item["receipt"], ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode())
+        _check(receipt_bytes <= MAX_PROVENANCE_TOKEN_BYTES)
+        total += len(item["checkpoint"]) + receipt_bytes
+        _check(total <= ANONYMIZER_CHECKPOINT_MAX_BYTES)
+    raw = json.dumps(bundle, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    _check(len(raw) <= ANONYMIZER_CHECKPOINT_MAX_BYTES)
+    return hashlib.sha256(raw).hexdigest()
+
+
+def anonymizer_opaque_bindings(value: dict) -> list[str]:
+    """Hash only native opaque/signature slots, never ordinary JSON keys.
+
+    Responses summaries stay visible text; the encrypted item ID/content is its
+    opaque handle. Signed thinking binds its actual text as well as signature.
+    These are source proofs, not evidence that arbitrary ciphertext is safe.
+    """
+    found = set()
+    def bind(item):
+        if not isinstance(item, dict):
+            return
+        proof = None
+        if item.get("type") == "reasoning" and item.get("encrypted_content"):
+            proof = {key: item.get(key) for key in ("type", "id", "encrypted_content")}
+        elif item.get("type") == "redacted_thinking" and item.get("data"):
+            proof = {"type": "redacted_thinking", "data": item["data"]}
+        elif item.get("signature") and (item.get("type") == "thinking" or item.get("format") == "anthropic-claude-v1"):
+            proof = {"type": "signed_thinking", "signature": item["signature"],
+                     "text": item.get("thinking", item.get("text", ""))}
+        if proof is not None:
+            found.add(hashlib.sha256(json.dumps(proof, ensure_ascii=False, sort_keys=True,
+                separators=(",", ":"), allow_nan=False).encode()).hexdigest())
+        for key in ("output", "reasoning_items", "thinking_blocks", "reasoning_details"):
+            for child in item.get(key) or []:
+                bind(child)
+        provider = item.get("provider_specific_fields") or {}
+        for invocation in provider.get("server_side_tool_invocations") or []:
+            if not isinstance(invocation, dict):
+                continue
+            for signature, field in (("thought_signature", "args"), ("response_thought_signature", "response")):
+                if invocation.get(signature):
+                    proof = {"type": signature, "signature": invocation[signature], "value": invocation.get(field)}
+                    found.add(hashlib.sha256(json.dumps(proof, ensure_ascii=False, sort_keys=True,
+                        separators=(",", ":"), allow_nan=False).encode()).hexdigest())
+    bind(value)
+    bind(value.get("item"))
+    bind(value.get("response"))
+    for key in ("messages", "input"):
+        for item in value.get(key) or []:
+            bind(item)
+    for choice in value.get("choices") or []:
+        bind(choice.get("message") or choice.get("delta") or {})
+    return sorted(found)
+
+
+def execution_arguments_digest(arguments: dict) -> str:
+    """Bind the actual parsed executor arguments without storing originals."""
+    _check(isinstance(arguments, dict))
+    return hashlib.sha256(json.dumps(arguments, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+
+def _anonymizer_response_roles(value):
+    """Bound a data-free standard schema projection, independent of row count."""
+    _check(isinstance(value, dict) and set(value) == {"schema_id", "schema_sha256", "projection"})
+    identifier = value["schema_id"]
+    _check(isinstance(identifier, str) and 0 < len(identifier) <= 256 and all(ord(c) >= 32 for c in identifier))
+    _sha256(value["schema_sha256"])
+    count = 0
+    def projection(node, depth=0):
+        nonlocal count
+        count += 1
+        _check(count <= 256 and depth <= 16 and isinstance(node, dict)
+               and set(node) <= {"properties", "items", "anyOf", "oneOf", "allOf"})
+        result = {}
+        if "properties" in node:
+            properties = node["properties"]
+            _check(isinstance(properties, dict) and len(properties) <= 64
+                   and all(isinstance(key, str) and 0 < len(key) <= 128 for key in properties))
+            result["properties"] = {key: projection(child, depth + 1) for key, child in properties.items()}
+        if "items" in node:
+            result["items"] = projection(node["items"], depth + 1)
+        for keyword in ("anyOf", "oneOf", "allOf"):
+            if keyword in node:
+                branches = node[keyword]
+                _check(isinstance(branches, list) and 0 < len(branches) <= 16)
+                result[keyword] = [projection(child, depth + 1) for child in branches]
+        return result
+    normalized = projection(value["projection"])
+    _check(normalized)
+    return {"schema_id": identifier, "schema_sha256": value["schema_sha256"], "projection": normalized}
+
+
+def _anonymizer_receipt_payload(value: dict) -> dict:
+    """One bounded representation for model inventory and native source proofs."""
+    required = {"schema", "actor_id", "root_chat_id", "context_id", "producer", "inventory",
+                "url_hashes", "protocol_calls", "executions"}
+    _check(isinstance(value, dict) and required <= set(value)
+           and set(value) <= required | {"request_sha256", "native_api", "checkpoint_sha256", "opaque_protocol", "response_terminal"})
+    if "response_terminal" in value:
+        terminal = value["response_terminal"]
+        _check(isinstance(terminal, dict))
+        api = terminal.get("native_api")
+        _check(api in ("acompletion", "aresponses"))
+        _check(isinstance(terminal.get("id"), str) and 0 < len(terminal["id"]) <= 1024
+               and not any(char.isspace() or ord(char) < 32 for char in terminal["id"]))
+        if api == "aresponses":
+            _check(set(terminal) == {"native_api", "id", "status"} and terminal["status"] == "completed")
+        else:
+            _check(set(terminal) == {"native_api", "id", "index", "finish_reason"}
+                   and type(terminal["index"]) is int and terminal["index"] == 0
+                   and terminal["finish_reason"] in ("stop", "tool_calls"))
+        _check("native_api" not in value or value["native_api"] == api)
+    if "checkpoint_sha256" in value:
+        _sha256(value["checkpoint_sha256"])
+    if "opaque_protocol" in value:
+        _check(isinstance(value["opaque_protocol"], list) and "checkpoint_sha256" in value
+               and "request_sha256" in value and all(isinstance(item, str) for item in value["opaque_protocol"]))
+        _check(len(set(value["opaque_protocol"])) == len(value["opaque_protocol"]))
+        for digest in value["opaque_protocol"]:
+            _sha256(digest)
+    _check(("request_sha256" in value) == ("native_api" in value))
+    if "request_sha256" in value:
+        _sha256(value["request_sha256"])
+        _check(value["native_api"] in ("acompletion", "aresponses"))
+    _check(type(value["schema"]) is int and value["schema"] == 1)
+    for name in ("actor_id", "context_id"):
+        _uuid(value[name])
+    producer = value["producer"]
+    _check(isinstance(producer, dict) and set(producer) in (
+        {"call_id", "model", "operation_id"},
+        {"call_id", "model", "chat_id", "message_id"},
+        {"call_id", "model", "chat_id", "message_id", "service_task"}))
+    if "checkpoint_sha256" in value:
+        _check("operation_id" not in producer and "service_task" not in producer)
+    _uuid(producer["call_id"])
+    if "operation_id" in producer:
+        _uuid(producer["operation_id"])
+        _check(value["root_chat_id"] is None and value["context_id"] == producer["operation_id"]
+               and value["executions"] == {})
+    else:
+        _uuid(value["root_chat_id"])
+        _uuid(producer["chat_id"])
+    if "service_task" in producer:
+        _check(producer["service_task"] in SERVICE_TASKS and producer["message_id"] is None
+               and value["root_chat_id"] == value["context_id"] == producer["chat_id"]
+               and value["protocol_calls"] == {} and value["executions"] == {})
+    elif "operation_id" not in producer:
+        _uuid(producer["message_id"])
+    _model(producer["model"])
+    _anonymizer_inventory(value["inventory"])
+    validate_anonymizer_context({"operations": {}, "url_hashes": value["url_hashes"]})
+    _anonymizer_protocol_calls(value["protocol_calls"])
+    executions = value["executions"]
+    _check(isinstance(executions, dict) and len(executions) <= 64)
+    for execution_id, descriptor in executions.items():
+        _uuid(execution_id)
+        _check(isinstance(descriptor, dict))
+        kind = descriptor.get("kind")
+        _check(isinstance(kind, str) and kind in {"masked_office", "office_response", "research_search", "research_fetch"})
+        fields = {"name", "arguments_sha256", "text_sha256", "kind"}
+        fields |= {"file_id", "source_sha256"} if kind in {"masked_office", "office_response"} else {"url_hashes"}
+        if "response_roles" in descriptor:
+            _check(kind in {"masked_office", "office_response"})
+            fields.add("response_roles")
+            _anonymizer_response_roles(descriptor["response_roles"])
+        _check(kind != "office_response" or "response_roles" in descriptor)
+        _check(set(descriptor) == fields)
+        _model(descriptor["name"])
+        for key in ("arguments_sha256", "text_sha256"):
+            _sha256(descriptor[key])
+        if kind in {"masked_office", "office_response"}:
+            _uuid(descriptor["file_id"])
+            _sha256(descriptor["source_sha256"])
+        else:
+            validate_anonymizer_context({"operations": {}, "url_hashes": descriptor["url_hashes"]})
+            _check(set(descriptor["url_hashes"]) <= set(value["url_hashes"]))
+    encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    _check(len(encoded) + len(',"signature":"') + 65 <= MAX_PROVENANCE_TOKEN_BYTES)
+    return json.loads(encoded)
+
+
+def _anonymizer_inventory(inventory) -> None:
+    _check(isinstance(inventory, list) and len(inventory) <= ANONYMIZER_RECEIPT_MAX_MARKERS
+           and all(isinstance(item, str) and 0 < len(item) <= 256 for item in inventory)
+           and len(set(inventory)) == len(inventory))
+    if inventory:
+        from anonymizer_context import MARKER
+        _check(all(MARKER.fullmatch(item) for item in inventory))
+
+
+def _anonymizer_protocol_calls(calls) -> None:
+    _check(isinstance(calls, dict) and len(calls) <= 64)
+    for call_id, descriptor in calls.items():
+        _check(isinstance(call_id, str) and 0 < len(call_id) <= MAX_PROVENANCE_TOKEN_BYTES
+               and all(ord(char) >= 32 for char in call_id))
+        _check(isinstance(descriptor, dict) and set(descriptor) == {"name", "arguments_sha256"})
+        _model(descriptor["name"])
+        _sha256(descriptor["arguments_sha256"])
+
+
+def _sha256(value) -> None:
+    _check(isinstance(value, str) and len(value) == 64 and all(char in "0123456789abcdef" for char in value))
+
+
+def sign_anonymizer_receipt(secret: str, value: dict) -> dict:
+    """Content-bound history evidence, without originals or an access-token TTL."""
+    _secret(secret)
+    payload = _anonymizer_receipt_payload(value)
+    encoded = b"anonymizer-receipt-v1\x00" + json.dumps(payload, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":")).encode()
+    return {**payload, "signature": hmac.new(secret.encode(), encoded, hashlib.sha256).hexdigest()}
+
+
+def verify_anonymizer_receipt(secret: str, value: dict, *, actor_id: str, root_chat_id: str | None) -> dict:
+    _check(isinstance(value, dict) and "signature" in value)
+    signature = value["signature"]
+    _sha256(signature)
+    expected = sign_anonymizer_receipt(secret, {key: item for key, item in value.items() if key != "signature"})
+    _check(hmac.compare_digest(expected["signature"], signature)
+           and expected["actor_id"] == actor_id and expected["root_chat_id"] == root_chat_id)
+    return expected
+
+
+def merge_anonymizer_receipts(secret: str, left: dict, right: dict) -> dict:
+    """Merge the same verified producer; conflicting immutable source IDs fail."""
+    actor, root = right.get("actor_id"), right.get("root_chat_id")
+    first = verify_anonymizer_receipt(secret, left, actor_id=actor, root_chat_id=root)
+    second = verify_anonymizer_receipt(secret, right, actor_id=actor, root_chat_id=root)
+    _check(first["producer"] == second["producer"] and first["context_id"] == second["context_id"])
+    result = {key: item for key, item in second.items() if key != "signature"}
+    if "response_terminal" in first:
+        _check("response_terminal" not in second or first["response_terminal"] == second["response_terminal"])
+        result["response_terminal"] = first["response_terminal"]
+    if "request_sha256" in first:
+        _check("request_sha256" not in second or (first["request_sha256"], first["native_api"])
+               == (second["request_sha256"], second["native_api"]))
+        result.update(request_sha256=first["request_sha256"], native_api=first["native_api"])
+    if "checkpoint_sha256" not in second and "checkpoint_sha256" in first:
+        result["checkpoint_sha256"] = first["checkpoint_sha256"]
+    if "opaque_protocol" in first or "opaque_protocol" in second:
+        result["opaque_protocol"] = sorted(set(first.get("opaque_protocol", [])) | set(second.get("opaque_protocol", [])))
+    for field in ("inventory", "url_hashes"):
+        result[field] = sorted(set(first[field]) | set(second[field]))
+    for field in ("protocol_calls", "executions"):
+        _check(all(key not in second[field] or second[field][key] == item for key, item in first[field].items()))
+        result[field] = {**first[field], **second[field]}
+    return sign_anonymizer_receipt(secret, result)
+
+
+def office_artifact_binding(secret: str, *, actor_id: str, root_chat_id: str, file_id: str,
+                            sha256: str, format: str, stage: str, baseline: dict | None = None) -> dict:
+    """Sign classification in the existing native File.meta, not a second registry.
+
+    This is a content-bound classification, not an access token: it has no
+    lifetime independent of its file bytes. The consumer still checks native
+    ownership and the actual file digest on every use. No original text is stored.
+    """
+    _secret(secret)
+    for value in (actor_id, root_chat_id, file_id):
+        _uuid(value)
+    _check(isinstance(sha256, str) and len(sha256) == 64 and all(c in "0123456789abcdef" for c in sha256))
+    _check(isinstance(format, str) and format in {"docx", "xlsx", "pptx"}
+           and isinstance(stage, str) and stage in {"masked", "final"})
+    value = {"schema": 1, "actor_id": actor_id, "root_chat_id": root_chat_id, "file_id": file_id,
+             "sha256": sha256, "format": format, "stage": stage}
+    if baseline is not None:
+        _check(isinstance(baseline, dict) and set(baseline) == {"file_id", "sha256"})
+        _uuid(baseline["file_id"])
+        _sha256(baseline["sha256"])
+        value["baseline"] = dict(baseline)
+    payload = b"office-anonymizer-artifact-v1\x00" + json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    return {**value, "signature": hmac.new(secret.encode(), payload, hashlib.sha256).hexdigest()}
+
+
+def verify_office_artifact(secret: str, value: dict, *, actor_id: str, root_chat_id: str,
+                           file_id: str, sha256: str) -> dict:
+    required = {"schema", "actor_id", "root_chat_id", "file_id", "sha256", "format", "stage", "signature"}
+    _check(isinstance(value, dict) and required <= set(value) and set(value) <= required | {"baseline"})
+    _check(type(value["schema"]) is int and value["schema"] == 1)
+    expected = office_artifact_binding(secret, actor_id=actor_id, root_chat_id=root_chat_id,
+        file_id=file_id, sha256=sha256, format=value["format"], stage=value["stage"], baseline=value.get("baseline"))
+    _check(isinstance(value["signature"], str) and hmac.compare_digest(expected["signature"], value["signature"]))
+    _check(value == expected)
+    return expected
+
+
+def office_approved_baseline_binding(secret: str, *, file_id: str, sha256: str, media_sha256: dict) -> dict:
+    """Classify explicitly approved static bytes; native File ACL remains owner.
+
+    This contains no user/root access grant and is not inferred from a template
+    name. Every use checks the exact approved file bytes and ordinary native ACL.
+    """
+    _secret(secret)
+    _uuid(file_id)
+    _sha256(sha256)
+    _check(isinstance(media_sha256, dict) and len(media_sha256) <= 32)
+    for part, digest in media_sha256.items():
+        _check(isinstance(part, str) and part.startswith("word/media/") and ".." not in part and len(part) <= 256)
+        _sha256(digest)
+    value = {"schema": 1, "file_id": file_id, "sha256": sha256, "format": "docx", "stage": "approved_baseline",
+             "static_text_approved": True, "media_sha256": dict(media_sha256)}
+    encoded = b"office-approved-baseline-v1\x00" + json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    return {**value, "signature": hmac.new(secret.encode(), encoded, hashlib.sha256).hexdigest()}
+
+
+def verify_office_approved_baseline(secret: str, value: dict, *, file_id: str, sha256: str) -> dict:
+    _check(isinstance(value, dict) and set(value) == {"schema", "file_id", "sha256", "format", "stage",
+        "static_text_approved", "media_sha256", "signature"})
+    _check(type(value["schema"]) is int and value["schema"] == 1 and value["static_text_approved"] is True)
+    expected = office_approved_baseline_binding(secret, file_id=file_id, sha256=sha256, media_sha256=value["media_sha256"])
+    _check(isinstance(value["signature"], str) and hmac.compare_digest(expected["signature"], value["signature"]))
+    _check(value == expected)
+    return expected
+
+
+def tool_schema_digest(schema: dict) -> str:
+    """One representation for the native CC and Responses function schemas."""
+    _check(isinstance(schema, dict))
+    spec = schema.get("function", schema)
+    _check(isinstance(spec, dict) and isinstance(spec.get("name"), str))
+    normalized = {"name": spec["name"], "description": spec.get("description", ""),
+                  "parameters": spec.get("parameters", {}), "strict": spec.get("strict", False)}
+    return hashlib.sha256(json.dumps(normalized, ensure_ascii=False, sort_keys=True,
+                                    separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def validate_anonymizer_context(value: dict) -> dict:
+    """Bound signed operation permissions; this does not establish their origin."""
+    _check(isinstance(value, dict) and {"operations", "url_hashes"} <= set(value)
+           and set(value) <= {"operations", "url_hashes", "images", "trusted_inputs", "inventory", "protocol_calls", "continuity", "checkpoint_sha256", "saved_checkpoint", "schema_roles", "public_skill"})
+    operations, urls = value["operations"], value["url_hashes"]
+    _check(isinstance(operations, dict) and len(operations) <= 32)
+    for name, descriptor in operations.items():
+        _model(name)
+        _check(isinstance(descriptor, dict)
+               and {"operation", "tool_id", "schema_digest"} <= set(descriptor)
+               and set(descriptor) <= {"operation", "tool_id", "schema_digest", "files"})
+        _check(isinstance(descriptor["operation"], str) and descriptor["operation"] in ANONYMIZER_OPERATIONS)
+        _model(descriptor["tool_id"])
+        digest = descriptor["schema_digest"]
+        _check(isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest))
+        if "files" in descriptor:
+            _check(descriptor["operation"].startswith("office_finalize_") and isinstance(descriptor["files"], dict)
+                   and len(descriptor["files"]) <= 32)
+            for file_id, file_hash in descriptor["files"].items():
+                _uuid(file_id)
+                _check(isinstance(file_hash, str) and len(file_hash) == 64 and all(c in "0123456789abcdef" for c in file_hash))
+    _check(isinstance(urls, list) and len(urls) <= ANONYMIZER_MAX_URL_HASHES)
+    _check(all(isinstance(url, str) and len(url) == 64 and all(c in "0123456789abcdef" for c in url) for url in urls))
+    _check(len(set(urls)) == len(urls))
+    result = {"operations": {name: {**item, **({"files": item["files"].copy()} if "files" in item else {})}
+                             for name, item in operations.items()}, "url_hashes": list(urls)}
+    if "public_skill" in value:
+        piece = value["public_skill"]
+        _check(isinstance(piece, dict) and set(piece) == {
+            "id", "version_id", "content_sha256"})
+        _model(piece["id"])
+        _uuid(piece["version_id"])
+        _sha256(piece["content_sha256"])
+        result["public_skill"] = dict(piece)
+    if "schema_roles" in value:
+        roles = value["schema_roles"]
+        _check(isinstance(roles, dict))
+        for name, descriptor in roles.items():
+            _model(name)
+            _check(isinstance(descriptor, dict) and "schema_digest" in descriptor
+                   and set(descriptor) <= {"schema_digest", "properties", "name", "public_schema"})
+            _sha256(descriptor["schema_digest"])
+            _check("name" not in descriptor or descriptor["name"] is True)
+            # Disclosure permission is separate from public dispatch identity.
+            # The issuer obtains it from the qualified immutable source owner.
+            _check("public_schema" not in descriptor or
+                   descriptor["public_schema"] is True and descriptor.get("name") is True)
+            properties = descriptor.get("properties", [])
+            _check(isinstance(properties, list) and len(properties) <= 2
+                   and all(isinstance(key, str) for key in properties)
+                   and len(set(properties)) == len(properties))
+            _check(all(0 < len(key) <= 128
+                       and re.fullmatch(r"[!#$%&'*+.^_\x60|~0-9A-Za-z-]+", key)
+                       for key in properties))
+            _check(properties or descriptor.get("name") is True)
+        result["schema_roles"] = {name: {**item, **({"properties": list(item["properties"])}
+            if "properties" in item else {})} for name, item in roles.items()}
+    if "images" in value:
+        images = value["images"]
+        _check(isinstance(images, dict) and set(images) == {"user_original_sha256", "masked_office_sha256"})
+        for hashes in images.values():
+            _check(isinstance(hashes, list) and len(hashes) <= 32)
+            _check(all(isinstance(item, str) and len(item) == 64 and all(c in "0123456789abcdef" for c in item)
+                       for item in hashes))
+            _check(len(hashes) == len(set(hashes)))
+        result["images"] = {key: list(hashes) for key, hashes in images.items()}
+    if "trusted_inputs" in value:
+        inputs = value["trusted_inputs"]
+        _check(isinstance(inputs, dict) and len(inputs) <= 64)
+        for call_id, descriptor in inputs.items():
+            # Opaque provider IDs may carry a thought signature. The existing
+            # signed-token total bound applies; never truncate their bytes.
+            _check(isinstance(call_id, str) and 0 < len(call_id) <= MAX_PROVENANCE_TOKEN_BYTES and all(ord(c) >= 32 for c in call_id))
+            _check(isinstance(descriptor, dict)
+                   and {"text_sha256", "kind", "file_id", "source_sha256"} <= set(descriptor)
+                   and set(descriptor) <= {"text_sha256", "kind", "file_id", "source_sha256", "response_roles"}
+                   and descriptor["kind"] in {"masked_office", "office_response"})
+            _check(descriptor["kind"] != "office_response" or "response_roles" in descriptor)
+            if "response_roles" in descriptor:
+                _anonymizer_response_roles(descriptor["response_roles"])
+            _uuid(descriptor["file_id"])
+            for key in ("text_sha256", "source_sha256"):
+                digest = descriptor[key]
+                _check(isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest))
+        result["trusted_inputs"] = {call_id: {**descriptor, **({"response_roles": _anonymizer_response_roles(descriptor["response_roles"])}
+            if "response_roles" in descriptor else {})} for call_id, descriptor in inputs.items()}
+    if "inventory" in value:
+        _anonymizer_inventory(value["inventory"])
+        result["inventory"] = list(value["inventory"])
+    if "protocol_calls" in value:
+        _anonymizer_protocol_calls(value["protocol_calls"])
+        result["protocol_calls"] = {call_id: dict(item) for call_id, item in value["protocol_calls"].items()}
+    if "continuity" in value:
+        _check(value["continuity"] in ("new", "existing"))
+        result["continuity"] = value["continuity"]
+    if "checkpoint_sha256" in value:
+        _sha256(value["checkpoint_sha256"])
+        result["checkpoint_sha256"] = value["checkpoint_sha256"]
+    if "saved_checkpoint" in value:
+        _check(value["saved_checkpoint"] is True)
+        result["saved_checkpoint"] = True
+    return result
 
 
 class ProtocolError(ValueError):
@@ -65,6 +534,10 @@ def _validate(claims: dict, audience: str, limit: int) -> None:
         ids = _CALL_IDS if audience == CALL_AUDIENCE else _ROOT_IDS
         fields = {"model"} if audience == CALL_AUDIENCE else set()
     expected = _COMMON | ids | fields
+    if "anonymizer" in claims:
+        _check(audience in (CALL_AUDIENCE, API_AUDIENCE, SERVICE_AUDIENCE))
+        validate_anonymizer_context(claims["anonymizer"])
+        expected.add("anonymizer")
     _check(set(claims) == expected)
     _check(type(claims["schema"]) is int and claims["schema"] == 1)
     _check(claims["iss"] == ISSUER and claims["aud"] == audience)
@@ -144,7 +617,7 @@ def _encode(secret: str, *, audience: str, limit: int, user_id: str,
 
 def _decode(token: str, secret: str, audience: str, limit: int) -> dict:
     _secret(secret)
-    _check(isinstance(token, str) and 0 < len(token) <= 4096)
+    _check(isinstance(token, str) and 0 < len(token) <= MAX_PROVENANCE_TOKEN_BYTES)
     try:
         claims = jwt.decode(token, secret, algorithms=["HS256"], issuer=ISSUER,
                             audience=audience, options={"require": sorted(_COMMON),
@@ -157,11 +630,13 @@ def _decode(token: str, secret: str, audience: str, limit: int) -> dict:
 
 def encode_call(secret: str, *, user_id: str, chat_id: str, answer_id: str,
                 root_chat_id: str, root_answer_id: str, model: str,
+                anonymizer: dict | None = None,
                 now: int | None = None, ttl_seconds: int = CALL_TTL) -> str:
     return _encode(secret, audience=CALL_AUDIENCE, limit=CALL_TTL, user_id=user_id,
                    scope={"chat_id": chat_id, "answer_id": answer_id,
                           "root_chat_id": root_chat_id, "root_answer_id": root_answer_id,
-                          "model": model}, ttl_seconds=ttl_seconds, now=now)
+                          "model": model, **({"anonymizer": anonymizer} if anonymizer is not None else {})},
+                   ttl_seconds=ttl_seconds, now=now)
 
 
 def decode_call(token: str, secret: str, *, user_id: str, model: str) -> dict:
@@ -171,9 +646,11 @@ def decode_call(token: str, secret: str, *, user_id: str, model: str) -> dict:
 
 
 def encode_api_call(secret: str, *, user_id: str, operation_id: str, model: str,
+                    anonymizer: dict | None = None,
                     now: int | None = None, ttl_seconds: int = CALL_TTL) -> str:
     return _encode(secret, audience=API_AUDIENCE, limit=CALL_TTL, user_id=user_id,
-                   scope={"operation_id": operation_id, "model": model},
+                   scope={"operation_id": operation_id, "model": model,
+                          **({"anonymizer": anonymizer} if anonymizer is not None else {})},
                    ttl_seconds=ttl_seconds, now=now)
 
 
@@ -192,10 +669,11 @@ def decode_inference_call(token: str, secret: str, *, user_id: str, model: str) 
 
 
 def encode_service_call(secret: str, *, user_id: str, payer_id: str, chat_id: str,
-                        model: str, task: str, now: int | None = None,
+                        model: str, task: str, anonymizer: dict | None = None, now: int | None = None,
                         ttl_seconds: int = CALL_TTL) -> str:
     return _encode(secret, audience=SERVICE_AUDIENCE, limit=CALL_TTL, user_id=user_id,
-                   scope={"payer_id": payer_id, "chat_id": chat_id, "model": model, "task": task},
+                   scope={"payer_id": payer_id, "chat_id": chat_id, "model": model, "task": task,
+                          **({"anonymizer": anonymizer} if anonymizer is not None else {})},
                    ttl_seconds=ttl_seconds, now=now)
 
 

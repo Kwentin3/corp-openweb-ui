@@ -1,0 +1,34 @@
+{
+  "status": "owner approved 2026-12-04; implemented in existing provider-response package; isolated runtime qualification pending",
+  "baseline_sha256": "0039f04db833b705f2e64b9ed168efdcd93bb07b699a96e5ebb898f75960a829",
+  "candidate_sha256": "7b6278d472896100bfabae81221842e219058c329d33bc68ff0927586a2ded5d",
+  "patch_sha256": "ad4deb3e78b6b4fabefba3bfcba4cb8d61e3d577ffd7f71500cdf481c5b57ed3",
+  "upstream_version": "0.12.2",
+  "upstream_commit": "6a18585ff4c2e5f6805f682222cfbc46dc669ef8",
+  "changed_files": [
+    "backend/open_webui/routers/openai.py"
+  ],
+  "added_lines": 2,
+  "removed_lines": 0,
+  "logical_package": "provider-response-v0.12.2",
+  "builder_manifest_status": "existing builder/installer/package manifest extended to both files; no additional package or installer",
+  "package_files": [
+    {
+      "path": "backend/open_webui/utils/middleware.py",
+      "status": "existing isolated qualified part; not installed on production",
+      "baseline_sha256": "d0c6eb1d111db4f977da98d14f2f0f668b828729f304469cebb9d11d8cf35201",
+      "candidate_sha256": "9fc3dcd88fd41205ac89d2da7b2a43861e27a87c49669a98fcdcc969238f3639",
+      "patch_sha256": "355014cfb7d428fe6a2b2c26fd48530f444def8dd94a6784bde190d7b5950bb9",
+      "retirement": "pinned upstream provides equivalent pre-output selection, terminal propagation and durable tool checkpoints; affected native SQL/history acceptance passes without this part"
+    },
+    {
+      "path": "backend/open_webui/routers/openai.py",
+      "status": "owner approved; existing package installer implements projection; isolated runtime qualification pending",
+      "baseline_sha256": "0039f04db833b705f2e64b9ed168efdcd93bb07b699a96e5ebb898f75960a829",
+      "candidate_sha256": "7b6278d472896100bfabae81221842e219058c329d33bc68ff0927586a2ded5d",
+      "patch_sha256": "cb42e21a37ce33922ac486a6fb959030358274851681c90b463e85f6afc4eb42",
+      "retirement": "pinned upstream preserves provider_specific_fields on main nonstream Responses conversion; affected real carrier/storage/terminal acceptance passes without this part",
+      "patch_owner": "deploy/openwebui-patches/provider-response-v0.12.2/router.patch"
+    }
+  ]
+}

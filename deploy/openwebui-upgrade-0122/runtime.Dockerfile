@@ -18,6 +18,11 @@ COPY provider-context/capture_control.py /app/backend/open_webui/utils/provider_
 RUN python /usr/local/lib/openwebui-provider-capture/apply_capture.py --check \
     && python /usr/local/lib/openwebui-provider-capture/apply_capture.py \
     && python -m unittest discover -s /usr/local/lib/openwebui-provider-capture -p verify_capture.py -v
+COPY provider-response/ /usr/local/lib/openwebui-provider-response/
+RUN python /usr/local/lib/openwebui-provider-response/verify_installer.py \
+    && python /usr/local/lib/openwebui-provider-response/apply_response.py --check \
+    && python /usr/local/lib/openwebui-provider-response/apply_response.py \
+    && python /usr/local/lib/openwebui-provider-response/apply_response.py --check
 FROM backend AS runtime
 ARG BUILD_HASH
 RUN python -c "import pathlib,shutil; p=pathlib.Path('/app/build'); assert p.is_dir(); shutil.rmtree(p)"
@@ -31,4 +36,5 @@ LABEL corp.upstream.version="0.12.2" \
       corp.upstream.commit="6a18585ff4c2e5f6805f682222cfbc46dc669ef8" \
       corp.overlay="native-media-responses-context-and-provider-capture" \
       corp.provider_context_capture="available-default-off" \
+      corp.provider_response_barrier="available-default-off" \
       corp.frontend.build="${BUILD_HASH}"

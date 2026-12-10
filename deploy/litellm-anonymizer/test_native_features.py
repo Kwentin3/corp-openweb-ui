@@ -1,0 +1,833 @@
+import asyncio
+import copy
+import hashlib
+import json
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from urllib.parse import quote
+
+import pytest
+from litellm import ModelResponse
+from litellm.caching.caching import DualCache
+from litellm.proxy._types import UserAPIKeyAuth
+from litellm.types.utils import ModelResponseStream
+from litellm.litellm_core_utils.prompt_templates.factory import (
+    _encode_tool_call_id_with_signature, convert_to_gemini_tool_call_invoke)
+
+from anonymizer_context import ContextUnavailable, MARKER, Session
+from guardrail import _release
+from proxy_fixture import IMAGE_URL, KNOWN_INN, fixture_detector_spans, stamp_fixture_scope
+from test_native import (COMPANY, PERSON, FixedDetector, bind_component_context,
+                         configured_native_auth, request_owner)
+
+
+@pytest.mark.parametrize("api", ["chat", "responses"])
+def test_checkpoint_input_digest_uses_native_datetime_projection_without_rewriting_input(api):
+    guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+    raw = '{ "query" : "[[ORG:A:AAAAAAAAAAAAA]]" }'
+    data = {"model": "test", "instructions": "Keep roles and raw arguments", "tools": [{
+        "type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}],
+        "metadata": {"cached_model": {"updated_at": "2026-12-04T13:27:58+00:00"}}}
+    data["messages" if api == "chat" else "input"] = ([
+        {"role": "assistant", "tool_calls": [{"id": "call1", "type": "function", "function": {
+            "name": "lookup", "arguments": raw}}]},
+        {"role": "tool", "tool_call_id": "call1", "content": "masked result"},
+        {"role": "user", "content": "Continue"}] if api == "chat" else [
+        {"type": "reasoning", "encrypted_content": "verified-opaque-state"},
+        {"type": "function_call", "call_id": "call1", "name": "lookup", "arguments": raw},
+        {"type": "function_call_output", "call_id": "call1", "output": "masked result"},
+        {"role": "user", "content": "Continue"}])
+    state = SimpleNamespace(checkpoint_producer={"call_id": "test"}, input_sha256=None)
+    # The previous canonical digest is unchanged for JSON-native Responses/CC.
+    expected = hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+    guardrail._finish_input(data, state, [])
+    assert state.input_sha256 == expected
+    value = datetime(2026, 12, 4, 13, 27, 58, tzinfo=timezone.utc)
+    data["metadata"]["cached_model"]["updated_at"] = value
+    before = copy.deepcopy(data)
+    guardrail._finish_input(data, state, [])
+    assert state.input_sha256 == expected
+    assert data == before and data["metadata"]["cached_model"]["updated_at"] is value
+    data["instructions"] += " changed"
+    guardrail._finish_input(data, state, [])
+    assert state.input_sha256 != expected
+
+
+def test_checkpoint_input_digest_still_rejects_nan_and_unsupported_native_value():
+    guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+    state = SimpleNamespace(checkpoint_producer={"call_id": "test"}, input_sha256=None)
+    for value in (float("nan"), object()):
+        data = {"model": "test", "messages": [{"role": "user", "content": "masked"}],
+                "metadata": {"value": value}}
+        with pytest.raises(ValueError):
+            guardrail._finish_input(data, state, [])
+        assert state.input_sha256 is None and data["metadata"]["value"] is value
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_verified_ocr_response_preserves_literal_marker_then_main_request_treats_it_as_source(stream):
+    async def run():
+        page_literal = "[[PER:A:AAAAAAAAAAAAA]]"
+        page = PERSON + " " + page_literal
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        auth._fixture_anonymizer_scope["service_operation"] = "document_ocr"
+        data = {"model": "ocr-test", "litellm_logging_obj": request_owner(stream=stream),
+                "messages": [{"role": "user", "content": page}]}
+        await guardrail.async_pre_call_hook(auth, DualCache(), data, "acompletion")
+        assert data["messages"][0]["content"] == page
+        if stream:
+            event = ModelResponseStream(id="ocr1", model="test", choices=[{"index": 0, "delta": {
+                "content": page, "reasoning_content": page, "refusal": page}, "finish_reason": "stop"}])
+            async def source():
+                yield event
+            output = [row async for row in guardrail.async_post_call_streaming_iterator_hook(auth, source(), data)]
+            assert output == [event] and output[0] is event
+        else:
+            event = ModelResponse(model="test", choices=[{"index": 0, "message": {
+                "role": "assistant", "content": page, "reasoning_content": page, "refusal": page}, "finish_reason": "stop"}])
+            output = await guardrail.async_post_call_success_hook(data, auth, event)
+            assert output is event
+            assert output.choices[0].message.reasoning_content == page
+        assert not hasattr(data["litellm_logging_obj"], "_corp_anonymizer_request")
+        main_auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        main = {"model": "main-test", "litellm_logging_obj": request_owner(), "messages": [{"role": "user", "content": page}]}
+        await guardrail.async_pre_call_hook(main_auth, DualCache(), main, "acompletion")
+        state = main["litellm_logging_obj"]._corp_anonymizer_request
+        assert PERSON not in main["messages"][0]["content"] and page_literal not in main["messages"][0]["content"]
+        literal = next(token for token, value in state.values.items() if value == page_literal)
+        assert MARKER.fullmatch(literal)["kind"] == "LIT" and state.restore(literal) == page_literal
+        _release(main)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("api", ["chat", "responses"])
+@pytest.mark.parametrize("grant", ["user_original_sha256", "masked_office_sha256", "finalized_office_without_grant"])
+def test_native_two_image_shapes_require_exact_verified_source_hash(api, grant):
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        auth._fixture_anonymizer_scope["images"] = {
+            grant: [hashlib.sha256(IMAGE_URL.encode()).hexdigest()]} if grant != "finalized_office_without_grant" else {}
+        parts = ([{"type": "text", "text": PERSON}, {"type": "image_url", "image_url": {"url": IMAGE_URL}}]
+                 if api == "chat" else [{"type": "input_text", "text": PERSON}, {"type": "input_image", "image_url": IMAGE_URL}])
+        data = {"model": "test", "litellm_logging_obj": request_owner(),
+                "messages" if api == "chat" else "input": [{"role": "user", "content": parts}]}
+        if grant == "finalized_office_without_grant":
+            with pytest.raises(ContextUnavailable, match="Изображение не привязано"):
+                await guardrail.async_pre_call_hook(auth, DualCache(), data, "acompletion" if api == "chat" else "aresponses")
+            assert not hasattr(data["litellm_logging_obj"], "_corp_anonymizer_request")
+        else:
+            await guardrail.async_pre_call_hook(auth, DualCache(), data, "acompletion" if api == "chat" else "aresponses")
+            assert list(guardrail._images(data)) == [IMAGE_URL]
+            assert PERSON not in json.dumps(data["messages" if api == "chat" else "input"], ensure_ascii=False)
+            _release(data)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("signed", [False, True])
+def test_native_gemini_server_side_invocation_visible_fields_and_opaque_state(signed):
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        invocation = {"id": "opaque-invocation", "tool_type": "google_search", "args": {"query": PERSON}, "response": {"text": COMPANY}}
+        if signed:
+            invocation.update(thought_signature="opaque-args-signature", response_thought_signature="opaque-response-signature")
+        data = {"model": "test", "litellm_logging_obj": request_owner(), "messages": [
+            {"role": "assistant", "content": "", "provider_specific_fields": {"server_side_tool_invocations": [invocation]}}]}
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        if signed:
+            with pytest.raises(ContextUnavailable, match="Подписанная история"):
+                await guardrail.async_pre_call_hook(auth, DualCache(), data, "acompletion")
+            assert invocation["args"]["query"] == PERSON
+            assert invocation["thought_signature"] == "opaque-args-signature"
+        else:
+            await guardrail.async_pre_call_hook(auth, DualCache(), data, "acompletion")
+            assert PERSON not in json.dumps(invocation, ensure_ascii=False) and "Ромашка" not in json.dumps(invocation, ensure_ascii=False)
+            assert invocation["id"] == "opaque-invocation" and invocation["tool_type"] == "google_search"
+            _release(data)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("api", ["chat", "responses"])
+def test_trusted_office_result_is_bound_to_native_source_slot_not_global_text_hash(api):
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        first = {"litellm_logging_obj": request_owner()}
+        bind_component_context(guardrail, first)
+        await guardrail.apply_guardrail(inputs={"texts": [PERSON]}, request_data=first, input_type="request")
+        marker = next(token for token, original in first["litellm_logging_obj"]._corp_anonymizer_request.values.items() if original == PERSON)
+        _release(first)
+        text = json.dumps({"text": marker}, ensure_ascii=False, indent=2)
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        auth._fixture_anonymizer_scope["trusted_inputs"] = {"office-call": {
+            "kind": "masked_office", "file_id": "file1", "source_sha256": "a" * 64,
+            "text_sha256": hashlib.sha256(text.encode()).hexdigest()}}
+        if api == "chat":
+            messages = [{"role": "tool", "tool_call_id": call, "content": text} for call in ("office-call", "foreign-call")]
+        else:
+            messages = [{"type": "function_call_output", "call_id": call, "output": text} for call in ("office-call", "foreign-call")]
+        data = {"model": "test", "litellm_logging_obj": request_owner(), "messages" if api == "chat" else "input": messages}
+        await guardrail.async_pre_call_hook(auth, DualCache(), data, "acompletion" if api == "chat" else "aresponses")
+        state = data["litellm_logging_obj"]._corp_anonymizer_request
+        field = "content" if api == "chat" else "output"
+        assert json.loads(messages[0][field])["text"] == marker
+        literal = json.loads(messages[1][field])["text"]
+        assert literal != marker and MARKER.fullmatch(literal)["kind"] == "LIT"
+        assert state.restore(literal) == marker
+        assert state.restore(literal) != PERSON
+        _release(data)
+        altered = {"model": "test", "litellm_logging_obj": request_owner(), "messages" if api == "chat" else "input": [
+            {**messages[0], field: text + " altered"}]}
+        with pytest.raises(ContextUnavailable, match="результат чтения файла изменён"):
+            await guardrail.async_pre_call_hook(auth, DualCache(), altered, "acompletion" if api == "chat" else "aresponses")
+    asyncio.run(run())
+
+
+def test_signed_gemini_server_side_invocation_replays_known_masked_state_exactly():
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        first = {"litellm_logging_obj": request_owner()}
+        bind_component_context(guardrail, first)
+        await guardrail.apply_guardrail(inputs={"texts": [PERSON, COMPANY]}, request_data=first, input_type="request")
+        state = first["litellm_logging_obj"]._corp_anonymizer_request
+        person = next(token for token, value in state.values.items() if value == PERSON)
+        company = next(token for token, value in state.values.items() if value == COMPANY)
+        _release(first)
+        invocation = {"id": "opaque", "tool_type": "google_search", "args": {"query": person},
+                      "response": {"text": company}, "thought_signature": "sig-a", "response_thought_signature": "sig-b"}
+        snapshot = json.dumps(invocation, sort_keys=True)
+        data = {"model": "test", "litellm_logging_obj": request_owner(), "messages": [
+            {"role": "assistant", "content": "", "provider_specific_fields": {"server_side_tool_invocations": [invocation]}}]}
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        await guardrail.async_pre_call_hook(auth, DualCache(), data, "acompletion")
+        assert json.dumps(invocation, sort_keys=True) == snapshot
+        _release(data)
+    asyncio.run(run())
+
+
+def test_known_json_tool_result_does_not_depend_on_repeated_ner():
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        first = {"litellm_logging_obj": request_owner()}
+        bind_component_context(guardrail, first)
+        await guardrail.apply_guardrail(inputs={"texts": [COMPANY]}, request_data=first, input_type="request")
+        _release(first)
+        calls = []
+        async def miss(texts, *, ad_hoc_recognizers=(), context=(), source_kind="text"):
+            calls.append((list(texts), ad_hoc_recognizers, list(context)))
+            return [fixture_detector_spans(text, ad_hoc_recognizers=ad_hoc_recognizers,
+                                           context=context, base_ner=False) for text in texts]
+        guardrail.detect_many = miss
+        owner = request_owner()
+        raw = json.dumps({"company": COMPANY}, ensure_ascii=True)
+        data = {"model": "test", "litellm_logging_obj": owner,
+                "messages": [{"role": "tool", "tool_call_id": "call1", "content": raw}]}
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        await guardrail.async_pre_call_hook(auth, DualCache(), data, "acompletion")
+        rewritten = json.loads(data["messages"][0]["content"])
+        assert MARKER.fullmatch(rewritten["company"])
+        assert any(COMPANY in texts and context == ["company"] and
+                   {"supported_entity": "ORG", "supported_language": "ru", "deny_list": [COMPANY]} in known
+                   for texts, known, context in calls)
+        _release(data)
+    asyncio.run(run())
+
+
+def test_percent_encoded_source_url_is_masked_as_whole_exact_uri():
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        data = {"litellm_logging_obj": request_owner()}
+        bind_component_context(guardrail, data)
+        state = data["litellm_logging_obj"]._corp_anonymizer_request
+        original = "https://example.test/" + quote(PERSON, safe="") + "?mode=exact%2Bvalue"
+        state.scope["url_hashes"] = [hashlib.sha256(original.encode()).hexdigest()]
+        state.scope["operations"]["fetch"] = {"operation": "research_fetch"}
+        result = await guardrail.apply_guardrail(inputs={"texts": ["Источник " + original]}, request_data=data, input_type="request")
+        marker = result["texts"][0].removeprefix("Источник ")
+        assert MARKER.fullmatch(marker) and state.values[marker] == original
+        assert json.loads(guardrail._arguments(json.dumps({"url": marker}), state, name="fetch"))["url"] == original
+        _release(data)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("api", ["chat", "responses"])
+@pytest.mark.parametrize("numeric", [False, True])
+def test_known_inn_next_turn_respects_actual_json_key_and_preserves_exact_map(api, numeric):
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        first = {"model": "test", "litellm_logging_obj": request_owner(),
+                 "messages": [{"role": "user", "content": "ИНН: " + KNOWN_INN}]}
+        await guardrail.async_pre_call_hook(auth, DualCache(), first, "acompletion")
+        marker = MARKER.search(first["messages"][0]["content"]).group()
+        assert marker.startswith("[[INN:")
+        _release(first)
+        value = int(KNOWN_INN) if numeric else KNOWN_INN
+        # Actual decoded keys come from the source JSON, including escaped
+        # Unicode and quoted values, rather than any metadata/context flag.
+        raw = json.dumps({"Код заказа": value, "ИНН": value, "company": COMPANY,
+                          "nested": {"Код заказа": PERSON}}, ensure_ascii=True)
+        if api == "chat":
+            data = {"model": "test", "litellm_logging_obj": request_owner(), "messages": [
+                {"role": "assistant", "content": None, "tool_calls": [{"id": "call_json", "type": "function",
+                    "function": {"name": "lookup", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": "call_json", "content": raw}]}
+        else:
+            data = {"model": "test", "litellm_logging_obj": request_owner(), "input": [
+                {"type": "function_call", "id": "fc_json", "call_id": "call_json", "name": "lookup", "arguments": "{}"},
+                {"type": "function_call_output", "call_id": "call_json", "output": raw}]}
+        await guardrail.async_pre_call_hook(auth, DualCache(), data, "acompletion" if api == "chat" else "aresponses")
+        raw_outbound = (next(message["content"] for message in data["messages"] if message.get("role") == "tool")
+                        if api == "chat" else next(item["output"] for item in data["input"] if item.get("type") == "function_call_output"))
+        outbound = json.loads(raw_outbound)
+        assert outbound["Код заказа"] == value and type(outbound["Код заказа"]) is type(value)
+        issued, base = MARKER.fullmatch(outbound["ИНН"]), MARKER.fullmatch(marker)
+        assert issued and base
+        assert base["json_type"] is None and base["case"] is None
+        assert tuple(issued[key] for key in ("kind", "size", "proof")) == tuple(base[key] for key in ("kind", "size", "proof"))
+        assert issued["json_type"] == ("jint" if numeric else None) and issued["case"] is None
+        if not numeric:
+            assert outbound["ИНН"] == marker  # String occurrences reuse the exact issued base.
+        assert MARKER.fullmatch(outbound["company"])
+        assert MARKER.fullmatch(outbound["nested"]["Код заказа"])  # Numeric label is not a PERSON exemption.
+        state = data["litellm_logging_obj"]._corp_anonymizer_request
+        assert state.restore(outbound["ИНН"]) == KNOWN_INN
+        restored = json.loads(guardrail._restore_text(raw_outbound, state))
+        assert restored["ИНН"] == value and type(restored["ИНН"]) is type(value)
+        assert restored["Код заказа"] == value and type(restored["Код заказа"]) is type(value)
+        _release(data)
+    asyncio.run(run())
+
+
+def test_known_derived_person_spelling_in_new_source_gets_exact_base_not_previous_identity():
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        data = {"litellm_logging_obj": request_owner()}
+        bind_component_context(guardrail, data)
+        state = data["litellm_logging_obj"]._corp_anonymizer_request
+        original = state.session.token("Александр Петров", "PERSON")
+        rendered_marker = original[:-2] + "|gent]]"
+        rendered = state.restore(rendered_marker)
+        assert rendered == "Александра Петрова"
+        # This could be a new woman, even when it equals a previous rendered
+        # spelling. No role, signature on unrelated bytes, or alias grants identity.
+        result = await guardrail.apply_guardrail(inputs={"texts": [rendered]}, request_data=data, input_type="request")
+        exact = result["texts"][0]
+        assert exact == state.session.token(rendered, "PERSON")
+        assert exact != rendered_marker and exact != original and "|gent" not in exact
+        assert state.restore(exact) == rendered
+        assert state.restore(rendered_marker) == rendered
+        _release(data)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("value", [KNOWN_INN, int(KNOWN_INN), COMPANY])
+def test_known_json_scalar_result_has_no_ancestor_or_caller_context_exemption(value):
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        first = {"litellm_logging_obj": request_owner()}
+        bind_component_context(guardrail, first)
+        await guardrail.apply_guardrail(inputs={"texts": ["ИНН: " + KNOWN_INN, COMPANY]},
+                                        request_data=first, input_type="request")
+        _release(first)
+        async def miss(texts, *, ad_hoc_recognizers=(), context=(), source_kind="text"):
+            assert not context  # No immediate JSON field exists for this scalar.
+            return [fixture_detector_spans(text, ad_hoc_recognizers=ad_hoc_recognizers,
+                                           base_ner=False) for text in texts]
+        guardrail.detect_many = miss
+        data = {"model": "test", "litellm_logging_obj": request_owner(), "messages": [
+            {"role": "tool", "tool_call_id": "call_scalar", "content": json.dumps(value, ensure_ascii=True)}]}
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        await guardrail.async_pre_call_hook(auth, DualCache(), data, "acompletion")
+        rewritten = json.loads(data["messages"][0]["content"])
+        assert MARKER.fullmatch(rewritten)
+        assert data["litellm_logging_obj"]._corp_anonymizer_request.restore(rewritten) == str(value)
+        _release(data)
+    asyncio.run(run())
+
+
+def test_gemini_raw_case_tool_output_is_preserved_while_served_copy_is_restored():
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        data = {"litellm_logging_obj": request_owner()}
+        bind_component_context(guardrail, data)
+        await guardrail.apply_guardrail(inputs={"texts": [PERSON]}, request_data=data, input_type="request")
+        state = data["litellm_logging_obj"]._corp_anonymizer_request
+        marker = next(token for token, value in state.values.items() if value == PERSON)[:-2] + "|datv]]"
+        identifier = _encode_tool_call_id_with_signature("call_native", "opaque-base64-signature")
+        raw = {"role": "assistant", "content": None, "tool_calls": [{"id": identifier,
+            "type": "function", "function": {"name": "research", "arguments": json.dumps({"query": marker})}}]}
+        response = ModelResponse(model="test", choices=[{"index": 0, "message": raw, "finish_reason": "tool_calls"}])
+        snapshot = response.model_dump()
+        native_before = convert_to_gemini_tool_call_invoke(response.choices[0].message.model_dump(), model="gemini-3-flash-preview")
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        served = await guardrail.async_post_call_success_hook(data, auth, response)
+        served_args = served.choices[0].message.tool_calls[0].function.arguments
+        assert json.loads(served_args) == {"query": "Ивану Петрову"}
+        # The native raw model object remains reversible. Reconstructing it
+        # from unverified served plaintext on the next HTTP turn is a separate,
+        # unresolved protocol-source binding, not an authority of role=assistant.
+        native_after = convert_to_gemini_tool_call_invoke(response.choices[0].message.model_dump(), model="gemini-3-flash-preview")
+        assert native_after == native_before
+        assert response.model_dump() == snapshot and served is not response
+        assert response.choices[0].message.tool_calls[0].id == identifier
+        assert response.choices[0].message.tool_calls[0].function.arguments == json.dumps({"query": marker})
+        assert state.restore(marker) == "Ивану Петрову"
+        _release(data)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("signed", [False, True])
+def test_history_thinking_and_reasoning_items_are_scanned_without_rewriting_signed_protocol(signed):
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        block = {"type": "thinking", "thinking": PERSON, **({"signature": "opaque"} if signed else {})}
+        data = {"model": "test", "litellm_logging_obj": request_owner(), "messages": [
+            {"role": "assistant", "content": "", "thinking_blocks": [block], "reasoning_items": [
+                {"type": "reasoning", "id": "rs1", "encrypted_content": "cipher", "summary": [{"type": "summary_text", "text": PERSON}]}]}]}
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        if signed:
+            with pytest.raises(ContextUnavailable, match="Подписанная история"):
+                await guardrail.async_pre_call_hook(auth, DualCache(), data, "acompletion")
+            assert block == {"type": "thinking", "thinking": PERSON, "signature": "opaque"}
+        else:
+            await guardrail.async_pre_call_hook(auth, DualCache(), data, "acompletion")
+            assert PERSON not in block["thinking"]
+            item = next(message for message in data["messages"] if message.get("role") == "assistant")["reasoning_items"][0]
+            assert PERSON not in item["summary"][0]["text"]
+            assert item["id"] == "rs1" and item["encrypted_content"] == "cipher"
+            _release(data)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("api,output_kind", [("chat", "refusal"), ("responses", "text"), ("responses", "refusal")])
+def test_visible_reasoning_refusal_and_opaque_fields(api, output_kind):
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        owner = request_owner()
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer", request_route="/v1/chat/completions" if api == "chat" else "/v1/responses"))
+        if api == "chat":
+            data = {"model": "test", "litellm_logging_obj": owner, "messages": [
+                {"role": "assistant", "content": PERSON, "reasoning_content": PERSON, "refusal": PERSON}]}
+        else:
+            data = {"model": "test", "litellm_logging_obj": owner, "input": [
+                {"type": "reasoning", "id": "rs1", "encrypted_content": "opaque-ciphertext", "summary": [{"type": "summary_text", "text": PERSON}]},
+                {"type": "message", "role": "assistant", "content": [{"type": "refusal", "refusal": PERSON}]},
+                {"role": "user", "content": PERSON}]}
+        await guardrail.async_pre_call_hook(auth, DualCache(), data, "acompletion" if api == "chat" else "aresponses")
+        state = owner._corp_anonymizer_request
+        marker = next(token for token, original in state.values.items() if original == PERSON)
+        if api == "chat":
+            assert PERSON not in data["messages"][0]["reasoning_content"]
+            assert PERSON not in data["messages"][0]["refusal"]
+            response = ModelResponse(model="test", choices=[{"index": 0, "message": {
+                "role": "assistant", "content": marker, "reasoning_content": marker, "refusal": marker}, "finish_reason": "stop"}])
+        else:
+            assert data["input"][0]["encrypted_content"] == "opaque-ciphertext"
+            assert PERSON not in data["input"][0]["summary"][0]["text"]
+            assert PERSON not in data["input"][1]["content"][0]["refusal"]
+            part = ({"type": "refusal", "refusal": marker} if output_kind == "refusal"
+                    else {"type": "output_text", "text": marker, "annotations": []})
+            response = {"model": "test", "status": "completed", "error": None, "output": [
+                {"type": "reasoning", "id": "rs2", "encrypted_content": "opaque-" + marker, "summary": [{"type": "summary_text", "text": marker}]},
+                {"type": "message", "id": "msg2", "role": "assistant", "content": [part]}]}
+            if output_kind == "refusal":
+                from fastapi import HTTPException
+
+                raw_provider = copy.deepcopy(response)
+                with pytest.raises(HTTPException) as denied:
+                    await guardrail.async_post_call_success_hook(data, auth, response)
+                assert denied.value.status_code == 503
+                assert denied.value.detail["error"]["code"] == "provider_responses_refusal"
+                assert PERSON not in json.dumps(denied.value.detail, ensure_ascii=False)
+                assert response == raw_provider
+                return
+        restored = await guardrail.async_post_call_success_hook(data, auth, response)
+        if api == "chat":
+            assert restored.choices[0].message.reasoning_content == PERSON
+            assert restored.choices[0].message.refusal == PERSON
+        else:
+            assert restored["output"][0]["summary"][0]["text"] == PERSON
+            assert restored["output"][1]["content"][0]["text"] == PERSON
+            assert restored["output"][0]["encrypted_content"] == "opaque-" + marker
+            assert restored["output"][0]["id"] == "rs2"
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("api", ["chat", "responses"])
+def test_live_visible_reasoning_and_refusal_deltas(api):
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        data = {"litellm_logging_obj": request_owner(stream=True)}
+        bind_component_context(guardrail, data)
+        await guardrail.apply_guardrail(inputs={"texts": [PERSON]}, request_data=data, input_type="request")
+        state = data["litellm_logging_obj"]._corp_anonymizer_request
+        marker = next(token for token, value in state.values.items() if value == PERSON)
+        if api == "chat":
+            events = [ModelResponseStream(id="chat1", model="test", choices=[{"index": 0, "delta": {field: char}}])
+                      for field in ("reasoning_content", "refusal") for char in "Текст " + marker]
+            events.append(ModelResponseStream(id="chat1", model="test", choices=[{"index": 0, "delta": {}, "finish_reason": "stop"}], usage={"prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10}))
+        else:
+            events = []
+            for kind in ("response.reasoning_summary_text.delta", "response.refusal.delta"):
+                events.extend({"type": kind, "item_id": "item1", "output_index": 0, "content_index": 0, "delta": char}
+                              for char in "Текст " + marker)
+                field = "refusal" if "refusal" in kind else "text"
+                events.append({"type": kind.replace(".delta", ".done"), "item_id": "item1", "output_index": 0, "content_index": 0, field: "Текст " + marker})
+            events.append({"type": "response.completed", "response": {"output": [], "usage": {"input_tokens": 5, "output_tokens": 5, "total_tokens": 10}}})
+        seen = []
+        async def source():
+            for event in events:
+                seen.append(event)
+                yield event
+        output = []
+        async for event in guardrail.async_post_call_streaming_iterator_hook(None, source(), data):
+            output.append(event)
+            if len(output) == 1:
+                assert len(seen) == 1
+        if api == "chat":
+            for field in ("reasoning_content", "refusal"):
+                assert "".join(getattr(event.choices[0].delta, field, None) or "" for event in output) == "Текст " + PERSON
+            assert output[-1].usage.total_tokens == 10
+        else:
+            for kind in ("response.reasoning_summary_text.delta", "response.refusal.delta"):
+                assert "".join(event["delta"] for event in output if event["type"] == kind) == "Текст " + PERSON
+            assert output[-1]["response"]["usage"]["total_tokens"] == 10
+    asyncio.run(run())
+
+
+def test_tool_policy_blocks_originals_and_only_releases_verified_operation_fields():
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        data = {"litellm_logging_obj": request_owner()}
+        bind_component_context(guardrail, data)
+        await guardrail.apply_guardrail(inputs={"texts": [PERSON, COMPANY]}, request_data=data, input_type="request")
+        state = data["litellm_logging_obj"]._corp_anonymizer_request
+        person = next(token for token, value in state.values.items() if value == PERSON)
+        masked_tool = json.loads(guardrail._arguments(json.dumps({"command": PERSON}), state, name="open_terminal"))
+        assert masked_tool == {"command": person}
+        with pytest.raises(ContextUnavailable):
+            guardrail._arguments(json.dumps({"query": person, "command": person}), state, name="research")
+        state.scope["operations"]["delegate"] = {"operation": "delegate"}
+        delegated = json.loads(guardrail._arguments(json.dumps({"task": person, "context": "", "background": True}), state, name="delegate"))
+        assert delegated["task"] == PERSON and delegated["background"] is True
+        with pytest.raises(ContextUnavailable):
+            guardrail._arguments(json.dumps({"task": person, "model": person}), state, name="delegate")
+        tasks = [{"description": person, "prompt": person}, json.dumps({"description": "Second", "prompt": person})]
+        parallel = json.loads(guardrail._arguments(json.dumps({"tasks": tasks}), state, name="delegate"))
+        assert parallel["tasks"][0] == {"description": PERSON, "prompt": PERSON}
+        assert json.loads(parallel["tasks"][1]) == {"description": "Second", "prompt": PERSON}
+        assert person in guardrail._arguments(json.dumps({"tasks": tasks}), state, name="unbound_lookalike")
+        for invalid in ({"tasks": [{"description": [person], "prompt": person}]},
+                        {"tasks": [{"prompt": person, "other": person}]},
+                        {"tasks": [person]}, {"tasks": [{"prompt": [person]}]}):
+            with pytest.raises(ContextUnavailable):
+                guardrail._arguments(json.dumps(invalid), state, name="delegate")
+        original = "https://example.test/people/" + PERSON.replace(" ", "+")
+        link = state.token(original, "URL")
+        state.session.bind_url(link, original)
+        state.scope["url_hashes"] = [hashlib.sha256(original.encode()).hexdigest()]
+        state.scope["operations"]["fetch"] = {"operation": "research_fetch"}
+        assert json.loads(guardrail._arguments(json.dumps({"url": link}), state, name="fetch"))["url"] == original
+        with pytest.raises(ContextUnavailable):
+            guardrail._arguments(json.dumps({"url": "https://other.test/?data=" + person}), state, name="fetch")
+        _release(data)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("operation,path,props,field", [
+    ("office_finalize_docx", "/body", {"find": "MARKER", "replace": "MARKER"}, "replace"),
+    ("office_finalize_xlsx", "/Sheet1/A1", {"value": "MARKER"}, "value"),
+    ("office_finalize_pptx", "/slide[1]/shape[@id=100000]/paragraph[1]/run[1]", {"text": "MARKER"}, "text"),
+    ("office_finalize_pptx", "/slide[1]/shape[@id=100000]", {"text": "MARKER"}, "text"),
+])
+def test_office_finalization_is_bound_to_file_sha_and_literal_field(operation, path, props, field):
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        data = {"litellm_logging_obj": request_owner()}
+        bind_component_context(guardrail, data)
+        await guardrail.apply_guardrail(inputs={"texts": [COMPANY]}, request_data=data, input_type="request")
+        state = data["litellm_logging_obj"]._corp_anonymizer_request
+        marker = next(token for token, value in state.values.items() if value == COMPANY)
+        state.scope["operations"]["office"] = {"operation": operation, "files": {"file1": "a" * 64}}
+        payload = {"file_id": "file1", "expected_source_sha256": "a" * 64, "anonymizer_finalize": True,
+                   "commands": [{"command": "set", "path": path, "props": {key: marker for key in props}}]}
+        if operation != "office_finalize_docx":
+            payload["commands"][0]["expected_masked_value"] = marker
+        initial = {**payload, "anonymizer_finalize": False}
+        assert json.loads(guardrail._arguments(json.dumps(initial), state, name="office")) == initial
+        restored = json.loads(guardrail._arguments(json.dumps(payload), state, name="office"))
+        assert restored["commands"][0]["props"][field] == COMPANY
+        if operation == "office_finalize_docx":
+            assert restored["commands"][0]["props"]["find"] == marker
+            swapped = json.loads(json.dumps(payload))
+            swapped["commands"][0]["props"]["replace"] = state.token(PERSON, "PERSON")
+            with pytest.raises(ContextUnavailable):
+                guardrail._arguments(json.dumps(swapped), state, name="office")
+        if operation == "office_finalize_xlsx":
+            assert restored["commands"][0]["props"]["type"] == "string"
+        if operation != "office_finalize_docx":
+            assert restored["commands"][0]["expected_masked_value"] == marker
+            swapped = json.loads(json.dumps(payload))
+            swapped["commands"][0]["props"][field] = state.token(PERSON, "PERSON")
+            with pytest.raises(ContextUnavailable, match="сохранить исходное"):
+                guardrail._arguments(json.dumps(swapped), state, name="office")
+        payload["expected_source_sha256"] = "b" * 64
+        with pytest.raises(ContextUnavailable):
+            guardrail._arguments(json.dumps(payload), state, name="office")
+        payload["expected_source_sha256"] = "a" * 64
+        payload["commands"][0]["props"]["formula"] = "=WEBSERVICE(...)"
+        with pytest.raises(ContextUnavailable):
+            guardrail._arguments(json.dumps(payload), state, name="office")
+        _release(data)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("path,original,accepted", [
+    ('/slide[1]/shape[@id=100000]', 'ООО "Маяк"\nфилиал "Восток"', True),
+    ('/slide[2]/shape[3]', 'ООО "Маяк"', True),
+    ('/slide[1]/shape[1]/p[1]/r[1]', 'ООО "Маяк"', True),
+    ('/slide[1]/shape[1]/paragraph[2]/run[1]', 'ООО "Маяк"', True),
+    ('/slide[1]/shape[1]/p[1]/r[1]', 'ООО "Маяк"\nфилиал', False),
+    ('/slide[1]/shape[1]/p[1]/r[1]', 'ООО\tМаяк', False),
+    ('/slide[0]/shape[1]', 'ООО Маяк', False),
+    ('/slide[1]/shape[1]/p[1]', 'ООО Маяк', False),
+    ('/slide[1]/shape[1]/p[1]/r[1]/text', 'ООО Маяк', False),
+    ('/slide[1]/shape[1]/shape[2]', 'ООО Маяк', False),
+])
+def test_pptx_finalization_whole_shape_and_legacy_run_contract(path, original, accepted):
+    state = Session(b'synthetic-whole-shape-test-key', 'actor', 'root')
+    marker = state.token(original, 'ORGANIZATION')
+    payload = {'file_id': 'source', 'expected_source_sha256': 'a' * 64, 'anonymizer_finalize': True,
+        'commands': [{'command': 'set', 'path': path, 'props': {'text': marker}, 'expected_masked_value': marker}]}
+    before = copy.deepcopy(payload)
+    capability = {'files': {'source': 'a' * 64}}
+    if not accepted:
+        with pytest.raises(ContextUnavailable):
+            FixedDetector._office_arguments(payload, capability, 'office_finalize_pptx', state)
+        assert payload == before
+        return
+    FixedDetector._office_arguments(payload, capability, 'office_finalize_pptx', state)
+    assert payload['commands'][0]['props']['text'] == original
+    payload['commands'][0]['props']['text'] = marker
+    assert payload == before  # Exact JSON skeleton, including masked expectation, is retained.
+    for mutate in ('source', 'file', 'expected', 'empty', 'empty-key', 'refused'):
+        bad = copy.deepcopy(before)
+        if mutate == 'source':
+            bad['expected_source_sha256'] = 'b' * 64
+        elif mutate == 'file':
+            bad['file_id'] = 'another-source'
+        elif mutate == 'expected':
+            bad['commands'][0]['expected_masked_value'] = 'other'
+        elif mutate == 'empty':
+            bad['commands'][0]['props'] = {}
+        elif mutate == 'empty-key':
+            bad['commands'][0]['props'] = {'': marker}
+        else:
+            bad['commands'][0]['command'] = 'remove'
+        with pytest.raises(ContextUnavailable):
+            FixedDetector._office_arguments(bad, capability, 'office_finalize_pptx', state)
+
+
+@pytest.mark.parametrize("form", ["prompt", "task_context", "tasks_dict", "tasks_string"])
+@pytest.mark.parametrize("surface", ["tool_calls", "responses_history"])
+def test_delegate_embedded_json_uses_complete_native_text_projection(form, surface):
+    async def run():
+        # One long physical JSON line, Unicode before values, quoted company,
+        # typed numbers, prose on both sides and a real multiline address.
+        body = [{"props": {"name": COMPANY, "person": PERSON, "amount": 123,
+                           "address": "г. Москва,\nул. Мира, д. 7", "public": "Текст 😀"}}
+                for _ in range(80)]
+        prompt = "До 😀 " + PERSON + "\n" + json.dumps(body, ensure_ascii=False) + "\nПосле " + PERSON
+        assert len(prompt) > 10000
+        if form == "prompt":
+            raw = {"prompt": prompt, "background": True}
+        elif form == "task_context":
+            raw = {"task": prompt, "context": "Сохранить весь контекст", "background": True}
+        else:
+            task = {"prompt": prompt, "description": "Дочернее задание", "model": "local"}
+            raw = {"tasks": [json.dumps(task, ensure_ascii=False) if form == "tasks_string" else task]}
+        projected = []
+        async def mask(inputs, data):
+            guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+            bind_component_context(guardrail, data)
+            state = data["litellm_logging_obj"]._corp_anonymizer_request
+            state.scope["operations"]["delegate"] = {"operation": "delegate"}
+            observed = []
+            detect = guardrail.detect_many
+            async def recording(texts, **kwargs):
+                observed.extend(texts)
+                return await detect(texts, **kwargs)
+            guardrail.detect_many = recording
+            changed = await guardrail.apply_guardrail(inputs, data, "request")
+            projected.append(observed)
+            return guardrail, state, changed
+
+        _, top_state, top = await mask({"texts": [prompt]}, {"litellm_logging_obj": request_owner()})
+        encoded = json.dumps(raw, ensure_ascii=False)
+        messages = [{"role": "user", "content": "Продолжить с исходным контекстом"}]
+        inputs = {"texts": [], "structured_messages": messages, "tools": [], "params": {"temperature": 0}}
+        data = {"litellm_logging_obj": request_owner()}
+        if surface == "tool_calls":
+            inputs["tool_calls"] = [{"id": "call1", "type": "function",
+                "function": {"name": "delegate", "arguments": encoded}}]
+        else:
+            inputs["texts"] = [encoded]
+            data["input"] = [{"type": "function_call", "call_id": "call1",
+                              "name": "delegate", "arguments": encoded}]
+        guardrail, state, changed = await mask(inputs, data)
+        assert changed["structured_messages"] is messages
+        assert changed["params"] is inputs["params"] and changed["tools"] == []
+        assert inputs.get("tool_calls", [{}])[0].get("function", {}).get("arguments", encoded) == encoded
+        masked = (changed["tool_calls"][0]["function"]["arguments"] if surface == "tool_calls" else changed["texts"][0])
+        delegated = json.loads(guardrail._arguments(masked, state, name="delegate"))
+        value = delegated.get("prompt", delegated.get("task"))
+        if "tasks" in delegated:
+            task = delegated["tasks"][0]
+            assert isinstance(task, str) == (form == "tasks_string")
+            task = json.loads(task) if isinstance(task, str) else task
+            assert task["model"] == "local" and task["description"] == "Дочернее задание"
+            value = task["prompt"]
+        else:
+            assert delegated["background"] is True
+            if form == "task_context":
+                assert delegated["context"] == raw["context"]
+        # Both native representations project every top-level NER part, never
+        # the entire JSON-bearing prompt. Extra slots are argument keys/labels.
+        assert prompt not in projected[0] and prompt not in projected[1]
+        for text in set(projected[0]):
+            assert projected[1].count(text) >= projected[0].count(text)
+        top_restored = guardrail._restore_text(top["texts"][0], top_state)
+        assert value == top_restored
+        assert value.startswith("До 😀 " + PERSON + "\n") and value.endswith("\nПосле " + PERSON)
+        assert json.loads(value.split("\n", 1)[1].rsplit("\n", 1)[0]) == body
+    asyncio.run(run())
+
+
+def test_delegate_codec_does_not_reinterpret_private_or_unknown_data_fields():
+    from types import SimpleNamespace
+    from guardrail import CorporateAnonymizer
+    guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+    private = '{"public": "Пользовательское значение 😀", "amount": 123}'
+    state = SimpleNamespace(scope={"operations": {"delegate": {"operation": "delegate"}}})
+    holder = [{"prompt": "Полный контекст", "ИНН": private, "адрес": private,
+               "data": {"prompt": private}, "number": 123}]
+    slots, arguments, embedded = [], [], []
+    guardrail._argument_strings(holder, slots, state, "delegate", arguments, embedded)
+    for key in ("ИНН", "адрес"):
+        assert [(slot[2], slot[4]) for slot in slots if slot[0] is holder[0] and slot[1] == key] == [(private, key)]
+    assert any(slot[0] is holder[0]["data"] and slot[2] == private and slot[4] == "prompt" for slot in slots)
+    assert holder[0]["number"] == 123 and type(holder[0]["number"]) is int
+    assert not embedded
+    unknown, arguments, embedded = [], [], []
+    guardrail._argument_strings([{"prompt": private}], unknown, state, "unbound_lookalike", arguments, embedded)
+    assert any(slot[2] == private and slot[4] == "prompt" for slot in unknown)
+    assert not embedded
+    # Existing protected schema/protocol slots keep their old ownership.
+    protected = []
+    CorporateAnonymizer._strings({"name": private}, "name", protected, schema=True)
+    assert protected[0][2:4] == (private, True)
+    protocol = []
+    CorporateAnonymizer._strings([private], 0, protocol, protocol=True)
+    assert protocol[0][2:4] == (private, "protocol")
+
+
+@pytest.mark.parametrize("surface", ["chat_history", "responses_history"])
+def test_delegate_json_collision_never_selects_the_last_native_tool_name(surface):
+    async def run():
+        prompt = "До 😀\n" + json.dumps([{"public": "Полный контекст", "person": PERSON}], ensure_ascii=False) + "\nПосле"
+        encoded = json.dumps({"prompt": prompt}, ensure_ascii=False)
+        for names in (("delegate", "other"), ("other", "delegate")):
+            guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+            data = {"litellm_logging_obj": request_owner()}
+            bind_component_context(guardrail, data)
+            state = data["litellm_logging_obj"]._corp_anonymizer_request
+            state.scope["operations"]["delegate"] = {"operation": "delegate"}
+            inputs = {"texts": [encoded, encoded]}
+            if surface == "chat_history":
+                inputs["structured_messages"] = [{"role": "assistant", "tool_calls": [
+                    {"id": "call" + str(index), "type": "function", "function": {"name": name, "arguments": encoded}}
+                    for index, name in enumerate(names)]}]
+            else:
+                data["input"] = [{"type": "function_call", "call_id": "call" + str(index),
+                                  "name": name, "arguments": encoded} for index, name in enumerate(names)]
+            observed = []
+            detect = guardrail.detect_many
+            async def recording(texts, **kwargs):
+                observed.extend(texts)
+                return await detect(texts, **kwargs)
+            guardrail.detect_many = recording
+            changed = await guardrail.apply_guardrail(inputs, data, "request")
+            assert prompt in observed  # Conservative old whole-value path.
+            assert "Полный контекст" not in observed
+            assert len(changed["texts"]) == 2
+            assert changed["texts"][0] == changed["texts"][1]
+            assert all(json.loads(text)["prompt"].startswith("До 😀\n") for text in changed["texts"])
+    asyncio.run(run())
+
+
+
+@pytest.mark.parametrize("ancestor", [None, "ИНН", "адрес", "банк", "Код заказа", "order_id"])
+@pytest.mark.parametrize("sequence", ["object", "array"])
+def test_json_indices_keep_semantic_ancestor_without_renaming_fields(ancestor, sequence):
+    from guardrail import CorporateAnonymizer
+    values = ["Значение 😀", PERSON, COMPANY]
+    indexed = {str(index): value for index, value in enumerate(values, 1)} if sequence == "object" else values
+    body = indexed if ancestor is None else {ancestor: indexed}
+    slots = []
+    CorporateAnonymizer._strings([body], 0, slots, json_context=True)
+    assert [(slot[2], slot[4]) for slot in slots if slot[5] == "text"] == [
+        (value, ancestor) for value in values]
+    # Every numeric key still goes through the existing protected key PII scan.
+    keys = ([ancestor] if ancestor else []) + (["1", "2", "3"] if sequence == "object" else [])
+    assert [slot[2] for slot in slots if slot[5] == "json_key"] == keys
+    assert all(slot[3] is True and slot[4] is None for slot in slots if slot[5] == "json_key")
+    assert indexed == ({str(index): value for index, value in enumerate(values, 1)}
+                       if sequence == "object" else values)
+
+
+def test_json_index_context_does_not_collapse_actual_text_fields():
+    from guardrail import CorporateAnonymizer
+    body = {"ИНН": {"1": {"адрес": {"2": "Москва"}, "банк": ["Банк"], "order_id": "A-12"}},
+            "value": {"71": "Иное значение"}, PERSON: {"3": "Ключ тоже проверяется"}}
+    slots = []
+    CorporateAnonymizer._strings([body], 0, slots, json_context=True)
+    assert [(slot[2], slot[4]) for slot in slots if slot[5] == "text"] == [
+        ("Москва", "адрес"), ("Банк", "банк"), ("A-12", "order_id"),
+        ("Иное значение", "value"), ("Ключ тоже проверяется", PERSON)]
+    assert any(slot[2] == PERSON and slot[3] is True and slot[5] == "json_key" for slot in slots)
+
+
+def test_json_index_batches_all_values_and_preserves_context_privacy_and_restore():
+    from guardrail import CorporateAnonymizer
+    async def run():
+        paths = {str(index): "/w:document/w:body/w:p[" + str(index) + "]/w:r[" + PERSON + "]"
+                 for index in range(1, 72)}
+        body = {"paths": paths, "ИНН": {"1": "77ОО 1234 56"},
+                "Код заказа": [{"2": KNOWN_INN}, {"3": PERSON}]}
+        source = copy.deepcopy(body)
+        slots = []
+        CorporateAnonymizer._strings([body], 0, slots, json_context=True)
+        session = Session(b"test-server-secret-at-least-32-bytes", "native-test-user", "native-root")
+        state = SimpleNamespace(session=session, token=session.token, scope={})
+        guardrail = object.__new__(CorporateAnonymizer)
+        calls = []
+        async def detect(texts, *, ad_hoc_recognizers=(), context=(), source_kind="text"):
+            calls.append((list(texts), list(context), source_kind))
+            return [fixture_detector_spans(text, ad_hoc_recognizers=ad_hoc_recognizers,
+                                           context=context) for text in texts]
+        guardrail.detect_many = detect
+        changed = await guardrail._mask_many([slot[2] for slot in slots], state,
+            contexts=[slot[4] for slot in slots], source_kinds=[slot[5] for slot in slots])
+        assert [text for texts, context, kind in calls if context == ["paths"] for text in texts] == list(paths.values())
+        assert all(not any(label.isdecimal() for label in context) for _, context, _ in calls)
+        values = [(slot, value) for slot, value in zip(slots, changed) if slot[5] == "text"]
+        assert all(PERSON not in value and MARKER.search(value) for slot, value in values[:71])
+        assert MARKER.search(values[71][1])  # Inherited ИНН still protects the OCR/invalid value.
+        assert values[72][1] == KNOWN_INN  # Existing business-context negative remains exact.
+        assert PERSON not in values[73][1] and MARKER.search(values[73][1])
+        assert all(session.restore(value) == slot[2] for slot, value in values)
+        assert body == source  # Projection/masking does not mutate its source.
+        assert len(calls) == 4  # Key scan plus three distinct semantic value contexts.
+    asyncio.run(run())

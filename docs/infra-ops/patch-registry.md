@@ -59,6 +59,60 @@ blob SHA `f330d7fc6d4716e82b8de9c0e756683a735de77f` и
 выпущенного image. Отдельный SDK upstream fix и полный latest-release replay
 не проверялись. Внешних issues/comments/PR не создано.
 
+## Согласованный изолированный кандидат OpenWebUI #630 — 03.12.2026
+
+Владелец явно разрешил реализацию и проверку в изолированной среде:
+«Да, реализовать и проверить изолированно». Разрешение не включает установку
+патча или включение защиты на рабочем портале. 04.12 владелец отдельно разрешил
+изолированно реализовать и проверить +2 строки сохранения native carrier в router.
+Это часть того же пакета, не новый installer/слой. Production сохраняет четыре
+прежних OpenWebUI overlays; существующий пакет теперь сопровождает три backend-файла
+(в текущем refinement изменены все три уже принадлежащих пакету файла ядра).
+
+| Пакет | Подтверждённый пробел и граница | Квалификация и удаление |
+|---|---|---|
+| [provider-response-v0.12.2](../../deploy/openwebui-patches/provider-response-v0.12.2/README.md), [manifest](../../deploy/openwebui-patches/provider-response-v0.12.2/manifest.json) | Тот же пакет, три изменённых файла ядра: middleware `2fde282e` владеет EOF до effects и SQL-first сохранением принятого partial output; main `551ddf47` передаёт private async-route context; router `3f9b13e3` сохраняет carrier и назначает родной cleanup_response callback. Middleware и ASGI потребляют тот же callback один раз, включая отказ до первого чтения. Нового session registry, closer или смены порядка read/admission нет. | Native source `6a9dc9f2`: installer9 groups, native42 (2 setup +40 suffix) и completion14 без skip PASS. API/portal raw response закрыт, callback выполнен один раз, shared session повторно использована. Run `95d4fa45` exit0, exact owned container отсутствует, SSH закрыт. Предыдущий общий FAIL и его history/checkpoint evidence сохранены, не пересуммированы. Release image/UI/NN не квалифицированы. Installer валидирует все3 файла до записи и принимает точный предыдущий пакет. Production OFF; storage recovery, buffered non-success/refusal UX, fallback, legacy CI, multi-choice и ordinary reason/refusal UX обязательны и незавершены. Неатомарное окно effect→checkpoint, запрет autoretry и manifest retirement сохраняются. |
+
+08.12 в **том же пакете** подготовлен source-кандидат middleware `4e5586d7`
+(main `551ddf47` и router `3f9b13e3` неизменны). Actual JWT run `bd609e`
+принял CC JSON, но generic stream отказал до receipt admission: у него не было
+EOF completion owner. Теперь эта ветка использует private `client-tools-v1`,
+тот же строгий Filter на EOF и исходный `[DONE]` после успешного завершения;
+возвращённые caller tools не исполняются сервером. Payload/context, receipt и
+error/disconnect cleanup сохраняют прежних владельцев. Новый parser, response
+buffer, сервис или БД не добавлены. Результаты строки выше относятся к `2fde`;
+новый source-кандидат прошёл 11 локальных installer/native-AST групп и пять
+адресных completion units. Native run `52821e` (gateway760/stocka621 + source
+overlay) затем прошёл 57 проверок обычного JWT HTTP: CC/Responses × JSON/SSE,
+полный контекст, receipt, восстановленные текст/аргументы, ID/usage/terminal,
+четыре ephemeral operation, no Chat writes/native tool effects. Usage SSE
+запрошен стандартным opt-in; CC-only поле штатно удалено Responses converter.
+Default-no-opt-in FAIL `045339` сохранён. Model/detector/billing leaves fixed,
+production и paid модели не приняты; error frame + `[DONE]` — завершение ошибки,
+а не успешный terminal. Полная qualification прежнего server-tools пути остаётся
+результатом `2fde`, новый accepted native scope — generic unsaved API.
+
+Охват и оговорки ведутся в [#630](https://github.com/Kwentin3/corp-openweb-ui/issues/630)
+и [GOAL #623](https://github.com/Kwentin3/corp-openweb-ui/issues/623).
+Связка реального gateway HTTP, auth signer, response Filter и Chats отдельно
+подтверждена для CC с потоком и без него и потокового Responses на фиксированных
+внешних ответах. Прежний converter непотокового Responses терял
+`provider_specific_fields` до барьера. [Дополнительное двухстрочное предложение](../../deploy/litellm-anonymizer/proposals/responses-receipt-carrier-v0.12.2.md)
+для `routers/openai.py` отдельно согласовано владельцем 04.12 и включено
+в существующий package/builder: baseline `0039f04d` → candidate `7b6278d4`, +2/−0.
+Эти две строки сопровождаются в существующем логическом пакете
+`provider-response-v0.12.2`, с pins и условием удаления каждой части, без отдельного
+слоя установки. [Follow-up отзывов](../reports/2026-12-04/GOAL623_RESPONSES_TERMINAL_FOLLOWUP.md)
+подтвердил и исправил в существующем guardrail отказ nonstream Responses
+incomplete/error/refusal до восстановления и квитанции; ядро для этой правки не
+менялось. На прежнем image completed-путь блокировался потерей carrier.
+Новый изолированный image прошёл пять actual native вызовов: text/tool-call
+protocol после SQL commit; storage failure/incomplete/refusal до выдачи.
+Контейнеры и сеть очищены; image сохранён для следующих этапов. Отдельные
+Service/API consumer проверки описаны в том же отчёте и не добавляют core diff.
+Качество детектора FAIL; изолированная пригодность механизма не означает полную
+приёмку всех API, Research/Office, восстановления и пользовательского маршрута.
+
 ## Существующие OpenWebUI 0.12.2 overlays
 
 12.11 пользователь разрешил **один новый frontend patch** для пользовательского

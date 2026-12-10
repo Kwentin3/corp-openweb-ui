@@ -1132,6 +1132,356 @@ def handoff(state, prompt="Fill using agreed facts", messages=None):
     ))
 
 
+@pytest.fixture
+def native_office_context(native_template_context, monkeypatch):
+    import sys
+    import types
+    state = native_template_context
+    state["metadata"].update(user_id="user", chat_id="parent-chat", message_id="parent-answer",
+                             files=[{"id": "attachment", "name": "facts.docx"}],
+                             tool_ids=["parent-only-tool"], features={"parent-only": True})
+    state["metadata"]["chat_context"].update(owui_budget_root="signed-parent",
+        messages=[{"role": "system", "content": "LEAD-ONLY instructions"}],
+        params={"system": "LEAD-ONLY override", "max_tokens": 12000},
+        mentioned_skill_ids=["artifact-workflow", "template-a"])
+    state["profile"] = types.SimpleNamespace(is_active=True, base_model_id="terra",
+        meta={"toolIds": ["server:officecli"], "filterIds": ["employee_budget_cost"],
+              "defaultFeatureIds": ["web_search"], "skillIds": []})
+    state["models"] = {"corporate-office-worker": {"id": "corporate-office-worker"}, "terra": {"id": "terra"}}
+    state["request"] = types.SimpleNamespace(
+        state=types.SimpleNamespace(metadata=state["metadata"], _owui_budget_root="signed-parent"),
+        app=types.SimpleNamespace(state=types.SimpleNamespace(MODELS=state["models"])))
+    state.update(access=[], delegates=[])
+
+    class CommunityOwner:
+        valves = types.SimpleNamespace(DEFAULT_MODEL="corporate-office-worker")
+        async def run_sub_agent(self, description, prompt, __request__=None, __metadata__=None,
+                                __user__=None, __messages__=None):
+            raise AssertionError("Community loop must not start in the native branch")
+    state["owner"] = CommunityOwner()
+
+    async def model_by_id(model_id):
+        assert model_id == "corporate-office-worker"
+        return state["profile"]
+
+    async def access(user, model, model_info=None):
+        state["access"].append((user.id, model["id"], model_info))
+        if state.get("deny_model"):
+            raise PermissionError("Native model ACL denied")
+
+    async def delegate(**kwargs):
+        state["delegates"].append(kwargs)
+        return "Native child completed; history owned by Chats"
+
+    for name, attrs in {
+        "open_webui.models.models": {"Models": types.SimpleNamespace(get_model_by_id=model_by_id)},
+        "open_webui.models.users": {"UserModel": lambda **kwargs: types.SimpleNamespace(**kwargs)},
+        "open_webui.utils.models": {"check_model_access": access},
+        "open_webui.utils.subagents": {"delegate": delegate},
+    }.items():
+        module = types.ModuleType(name)
+        module.__dict__.update(attrs)
+        monkeypatch.setitem(sys.modules, name, module)
+    state["params"] = {"prompt": "Fill template-a with confirmed facts", "description": "Fill template",
+                       "__request__": state["request"]}
+    return state
+
+
+def native_handoff(state, **kwargs):
+    return asyncio.run(MODULE._native_corporate_delegate(
+        state["owner"].run_sub_agent, state["params"], state["metadata"], {"id": "user"}, **kwargs))
+
+
+def test_native_office_adapter_uses_profile_and_bounded_pin_without_parent_prompt(native_office_context):
+    state = native_office_context
+    before = copy.deepcopy(state["metadata"])
+    assert native_handoff(state, anonymizer_workflow=True).startswith("Native child completed")
+    call = state["delegates"][0]
+    child = call["metadata"]
+    assert call["background"] is False and call["context"] == ""
+    assert call["task"] == state["params"]["prompt"]
+    assert (call["parent_chat_id"], call["parent_message_id"]) == ("parent-chat", "parent-answer")
+    assert call["file_ids"] == ["attachment"] and child["files"] == before["files"]
+    assert child["model_id"] == "corporate-office-worker"
+    assert child["tool_ids"] == ["server:officecli"]
+    assert child["filter_ids"] == ["employee_budget_cost"]
+    assert child["features"] == {"web_search": True}
+    assert child["skill_ids"] == ["template-a"]
+    assert child["chat_context"]["skill_versions"] == {"template-a": "read-v"}
+    assert child["chat_context"]["mentioned_skill_ids"] == ["template-a"]
+    assert child["chat_context"]["owui_budget_root"] == "signed-parent"
+    assert child["chat_context"]["messages"] == [{"role": "system", "content": MODULE.ANONYMIZER_OFFICE_INSTRUCTION}]
+    assert "LEAD-ONLY" not in json.dumps(child)
+    assert "params" not in child["chat_context"] and "tool_servers" not in child
+    assert state["access"] == [("user", "corporate-office-worker", state["profile"])]
+    assert state["metadata"] == before
+
+
+@pytest.mark.parametrize("mutation", ["foreign_actor", "no_capsule", "wrong_capsule", "auxiliary",
+                                      "direct", "no_worker", "inactive_worker", "missing_base", "denied", "duplicate_skill"])
+def test_native_office_adapter_refuses_before_child_dispatch(native_office_context, mutation):
+    state = native_office_context
+    if mutation == "foreign_actor": state["metadata"]["user_id"] = "foreign"
+    elif mutation == "no_capsule": state["metadata"]["chat_context"].pop("owui_budget_root")
+    elif mutation == "wrong_capsule": state["request"].state._owui_budget_root = "wrong"
+    elif mutation == "auxiliary": state["metadata"]["task"] = "sub_agent"
+    elif mutation == "direct": state["metadata"]["direct"] = True
+    elif mutation == "no_worker": state["owner"].valves = type(state["owner"].valves)(DEFAULT_MODEL="")
+    elif mutation == "inactive_worker": state["profile"].is_active = False
+    elif mutation == "missing_base": state["models"].pop("terra")
+    elif mutation == "denied": state["deny_model"] = True
+    elif mutation == "duplicate_skill": state["params"]["prompt"] += state["published"]("template-a")["content"]
+    with pytest.raises((ValueError, PermissionError)):
+        native_handoff(state)
+    assert state["delegates"] == []
+
+
+def test_native_office_candidate_defaults_off_and_keeps_native_policy_optional(native_office_context):
+    assert MODULE.Filter().valves.native_corporate_delegation is False
+    native_handoff(native_office_context)
+    assert native_office_context["delegates"][0]["metadata"]["chat_context"]["messages"] == []
+
+
+def test_native_office_adapter_returns_native_error_without_success_rewrite(native_office_context, monkeypatch):
+    import sys
+    async def failed(**kwargs):
+        return "Error: worker did not complete"
+    monkeypatch.setattr(sys.modules["open_webui.utils.subagents"], "delegate", failed)
+    assert native_handoff(native_office_context) == "Error: worker did not complete"
+
+
+def test_native_office_accepts_stock_session_per_model_metadata_copy(native_office_context):
+    state = native_office_context
+    state["request"].state.metadata = dict(state["metadata"])
+    assert native_handoff(state).startswith("Native child completed")
+
+
+@pytest.fixture
+def native_generic_context(native_office_context, monkeypatch):
+    import sys
+    import types
+    state = native_office_context
+
+    class CommunityOwner:
+        valves = types.SimpleNamespace(DEFAULT_MODEL="corporate-office-worker", AVAILABLE_TOOL_IDS="",
+            EXCLUDED_TOOL_IDS="excluded", MAX_PARALLEL_AGENTS=2)
+        UserValves = types.SimpleNamespace
+        async def run_sub_agent(self, description, prompt, __request__=None, __metadata__=None,
+                                __user__=None, __messages__=None, __model__=None):
+            raise AssertionError("The community RAM loop must not execute")
+        async def run_parallel_sub_agents(self, tasks, __request__=None, __metadata__=None,
+                                         __user__=None, __messages__=None, __model__=None):
+            raise AssertionError("The community RAM loop must not execute")
+    state["owner"] = CommunityOwner()
+    metadata = state["metadata"]
+    metadata.update(chat_id="saved-chat", session_id="ui", model={"id": "lead-model"},
+        tool_ids=["selected", "excluded", "corporate_document_delegation"], skill_ids=["selected-skill"],
+        terminal_id="selected-terminal", tool_servers=[{"url": "https://selected.invalid"}])
+    state["params"].update(__messages__=[{"role": "system", "content": "Selected pinned skill"},
+        {"role": "user", "content": "LEAD-ONLY history"}], prompt="Generic analysis without a corporate template")
+    state["metadata_before"] = copy.deepcopy(metadata)
+    state["normalizations"] = []
+
+    def normalize(tasks):
+        state["normalizations"].append(tasks)
+        return (None, state["normalizer_error"]) if "normalizer_error" in state else (copy.deepcopy(tasks), None)
+    # These are the installed community Tool helper seams. Their own parsing is
+    # not reimplemented here; test the adapter's exact use and error pass-through.
+    scope = CommunityOwner.run_sub_agent.__globals__
+    monkeypatch.setitem(scope, "coerce_user_valves", lambda raw, cls: types.SimpleNamespace(SYSTEM_PROMPT="Generic UserValves instructions"))
+    monkeypatch.setitem(scope, "extract_skill_ids", lambda messages: ["selected-skill"])
+    monkeypatch.setitem(scope, "normalize_parallel_sub_agent_tasks", normalize)
+    plugin = types.ModuleType("open_webui.utils.plugin")
+    plugin.get_tools_cache = lambda request: {"corporate_document_delegation": state["owner"]}
+    monkeypatch.setitem(sys.modules, "open_webui.utils.plugin", plugin)
+    return state
+
+
+def test_native_generic_keeps_worker_context_access_sources_and_fresh_task_semantics(native_generic_context):
+    state = native_generic_context
+    before = copy.deepcopy(state["metadata"])
+    result = asyncio.run(MODULE._native_generic_delegate(state["owner"].run_sub_agent,
+        state["params"], state["metadata"], {"id": "user"}))
+    assert json.loads(result)["result"].startswith("Native child completed")
+    call = state["delegates"][0]
+    child = call["metadata"]
+    assert call["task"] == state["params"]["prompt"] and call["context"] == "" and call["background"] is False
+    assert child["model_id"] == "corporate-office-worker" and child["tool_ids"] == ["selected"]
+    assert child["skill_ids"] == ["selected-skill"] and child["files"] == before["files"]
+    assert child["terminal_id"] == "selected-terminal" and child["tool_servers"] == before["tool_servers"]
+    assert child["features"] == before["features"] and child["chat_context"]["skill_versions"] == before["chat_context"]["skill_versions"]
+    assert child["chat_context"]["owui_budget_root"] == "signed-parent"
+    assert child["chat_context"]["messages"] == [{"role": "system", "content": "Generic UserValves instructions"}]
+    assert "LEAD-ONLY" not in json.dumps(child) and "params" not in child["chat_context"]
+    assert (call["parent_chat_id"], call["parent_message_id"]) == ("saved-chat", "parent-answer")
+    assert state["metadata"] == before and state["access"][0][:2] == ("user", "corporate-office-worker")
+
+
+@pytest.mark.parametrize("selector", ["valve", "metadata", "injected"])
+def test_native_generic_preserves_existing_worker_selector_priority(native_generic_context, selector):
+    state = native_generic_context
+    if selector != "valve": state["owner"].valves.DEFAULT_MODEL = ""
+    state["metadata"]["model"] = {"id": "corporate-office-worker" if selector == "metadata" else "unused-lead"}
+    if selector == "injected": state["metadata"].pop("model")
+    params = {**state["params"], "__model__": {"id": "corporate-office-worker" if selector == "injected" else "unused-injected"}}
+    state["owner"].valves.AVAILABLE_TOOL_IDS = "replacement,excluded,corporate_document_delegation"
+    asyncio.run(MODULE._native_generic_delegate(state["owner"].run_sub_agent, params, state["metadata"], {"id": "user"}))
+    assert state["delegates"][0]["metadata"]["model_id"] == "corporate-office-worker"
+    assert state["delegates"][0]["metadata"]["tool_ids"] == ["replacement"]
+
+
+def test_native_generic_preserves_native_foreground_truncation_notice(native_generic_context, monkeypatch):
+    import sys
+    state = native_generic_context
+    native = "bounded\n\n[output truncated]"
+    async def truncated(**kwargs):
+        return native
+    monkeypatch.setattr(sys.modules["open_webui.utils.subagents"], "delegate", truncated)
+    result = asyncio.run(MODULE._native_generic_delegate(state["owner"].run_sub_agent,
+        state["params"], state["metadata"], {"id": "user"}))
+    assert json.loads(result)["result"] == native
+
+
+@pytest.mark.parametrize("mutation", ["foreign_actor", "foreign_root", "auxiliary", "direct", "denied", "unsaved", "missing_answer"])
+def test_native_generic_rejects_wrong_parent_authority_before_child(native_generic_context, mutation):
+    state = native_generic_context
+    if mutation == "foreign_actor": state["metadata"]["user_id"] = "foreign"
+    elif mutation == "foreign_root": state["metadata"]["chat_context"]["owui_budget_root"] = "foreign-root"
+    elif mutation == "auxiliary": state["metadata"]["task"] = "sub_agent"
+    elif mutation == "direct": state["metadata"]["direct"] = True
+    elif mutation == "denied": state["deny_model"] = True
+    elif mutation == "unsaved": state["metadata"]["chat_id"] = "local:unsaved"
+    elif mutation == "missing_answer": state["metadata"].pop("message_id")
+    with pytest.raises((ValueError, PermissionError)):
+        asyncio.run(MODULE._native_generic_delegate(state["owner"].run_sub_agent,
+            state["params"], state["metadata"], {"id": "user"}))
+    assert state["delegates"] == []
+
+
+def test_native_generic_parallel_keeps_input_order_native_results_errors_and_metadata_isolation(native_generic_context, monkeypatch):
+    import sys
+    state = native_generic_context
+    async def scenario():
+        second = asyncio.Event()
+        async def delegate(**kwargs):
+            state["delegates"].append(kwargs)
+            if kwargs["task"] == "First task":
+                await second.wait()
+                return "First complete native foreground summary"
+            second.set()
+            raise RuntimeError("Second worker failed")
+        monkeypatch.setattr(sys.modules["open_webui.utils.subagents"], "delegate", delegate)
+        tasks = [{"description": "Иван Петров", "prompt": "First task"}, {"description": "Second", "prompt": "Second task"}]
+        result = json.loads(await MODULE._native_generic_delegate(state["owner"].run_parallel_sub_agents,
+            {**state["params"], "tasks": tasks}, state["metadata"], {"id": "user"}))
+        assert [item["description"] for item in result["results"]] == ["Иван Петров", "Second"]
+        assert result["results"][0]["result"] == "First complete native foreground summary"
+        assert result["results"][1] == {"description": "Second", "error": "Second worker failed"}
+        assert state["normalizations"] == [tasks]
+        assert state["delegates"][0]["metadata"] == state["delegates"][1]["metadata"]
+        assert state["delegates"][0]["metadata"] is not state["delegates"][1]["metadata"]
+        assert state["metadata"] == state["metadata_before"]
+    asyncio.run(scenario())
+
+
+def test_native_generic_parallel_reuses_installed_validation_and_batch_limit(native_generic_context):
+    state = native_generic_context
+    async def invoke(tasks):
+        return await MODULE._native_generic_delegate(state["owner"].run_parallel_sub_agents,
+            {**state["params"], "tasks": tasks}, state["metadata"], {"id": "user"})
+    assert json.loads(asyncio.run(invoke([{}] * 3)))["max_parallel_agents"] == 2
+    assert state["normalizations"] == []
+    state["normalizer_error"] = '{"error":"actual installed validator error"}'
+    assert asyncio.run(invoke([{}])) == state["normalizer_error"]
+    del state["normalizer_error"]
+    assert json.loads(asyncio.run(invoke([]))) == {"error": "tasks array is empty"}
+    assert state["delegates"] == [] and state["access"] == []
+
+
+@pytest.mark.parametrize("enabled,lookalike", [(False, False), (True, True), (True, False)])
+def test_native_generic_filter_only_wraps_exact_cached_owner_and_keeps_schema(native_generic_context, enabled, lookalike):
+    state = native_generic_context
+    async def scenario():
+        actual = state["owner"]
+        owner = type(actual)() if lookalike else actual
+        tools = {}
+        for name in ("run_sub_agent", "run_parallel_sub_agents"):
+            function = await state["bind"](getattr(owner, name), {"__request__": state["request"],
+                "__metadata__": state["metadata"], "__user__": {"id": "user"}, "__messages__": []})
+            tools[name] = {"tool_id": "corporate_document_delegation", "spec": {"name": name}, "callable": function}
+        state["metadata"]["tools"] = tools
+        original = {key: tool["callable"] for key, tool in tools.items()}
+        instance = configured_filter()
+        instance.valves.native_corporate_delegation = enabled
+        body = {"model": "manual-generic-model", "tools": [{"type": "function", "function": tool["spec"]} for tool in tools.values()]}
+        before = copy.deepcopy(body)
+        await instance.request(body, __metadata__=state["metadata"], __user__={"id": "user"})
+        assert body == before
+        for name, tool in tools.items():
+            assert (tool["callable"] is not original[name]) is (enabled and not lookalike)
+        if enabled and not lookalike:
+            guarded = tools["run_sub_agent"]["callable"]
+            await instance.request(body, __metadata__=state["metadata"], __user__={"id": "user"})
+            assert tools["run_sub_agent"]["callable"] is guarded
+            result = await guarded(description="Generic task", prompt="Unrelated ordinary analysis")
+            assert json.loads(result)["result"].startswith("Native child completed")
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("route", ["saved_no_sid", "unsaved", "direct", "task"])
+def test_native_generic_no_sid_uses_saved_context_and_unsupported_routes_never_fall_into_ram_loop(native_generic_context, route):
+    state = native_generic_context
+    metadata = state["metadata"]
+    metadata.pop("session_id")
+    if route == "unsaved": metadata["chat_id"] = "local:unsaved"
+    elif route == "direct": metadata["direct"] = True
+    elif route == "task": metadata["task"] = "sub_agent"
+    async def scenario():
+        function = await state["bind"](state["owner"].run_sub_agent, {"__request__": state["request"],
+            "__metadata__": metadata, "__user__": {"id": "user"}, "__messages__": []})
+        tool = {"tool_id": "corporate_document_delegation", "spec": {"name": "run_sub_agent"}, "callable": function}
+        metadata["tools"] = {"run_sub_agent": tool}
+        instance = configured_filter()
+        instance.valves.native_corporate_delegation = True
+        await instance.request({"model": "manual-generic-model"}, __metadata__=metadata, __user__={"id": "user"})
+        assert tool["callable"] is not function
+        if route == "saved_no_sid":
+            result = await tool["callable"](description="Generic task", prompt="Saved API continuation")
+            assert json.loads(result)["result"].startswith("Native child completed")
+            assert "session_id" not in state["delegates"][0]["metadata"]
+        else:
+            with pytest.raises(ValueError, match="signed parent turn"):
+                await tool["callable"](description="Generic task", prompt="Unsupported turn")
+            assert state["delegates"] == []
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("session", [True, False])
+def test_existing_office_guard_selects_native_branch_after_real_tasks_guard(native_office_context, session):
+    state = native_office_context
+    metadata = state["metadata"]
+    metadata.update(chat_id="saved-chat", session_id="ui", **{MODULE.WORKFLOW_REQUEST_MARKER: True})
+    if not session: metadata.pop("session_id")
+    async def scenario():
+        bound = await state["bind"](state["owner"].run_sub_agent, {
+            "__request__": state["request"], "__metadata__": metadata,
+            "__user__": {"id": "user"}, "__messages__": [],
+        })
+        metadata["tools"] = {"run_sub_agent": {"tool_id": "corporate_document_delegation",
+            "spec": generic_delegation_spec(), "callable": bound}}
+        instance = configured_filter()
+        instance.valves.native_corporate_delegation = True
+        await instance.request({"model": "gpt-6-luna"}, __metadata__=metadata, __user__={"id": "user"})
+        function = metadata["tools"]["run_sub_agent"]["callable"]
+        with pytest.raises(ValueError, match="create_tasks"):
+            await function(description="Fill template", prompt=state["params"]["prompt"])
+        assert state["delegates"] == []
+        state["tasks"] = [{"content": "Fill and verify", "status": "in_progress"}]
+        assert (await function(description="Fill template", prompt=state["params"]["prompt"])).startswith("Native child completed")
+        assert state["delegates"][0]["parent_chat_id"] == "saved-chat"
+    asyncio.run(scenario())
+
+
 def test_template_handoff_uses_authorized_pinned_complete_snapshot_without_parent_mutation(native_template_context):
     state = native_template_context
     root = state["snapshots"][("template-a", "read-v")]["content"]

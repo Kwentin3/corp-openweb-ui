@@ -1,0 +1,170 @@
+diff --git a/src/owui_ext/tools/sub_agent.py b/src/owui_ext/tools/sub_agent.py
+index a4a9f15..0c68675 100644
+--- a/src/owui_ext/tools/sub_agent.py
++++ b/src/owui_ext/tools/sub_agent.py
+@@ -4 +4 @@ author: skyzi000
+-version: 0.6.6
++version: 0.6.6+corp630.1
+@@ -894,9 +894 @@ async def _send_loop_request(
+-    fingerprint: Optional[str] = None
+-    if run.compaction.enabled:
+-        fingerprint = await asyncio.to_thread(
+-            build_loop_input_fingerprint,
+-            **_fingerprint_kwargs(
+-                run, model_id=model_id, tools_param=agent_requests.tools_param
+-            ),
+-            stable_messages=current_messages,
+-        )
++    from employee_budget_anonymizer_native import native_delegate_response_context
+@@ -904,16 +896,34 @@ async def _send_loop_request(
+-    messages = copy.deepcopy(current_messages)
+-    if trailing_message is not None:
+-        last = messages[-1] if messages else None
+-        last_role = last.get("role") if isinstance(last, dict) else None
+-        if merge_trailing_into_last_user and last_role == "user":
+-            # Merging the trailing note into the trailing user message
+-            # avoids two consecutive user turns, which strict
+-            # role-alternation validators reject. Later loop iterations
+-            # end with a tool result, where appending is safe.
+-            merged = dict(last)
+-            note_text = trailing_message.get("content", "")
+-            content = merged.get("content", "")
+-            if isinstance(content, list):
+-                merged["content"] = content + [
+-                    {"type": "text", "text": f"\n\n{note_text}"}
+-                ]
++    with native_delegate_response_context(
++        agent_requests.chat_request, agent_requests.metadata, _send_loop_request
++    ):
++        fingerprint: Optional[str] = None
++        if run.compaction.enabled:
++            fingerprint = await asyncio.to_thread(
++                build_loop_input_fingerprint,
++                **_fingerprint_kwargs(
++                    run, model_id=model_id, tools_param=agent_requests.tools_param
++                ),
++                stable_messages=current_messages,
++            )
++
++        messages = copy.deepcopy(current_messages)
++        if trailing_message is not None:
++            last = messages[-1] if messages else None
++            last_role = last.get("role") if isinstance(last, dict) else None
++            if merge_trailing_into_last_user and last_role == "user":
++                # Merging the trailing note into the trailing user message
++                # avoids two consecutive user turns, which strict
++                # role-alternation validators reject. Later loop iterations
++                # end with a tool result, where appending is safe.
++                merged = dict(last)
++                note_text = trailing_message.get("content", "")
++                content = merged.get("content", "")
++                if isinstance(content, list):
++                    merged["content"] = content + [
++                        {"type": "text", "text": f"\n\n{note_text}"}
++                    ]
++                else:
++                    merged["content"] = (
++                        f"{content}\n\n{note_text}" if content else note_text
++                    )
++                messages[-1] = merged
+@@ -921,13 +931,8 @@ async def _send_loop_request(
+-                merged["content"] = (
+-                    f"{content}\n\n{note_text}" if content else note_text
+-                )
+-            messages[-1] = merged
+-        else:
+-            messages.append(copy.deepcopy(trailing_message))
+-    messages = _embed_envelope_for_send(run, messages)
+-    agent_requests.metadata.update(metadata)
+-    form_data = await agent_requests.next_form(filter_pipeline, messages, tools=tools)
+-    if tools is None:
+-        form_data = strip_tool_request_keys(form_data)
+-    if neutralize_tool_choice:
+-        _neutralize_forced_tool_choice(form_data)
++                messages.append(copy.deepcopy(trailing_message))
++        messages = _embed_envelope_for_send(run, messages)
++        agent_requests.metadata.update(metadata)
++        form_data = await agent_requests.next_form(filter_pipeline, messages, tools=tools)
++        if tools is None:
++            form_data = strip_tool_request_keys(form_data)
++        if neutralize_tool_choice:
++            _neutralize_forced_tool_choice(form_data)
+@@ -935,14 +940,14 @@ async def _send_loop_request(
+-    try:
+-        form_data = await _project_form_data(
+-            run, form_data, check_reader=check_reader
+-        )
+-    except RefProjectionError as projection_failure:
+-        log.error(
+-            "Sub-agent large-result projection failed: %s", projection_failure
+-        )
+-        return (
+-            f"Error during sub-agent execution: {projection_failure}",
+-            None,
+-            {},
+-            fingerprint,
+-        )
++        try:
++            form_data = await _project_form_data(
++                run, form_data, check_reader=check_reader
++            )
++        except RefProjectionError as projection_failure:
++            log.error(
++                "Sub-agent large-result projection failed: %s", projection_failure
++            )
++            return (
++                f"Error during sub-agent execution: {projection_failure}",
++                None,
++                {},
++                fingerprint,
++            )
+@@ -950,17 +955,32 @@ async def _send_loop_request(
+-    try:
+-        run.last_sent_form_data = form_data
+-        response = await generate_chat_completion(
+-            request=agent_requests.chat_request,
+-            form_data=_payload_for_send(form_data),
+-            user=user_obj,
+-            bypass_filter=True,  # We handle filters manually above
+-        )
+-    except Exception as e:
+-        log.exception(f"Error in sub-agent completion: {e}")
+-        return (
+-            f"Error during sub-agent execution: {e}",
+-            None,
+-            {},
+-            fingerprint,
+-        )
+-    return None, response, form_data, fingerprint
++        try:
++            run.last_sent_form_data = form_data
++            sent_body = _payload_for_send(form_data)
++            response = await generate_chat_completion(
++                request=agent_requests.chat_request,
++                form_data=sent_body,
++                user=user_obj,
++                bypass_filter=True,  # We handle filters manually above
++            )
++            # Corporate native response filters own receipt/checkpoint admission.
++            # Complete it before the loop reads content or dispatches any tool.
++            from employee_budget_anonymizer_native import admit_native_delegate_response
++
++            response = await admit_native_delegate_response(
++                response,
++                request=agent_requests.chat_request,
++                metadata=agent_requests.metadata,
++                body=sent_body,
++                user=user_obj,
++                consumer=_send_loop_request,
++                pipeline=filter_pipeline,
++                extra_params=agent_requests._filter_params(),
++            )
++        except Exception as e:
++            log.exception(f"Error in sub-agent completion: {e}")
++            return (
++                f"Error during sub-agent execution: {e}",
++                None,
++                {},
++                fingerprint,
++            )
++        return None, response, form_data, fingerprint

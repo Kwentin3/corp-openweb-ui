@@ -1,0 +1,12 @@
+presidio-analyzer==2.2.366
+presidio-ru-recognizers==0.1.0
+slovnet==0.6.0
+navec==0.10.0
+# Slovnet predates NumPy 2; qualify the existing inference on its native ABI.
+numpy==1.26.4
+natasha==1.6.0
+pymorphy3==2.0.6
+# pymorphy2 (Yargy's import dependency) still imports pkg_resources.
+setuptools==80.9.0
+Flask==3.1.2
+gunicorn==23.0.0

@@ -5,10 +5,12 @@ These tests qualify the packaged inputs, not a Docker build or a deployed UI.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -74,9 +76,9 @@ class RuntimeContextPackaging(unittest.TestCase):
 
     def package(self):
         return subprocess.run(
-            [sys.executable, str(HERE / 'make_runtime_context.py'),
+            [sys.executable, '-X', 'utf8', str(HERE / 'make_runtime_context.py'),
              '--frontend', str(self.frontend), '--output', str(self.output)],
-            capture_output=True, text=True, timeout=30, check=False,
+            capture_output=True, text=True, encoding='utf-8', timeout=30, check=False,
         )
 
     def test_complete_observer_and_existing_runtime_inputs_are_packaged_exactly(self):
@@ -96,6 +98,9 @@ class RuntimeContextPackaging(unittest.TestCase):
         for destination, source in (
             ('tool-context/apply_context.py', 'tool-context-v0.12.2/apply_context.py'),
             ('media-upload/apply_media.py', 'media-upload-v0.12.2/apply_media.py'),
+            ('provider-response/apply_response.py', 'provider-response-v0.12.2/apply_response.py'),
+            ('provider-response/verify_installer.py', 'provider-response-v0.12.2/verify_installer.py'),
+            ('provider-response/manifest.json', 'provider-response-v0.12.2/manifest.json'),
         ):
             self.assertEqual((self.output / destination).read_bytes(),
                              (REPO / 'deploy/openwebui-patches' / source).read_bytes())
@@ -112,6 +117,33 @@ class RuntimeContextPackaging(unittest.TestCase):
         self.assertNotIn('private_operator_note', receipt)
         self.assertFalse((self.output / 'private.env').exists())
         self.assertFalse((self.output / 'provider-context/capture.json').exists())
+
+    def test_committed_export_inputs_supply_the_response_package(self):
+        spec = importlib.util.spec_from_file_location('native_webui_builder',
+            REPO / 'scripts/goal584-budget-proof/build_office_profile.py')
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+        archive = self.root / 'git-inputs.tar'
+        subprocess.run(['git', '-C', str(REPO), 'archive', '--format=tar', '--output', str(archive),
+                        'HEAD', *builder.INPUTS], check=True, timeout=30)
+        exported = self.root / 'committed-source'
+        exported.mkdir()
+        with tarfile.open(archive) as bundle:
+            bundle.extractall(exported, filter='data')
+        result = subprocess.run([sys.executable, '-X', 'utf8',
+            str(exported / 'deploy/openwebui-upgrade-0122/make_runtime_context.py'),
+            '--frontend', str(self.frontend), '--output', str(self.output)],
+            capture_output=True, text=True, encoding='utf-8', timeout=30, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in ('apply_response.py', 'verify_installer.py', 'manifest.json'):
+            self.assertEqual((self.output / 'provider-response' / name).read_bytes(),
+                (exported / 'deploy/openwebui-patches/provider-response-v0.12.2' / name).read_bytes())
+        # Public diffs are source review artifacts; the runtime packager ships
+        # the actual installer replacement code and its manifest, not *.patch.
+        main_diff = exported / 'deploy/openwebui-patches/provider-response-v0.12.2/main.patch'
+        manifest = json.loads((self.output / 'provider-response/manifest.json').read_text(encoding='utf-8'))
+        main = next(item for item in manifest['files'] if item['path'] == 'backend/open_webui/main.py')
+        self.assertEqual(main['patch_sha256'], hashlib.sha256(main_diff.read_bytes()).hexdigest())
 
     def test_failed_frontend_binding_leaves_no_runtime_context(self):
         for failure in ('changed_body', 'changed_manifest', 'extra_file', 'missing_file',
@@ -138,6 +170,7 @@ class RuntimeContextPackaging(unittest.TestCase):
                     self.save_receipt()
                 result = self.package()
                 self.assertNotEqual(result.returncode, 0, failure)
+                self.assertIn('AssertionError', result.stderr, failure)
                 self.assertFalse(self.output.exists(), failure)
                 for name, data in self.files.items():
                     (self.build / name).write_bytes(data)
