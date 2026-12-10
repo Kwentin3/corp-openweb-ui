@@ -23,6 +23,13 @@ RUN cd /usr/local/lib/openwebui-web-file-handoff \
     && sha256sum -c /usr/local/lib/openwebui-web-file-handoff/candidate.sha256 \
     && python /usr/local/lib/openwebui-web-file-handoff/verify_handoff.py /app
 LABEL corp.web_file_handoff="native-files-user-v0.12.2"
+COPY brotli-compat/ /usr/local/lib/openwebui-brotli-compat/
+RUN cd /usr/local/lib/openwebui-brotli-compat \
+    && sha256sum -c wheel.sha256 \
+    && python -m pip install --no-index --find-links . --no-deps --no-cache-dir --require-hashes -r requirements.txt \
+    && python -m pip check \
+    && python verify_codec.py
+LABEL corp.brotlicffi.version="1.2.1.0"
 
 FROM web-file-handoff AS backend
 ARG BUILD_HASH

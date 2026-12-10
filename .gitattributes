@@ -69,3 +69,5 @@ deploy/openwebui-patches/web-pdf-probe-v0.12.2/* text eol=lf
 deploy/openwebui-patches/web-pdf-probe-v0.12.2/upstream-32523.patch whitespace=-trailing-space,-space-before-tab
 deploy/openwebui-patches/web-file-handoff-v0.12.2/* text eol=lf
 deploy/openwebui-patches/web-file-handoff-v0.12.2/files-user.patch whitespace=-trailing-space,-space-before-tab
+deploy/openwebui-patches/brotli-compat-v0.12.2/* text eol=lf
+deploy/openwebui-patches/brotli-compat-v0.12.2/*.whl binary
