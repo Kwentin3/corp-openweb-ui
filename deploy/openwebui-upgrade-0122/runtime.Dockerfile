@@ -1,5 +1,17 @@
 ARG OPENWEBUI_BASE_IMAGE=ghcr.io/open-webui/open-webui:v0.12.2@sha256:10e6a78ba2d172493460a9e8a92c496aaa7a64dc4d26d622a2e95e0c736081c9
-FROM ${OPENWEBUI_BASE_IMAGE} AS backend
+FROM ${OPENWEBUI_BASE_IMAGE} AS web-pdf-probe
+COPY web-pdf-probe/ /usr/local/lib/openwebui-web-pdf-probe/
+RUN cd /usr/local/lib/openwebui-web-pdf-probe \
+    && sha256sum -c patch.sha256 \
+    && cd /app \
+    && sha256sum -c /usr/local/lib/openwebui-web-pdf-probe/source.sha256 \
+    && git -c core.autocrlf=false apply --check /usr/local/lib/openwebui-web-pdf-probe/upstream-32523.patch \
+    && git -c core.autocrlf=false apply /usr/local/lib/openwebui-web-pdf-probe/upstream-32523.patch \
+    && sha256sum -c /usr/local/lib/openwebui-web-pdf-probe/candidate.sha256 \
+    && python /usr/local/lib/openwebui-web-pdf-probe/verify_probe.py /app
+LABEL corp.web_pdf_probe.upstream="a5942da0a264b4e97a5d6a18adea7d4fcbfc275a"
+
+FROM web-pdf-probe AS backend
 ARG BUILD_HASH
 ENV WEBUI_BUILD_HASH=${BUILD_HASH}
 ENV WEBUI_BUILD_CHANNEL=unknown
