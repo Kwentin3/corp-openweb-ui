@@ -1,6 +1,7 @@
 # Реестр патчей
 
-Срез 12.11.2026. Подробно учтены LiteLLM-патчи GOAL584, подготовленные
+Базовый срез 12.11.2026; статус backport #32523 обновлён 10.12.2026.
+Подробно учтены LiteLLM-патчи GOAL584, подготовленные
 и проверенные в исходном/стендовом объёме; ниже добавлен ограниченный перечень
 существующих OpenWebUI 0.12.2 overlays по текущему source buildpath. Это не
 подтверждение установленного production. Текущая приёмка — в [записи GOAL584](employee-budgets-goal584.md),
@@ -65,8 +66,8 @@ blob SHA `f330d7fc6d4716e82b8de9c0e756683a735de77f` и
 [PR #32523](https://github.com/open-webui/open-webui/pull/32523), commit
 `a5942da0a264b4e97a5d6a18adea7d4fcbfc275a`:
 [web-pdf-probe-v0.12.2](../../deploy/openwebui-patches/web-pdf-probe-v0.12.2/README.md).
-Это source-поставка для OpenWebUI **0.12.2**, не подтверждение установки в
-production. Два backend-файла (`retrieval/utils.py`, `retrieval/web/utils.py`)
+**Установлен в production 10.12.2026**, версия OpenWebUI остаётся **0.12.2**.
+Два backend-файла (`retrieval/utils.py`, `retrieval/web/utils.py`)
 согласуют HTTP-заголовки через `WEB_LOADER_HEADERS` и SSL-настройку пробы типа
 содержимого со штатным web loader. Loader, File ID, ACL, OCR и кэш не меняются;
 разрыв привязки временного веб-файла к Luna OCR этим backport не закрывается.
@@ -78,6 +79,20 @@ production. Два backend-файла (`retrieval/utils.py`, `retrieval/web/util
 а реальный сценарий веб-PDF прошёл квалификацию; после этого удалить bundle и его
 подключение к сборке. Наличие fix в более новой версии не разрешает автоматически
 обновлять текущий runtime и не доказывает совместимость Luna OCR.
+
+Поставка — [PR #638](https://github.com/Kwentin3/corp-openweb-ui/pull/638), merge
+`8a7642ce`; [active-ci run 48497260353](https://github.com/Kwentin3/corp-openweb-ui/actions/runs/48497260353)
+успешен на точном head `fe53fe60`. Установленный image ID:
+`sha256:574d5a2135d80a4bf956bfc3fb7b18490901214f0ccc8dbbf7aa69363c367b98`.
+Контейнер healthy; публичные `/health`, `/api/version` и `/` вернули HTTP 200.
+SHA256 обоих установленных файлов совпали с квалифицированным кандидатом;
+три компонентные проверки прошли на установленном source. Upstream base, frontend,
+проверенный чат, строки Functions, число сохранённых объектов, mounts, лимиты ресурсов
+и идентичность соседних контейнеров сохранены. Платных вызовов не было;
+полный веб-PDF → Luna OCR не исправлен и не принят.
+Первая попытка не уложилась в окно запуска 120 секунд и была откачена до healthy
+старого image; повтор с увеличенным окном успешно завершён. Сохранённый rollback:
+`sha256:39f3fd9c25c2529767a0f4d5a99991216b3eda0d8891b3fcd49c2fd80ba7540a`.
 
 12.11 пользователь разрешил **один новый frontend patch** для пользовательского
 биллинга: [status-position-v0.12.2](../../deploy/openwebui-patches/status-position-v0.12.2/README.md).

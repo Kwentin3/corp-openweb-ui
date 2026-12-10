@@ -26,6 +26,34 @@ python "$BUNDLE/verify_probe.py" .
 Source/result hashes identify Linux LF bytes. The explicit Git setting prevents
 Windows `core.autocrlf` from rewriting the patched files to CRLF during local replay.
 
+For an incremental image, the qualified operator route uses the existing
+`runtime.Dockerfile` target `web-pdf-probe` with the currently accepted corporate
+image as its base. Verify the local base alias against its recorded immutable image
+ID first; do not use the Dockerfile's stock default for this incremental operation.
+The small build context contains `runtime.Dockerfile` and this bundle copied as
+`web-pdf-probe/`; it needs no frontend artifacts or frontend rebuild.
+
+```sh
+docker buildx build --builder default --progress plain --load --network none \
+  --ulimit data=536870912:536870912 --ulimit cpu=30:30 \
+  --target web-pdf-probe --build-arg OPENWEBUI_BASE_IMAGE="$ACCEPTED_BASE_IMAGE" \
+  --iidfile "$CONTEXT/candidate.iid" --label corp.goal637.backport=32523 \
+  --tag "$CANDIDATE_TAG" --file "$CONTEXT/runtime.Dockerfile" "$CONTEXT"
+```
+
+This BuildKit route was qualified; the legacy builder timed out during `COPY`.
+The target checks source/result identities and runs the component verifier while
+inheriting the accepted image's existing overlays and frontend assets.
+
+For cutover, retain the current native Compose file and environment-file chain and
+append only `RELEASE_WEBUI_IMAGE` set to the qualified immutable candidate ID.
+Before applying, compare rendered configurations: only
+`services.openwebui-0122.image` should differ. Use native Compose with
+`up -d --no-deps --pull never openwebui-0122`; keep all existing mounts and other
+services. Retain the old image and environment chain: rollback selects the old
+immutable image through the same Compose invocation. Image qualification alone
+does not confirm production installation or ordinary-user acceptance.
+
 The regression verifier executes the actual source functions and loader constructor
 in isolation, using mocked HTTP and parsing boundaries. It reproduces a server
 rejecting mismatched probe headers/SSL, asserts extracted PDF text for both SSL
