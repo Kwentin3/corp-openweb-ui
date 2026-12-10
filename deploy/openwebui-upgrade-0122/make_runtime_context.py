@@ -34,12 +34,17 @@ def main(frontend, output):
         'media-upload': 'media-upload-v0.12.2',
         'provider-context': 'provider-context-v0.12.2',
         'web-pdf-probe': 'web-pdf-probe-v0.12.2',
+        'web-file-handoff': 'web-file-handoff-v0.12.2',
+        'brotli-compat': 'brotli-compat-v0.12.2',
     }
     for destination, source in bundles.items():
         target = output / destination
         target.mkdir()
         for path in (repo / 'deploy/openwebui-patches' / source).iterdir():
-            if path.is_file() and path.suffix in {'.py', '.json', '.patch', '.sha256'}:
+            public_suffixes = {'.py', '.json', '.patch', '.sha256'}
+            if source == 'brotli-compat-v0.12.2':
+                public_suffixes |= {'.whl', '.txt'}
+            if path.is_file() and path.suffix in public_suffixes:
                 shutil.copyfile(path, target / path.name)
     for name in ('runtime.Dockerfile', 'verify_frontend_artifact.py'):
         shutil.copyfile(Path(__file__).parent / name, output / name)

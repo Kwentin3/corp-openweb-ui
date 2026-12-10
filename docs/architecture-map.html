@@ -597,7 +597,7 @@
   <div class="top-row">
     <div class="brand">
       <h1>corp-openweb-ui · Карта архитектуры и воркфлоу</h1>
-      <div class="sub">Срез: OpenWebUI 0.12.2 (gpt.alpha-soft.ru) · Extension-first: 5 действующих патчей ядра + штатные расширения + Docker-сервисы</div>
+      <div class="sub">Срез: OpenWebUI 0.12.2 (gpt.alpha-soft.ru) · Extension-first: 6 действующих патчей ядра + штатные расширения + Docker-сервисы</div>
     </div>
     <div class="controls">
       <input id="search" class="search-input" type="search" placeholder="Поиск по узлам и путям..." />
@@ -682,7 +682,7 @@
           </div>
 
           <div class="subzone">
-            <div class="subzone-label">5 действующих патчей ядра (проверять при апгрейде OpenWebUI)</div>
+            <div class="subzone-label">6 действующих патчей ядра (проверять при апгрейде OpenWebUI)</div>
             <div class="subgrid-2">
               <div class="node cat-patch" id="node-patch-toolctx" data-id="patch-toolctx">
                 <div class="node-top"><div class="node-title">tool-context-v0.12.2</div><span class="badge">Патч · 3 backend</span></div>
@@ -703,6 +703,10 @@
               <div class="node cat-patch" id="node-patch-webpdf" data-id="patch-webpdf">
                 <div class="node-top"><div class="node-title">web-pdf-probe-v0.12.2</div><span class="badge">Патч · 2 backend</span></div>
                 <div class="node-desc">Upstream #32523: заголовки и SSL HTTP-пробы; runtime 0.12.2</div>
+              </div>
+              <div class="node cat-patch" id="node-patch-webfile" data-id="patch-webfile">
+                <div class="node-top"><div class="node-title">web-file-handoff-v0.12.2</div><span class="badge">Патч · 2 backend</span></div>
+                <div class="node-desc">Собственный fetch_url → native Files/user → существующий loader; PDF-header guard</div>
               </div>
             </div>
           </div>
@@ -972,6 +976,15 @@ const NODES = {
     workflows: ["search", "patches"],
     notes: "ЗОНА АПГРЕЙДА: fix штатно в 0.12.3. Удалить bundle и подключение к сборке после выбора upstream release с fix и квалификации реального веб-PDF."
   },
+  "patch-webfile": {
+    title: "Собственный патч: web-file-handoff-v0.12.2",
+    cat: "Патч ядра (overlay)",
+    summary: "Установлен 10.12.2026 на OpenWebUI 0.12.2. После #32523 бинарный fetch_url с доверенным пользователем передаётся native upload/Files/processing и существующему loader. Возвращается перечитанный completed content. Сырой %PDF- в HTML/fallback-тексте отклоняется. Пользовательский маршрут принят на Dreamjob и IRS с ограничениями fidelity в реестре патчей.",
+    coreLink: "Два файла: tools/builtin.py и retrieval/utils.py. Исходник и полный текст остаются в native Files до удаления пользователем; OCR оплачивает platform payer. Luna: 50 страниц, 20 MiB до внешнего вызова, 300 секунд, один активный запрос. rag.file.max_size=null не меняется; 20 MiB не является лимитом веб-скачивания.",
+    paths: ["deploy/openwebui-patches/web-file-handoff-v0.12.2/README.md", "deploy/openwebui-patches/web-file-handoff-v0.12.2/manifest.json", "docs/infra-ops/patch-registry.md", "docs/infra-ops/luna-ocr.md"],
+    workflows: ["search", "ocr", "patches"],
+    notes: "Применённый native web.fetch.max_content_length=32768 с [Content truncated...] ограничивает только tool output, не OCR-расход и не File content. URL-кэша, дедупликации и автоматического вложения в чат нет. Снять только после квалификации эквивалентного upstream Files/user/processing; 0.12.3/#32523 недостаточно. Реестр/runbook различают новые Dreamjob/IRS web-тесты и прежнюю scan/manual/DOCX/text/invalid приёмку неизменённого extractor; новых ручных загрузок или отдельного web-scan теста сегодня не заявлено. Codec — отдельная зависимость, не core patch или сервис."
+  },
   "ext-budgets": {
     title: "Бюджеты: Cost Filter, Service Pipe & Tools",
     cat: "Штатное расширение",
@@ -1239,6 +1252,8 @@ const WORKFLOWS = {
       { from: "owui-core", to: "patch-webpdf", color: "#ea580c" },
       { from: "patch-webpdf", to: "transport", color: "#ea580c" },
       { from: "transport", to: "web", color: "#8b5cf6" },
+      { from: "patch-webpdf", to: "patch-webfile", color: "#ea580c" },
+      { from: "patch-webfile", to: "owui-core", color: "#ea580c" },
       { from: "onec-chat", to: "onec-ext", color: "#0891b2", bi: true },
       { from: "onec-ext", to: "onec-db", color: "#0891b2", bi: true },
       { from: "onec-ext", to: "onec-broker", color: "#0891b2", bi: true },
@@ -1277,15 +1292,17 @@ const WORKFLOWS = {
     ]
   },
   ocr: {
-    desc: "<strong>3. PDF OCR (Luna):</strong> Загрузка PDF → OpenWebUI Files → External Document Extraction → Event Function luna_pdf_ocr (внутренний PUT /process) → native Responses API (gpt-6-luna) через LiteLLM и Privoxy → распознанный текст кладётся в штатный File/RAG кэш без отдельного sidecar.",
-    nodes: ["user", "traefik", "owui-core", "ext-ocr", "litellm", "transport", "llm-apis"],
+    desc: "<strong>3. PDF OCR (Luna):</strong> Загрузка PDF → OpenWebUI Files → External Document Extraction → Event Function luna_pdf_ocr → native Responses (gpt-6-luna) через LiteLLM/Privoxy → штатный File/RAG. Установленный web handoff переводит бинарный fetch_url с user к тому же владельцу. Dreamjob: пять контролей / 14 страниц с оговорками, Word и reload/Luna без нового OCR. IRS: пять страниц, три таблицы, 43 строки / 516 числовых ячеек сверены. Это приёмка двух источников, не гарантия геометрии или универсальной точности.",
+    nodes: ["user", "traefik", "owui-core", "ext-ocr", "litellm", "transport", "llm-apis", "patch-webpdf", "patch-webfile"],
     edges: [
       { from: "user", to: "traefik", label: "1 PDF", color: "#2563eb" },
       { from: "traefik", to: "owui-core", label: "2 Files", color: "#2563eb" },
       { from: "owui-core", to: "ext-ocr", label: "3 /process", color: "#2563eb" },
       { from: "ext-ocr", to: "litellm", label: "4 gpt-6-luna", color: "#10b981" },
       { from: "litellm", to: "transport", label: "5", color: "#7c3aed" },
-      { from: "transport", to: "llm-apis", label: "6 OCR", color: "#7c3aed" }
+      { from: "transport", to: "llm-apis", label: "6 OCR", color: "#7c3aed" },
+      { from: "patch-webpdf", to: "patch-webfile", label: "binary + user", color: "#ea580c" },
+      { from: "patch-webfile", to: "owui-core", label: "native Files/user", color: "#ea580c" }
     ]
   },
   audio: {
@@ -1304,8 +1321,8 @@ const WORKFLOWS = {
     ]
   },
   search: {
-    desc: "<strong>5. Веб-поиск:</strong> Обычный чат или Realtime handoff → встроенный web_search (включён по умолчанию для 14 моделей) → приватный SearXNG → DuckDuckGo → сниппеты в контекст. Дозагрузка fetch_url идёт через Privoxy. <strong>Установлен 10.12.2026:</strong> backport #32523 согласует только заголовки и SSL HTTP-пробы; Files/Luna OCR не меняются, полный веб-PDF → Luna OCR не принят.",
-    nodes: ["user", "traefik", "owui-core", "owui-audio", "searxng", "web", "realtime-api", "patch-webpdf", "transport"],
+    desc: "<strong>5. Веб-поиск:</strong> Чат / Realtime handoff → web_search → приватный SearXNG → DuckDuckGo → сниппеты. fetch_url идёт через Privoxy; #32523 согласует заголовки/SSL. Установленный handoff → native Files/user → существующий loader/Luna, с PDF-header guard. Files до удаления пользователем; platform payer. Cap 32768 ограничивает только tool output. Dreamjob/IRS OCR/index, Word из File, reload/Luna и owner/foreign ACL приняты; фактический provider context сохранил оба текста и приоритеты инструкций без PDF-байтов. Границы и стоимость — в реестре патчей.",
+    nodes: ["user", "traefik", "owui-core", "owui-audio", "searxng", "web", "realtime-api", "patch-webpdf", "patch-webfile", "ext-ocr", "transport"],
     edges: [
       { from: "user", to: "traefik", label: "1", color: "#2563eb" },
       { from: "traefik", to: "owui-core", label: "2 чат", color: "#2563eb" },
@@ -1314,7 +1331,10 @@ const WORKFLOWS = {
       { from: "searxng", to: "web", label: "4 DuckDuckGo", color: "#7c3aed" },
       { from: "owui-core", to: "patch-webpdf", label: "fetch_url", color: "#ea580c" },
       { from: "patch-webpdf", to: "transport", label: "HTTP-проба", color: "#ea580c" },
-      { from: "transport", to: "web", label: "fetch_url", color: "#7c3aed" }
+      { from: "transport", to: "web", label: "fetch_url", color: "#7c3aed" },
+      { from: "patch-webpdf", to: "patch-webfile", label: "binary + user", color: "#ea580c" },
+      { from: "patch-webfile", to: "owui-core", label: "native Files/user", color: "#ea580c" },
+      { from: "owui-core", to: "ext-ocr", label: "existing loader", color: "#2563eb" }
     ]
   },
   onec: {
@@ -1335,8 +1355,8 @@ const WORKFLOWS = {
     ]
   },
   patches: {
-    desc: "<strong>⚠ Зона апгрейда (все патчи ядра):</strong> 5 действующих оверлеев OpenWebUI 0.12.2 (tool-context, media-upload, status-position, provider-context, web-pdf-probe) и 1 патч LiteLLM (positive-floor-v1.105.1). Backport #32523 установлен 10.12.2026; fix штатно в 0.12.3, снятие — после квалифицированного обновления. Все остальные функции — штатные расширения без правок ядра.",
-    nodes: ["patch-toolctx", "patch-media", "patch-status", "patch-capture", "patch-webpdf", "litellm"],
+    desc: "<strong>⚠ Зона апгрейда (все патчи ядра):</strong> 6 действующих overlays OpenWebUI 0.12.2 и 1 патч LiteLLM. Backport #32523 штатно в 0.12.3. Собственный handoff снимается отдельно: только после квалификации эквивалентных upstream Files/user/processing. Отдельная коррекция Brotli-зависимости не увеличивает число core patches; её manifest и условие снятия — в реестре патчей.",
+    nodes: ["patch-toolctx", "patch-media", "patch-status", "patch-capture", "patch-webpdf", "patch-webfile", "litellm"],
     edges: []
   }
 };

@@ -1,0 +1,1 @@
+brotlicffi==1.2.1.0 --hash=sha256:0a7281a39de91432e90c27ab9c4f9feb3a9cf33fda3873534c2a88270d9f60a2

@@ -1,4 +1,5 @@
 ARG OPENWEBUI_BASE_IMAGE=ghcr.io/open-webui/open-webui:v0.12.2@sha256:10e6a78ba2d172493460a9e8a92c496aaa7a64dc4d26d622a2e95e0c736081c9
+ARG WEB_FILE_HANDOFF_BASE=web-pdf-probe
 FROM ${OPENWEBUI_BASE_IMAGE} AS web-pdf-probe
 COPY web-pdf-probe/ /usr/local/lib/openwebui-web-pdf-probe/
 RUN cd /usr/local/lib/openwebui-web-pdf-probe \
@@ -11,7 +12,26 @@ RUN cd /usr/local/lib/openwebui-web-pdf-probe \
     && python /usr/local/lib/openwebui-web-pdf-probe/verify_probe.py /app
 LABEL corp.web_pdf_probe.upstream="a5942da0a264b4e97a5d6a18adea7d4fcbfc275a"
 
-FROM web-pdf-probe AS backend
+FROM ${WEB_FILE_HANDOFF_BASE} AS web-file-handoff
+COPY web-file-handoff/ /usr/local/lib/openwebui-web-file-handoff/
+RUN cd /usr/local/lib/openwebui-web-file-handoff \
+    && sha256sum -c patch.sha256 \
+    && cd /app \
+    && sha256sum -c /usr/local/lib/openwebui-web-file-handoff/source.sha256 \
+    && git -c core.autocrlf=false apply --check /usr/local/lib/openwebui-web-file-handoff/files-user.patch \
+    && git -c core.autocrlf=false apply /usr/local/lib/openwebui-web-file-handoff/files-user.patch \
+    && sha256sum -c /usr/local/lib/openwebui-web-file-handoff/candidate.sha256 \
+    && python /usr/local/lib/openwebui-web-file-handoff/verify_handoff.py /app
+LABEL corp.web_file_handoff="native-files-user-v0.12.2"
+COPY brotli-compat/ /usr/local/lib/openwebui-brotli-compat/
+RUN cd /usr/local/lib/openwebui-brotli-compat \
+    && sha256sum -c wheel.sha256 \
+    && python -m pip install --no-index --find-links . --no-deps --no-cache-dir --require-hashes -r requirements.txt \
+    && python -m pip check \
+    && python verify_codec.py
+LABEL corp.brotlicffi.version="1.2.1.0"
+
+FROM web-file-handoff AS backend
 ARG BUILD_HASH
 ENV WEBUI_BUILD_HASH=${BUILD_HASH}
 ENV WEBUI_BUILD_CHANNEL=unknown

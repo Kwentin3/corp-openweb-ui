@@ -1,0 +1,37 @@
+{
+  "kind": "runtime-dependency-compatibility",
+  "openwebui_version": "0.12.2",
+  "package": "brotlicffi",
+  "original_version": "1.2.0.1",
+  "qualified_version": "1.2.1.0",
+  "wheel": {
+    "url": "https://files.pythonhosted.org/packages/f1/93/e2735a441a0f071b8094a2b9baadad5fb9811708c088b294ccb0e90aeb46/brotlicffi-1.2.1.0-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+    "filename": "brotlicffi-1.2.1.0-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+    "sha256": "0a7281a39de91432e90c27ab9c4f9feb3a9cf33fda3873534c2a88270d9f60a2",
+    "size": 1538171
+  },
+  "qualified_runtime": {
+    "implementation": "CPython",
+    "python": "3.11",
+    "os": "Linux",
+    "architecture": "x86_64",
+    "wheel_abi": "cp39-abi3"
+  },
+  "provenance": {
+    "release": "https://pypi.org/project/brotlicffi/1.2.1.0/",
+    "metadata": "https://pypi.org/pypi/brotlicffi/1.2.1.0/json",
+    "publishing_commit": "6fa0ca8ad8092b74590eb2b4bba0398a986784d3"
+  },
+  "license": {
+    "wheel_metadata": "MIT",
+    "bundled_libbrotli": "Apache-2.0 per publisher",
+    "included_license": "brotlicffi-1.2.1.0.dist-info/licenses/LICENSE"
+  },
+  "requires_dist": [
+    "cffi>=1.0.0; python_version < 3.13",
+    "cffi>=1.17.0; python_version >= 3.13"
+  ],
+  "qualification_base_image": "sha256:cd7f71fcc05bdafec324893a470a8f68b87ad9c48bad4423938ff19ad6cbe1ee",
+  "scope": "Native decoder dependency only; no OpenWebUI source, HTTP headers, RAG settings or provider route changes.",
+  "removal_condition": "Remove after qualifying an upstream image with a corrected Brotli decoder against the native chunk-boundary regression and clean pip check."
+}
