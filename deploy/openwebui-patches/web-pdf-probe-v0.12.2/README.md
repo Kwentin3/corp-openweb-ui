@@ -17,11 +17,14 @@ From the upstream source root, with `BUNDLE` set to this bundle's absolute path:
 
 ```sh
 sha256sum -c "$BUNDLE/source.sha256"
-git apply --check "$BUNDLE/upstream-32523.patch"
-git apply "$BUNDLE/upstream-32523.patch"
+git -c core.autocrlf=false apply --check "$BUNDLE/upstream-32523.patch"
+git -c core.autocrlf=false apply "$BUNDLE/upstream-32523.patch"
 sha256sum -c "$BUNDLE/candidate.sha256"
 python "$BUNDLE/verify_probe.py" .
 ```
+
+Source/result hashes identify Linux LF bytes. The explicit Git setting prevents
+Windows `core.autocrlf` from rewriting the patched files to CRLF during local replay.
 
 The regression verifier executes the actual source functions and loader constructor
 in isolation, using mocked HTTP and parsing boundaries. It reproduces a server

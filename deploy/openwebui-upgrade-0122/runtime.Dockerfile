@@ -5,8 +5,8 @@ RUN cd /usr/local/lib/openwebui-web-pdf-probe \
     && sha256sum -c patch.sha256 \
     && cd /app \
     && sha256sum -c /usr/local/lib/openwebui-web-pdf-probe/source.sha256 \
-    && git apply --check /usr/local/lib/openwebui-web-pdf-probe/upstream-32523.patch \
-    && git apply /usr/local/lib/openwebui-web-pdf-probe/upstream-32523.patch \
+    && git -c core.autocrlf=false apply --check /usr/local/lib/openwebui-web-pdf-probe/upstream-32523.patch \
+    && git -c core.autocrlf=false apply /usr/local/lib/openwebui-web-pdf-probe/upstream-32523.patch \
     && sha256sum -c /usr/local/lib/openwebui-web-pdf-probe/candidate.sha256 \
     && python /usr/local/lib/openwebui-web-pdf-probe/verify_probe.py /app
 LABEL corp.web_pdf_probe.upstream="a5942da0a264b4e97a5d6a18adea7d4fcbfc275a"
