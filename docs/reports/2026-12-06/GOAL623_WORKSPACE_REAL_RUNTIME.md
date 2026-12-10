@@ -3164,3 +3164,48 @@ image436b и следующий full Office по-прежнему не запу�
 Тело issue до рефайна сохранено в private local, история/evidence в Git остаются.
 Старый GUI GOAL очищен пользователем; новый не создан. Этот commit меняет только
 документы, не включает production privacy и не запускает SSH/NN/Office/paid работу.
+
+### 10.12: GOAL возобновлён; подготовлен живой пользовательский маршрут
+
+Владелец поручил начать обновлённый #623. Сначала получаем полезный чат и один
+полный вымышленный договор на разрешённом шаблоне48b; затем убираем лишние
+внутренние доказательства происхождения. Пороги качества и полный остаток #623
+сохраняются. Новый бюджет автоматически не выделен.
+
+Read-only production API показал Office Tool Server spec_type=url/session auth,
+тогда как issuer допускал public_schema только для JSON. Коммит d02ca466
+исправляет этот конкретный разрыв в extension-коде (+18/−3 в трёх файлах),
+сохраняя обработку динамических аргументов. Реальный native URL resolver на HOME
+увидел14 операций Office image436b. Active CI48485770366 и help48485770373
+завершились SUCCESS. Новый core patch не добавлен; готового DOCX пока нет.
+
+Task-private Compose использует Gateway/WebUI/Office и отдельный Postgres для
+штатной LiteLLM auth/budget. Native API создали ordinary user, одну Luna model
+assignment, Functions/Skills, URL Tool Server и File48b; скачанный шаблон имеет
+исходный SHA. Запрос Office сохранён в пользовательском чате, без вызова модели.
+Provider key остаётся недействительным. Max tool iterations6, Tasks выключены,
+retry/fallback/child отсутствуют. Один предложенный набор: три хода chat/Research
+и один Office-ход, до28 Luna leaves и общий консервативный предел $20.
+Разрешение владельца на этот набор запрошено, но пока не получено.
+
+Отдельный диагностический Python-import вызвал OOM тестового WebUI при cap1152MiB.
+Повторять import нельзя. Тот же стек после адресной остановки поднят с cap1536MiB,
+общими caps3328MiB и стартовым резервом920MiB; обычный WebUI≈689MiB, healthy,
+OOMKilled=false. После подготовки все task-owned containers/networks/listeners/
+background SSH удалены; два seeded volumes и приватные конфиги сохранены.
+Это не измерение достаточной RAM для всей нагрузки и не Office SLA.
+
+Бесплатный native Search/Fetch: HTTP200, пять релевантных результатов, но все
+ссылки относительные /go/v1/...; неизвестный-URL Research остаётся OPEN.
+Fetch по заданному абсолютному музейному URL вернул технику, размер и место
+хранения. Для первого живого сценария URL дан пользователем; production SearXNG
+этим не принят. Новый поисковый адаптер/дополнительные сервисы не добавлены.
+
+HOME egress87.239.6.73 получает403 от публичного GATE443, портал —200.
+У владельца запрошено временное разрешение этого source IP к существующим
+/health и /analyze на https://pdn-clean-api.alpha-soft.ru:443. Внутренний8443
+не открываем. Живой защищённый сценарий ждёт этого допуска и бюджета; paid calls0.
+Точные запросы/конфиги/ответы остаются в private local/goal623-stage1/
+live-user-outcome-20261210; секреты и task-private Compose в Git не публикуются.
+Возобновление — тот же Compose и volumes после проверки свободной RAM,
+с ограниченным сроком и адресной уборкой. Production privacy OFF.
