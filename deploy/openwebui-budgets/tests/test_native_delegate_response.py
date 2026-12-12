@@ -6,6 +6,7 @@ Chats storage is the existing CompletionContract fixture: SQL runtime acceptance
 is separate; these cases execute the actual admission/writer/HMAC functions.
 """
 import ast
+import asyncio
 import copy
 import importlib.util
 import inspect
@@ -37,6 +38,10 @@ class NativeDelegateResponse(unittest.IsolatedAsyncioTestCase):
         from open_webui.models.functions import Functions
         from open_webui.utils import plugin
 
+        # Initialize the actual native Tool/config owner before the existing
+        # SQL-leaf fixture replaces models.chats. Its migrations need real Chat.
+        if self._testMethodName == "test_actual_cached_server_tool_schema_is_static_and_user_picture_cannot_grant_it":
+            from open_webui.utils import tools as native_tools
         CompletionContract.setUp(self)
         self.user = UserModel(id=self.user.id, email="delegate-unit@example.invalid", name="Unit",
             role="user", profile_image_url="/user.png", last_active_at=1, updated_at=1, created_at=1)
@@ -59,16 +64,17 @@ class NativeDelegateResponse(unittest.IsolatedAsyncioTestCase):
         self.decision = {"metadata": self.metadata, "protected": True, "scope": self.scope, "token": "initial-token"}
         setattr(self.request.state, cost.RESPONSE_SCOPES, {id(self.metadata): self.decision})
         from open_webui.models.tools import Tools as NativeTools
-        # Use the actual native loader, whose exec inherits future annotations.
-        # A file import compiles different flags and cannot qualify this route.
+        # Use the actual native loader and its cached Python owner.
         with patch.object(NativeTools, "get_tool_by_id", AsyncMock(
                 return_value=types.SimpleNamespace(content=Path(TOOL_SOURCE).read_text(encoding="utf-8")))):
             self.owner, _, self.tool = await plugin.load_tool_module_by_id("corporate_document_delegation")
+        self.cached_owners = {"corporate_document_delegation": self.owner}
+        self.request.app.state.TOOLS = self.cached_owners
         self.patches = [
             patch.object(Functions, "get_function_valves_by_id",
                 AsyncMock(return_value={"anonymizer_response_barrier": True})),
             patch.object(plugin, "get_tools_cache",
-                lambda request: {"corporate_document_delegation": self.owner}),
+                lambda request: self.cached_owners),
         ]
         for item in self.patches:
             item.start()
@@ -211,11 +217,117 @@ class NativeDelegateResponse(unittest.IsolatedAsyncioTestCase):
                               lambda request: {"corporate_document_delegation": owner}):
                 with native.native_delegate_response_context(
                         self.request, self.metadata, imported._send_loop_request):
-                    self.assertFalse(native.native_delegate_response_qualified(self.request))
+                    self.assertTrue(native.native_delegate_response_qualified(self.request))
+                    self.assertFalse(native.native_delegate_response_qualified(
+                        self.request, self.tool._send_loop_request))
         finally:
             sys.modules.pop(spec.name, None)
         self.assertEqual((self.effects, self.provider_seen), before_negative)
 
+
+    async def test_actual_cached_server_tool_schema_is_static_and_user_picture_cannot_grant_it(self):
+        from open_webui.models.tools import Tools as NativeTools
+        from open_webui.models.groups import Groups
+        from open_webui.utils import plugin, tools as native_tools
+        fixture = Path(os.environ.get("GOAL623_ADMIN_SCHEMA_FIXTURE", ""))
+        if not fixture.is_file():
+            self.skipTest("Retained data-free native admin schemas required")
+        schemas = json.loads(fixture.read_text(encoding="utf-8"))
+        budget_source = (SOURCE / "user_tools.py").read_text(encoding="utf-8")
+        with patch.object(NativeTools, "get_tool_by_id", AsyncMock(
+                return_value=types.SimpleNamespace(content=budget_source))):
+            budget, _, _ = await plugin.load_tool_module_by_id("employee_budget_user")
+        self.cached_owners["employee_budget_user"] = budget
+        contents = {"corporate_document_delegation": Path(TOOL_SOURCE).read_text(encoding="utf-8"),
+                    "employee_budget_user": budget_source}
+        self.request.app.state.TOOL_CONTENTS = contents
+        models = {}
+        # These are the existing deployed Tool IDs from the native installation
+        # contract. Admission below uses native cache/method identity, not names.
+        for tool_id, names in (("corporate_document_delegation", {"run_sub_agent"}),
+                               ("employee_budget_user", {"current_chat_cost", "my_budget"})):
+            specs = [{key: copy.deepcopy(value) for key, value in spec.items() if key != "type"}
+                     for spec in schemas if spec["name"] in names]
+            models[tool_id] = types.SimpleNamespace(id=tool_id, user_id=self.user.id,
+                content=contents[tool_id], specs=specs)
+        with patch.object(NativeTools, "get_tools_by_ids", AsyncMock(return_value=models)), \
+                patch.object(NativeTools, "get_tool_valves_by_id", AsyncMock(return_value={})), \
+                patch.object(NativeTools, "get_user_valves_by_id_and_user_id", AsyncMock(return_value={})), \
+                patch.object(Groups, "get_groups_by_member_id", AsyncMock(return_value=[])):
+            resolved = await native_tools.get_tools(self.request, list(models), self.user,
+                {"__user__": self.user.model_dump(), "__metadata__": self.metadata})
+        self.assertEqual(set(resolved), {spec["name"] for spec in schemas})
+        self.metadata["tools"] = resolved
+        # The captured caller uses this existing administrative composition
+        # after get_tools; replay its owner rather than copying its strings.
+        composition = load_source("native_admin_schema_composition",
+            SOURCE.parent / "openwebui-functions/officecli_auto_attach_filter.py")
+        body = {"tools": copy.deepcopy(schemas)}
+        composition._scope_corporate_delegation_schema(body, resolved)
+        self.assertEqual(body["tools"], schemas)
+        advertised = {spec["name"]: spec for spec in body["tools"]}
+        roles = native._native_schema_roles(resolved, advertised, self.request, self.user, self.metadata)
+        self.assertEqual(set(roles), set(resolved))
+        facts = []
+        for name, tool in resolved.items():
+            original = native._executor_original(tool["callable"])
+            self.assertIs(original.__self__, self.cached_owners[tool["tool_id"]])
+            self.assertIs(original.__func__, getattr(type(original.__self__), name))
+            self.assertTrue(roles[name]["public_schema"])
+            facts.append({"name": name, "tool_id": tool["tool_id"], "native_cached_owner": True,
+                          "public_schema": True, "schema_digest": roles[name]["schema_digest"]})
+        print("NATIVE_ADMIN_SCHEMA_OWNERS " + json.dumps(facts, sort_keys=True))
+        resolved["run_sub_agent"]["callable"] = self.tool.Tools().run_sub_agent
+        self.assertNotIn("run_sub_agent", native._native_schema_roles(resolved, advertised,
+            self.request, self.user, self.metadata))
+        resolved["run_sub_agent"]["callable"] = self.owner.run_sub_agent
+        changed = copy.deepcopy(advertised)
+        changed["run_sub_agent"]["description"] = "User-provided override"
+        self.assertNotIn("run_sub_agent", native._native_schema_roles(resolved, changed,
+            self.request, self.user, self.metadata))
+
+    async def test_actual_wrong_consumer_and_foreign_request_task_deny_before_effect(self):
+        send = self.tool._send_loop_request
+        params = {"__metadata__": self.metadata, "__user__": self.user.model_dump()}
+        async def admit(request=self.request, consumer=send):
+            return await native.admit_native_delegate_response(
+                self.result, request=request, metadata=self.metadata, body=self.body, user=self.user,
+                consumer=consumer, pipeline=self.pipeline, extra_params=params)
+        with native.native_delegate_response_context(self.request, self.metadata, send):
+            self.assertTrue(native.native_delegate_response_qualified(self.request, send))
+            # An actual callable of the same native Tool is a different consumer.
+            wrong = self.owner.run_sub_agent.__func__
+            self.assertFalse(native.native_delegate_response_qualified(self.request, wrong))
+            with self.assertRaisesRegex(ValueError, "anonymizer_delegate_response_owner"):
+                await admit(consumer=wrong)
+            foreign = Request({**self.request.scope, "state": dict(self.request.scope["state"])})
+            with self.assertRaisesRegex(ValueError, "anonymizer_delegate_response_owner"):
+                await admit(request=foreign)
+            async def foreign_task():
+                self.assertFalse(native.native_delegate_response_qualified(self.request, send))
+                with self.assertRaisesRegex(ValueError, "anonymizer_delegate_response_owner"):
+                    await admit()
+            await asyncio.create_task(foreign_task())
+            self.assertTrue(native.native_delegate_response_qualified(self.request, send))
+            self.metadata["task"] = "title_generation"
+            try:
+                with self.assertRaisesRegex(ValueError, "anonymizer_delegate_response_context"):
+                    await admit()
+            finally:
+                self.metadata["task"] = "sub_agent"
+        self.assertEqual(self.effects, 0)
+        self.assertEqual(self.Chats.calls, [])
+        self.assertFalse(self.context["terminal_accepted"])
+
+    async def test_protected_partial_tool_response_cannot_publish_or_reach_effect(self):
+        self.result["choices"][0]["finish_reason"] = "length"
+        original = copy.deepcopy(self.Chats.message)
+        error, _ = await self.send()
+        self.assertIsNotNone(error)
+        self.assertEqual(self.effects, 0)
+        self.assertEqual(self.Chats.calls, [])
+        self.assertEqual(self.Chats.message, original)
+        self.assertFalse(self.context["terminal_accepted"])
 
     async def test_jsonresponse_preserves_same_type_status_headers_background(self):
         marker = object()

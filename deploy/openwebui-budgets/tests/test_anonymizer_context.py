@@ -102,6 +102,29 @@ class NativeSchemaRoleTests(unittest.TestCase):
         self.tool["spec"]["name"] = "other"
         self.assertEqual(self.roles(), {})
 
+    def test_local_server_tool_schema_uses_native_cached_owner_not_client_metadata(self):
+        class Owner:
+            async def native_tool(self):
+                return "native result"
+        owner, other = Owner(), Owner()
+        async def native_wrapper(**kwargs):
+            return await owner.native_tool(**kwargs)
+        native_wrapper.__function__ = owner.native_tool
+        self.tool.pop("type")
+        self.tool.update(tool_id="native-local-tool", callable=native_wrapper)
+        plugin = ModuleType("open_webui.utils.plugin")
+        plugin.get_tools_cache = lambda request: {"native-local-tool": owner}
+        self.modules["open_webui.utils.plugin"] = plugin
+        self.assertTrue(self.roles()["native_tool"]["public_schema"])
+        native_wrapper.__function__ = other.native_tool
+        self.assertEqual(self.roles(), {})
+        native_wrapper.__function__ = owner.native_tool
+        changed = copy.deepcopy(self.advertised)
+        changed["native_tool"]["function"]["description"] = "Caller schema"
+        self.assertEqual(self.roles(advertised=changed), {})
+        self.tool["direct"] = True
+        self.assertEqual(self.roles(), {})
+
     def test_signed_roles_bind_full_schema_and_tampered_roles_fail_signature(self):
         import base64
         permission = {"operations": {}, "url_hashes": [], "schema_roles": self.roles()}

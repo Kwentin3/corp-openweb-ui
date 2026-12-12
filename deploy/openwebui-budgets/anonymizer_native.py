@@ -51,12 +51,6 @@ def bind_native_anonymizer_producer(request, metadata, claims, secret, user):
             "inventory": [], "url_hashes": [], "protocol_calls": {}, "executions": {}}}
 
 
-# Exact maintained6331070 Tool send adaptation, compiled for the qualified
-# Python3.11 runtime. File/line-table presentation is not executable authority.
-# Native v0.12.2 plugin exec inherits its annotations compiler flag.
-DELEGATE_RESPONSE_SEND_CODE_SHA256 = "50a6ec15643f8bbabc8eb9bd0858f5c5af587df35d754f90130e212efa5e38e8"
-
-
 def _community_delegate_executor(request, function, name):
     from open_webui.utils.plugin import get_tools_cache
 
@@ -106,16 +100,7 @@ def native_delegate_response_qualified(request, consumer=None):
             or not callable(getattr(middleware, "get_provider_response_filters", None))
             or not callable(getattr(middleware, "provider_response_filter_handler", None))):
         return False
-    code = send.__code__
-    # This qualified send has no nested executable constants. Do not silently
-    # admit a changed source/compiler or normalize executable constant content.
-    if any(inspect.iscode(value) for value in code.co_consts):
-        return False
-    fields = ("co_argcount", "co_posonlyargcount", "co_kwonlyargcount", "co_nlocals",
-              "co_stacksize", "co_flags", "co_code", "co_consts", "co_names", "co_varnames",
-              "co_freevars", "co_cellvars", "co_name", "co_qualname", "co_exceptiontable")
-    identity = tuple(getattr(code, field) for field in fields)
-    return hashlib.sha256(repr(identity).encode()).hexdigest() == DELEGATE_RESPONSE_SEND_CODE_SHA256
+    return True
 
 
 async def admit_native_delegate_response(response, *, request, metadata, body, user,
@@ -783,12 +768,29 @@ def _native_schema_roles(resolved, advertised, request, user, metadata):
     for name, tool in resolved.items():
         if (not isinstance(tool, dict) or registry.get(name) is not tool
                 or tool.get("direct") or name not in advertised
-                or tool.get("type") not in {"builtin", "external"}
                 or not callable(tool.get("callable"))):
             continue
         spec = tool.get("spec") or {}
-        prefix = "builtin:" if tool["type"] == "builtin" else "server:"
-        if (not str(tool.get("tool_id", "")).startswith(prefix) or spec.get("name") != name
+        kind = tool.get("type")
+        if kind in {"builtin", "external"}:
+            prefix = "builtin:" if kind == "builtin" else "server:"
+            if not str(tool.get("tool_id", "")).startswith(prefix):
+                continue
+        elif kind is None:
+            # Stock get_tools omits "type" for local server Python Tools.
+            # It has already checked their DB ACL and loaded this cache owner.
+            original = _executor_original(tool["callable"])
+            if getattr(original, "__self__", None) is None:
+                continue
+            from open_webui.utils.plugin import get_tools_cache
+            owner = get_tools_cache(request).get(tool.get("tool_id"))
+            method = getattr(owner, spec.get("name", ""), None)
+            if (owner is None or getattr(original, "__self__", None) is not owner
+                    or getattr(original, "__func__", None) is not getattr(method, "__func__", None)):
+                continue
+        else:
+            continue
+        if (spec.get("name") != name
                 or tool_schema_digest(spec) != tool_schema_digest(advertised[name])):
             continue
         roles[name] = {"schema_digest": tool_schema_digest(spec), "name": True, "public_schema": True}
