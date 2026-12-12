@@ -36,6 +36,7 @@ def main(frontend, output):
         'provider-response': 'provider-response-v0.12.2',
         'web-pdf-probe': 'web-pdf-probe-v0.12.2',
         'web-file-handoff': 'web-file-handoff-v0.12.2',
+        'web-link-metadata': 'web-link-metadata-v0.12.2',
         'brotli-compat': 'brotli-compat-v0.12.2',
     }
     for destination, source in bundles.items():

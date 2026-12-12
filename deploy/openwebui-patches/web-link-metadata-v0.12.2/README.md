@@ -1,8 +1,10 @@
-# Proposal: native HTML link metadata, OpenWebUI 0.12.2
+# Native HTML link metadata, OpenWebUI 0.12.2
 
-**Awaiting separate explicit approval for this core change.** Starting GOAL #623
-did not authorize it. This directory is a review artifact and has no connection
-to runtime Dockerfiles, context packaging, release input lists or production.
+**Explicitly approved on 12.12.2026:** «Да, включить этот минимальный патч» for
+the exact one-file diff reviewed at `22d2a62e` (+20/−3). Starting GOAL #623 alone
+had not authorized it. The unchanged diff is now connected to the existing
+runtime Dockerfile, context packaging and release input list. Production and
+paid calls remain unchanged; image and ordinary-user acceptance are separate.
 
 The pinned `SafeWebBaseLoader` already owns the HTTP response and HTML DOM, but
 returns only source/title/description/language. Stock `get_content_from_url`
@@ -48,6 +50,11 @@ fallback and cancellation. Neither probe calls an OCR/model provider or proves
 browser acceptance. The probe emits source hashes so evidence stays tied to the
 reviewed bytes.
 
+The existing `active-ci` component job applies exact source/patch/candidate SHA
+checks in the pinned image, then runs the same offline native-body probe from
+the read-only candidate source, with network disabled and bounded resources.
+Runtime-context tests verify this bundle also survives the committed Git export.
+
 Other configured loaders and `SafeWebBaseLoader.alazy_load` retain their previous
-metadata behavior; this proposal is limited to the actual native Fetch path.
+metadata behavior; this patch is limited to the actual native Fetch path.
 Removal requires a qualified upstream equivalent, as recorded in the manifest.

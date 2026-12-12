@@ -23,6 +23,15 @@ RUN cd /usr/local/lib/openwebui-web-file-handoff \
     && sha256sum -c /usr/local/lib/openwebui-web-file-handoff/candidate.sha256 \
     && python /usr/local/lib/openwebui-web-file-handoff/verify_handoff.py /app
 LABEL corp.web_file_handoff="native-files-user-v0.12.2"
+COPY web-link-metadata/ /usr/local/lib/openwebui-web-link-metadata/
+RUN cd /usr/local/lib/openwebui-web-link-metadata \
+    && sha256sum -c patch.sha256 \
+    && cd /app \
+    && sha256sum -c /usr/local/lib/openwebui-web-link-metadata/source.sha256 \
+    && git -c core.autocrlf=false apply --check /usr/local/lib/openwebui-web-link-metadata/metadata.patch \
+    && git -c core.autocrlf=false apply /usr/local/lib/openwebui-web-link-metadata/metadata.patch \
+    && sha256sum -c /usr/local/lib/openwebui-web-link-metadata/candidate.sha256
+LABEL corp.web_link_metadata="native-documents-v0.12.2"
 COPY brotli-compat/ /usr/local/lib/openwebui-brotli-compat/
 RUN cd /usr/local/lib/openwebui-brotli-compat \
     && sha256sum -c wheel.sha256 \

@@ -21,6 +21,7 @@ PROVIDER_BUNDLE = REPO / 'deploy/openwebui-patches/provider-context-v0.12.2'
 STATUS_MANIFEST = REPO / 'deploy/openwebui-patches/status-position-v0.12.2/manifest.json'
 PDF_PROBE_BUNDLE = REPO / 'deploy/openwebui-patches/web-pdf-probe-v0.12.2'
 FILE_HANDOFF_BUNDLE = REPO / 'deploy/openwebui-patches/web-file-handoff-v0.12.2'
+LINK_METADATA_BUNDLE = REPO / 'deploy/openwebui-patches/web-link-metadata-v0.12.2'
 CODEC_BUNDLE = REPO / 'deploy/openwebui-patches/brotli-compat-v0.12.2'
 OBSERVER_FILES = {
     'provider_context_capture.py', 'capture_control.py', 'apply_capture.py', 'verify_capture.py',
@@ -132,6 +133,9 @@ class RuntimeContextPackaging(unittest.TestCase):
             if path.is_file() and path.suffix in {'.py', '.json', '.sha256', '.whl', '.txt'}:
                 self.assertEqual((self.output / 'brotli-compat' / path.name).read_bytes(),
                                  path.read_bytes())
+        for path in LINK_METADATA_BUNDLE.iterdir():
+            if path.is_file() and path.suffix in {'.py', '.json', '.patch', '.sha256'}:
+                self.assertEqual((self.output / 'web-link-metadata' / path.name).read_bytes(), path.read_bytes())
 
     def test_committed_export_inputs_supply_the_response_package(self):
         spec = importlib.util.spec_from_file_location('native_webui_builder',
@@ -159,6 +163,9 @@ class RuntimeContextPackaging(unittest.TestCase):
         manifest = json.loads((self.output / 'provider-response/manifest.json').read_text(encoding='utf-8'))
         main = next(item for item in manifest['files'] if item['path'] == 'backend/open_webui/main.py')
         self.assertEqual(main['patch_sha256'], hashlib.sha256(main_diff.read_bytes()).hexdigest())
+        metadata = self.output / 'web-link-metadata'
+        self.assertEqual((metadata / 'metadata.patch').read_bytes(),
+            (exported / 'deploy/openwebui-patches/web-link-metadata-v0.12.2/metadata.patch').read_bytes())
 
     def test_failed_frontend_binding_leaves_no_runtime_context(self):
         for failure in ('changed_body', 'changed_manifest', 'extra_file', 'missing_file',

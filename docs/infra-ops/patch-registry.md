@@ -114,13 +114,14 @@ Service/API consumer проверки описаны в том же отчёте
 Качество детектора FAIL; изолированная пригодность механизма не означает полную
 приёмку всех API, Research/Office, восстановления и пользовательского маршрута.
 
-## Предложение native HTML metadata для GOAL #623 — 12.12.2026
+## Согласованный native HTML metadata для GOAL #623 — 12.12.2026
 
 [web-link-metadata-v0.12.2](../../deploy/openwebui-patches/web-link-metadata-v0.12.2/README.md)
-— **несогласованное предложение**, один файл `retrieval/web/utils.py`.
-Оно не подключено к Dockerfile, runtime context или release inputs и не установлено.
-Запуск GOAL #623 не даёт разрешения на эту новую правку ядра; требуется отдельное
-явное решение владельца по [diff](../../deploy/openwebui-patches/web-link-metadata-v0.12.2/metadata.patch).
+— один файл `retrieval/web/utils.py`, +20/−3. После ревью точного `22d2a62e`
+владелец отдельно разрешил: «Да, включить этот минимальный патч».
+Неизменённый [diff](../../deploy/openwebui-patches/web-link-metadata-v0.12.2/metadata.patch)
+подключён к существующим Dockerfile, runtime context и release inputs; исходник,
+patch и кандидат проверяются SHA в сборке. В production не установлен.
 
 Подтверждённый пробел 0.12.2: штатный `SafeWebBaseLoader` уже владеет response и
 DOM, но `Documents` не содержат redirect target и href. Предложение возвращает
@@ -141,8 +142,10 @@ Research ими не приняты. Альтернативные configured loa
 не расширены; текущий Fetch использует синхронную загрузку внутри native async helper.
 
 Снять после квалифицированного upstream-эквивалента тех же Documents metadata.
-До отдельного согласования обязательны review/решение по diff, затем включение
-в существующую сборку и квалификация образа/обычного пользовательского пути.
+В существующий component gate добавлен запуск того же native-body probe в
+построенном pinned image: без сети, read-only, 512 MiB/PIDs64, временные 64 MiB.
+Квалификация образа и обычного пользовательского пути остаётся обязательной;
+разрешение на core diff не даёт права на production cutover или новые расходы.
 Новая служба, installer, parser/provider/storage или URL cache не добавляются.
 
 ## Существующие OpenWebUI 0.12.2 overlays

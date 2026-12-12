@@ -682,7 +682,7 @@
           </div>
 
           <div class="subzone">
-            <div class="subzone-label">6 патчей в production, кандидат #630 и предложение #623 (проверять при апгрейде)</div>
+            <div class="subzone-label">6 патчей в production и 2 согласованных кандидата (проверять при апгрейде)</div>
             <div class="subgrid-2">
               <div class="node cat-patch" id="node-patch-toolctx" data-id="patch-toolctx">
                 <div class="node-top"><div class="node-title">tool-context-v0.12.2</div><span class="badge">Патч · 3 backend</span></div>
@@ -705,8 +705,8 @@
                 <div class="node-desc">Выбор барьера по запросу, обработка ответа и сохранение tool progress перед следующим раундом</div>
               </div>
               <div class="node cat-patch" id="node-patch-weblinks" data-id="patch-weblinks">
-                <div class="node-top"><div class="node-title">web-link-metadata-v0.12.2</div><span class="badge">Предложение · не согласовано</span></div>
-                <div class="node-desc">Тот же response и DOM → final URL / href в native Documents; к сборке не подключён</div>
+                <div class="node-top"><div class="node-title">web-link-metadata-v0.12.2</div><span class="badge">Кандидат · отдельно согласован</span></div>
+                <div class="node-desc">Тот же response и DOM → final URL / href в native Documents; подключён к сборке, не в production</div>
               </div>
               <div class="node cat-patch" id="node-patch-webpdf" data-id="patch-webpdf">
                 <div class="node-top"><div class="node-title">web-pdf-probe-v0.12.2</div><span class="badge">Патч · 2 backend</span></div>
@@ -990,13 +990,13 @@ const NODES = {
     notes: "На рабочем портале отсутствует; защита чатов OFF, качество распознавания FAIL. Изолированно подтверждены SQL checkpoint/следующий payload и HTTP cleanup; browser/полный gateway E2E этим не приняты. Удалять после штатной точки до выдачи/исполнения и сохранения tool progress при отказе следующего раунда без overlay."
   },
   "patch-weblinks": {
-    title: "Предложение: web-link-metadata-v0.12.2",
-    cat: "Предложение патча ядра; отдельное согласование обязательно",
+    title: "Согласованный кандидат: web-link-metadata-v0.12.2",
+    cat: "Патч ядра; отдельно согласован 12.12.2026",
     summary: "GOAL #623: один native SafeWebBaseLoader возвращает конечный URL и href через Document.metadata из уже загруженных response/DOM. Копия HTTP/downloader и второй HTML-парсер удалены из Research-адаптера.",
     coreLink: "Research вызывает async get_content_from_url с настоящим user; существующий #640 владеет Files/ACL/OCR. Адаптер только проецирует metadata, сохраняет file_id каждого источника и прежний лимит URL. Нового HTTP, провайдера, storage, cache или monkeypatch нет.",
     paths: ["deploy/openwebui-patches/web-link-metadata-v0.12.2/README.md", "deploy/openwebui-patches/web-link-metadata-v0.12.2/metadata.patch", "docs/infra-ops/patch-registry.md"],
     workflows: ["search", "patches"],
-    notes: "Не согласован, не подключён к Dockerfile/context/build и не установлен. Offline native-body цепочка и прежние handoff failure/cancellation проверки PASS; image/UI/живой Research не приняты. Удалить после квалифицированного upstream-эквивалента native Documents."
+    notes: "Точный diff22d2a62e (+20/−3) отдельно разрешён 12.12, подключён к существующим Dockerfile/context/build/active-ci. В production не установлен. Offline native-body цепочка и прежние handoff failure/cancellation проверки PASS; image/UI/живой Research не приняты. Удалить после квалифицированного upstream-эквивалента native Documents."
   },
   "patch-webpdf": {
     title: "Backport: web-pdf-probe-v0.12.2",
@@ -1396,7 +1396,7 @@ const WORKFLOWS = {
     ]
   },
   patches: {
-    desc: "<strong>⚠ Зона апгрейда (все патчи ядра):</strong> 6 действующих overlays OpenWebUI 0.12.2 и 1 патч LiteLLM. provider-response — согласованный изолированный кандидат #630; web-link-metadata — предложение #623 без разрешения на core change, к сборке не подключено. Backport #32523 штатно в 0.12.3. Собственный handoff снимается после квалификации эквивалентных upstream Files/user/processing. Brotli — отдельная зависимость; hashes и условия снятия ведутся в реестре.",
+    desc: "<strong>⚠ Зона апгрейда (все патчи ядра):</strong> 6 действующих overlays OpenWebUI 0.12.2 и 1 патч LiteLLM. provider-response — согласованный изолированный кандидат #630; web-link-metadata — отдельно согласованный кандидат #623, подключён к существующей сборке, в production отсутствует. Backport #32523 штатно в 0.12.3. Собственный handoff снимается после квалификации эквивалентных upstream Files/user/processing. Brotli — отдельная зависимость; hashes и условия снятия ведутся в реестре.",
     nodes: ["patch-toolctx", "patch-media", "patch-status", "patch-capture", "patch-webpdf", "patch-webfile", "patch-response", "patch-weblinks", "litellm"],
     edges: []
   }

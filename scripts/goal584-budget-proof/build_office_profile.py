@@ -19,6 +19,7 @@ INPUTS = ('deploy/openwebui-upgrade-0122', 'deploy/openwebui-patches/media-uploa
     'services/officecli-openapi-proof', 'deploy/openwebui-patches/status-position-v0.12.2',
     'deploy/openwebui-patches/provider-response-v0.12.2',
     'deploy/openwebui-patches/web-pdf-probe-v0.12.2', 'deploy/openwebui-patches/web-file-handoff-v0.12.2',
+    'deploy/openwebui-patches/web-link-metadata-v0.12.2',
     'deploy/openwebui-patches/brotli-compat-v0.12.2')
 WEBUI_FILES = ('config.py', 'utils/middleware.py', 'routers/openai.py', 'utils/payload.py',
     'routers/terminals.py', 'utils/tools.py', 'utils/misc.py', 'routers/files.py', 'storage/provider.py',
