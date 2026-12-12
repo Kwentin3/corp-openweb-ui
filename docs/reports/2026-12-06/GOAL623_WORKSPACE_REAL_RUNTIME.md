@@ -3388,3 +3388,25 @@ File/Office receipts, без нового runner/счётчика. Остано�
 этот план их не расширяет. Production privacy остаётся OFF. Проверка смысла
 скачанного DOCX и восьмого хода, источник/пропуски и реальный рендер обязательны;
 арифметика, JSON/CI и exact restore сами по себе не закрывают приёмку.
+
+### Разрешённый временный SSH-путь к существующему поиску
+
+12.12 владелец отдельно разрешил точное подготовленное предложение:
+«Да, временный ограниченный SSH-доступ». Это один temporary principal с
+отдельными scoped Match/key на существующем SSH daemon: только существующий
+SearXNG destination, TCP local only, stream-local и remote-listen запрещены,
+MaxSessions0, shell/PTY/agent/X11/RC выключены. Новый search service/API proxy,
+public port и изменение чужих identity не разрешены.
+
+Native OpenSSH9.6 `sshd -t/-T` принял disposable dry config; UsePAM=yes сохранён.
+Root-owned реальные config/auth files, principal и HOME private key создаются
+только в согласованный основной агентом момент **после готовности exact
+source/images/stage**. Окно≤30минут: native key expiry плюс timeout своего SSH,
+bind только на gateway task Docker bridge; затем точная UID/config/key/PID
+уборка и native validate/reload. Приватный ключ остаётся HOME; production
+получает только public key. Постоянные настройки SSH и другие identity не меняются.
+
+Разрешение зафиксировано, окно ещё не создано/не открыто; модельные расходы
+по-прежнему не разрешены. Сначала требуется связный source-кандидат, обязательный
+CI/qualified images и согласованная ресурсная активация. Это разрешение не
+закрывает native Search/absoluteURL/open-source приёмку или полный GOAL.
