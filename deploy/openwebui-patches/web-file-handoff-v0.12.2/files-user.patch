@@ -1,0 +1,229 @@
+diff --git a/backend/open_webui/retrieval/utils.py b/backend/open_webui/retrieval/utils.py
+index 8f5c0802..9a304f8a 100644
+--- a/backend/open_webui/retrieval/utils.py
++++ b/backend/open_webui/retrieval/utils.py
+@@ -97,51 +97,90 @@ def build_loader_from_config(config: dict):
+     return Loader(config)
+ 
+ 
+-def _extract_text_from_binary_response(
+-    request, response: requests.Response, url: str, config: dict
+-) -> tuple[str, list]:
+-    """Download response body to a temp file and extract text using the Loader pipeline."""
++def _download_binary_response(response: requests.Response, url: str, config: dict):
++    """Use the existing bounded download; the caller owns the resulting temp file."""
+     import mimetypes
+     import tempfile
+     import urllib.parse
+ 
+     content_type = response.headers.get('Content-Type', '').split(';')[0].strip()
+-
+-    # Derive filename from URL path, falling back to Content-Disposition or mime guess
+     url_path = urllib.parse.urlparse(url).path
+     filename = os.path.basename(url_path) if url_path else ''
+-
+     if not filename or '.' not in filename:
+-        # Try Content-Disposition header
+         cd = response.headers.get('Content-Disposition', '')
+         if 'filename=' in cd:
+             filename = cd.split('filename=')[-1].strip('"\'')
+-
+     if not filename or '.' not in filename:
+-        ext = mimetypes.guess_extension(content_type) or ''
+-        filename = f'download{ext}'
+-
++        filename = f"download{mimetypes.guess_extension(content_type) or ''}"
+     suffix = '.' + filename.split('.')[-1].lower() if '.' in filename else ''
+-
+     max_size = config['rag.file.max_size']
+     max_bytes = int(max_size) * 1024 * 1024 if max_size else 0
+-
+     tmp_fd, tmp_path = tempfile.mkstemp(suffix=suffix)
+     try:
+         downloaded = 0
+-        # Stream to disk; response.content buffers the whole body in memory first.
+         with os.fdopen(tmp_fd, 'wb') as tmp:
+             for chunk in response.iter_content(64 * 1024):
+                 downloaded += len(chunk)
+                 if max_bytes and downloaded > max_bytes:
+                     raise ValueError(ERROR_MESSAGES.FILE_TOO_LARGE(size=f'{max_size} MB'))
+                 tmp.write(chunk)
++        return filename, content_type, tmp_path
++    except BaseException:
++        os.remove(tmp_path)
++        raise
++    finally:
++        response.close()
++
+ 
+-        loader = build_loader_from_config(config)
+-        docs = loader.load(filename, content_type, tmp_path)
+-        for doc in docs:
+-            doc.metadata['source'] = url
+-        content = ' '.join([doc.page_content for doc in docs])
++async def _extract_text_from_binary_response(request, response, url: str, config: dict, user=None):
++    # A cancelled await must not abandon the worker's response or temporary file.
++    download = asyncio.create_task(asyncio.to_thread(_download_binary_response, response, url, config))
++    try:
++        filename, content_type, tmp_path = await asyncio.shield(download)
++    except asyncio.CancelledError:
++        try:
++            _, _, tmp_path = await download
++        except Exception:
++            pass
++        else:
++            os.remove(tmp_path)
++        raise
++    try:
++        if user is None or content_type.lower().startswith(('audio/', 'video/', 'image/')):
++            loader = build_loader_from_config(config)
++            loading = asyncio.create_task(asyncio.to_thread(loader.load, filename, content_type, tmp_path))
++            try:
++                docs = await asyncio.shield(loading)
++            except asyncio.CancelledError:
++                await asyncio.gather(loading, return_exceptions=True)
++                raise
++            for doc in docs:
++                doc.metadata['source'] = url
++            return ' '.join(doc.page_content for doc in docs), docs
++
++        from fastapi import UploadFile
++        from starlette.datastructures import Headers
++        from open_webui.routers.files import upload_file_handler
++
++        with open(tmp_path, 'rb') as stream:
++            processing = asyncio.create_task(upload_file_handler(
++                request, file=UploadFile(file=stream, filename=filename, headers=Headers({'content-type': content_type})),
++                metadata={'source_url': url}, process=True, process_in_background=False, user=user,
++            ))
++            try:
++                uploaded = await asyncio.shield(processing)
++            except asyncio.CancelledError:
++                # Native storage/processing still owns the stream until complete.
++                await asyncio.gather(processing, return_exceptions=True)
++                raise
++        # The handler returns its original pending snapshot and records extraction
++        # errors in Files. Read the authoritative completed state before returning.
++        file = await Files.get_file_by_id_and_user_id(uploaded['id'], user.id)
++        data = (file.data or {}) if file else {}
++        content = data.get('content')
++        if data.get('status') != 'completed' or not isinstance(content, str) or not content.strip():
++            raise ValueError('Native web document processing did not complete')
++        docs = [Document(page_content=content, metadata={'source': url, 'url': url, 'file_id': file.id, 'name': file.filename})]
+         return content, docs
+     finally:
+         os.remove(tmp_path)
+@@ -167,7 +206,7 @@ def _is_text_content_type(content_type: str) -> bool:
+     return ct.endswith(('+xml', '+json'))
+ 
+ 
+-async def get_content_from_url(request, url: str, *, config: dict | None = None) -> tuple[str, list]:
++async def get_content_from_url(request, url: str, *, config: dict | None = None, user: UserModel | None = None) -> tuple[str, list]:
+     if config is None:
+         config = await Config.get_many(
+             'rag.content_extraction_engine',
+@@ -229,60 +268,54 @@ async def get_content_from_url(request, url: str, *, config: dict | None = None)
+             'rag.youtube_loader_proxy_url',
+         )
+ 
+-    # The rest of this function performs synchronous, blocking work: an SSRF-guarded
+-    # `requests` probe and a synchronous document loader (`loader.load()`). Run it in a
+-    # worker thread so the event loop stays free while waiting on network/parsing.
+-    return await asyncio.to_thread(_get_content_from_url_sync, request, url, config)
++    return await _get_content_from_url(request, url, config, user=user)
+ 
+ 
+-def _get_content_from_url_sync(request, url: str, config: dict):
++async def _get_content_from_url(request, url: str, config: dict, user=None):
+     from open_webui.retrieval.web.utils import WEB_LOADER_HEADERS, validate_url, get_ssrf_safe_requests_session
+ 
+-    # Validate URL before making any request (blocks private IPs, non-HTTP, filter list)
+-    validate_url(url)
+-
+-    # YouTube URLs (including youtu.be short links) should go straight to
+-    # YoutubeLoader, which uses youtube-transcript-api and never needs the
+-    # HTTP response body.  Probing the URL first is harmful for short URLs:
+-    # youtu.be returns a 303 redirect with Content-Type: application/binary
+-    # when allow_redirects=False, causing the binary-content path to run
+-    # and produce empty docs → HTTP 400.
++    await asyncio.to_thread(validate_url, url)
+     if is_youtube_url(url):
+         loader = get_loader(request, url, config)
+-        docs = loader.load()
+-        content = ' '.join([doc.page_content for doc in docs])
+-        return content, docs
++        docs = await asyncio.to_thread(loader.load)
++        return ' '.join(doc.page_content for doc in docs), docs
+ 
+-    # Streamed GET to check Content-Type without downloading the body.
+-    # allow_redirects=False prevents redirect-based SSRF: validate_url() above is
+-    # called on the originally-submitted URL only; following 3xx redirects without
+-    # re-validation would let an attacker reach private IPs (RFC1918, loopback,
+-    # cloud-metadata 169.254.169.254) via a public host that redirects internally.
+-    try:
+-        # Probe through the connect-time SSRF guard; bare requests.get re-resolves (DNS-rebinding gap).
++    def probe():
++        # Keep the same SSRF-safe transport, headers, SSL, timeout and redirects.
+         session = get_ssrf_safe_requests_session()
+-        # Match the web loader's request, or sites that block unknown clients make a file look like a web page.
+         session.headers = WEB_LOADER_HEADERS
+         session.verify = config['web.loader.ssl_verification']
+-        response = session.get(url, stream=True, timeout=30, allow_redirects=AIOHTTP_CLIENT_ALLOW_REDIRECTS)
+-        response.raise_for_status()
+-        content_type = response.headers.get('Content-Type', '')
+-    except Exception:
+-        content_type = ''
+         response = None
++        try:
++            response = session.get(url, stream=True, timeout=30, allow_redirects=AIOHTTP_CLIENT_ALLOW_REDIRECTS)
++            response.raise_for_status()
++            return response
++        except Exception:
++            if response is not None:
++                response.close()
++            return None
+ 
+-    # Text / HTML / unknown — use the configured web loader
++    pending_probe = asyncio.create_task(asyncio.to_thread(probe))
++    try:
++        response = await asyncio.shield(pending_probe)
++    except asyncio.CancelledError:
++        response = await pending_probe
++        if response is not None:
++            response.close()
++        raise
++    content_type = response.headers.get('Content-Type', '') if response is not None else ''
+     if response is None or _is_text_content_type(content_type):
+         if response is not None:
+             response.close()
+         loader = get_loader(request, url, config)
+-        docs = loader.load()
+-        content = ' '.join([doc.page_content for doc in docs])
++        docs = await asyncio.to_thread(loader.load)
++        content = ' '.join(doc.page_content for doc in docs)
++        if content.lstrip().startswith('%PDF-'):
++            raise ValueError('Web loader returned raw PDF content; document extraction required')
+         return content, docs
+ 
+-    # Binary content (PDF, DOCX, XLSX, PPTX, etc.) — download and extract
+     try:
+-        return _extract_text_from_binary_response(request, response, url, config)
++        return await _extract_text_from_binary_response(request, response, url, config, user=user)
+     finally:
+         response.close()
+ 
+diff --git a/backend/open_webui/tools/builtin.py b/backend/open_webui/tools/builtin.py
+index 297b3b05..38fe3d09 100644
+--- a/backend/open_webui/tools/builtin.py
++++ b/backend/open_webui/tools/builtin.py
+@@ -346,7 +346,9 @@ async def fetch_url(
+         return JSONCodec.dumps({'error': 'Request context not available'})
+ 
+     try:
+-        content, _ = await get_content_from_url(__request__, url)
++        if not __user__:
++            return JSONCodec.dumps({'error': 'User context not available'})
++        content, _ = await get_content_from_url(__request__, url, user=UserModel(**__user__))
+ 
+         # Truncate if configured (WEB_FETCH_MAX_CONTENT_LENGTH)
+         # Guard: content may be None if the web loader silently failed

@@ -19,6 +19,9 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 PROVIDER_BUNDLE = REPO / 'deploy/openwebui-patches/provider-context-v0.12.2'
 STATUS_MANIFEST = REPO / 'deploy/openwebui-patches/status-position-v0.12.2/manifest.json'
+PDF_PROBE_BUNDLE = REPO / 'deploy/openwebui-patches/web-pdf-probe-v0.12.2'
+FILE_HANDOFF_BUNDLE = REPO / 'deploy/openwebui-patches/web-file-handoff-v0.12.2'
+CODEC_BUNDLE = REPO / 'deploy/openwebui-patches/brotli-compat-v0.12.2'
 OBSERVER_FILES = {
     'provider_context_capture.py', 'capture_control.py', 'apply_capture.py', 'verify_capture.py',
 }
@@ -117,6 +120,18 @@ class RuntimeContextPackaging(unittest.TestCase):
         self.assertNotIn('private_operator_note', receipt)
         self.assertFalse((self.output / 'private.env').exists())
         self.assertFalse((self.output / 'provider-context/capture.json').exists())
+        for path in PDF_PROBE_BUNDLE.iterdir():
+            if path.is_file() and path.suffix in {'.py', '.json', '.patch', '.sha256'}:
+                self.assertEqual((self.output / 'web-pdf-probe' / path.name).read_bytes(),
+                                 path.read_bytes())
+        for path in FILE_HANDOFF_BUNDLE.iterdir():
+            if path.is_file() and path.suffix in {'.py', '.json', '.patch', '.sha256'}:
+                self.assertEqual((self.output / 'web-file-handoff' / path.name).read_bytes(),
+                                 path.read_bytes())
+        for path in CODEC_BUNDLE.iterdir():
+            if path.is_file() and path.suffix in {'.py', '.json', '.sha256', '.whl', '.txt'}:
+                self.assertEqual((self.output / 'brotli-compat' / path.name).read_bytes(),
+                                 path.read_bytes())
 
     def test_committed_export_inputs_supply_the_response_package(self):
         spec = importlib.util.spec_from_file_location('native_webui_builder',

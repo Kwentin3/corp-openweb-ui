@@ -30,6 +30,84 @@ The deployed Function source SHA-256 is
 The dated acceptance sections below distinguish the initial ordinary-user upload
 from the later administrator reprocessing check.
 
+## Web PDFs: installed handoff, 2026-12-10
+
+The manual file-upload route above remains unchanged. The separately authorized
+[web-file-handoff-v0.12.2](../../deploy/openwebui-patches/web-file-handoff-v0.12.2/README.md)
+core patch is installed on OpenWebUI 0.12.2. The ordinary-user route was accepted
+on Dreamjob and IRS sources with the limits below. It passes the trusted `fetch_url` user and downloaded binary to
+native Files/upload/processing, then rereads completed content. The existing
+Luna loader receives the real File ID, stored bytes and requester; no second
+OCR client, storage or cache is added. A narrow fallback guard rejects raw
+`%PDF-` text instead of passing it to the chat model.
+
+The approved lifecycle keeps original bytes and complete extracted content in
+native Files/Storage until user deletion, including failed-file records. Each
+fetch may create a new File; no URL reuse, deduplication or automatic chat
+attachment is promised. OCR retains the platform service payer and the existing
+50-page, 20 MiB, 300-second and one-active-request limits. The 20 MiB admission
+check occurs before external OCR; it is not a web-download limit, and global
+`rag.file.max_size=null` remains unchanged.
+
+The applied native `web.fetch.max_content_length=32768` limits returned tool text
+with the existing `[Content truncated...]` marker. It neither limits OCR cost nor
+truncates stored File content. Deployment identity and removal criteria belong
+to the [patch registry](patch-registry.md): upstream #32523, already native in
+0.12.3, fixes the HTTP probe but does not replace the File/user handoff.
+
+The first real ordinary-user Dreamjob fetch preserved the PDF bytes and actor
+ownership. Stored OCR retained the five content controls and the meaningful
+blocks of all 14 pages. It is not literal/layout-perfect: an item label changed
+from `9` to `09`, a page-9 example lost its explicit association with item 06,
+and page/uncertainty boundaries are weak. The incomplete page-10 example is
+already incomplete in the original and was correctly marked uncertain.
+
+OCR initially succeeded but native indexing failed with a Brotli decoding error.
+The separate [dependency correction](../../deploy/openwebui-patches/brotli-compat-v0.12.2/README.md)
+installs published `brotlicffi==1.2.1.0`; it changes no core source, headers,
+embedding model or RAG policy. After that update the same File and approved saved
+text were successfully indexed using native
+`POST /api/v1/files/{id}/data/content/update`. Status became completed, error was
+cleared, collection existed and text/original hashes were unchanged; no new OCR
+ran. Owner download returned the same bytes; another valid ordinary user received
+404. Word from the existing File passed with 15 distinct templates, a source
+hyperlink and no invented company actions. Reload and a Luna follow-up retained
+the 70% statistic and two-consecutive-template limit without more tools/OCR.
+
+One ordinary-user IRS W-4 fetch completed all five pages through native Files,
+OCR and indexing: 28,992 stored characters and a 29,275-character tool result
+without truncation. All five IRS control relations passed; the three separate
+tables retained all 43 row labels and 516 numeric cells, with correct source
+headers/ranges and zero values. Reviewed five-page content had no identified
+substantive omission. This qualifies these sources, not universal table geometry
+or arbitrary-document accuracy; form geometry and typography are linearized.
+
+Actual provider-bound context preserved saved Dreamjob on reload and both source
+texts on the IRS turn, with the `url`-only fetch schema, instruction priority and
+no raw PDF bytes in the chat request. The capture is now disabled; evidence is
+private. Native accounting recorded exactly two successful acceptance OCR calls,
+one per source, both on the platform payer: Dreamjob 30,656 input / 3,293 output
+tokens, 0.005478425 USD / 22.786 s; IRS 14,489 / 9,802 tokens,
+0.00671205 USD / 55.0 s. These are native provider durations, not full indexing/UI
+time; total OCR cost was 0.012190475 USD. Deployment
+identity, codec evidence and Git delivery belong to the patch registry.
+
+The source classes are deliberately distinguished. Today's new acceptance covers
+the text-based Dreamjob web PDF, the dense IRS table PDF and the actual incident
+route through native Files/user. Existing qualification of the 22-page image/scan
+PDF and ordinary-user manual intake is reused from the dated 2026-10-29 receipts
+and 2026-11-26 compatibility check below: source hash
+`a7b379fc2fece3c4edde6c31d809583f7af6125c1384ee5b42be6c20ee2cb844`, unchanged
+current Function `1fff4fb87a31e1a537e8a98761565ac68959b2c9ad8038bca197a26f73b1398c`.
+Those receipts include eight leaf columns, empty cells, DOCX/text parity and an
+invalid-PDF rejection. Their recorded merged-table limitations remain applicable.
+No fresh manual scan/DOCX/text/invalid upload or separate web-scan/web-non-PDF
+acceptance is claimed today; the core handoff reuses that existing extractor.
+An offline check of the exact installed Function helpers rejected invalid and
+encrypted PDFs and 51 pages with 422, and 20 MiB + 1 byte with 413; a valid single
+page passed. No external call ran and temporary fixtures were deleted. This is
+installed-source admission evidence, not a fresh ordinary-user GUI negative test.
+
 ## Original diagnosis, 2026-10-29
 
 - Base: `7c759316cd50656071c09bffd7f7c2fe5d9751f9`, branch

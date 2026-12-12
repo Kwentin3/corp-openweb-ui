@@ -84,7 +84,7 @@ jobs:
                   staging=true ;;
                 deploy/openwebui-flight-recorder/*)
                   recorder=true ;;
-                compose/openwebui.release-0122*.yml|deploy/openwebui-upgrade-0122/*|deploy/openwebui-patches/media-upload-v0.12.2/*|deploy/openwebui-patches/tool-context-v0.12.2/*|deploy/openwebui-patches/provider-context-v0.12.2/*|deploy/openwebui-patches/provider-response-v0.12.2/*|deploy/openwebui-patches/status-position-v0.12.2/*)
+                compose/openwebui.release-0122*.yml|deploy/openwebui-upgrade-0122/*|deploy/openwebui-patches/media-upload-v0.12.2/*|deploy/openwebui-patches/tool-context-v0.12.2/*|deploy/openwebui-patches/provider-context-v0.12.2/*|deploy/openwebui-patches/provider-response-v0.12.2/*|deploy/openwebui-patches/status-position-v0.12.2/*|deploy/openwebui-patches/web-pdf-probe-v0.12.2/*|deploy/openwebui-patches/web-file-handoff-v0.12.2/*|deploy/openwebui-patches/brotli-compat-v0.12.2/*|scripts/goal584-budget-proof/build_office_profile.py)
                   upgrade0122=true ;;
                 deploy/litellm-anonymizer/*|services/anonymizer/*|deploy/anonymizer/*|compose/openwebui.anonymizer*.yml|deploy/openwebui-budgets/*)
                   anonymizer=true ;;
@@ -128,6 +128,9 @@ jobs:
           cp -a deploy/openwebui-patches/media-upload-v0.12.2 "$component_context/media-upload"
           cp -a deploy/openwebui-patches/provider-context-v0.12.2 "$component_context/provider-context"
           cp -a deploy/openwebui-patches/provider-response-v0.12.2 "$component_context/provider-response"
+          cp -a deploy/openwebui-patches/web-pdf-probe-v0.12.2 "$component_context/web-pdf-probe"
+          cp -a deploy/openwebui-patches/web-file-handoff-v0.12.2 "$component_context/web-file-handoff"
+          cp -a deploy/openwebui-patches/brotli-compat-v0.12.2 "$component_context/brotli-compat"
           docker build --network none --target backend \
             --build-arg BUILD_HASH=0000000000000000000000000000000000000000000000000000000000000000 \
             -f deploy/openwebui-upgrade-0122/runtime.Dockerfile \
