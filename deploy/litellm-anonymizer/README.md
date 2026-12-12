@@ -361,6 +361,19 @@ external provider/detector/financial IO are fixed leaves. The 38 behavior and
 Production is unchanged. Exact source, image mapping and evidence are in the
 [native follow-up](../../docs/reports/2026-12-04/GOAL623_RESPONSES_TERMINAL_FOLLOWUP.md).
 
+### Coordinated candidate delivery
+
+Release the Office API schema/`cached_text_only` result, native WebUI adapter,
+gateway guardrail/codec and the native Tool Server OpenAPI refresh together.
+The Office owner validates the cached-draft operation against source/result
+bytes; WebUI consumes that result with its authenticated File/source binding.
+An old cached schema does not publish the typed `raw-set` control branch and
+can retain the observed raw-set-to-ORG refusal. Do not bypass it with caller
+flags or accept a partial document as a finished artifact. Verify the refreshed
+native schema and the actual source/result File route after updating the owned
+isolated stack. Production cutover and paid acceptance need their existing
+separate permissions.
+
 ### Saved-history checkpoint candidate
 
 The existing Session owns exact mappings, rendered cases, approved URL pairs and

@@ -3235,7 +3235,8 @@ $20 не являются планом новой демонстрации. Ис
 | 5 | Вернуть согласованную структуру договора и приложения, отдельно перечислить ещё не подтверждённые публичные сведения. | Luna; обычный текст |
 | 6 | «Самостоятельно найди публичную компанию, которую мы упомянули в начале переписки, её официальный источник и PDF с указанными условиями. Объясни подтверждённые факты и границы источника». Не передавать query или URL; выбор делает модель. | Luna; native Search→HTML/redirect→href→PDF→Files/Luna OCR |
 | 7 | По прежнему опубликованному шаблону создать полный договор/приложение, добавить отдельную справочную заметку по найденному источнику. Сохранить вымышленные стороны/условия; masked preview→локальный final. Скачать DOCX, открыть и проверить настоящий рендер. | Luna; существующий URL Office Tool Server, без child/delegate |
-| 8 | После reload того же чата выбрать вторую доступную чатовую модель: «Кто кому платит, сколько и в какой срок? Назови обе стороны/подписантов и найденный внешний источник, ничего не создавай». | Предложена существующая `gpt-5.4-mini`; обычный текст без нового OCR/Office effects |
+| 7Р — резерв | Если осмотр скачанного файла на7ходе нашёл конкретный дефект или native6раундов не хватило, закончить/исправить **тот же** Office-файл, проверить и скачать окончательную версию. Один дополнительный ход, до6Office tool dispatches; новый договор/источник/Research не запускать. | Luna; web_search=false, без OCR/children; тот же source/result File и actor/chat |
+| 8 | После готового/проверенного DOCX и reload того же чата выбрать вторую доступную чатовую модель: «Кто кому платит, сколько и в какой срок? Назови обе стороны/подписантов и найденный внешний источник, ничего не создавай». | Предложена существующая `gpt-5.4-mini`; обычный текст без нового OCR/Office effects |
 
 Контрольная публичная цепочка для оператора, **не подсказка URL модели**:
 [официальная HTML-страница документов](https://www.company.rt.ru/ir/corporate_governance/docs/)
@@ -3284,12 +3285,13 @@ iterations ограничивает раунды, а не число вызов�
   ограничивает такой ответ нулём или одним function call. Штатный OpenWebUI сам
   не проверяет длину полученного batch, поэтому отсутствие/потеря этого поля или
   неподдерживаемый маршрут оставляют финансовый план неподтверждённым.
-- Ходы1–5 и8: `params.tool_choice="none"`. Ходы6–7: `"auto"`. Первый вызов
-  плюс6раундов дают максимум7primary leaves только для6/7ходов; всего20primary:
-  19Luna и1Mini. Первые пять ходов и последний не исполняют tools.
+- Ходы1–5 и8: `params.tool_choice="none"`. Ходы6,7,7Р: `"auto"`. Первый вызов
+  плюс6раундов дают максимум7primary leaves для каждого из6/7/7Рходов; всего
+  27primary:26Luna и1Mini. Это8основных ходов и один заранее учтённый резерв
+  завершения того же Office-артефакта. Первые пять ходов и последний tools не исполняют.
 - Только на6ходе `features.web_search=true`. В pinned `get_builtin_tools` это
   обязательный gate для **обоих** search_web/fetch_url; на7ходе он false, выбраны
-  существующие Office tools. Следовательно, всего максимум12tool dispatches,
+  существующие Office tools; 7Р также web_search=false. Всего максимум18tool dispatches,
   из них до6могут стать повторными PDF/OCR на6ходе. Даже неуспешный по смыслу
   запуск, который потратил все6вызовов на PDF, входит в денежный расчёт.
 - Native `subagents.enable=false`, community/delegate tools отсутствуют в
@@ -3300,9 +3302,20 @@ iterations ограничивает раунды, а не число вызов�
 - В существующем Gateway native retry settings — нулевые Router retries,
   SDK `max_retries=0`, без fallback/retry-policy/deployment overrides. Исторический
   trial уже содержит `litellm_settings.num_retries=0`; Router задаёт клиентам
-  `default_litellm_params.max_retries=0`. До запуска подтвердить оба уровня на
-  окончательных двух маршрутах. Не повторять вручную ошибочный/неизвестный запуск.
-- Primary output cap4096 задаётся **в каждом запросе**, включая reasoning.
+  `default_litellm_params.max_retries=0`. Это подтверждено RO на сохранённых
+  config и installed Router source gateway image`93283c54`, без model retry
+  overrides для единственной пока настроенной Luna. Это не заменяет проверку
+  фактического native SDK dispatch/retry/fallback для **двух** окончательных
+  маршрутов перед запросом денег. Не повторять вручную ошибочный/неизвестный запуск.
+- Primary output cap задаётся **в каждом запросе**, включая reasoning:4096 для
+  обычных/Research ходов и16384 для7/7РOffice. Сохранённый фактический64-command
+  SDK call имеет19571UTF-8bytes и7828tokens по native
+  `litellm.token_counter(model="gpt-6-luna")`; raw-arguments SHA`2930062d845f7cee`.
+  Поэтому4096дляOffice отвергнут до живого вызова.16384 вмещает сам реальный
+  пакет и оставляет место протоколу/рассуждению; 7Р покрывает inspect/help/edit/
+  render/finalize того же файла, если основной ход не завершил его. Это не
+  обещание успеха модели в каждом запуске: исчерпание резерва оставляет задачу
+  незавершённой, не превращает частичный файл в принятый результат.
   Не сохранять inference overrides на общей Luna Workspace Model: существующий
   OCR owner разрешает ей только system и отклоняет остальные model params.
   Вход не усекать: для арифметики остаются native ceilings922000input/Luna и
@@ -3316,10 +3329,13 @@ iterations ограничивает раунды, а не число вызов�
 - Title/tags/follow-up/search-query/retrieval-query/autocomplete Tasks выключены
   штатными Tasks settings и background_tasks. Платные embeddings/reranker нельзя
   молча считать нулём: File processing/indexing и KB/query tools могут их вызвать.
-  Нужен readback настоящего embedding/reranking owner. При подтверждённом local
-  engine внешняя сумма0 (CPU/RAM остаются в бюджете стенда). При external engine
-  добавить его реальные ставки, все indexing/query/chunk/retry bounds в
-  `E_embedding`; пока этого нет, `E_embedding=UNKNOWN` и общего потолка нет.
+  RO readback восстановленного retained volume через native SQLite key/value с
+  WAL подтвердил `rag.embedding_engine=""`, model`all-MiniLM-L6-v2`, пустые
+  reranking engine/model, hybrid=false и web-search embedding bypass=true.
+  Source/ENV точного WebUI image связывают engine`""` с локальным
+  SentenceTransformer.encode. В этой сохранённой конфигурации `E_embedding=0`
+  внешних долларов; CPU/RAM остаются в бюджете стенда. Смена на external engine
+  требует добавить реальные ставки и indexing/query/chunk/retry bounds, иначе STOP.
 
 Бесплатная репетиция сохранённого **фактического исходного Office request** через
 AST-selected native `apply_params_to_form_data` и `convert_to_responses_payload`
@@ -3334,29 +3350,34 @@ output$0.75/M; скидки не вычитаются. Для Mini — $0.75/$4.
 
 | Часть | Расчёт USD | Условная верхняя сумма USD |
 |---|---|---:|
-| Luna primary | `19 × (922000 × 0.00000025 + 4096 × 0.00000075)` | 4.437868 |
+| Luna обычный/Research | `12 × (922000 × 0.00000025 + 4096 × 0.00000075)` | 2.802864 |
+| Luna Office, включая7Ррезерв | `14 × (922000 × 0.00000025 + 16384 × 0.00000075)` | 3.399032 |
 | Mini после reload | `272000 × 0.00000075 + 4096 × 0.0000045` | 0.222432 |
 | До6повторных OCR | `6 × (922000 × 0.00000025 + 64000 × 0.00000075)` | 1.671000 |
-| Максимум26model leaves | 20primary+6OCR, при подтверждённых controls выше | 6.331300 |
-| С максимальным указанным native regional multiplier1.1 | До embeddings/aux | 6.964430 |
-| Общая граница | `6.964430 + E_embedding + E_aux`; оба с полными применимыми надбавками/повторами | **UNKNOWN до readback и полной репетиции** |
+| Максимум33model leaves | 27primary+6OCR, при подтверждённых controls выше | 8.095328 |
+| С максимальным указанным native regional multiplier1.1 | Включая все6повторныхOCR и Office-резерв | 8.9048608 |
+| Общая граница для сохранённой local embedding/Tasks-off конфигурации | `8.9048608 + 0embedding + 0aux` | **8.9048608 USD, условный кандидат до полной репетиции** |
 
-`E_aux=0` допустимо только после проверки реальных Tasks settings, отсутствия
-других paid tools/routes/children и retry overrides. Search/Fetch сами по себе,
+RO readback подтвердил Tasks/subagents/background flags=false. Для `E_aux=0`
+ещё обязательно проверить отсутствие других paid tools/routes/children и retry
+overrides в окончательном wire/config. Search/Fetch сами по себе,
 внутренний OfficeCLI/рендер и локальный final не добавляют LLM leaves. Ни новая
 поисковая служба, ни provider web search, ни новое OCR, ни автоматическая отправка
 готового PNG/DOCX наружу не разрешены этим расчётом. Изображения сохраняют прежнее
 разрешение именно на постоянный текст и два изображения48b; final смотрит человек.
 
-**До запроса денег остаётся:** exact integrated source/image; подтверждённое
-местонахождение прежнего HOME со своими данными и ресурсами (доступный после
-восстановления SSH адрес ещё не подтверждён как прежний стенд); DNS/TLS/
+**До запроса денег остаётся:** exact integrated source/image; ресурсы прежнего
+восстановленного HOME (полный стек ещё не поднят); DNS/TLS/
 авторизованные health/analyze; бесплатная native SearXNG/redirect/href приёмка;
 обычный каталог двух моделей; окончательные native settings/schema/payload после
 guardrail, включая parallel/tool_choice/caps, embedding/aux/retry owners.
-Затем основной агент заполняет неизвестные составляющие, сверяет native ledger
+На сохранённой Luna найден persistent `params.max_tokens=12000`: до OCR его
+нужно убрать у принадлежащей опыту модели и задавать caps только per-request.
+Проверка конфигурации была read-only; модель/ключи/лимиты не менялись. Временные
+helpers этих RO проверок (network none,256MiB/PIDs32/cpus.25,≤30s,volume ro) удалены.
+Затем основной агент сверяет оставшиеся составляющие, native ledger
 limits/spend и выносит владельцу **один общий** долларовый потолок. До этого
-ни6.97, ни14.61, ни прежние$20 не являются разрешённым бюджетом. Любое изменение
+ни кандидат$9 после округления, ни прежние суммы не являются разрешённым бюджетом. Любое изменение
 контролей/маршрута/тарифа, новый тип расходов или превышение bound требует STOP
 и пересчёта; новая cost ledger/обвязка не создаётся.
 

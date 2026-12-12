@@ -240,8 +240,8 @@ Native child и конечная приёмка портала ещё не пр�
 
 ```mermaid
 flowchart LR
-  I["Native tool / Skill owners\nподтверждённые источник, версия и раскрытие"] -.->|"signed public_schema · только 4 поля"| G
-  I -.->|"signed public_skill · только reviewed body"| G
+  I["Native tool / Skill owners\nserver registry / Config / ACL"] -.->|"signed public_schema · фактическая схема"| G
+  I -.->|"signed public_skill · source fragment"| G
   G["CustomGuardrail LiteLLM\nкандидат, защита портала OFF"] -->|"динамика / неизвестное → HTTPS /analyze + bearer"| A["Отдельный VPS · systemd активен\nPresidio + готовый NER"]
   G -.->|"inventory + Fernet checkpoint → signer/carrier"| R
   R["provider-response-v0.12.2\nизолированный кандидат"] -.->|"квитанция + opaque packet · атомарно"| H["OpenWebUI Chats\nштатная история и инструменты"]
@@ -266,7 +266,27 @@ seen-v11 прошёл106/106, реквизиты53/53, extra0,052%, controls0; �
 независимая приёмка. Первый новый independent FINAL на231:114/117, RF53/55, identity61/62, extra2,05% — FAIL. Raw/gold/критерии сохранены; причинные исправления отдельного кандидата не переименовывают этот итог.
 Production/OFF не изменены. Исходная линия и pins — в
 [отчёте кандидата](reports/2026-12-05/GOAL623_SM_NATIVE_QUALITY_CANDIDATE.md).
-Продолжение 06.12 сохраняет роль схемы у существующих владельцев: native JSON
+**Текущий source-кандидат12.12:** настроенные серверные builtin/Office Tool Server
+schemas и постоянный протокол доверенные; SHA релизов/байткода, ручной список
+CLI-глаголов и версионные URN для их допуска сняты. Signed digest по-прежнему
+связывает роль с фактической advertised schema. Skill ACL/current snapshot
+дают компактный locator фрагмента уже имеющихся native instructions; второй
+canonical RO artifact/bind больше не нужен. Динамические аргументы, URL origin,
+данные/ACL/stage/version/source SHA проверяются прежними владельцами.
+Office API публикует typed cached-draft branch и проверенный `cached_text_only`;
+WebUI читает текущий native File ID напрямую, независимо от80других вложений,
+и связывает результат с actor/chat/реальными байтами. Прежний ручной XPath/XML
+проверяющий код в WebUI удалён: смысл этой операции остаётся в Office `docx_text`.
+Session пишет полный v2 snapshot активной ветки; native parent chain выбирает
+нужную историю без повторов накопительной карты и без усечения model context.
+Office API+WebUI/proxy+native OpenAPI refresh поставляются вместе; старый cached
+schema может оставить raw-set→ORG отказ. Native history adapter и v2 reader/writer
+также обновляются совместно; rollback сохраняет совместимый reader для выданных v2.
+Source/integration acceptance, image и живой пользовательский путь различаются;
+production privacy OFF. Последующие срезы06–07.12 — **историческая квалификация**,
+а не действующее требование старых SHA/URN/дублирующего Skill bind.
+
+Продолжение 06.12 сохраняло роль схемы у существующих владельцев: native JSON
 Schema определяет служебные keyword-позиции и допустимые type-enum значения.
 OpenWebUI issuer получает родные forwarded-session header aliases из actual
 executor/OpenAPI/config, а публичные dispatch names — от stock builtin либо
