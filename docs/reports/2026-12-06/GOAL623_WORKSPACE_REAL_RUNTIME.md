@@ -3270,49 +3270,95 @@ Responses/function calling поддержаны, service tier/region/custom cost
 сохранённый HOME catalog содержал только Luna; текущий каталог ещё надо прочитать.
 Production `Models` без custom rows также не заменяет динамический каталог.
 
-Следующий расчёт — воспроизводимая верхняя граница **при перечисленных условиях**,
-не прогноз обычной цены и не автоматически выданный денежный лимит:
+**Исправление расчёта:** первоначальные «один OCR» и$14.6086072 отозваны как
+необоснованная общая граница. Native Fetch не имеет URL-дедупликации: каждый
+повторный PDF Fetch может создать новый File и запустить OCR. Лимит native tool
+iterations ограничивает раунды, а не число вызовов внутри ответа. Пожелание
+«скачай один PDF» и одна успешно извлечённая ссылка этих ограничений не создают.
 
-- 8пользовательских ходов × (первый вызов+6native tool rounds) = максимум56primary
-  leaves:49Luna и7Mini. Ретраев/fallback/delegation/parallel children нет; служебные
-  title/tags/follow-up/query-generation выключены. Только server tools OpenWebUI,
-  без provider web-search tools и дополнительной платы за них.
-- Перед запуском native payload обязан сохранить output cap4096 для primary,
-  включая reasoning. Вход не усекать ради цены: арифметика использует полные
-  опубликованные native ceilings922000input для Luna и272000 для Mini. Реальная
-  репетиция полного запроса/схемы ещё обязательна; больший/неподтверждённый вход
-  или пропавший cap означают STOP, а не скрытую обрезку/повтор.
-- Отдельно максимум один OCR публичного двухстраничного PDF: действующий native
-  Luna cap64000output и922000input; это ещё один оплачиваемый leaf, platform payer.
-  Документ/страницы/байты и существующие20MiB/50pages/300s/one-active ограничения
-  проверяются до вызова. Повторный PDF fetch/OCR в эту демонстрацию не включён.
-- Для Luna взята более дорогая cache-creation ставка$0.25/M на весь input и
-  output$0.75/M; скидки не вычитаются. Для Mini — $0.75/$4.50 заM.
+Для следующего расчёта нужны перечисленные **существующие native настройки**,
+проверенные в фактическом входе/конфигурации перед расходом:
 
-| Часть | Расчёт USD | Верхняя сумма USD |
+- `CHAT_RESPONSE_MAX_TOOL_CALL_ITERATIONS=6`; в каждом первичном запросе
+  `params.parallel_tool_calls=false`. Официальный [контракт OpenAI](https://developers.openai.com/api/docs/guides/function-calling#parallel-function-calling)
+  ограничивает такой ответ нулём или одним function call. Штатный OpenWebUI сам
+  не проверяет длину полученного batch, поэтому отсутствие/потеря этого поля или
+  неподдерживаемый маршрут оставляют финансовый план неподтверждённым.
+- Ходы1–5 и8: `params.tool_choice="none"`. Ходы6–7: `"auto"`. Первый вызов
+  плюс6раундов дают максимум7primary leaves только для6/7ходов; всего20primary:
+  19Luna и1Mini. Первые пять ходов и последний не исполняют tools.
+- Только на6ходе `features.web_search=true`. В pinned `get_builtin_tools` это
+  обязательный gate для **обоих** search_web/fetch_url; на7ходе он false, выбраны
+  существующие Office tools. Следовательно, всего максимум12tool dispatches,
+  из них до6могут стать повторными PDF/OCR на6ходе. Даже неуспешный по смыслу
+  запуск, который потратил все6вызовов на PDF, входит в денежный расчёт.
+- Native `subagents.enable=false`, community/delegate tools отсутствуют в
+  `tool_ids` и resolved/wire schemas; child/delegate/parallel children=0. Остальные
+  внешние производители (изображения/код/платный provider web search и т.п.)
+  выключены прежними category/config/ACL controls. Проверяется реальная схема,
+  а не только имя выбранной модели или текст промпта.
+- В существующем Gateway native retry settings — нулевые Router retries,
+  SDK `max_retries=0`, без fallback/retry-policy/deployment overrides. Исторический
+  trial уже содержит `litellm_settings.num_retries=0`; Router задаёт клиентам
+  `default_litellm_params.max_retries=0`. До запуска подтвердить оба уровня на
+  окончательных двух маршрутах. Не повторять вручную ошибочный/неизвестный запуск.
+- Primary output cap4096 задаётся **в каждом запросе**, включая reasoning.
+  Не сохранять inference overrides на общей Luna Workspace Model: существующий
+  OCR owner разрешает ей только system и отклоняет остальные model params.
+  Вход не усекать: для арифметики остаются native ceilings922000input/Luna и
+  272000/Mini. Больший/неподтверждённый вход или пропавший cap означают STOP.
+- Для каждого из максимум6OCR сохранён native Luna cap64000output/922000input,
+  platform payer и прежние20MiB/50pages/300s/one-active ограничения. Pinned
+  [ExternalDocumentLoader](https://github.com/open-webui/open-webui/blob/6a18585ff4c2e5f6805f682222cfbc46dc669ef8/backend/open_webui/retrieval/loaders/external_document.py)
+  делает один `requests.put`; Luna Function делает один native model request.
+  Это bound на **попытки**, без предположения о кэше или успешности. Общий
+  platform key/чужой бюджет ради опыта не уменьшается.
+- Title/tags/follow-up/search-query/retrieval-query/autocomplete Tasks выключены
+  штатными Tasks settings и background_tasks. Платные embeddings/reranker нельзя
+  молча считать нулём: File processing/indexing и KB/query tools могут их вызвать.
+  Нужен readback настоящего embedding/reranking owner. При подтверждённом local
+  engine внешняя сумма0 (CPU/RAM остаются в бюджете стенда). При external engine
+  добавить его реальные ставки, все indexing/query/chunk/retry bounds в
+  `E_embedding`; пока этого нет, `E_embedding=UNKNOWN` и общего потолка нет.
+
+Бесплатная репетиция сохранённого **фактического исходного Office request** через
+AST-selected native `apply_params_to_form_data` и `convert_to_responses_payload`
+подтвердила: false, `none`/`auto` и `max_tokens=4096` выходят как false,
+`none`/`auto`, `max_output_tokens=4096`; исходный текст равен. Source hashes:
+payload`c4fa395b`, router`a543d986`. `n` не добавлялся: Responses возвращает один
+response, а pinned converter не удаляет CC-only `n`. Это component evidence,
+не полная репетиция schema/фильтров/конфигурации окончательного сервера.
+
+Для Luna по-прежнему взята дорогая cache-creation ставка$0.25/M на весь input и
+output$0.75/M; скидки не вычитаются. Для Mini — $0.75/$4.50 заM.
+
+| Часть | Расчёт USD | Условная верхняя сумма USD |
 |---|---|---:|
-| Luna primary | `49 × (922000 × 0.00000025 + 4096 × 0.00000075)` | 11.445028 |
-| Mini после reload | `7 × (272000 × 0.00000075 + 4096 × 0.0000045)` | 1.557024 |
-| Единственный OCR | `922000 × 0.00000025 + 64000 × 0.00000075` | 0.278500 |
-| Сумма57leaves | Без повторов и прочих услуг | 13.280552 |
-| С учётом максимального указанного native regional multiplier1.1 | В deployment region не задан; запас основан на тарифном поле, не на случайном проценте | 14.6086072 |
+| Luna primary | `19 × (922000 × 0.00000025 + 4096 × 0.00000075)` | 4.437868 |
+| Mini после reload | `272000 × 0.00000075 + 4096 × 0.0000045` | 0.222432 |
+| До6повторных OCR | `6 × (922000 × 0.00000025 + 64000 × 0.00000075)` | 1.671000 |
+| Максимум26model leaves | 20primary+6OCR, при подтверждённых controls выше | 6.331300 |
+| С максимальным указанным native regional multiplier1.1 | До embeddings/aux | 6.964430 |
+| Общая граница | `6.964430 + E_embedding + E_aux`; оба с полными применимыми надбавками/повторами | **UNKNOWN до readback и полной репетиции** |
 
-Нативные Search/Fetch, внутренний OfficeCLI/рендер и локальная финализация не
-добавляют model leaves; OCR выделен отдельно. Новая платная поисковая служба,
-провайдерский web search, новое внешнее распознавание или автоматическая отправка
-готового PNG/DOCX наружу не входят в расчёт/полномочия. Изображения остаются в
-пределах прежнего разрешения именно на постоянный текст и два изображения48b;
-оригинальный final смотрит человек/уполномоченный проверяющий.
+`E_aux=0` допустимо только после проверки реальных Tasks settings, отсутствия
+других paid tools/routes/children и retry overrides. Search/Fetch сами по себе,
+внутренний OfficeCLI/рендер и локальный final не добавляют LLM leaves. Ни новая
+поисковая служба, ни provider web search, ни новое OCR, ни автоматическая отправка
+готового PNG/DOCX наружу не разрешены этим расчётом. Изображения сохраняют прежнее
+разрешение именно на постоянный текст и два изображения48b; final смотрит человек.
 
-**До запроса денег остаётся:** принять exact integrated source/image; восстановить
-доверенный SSH HOME без обхода host-key проверки; DNS/TLS/авторизованные health и
-analyze; бесплатная native SearXNG/redirect/href приёмка; текущий ordinary catalog
-обеих моделей; законченная репетиция фактических requests/tools/документов и
-настройки caps после guardrail. Затем основной агент уточняет этот расчёт,
-сопоставляет с действующими native ledger limits/spend и выносит владельцу **один
-общий** долларовый потолок для primary+OCR+служебных расходов. До этого ни14.61,
-ни прежние$20 не являются выделенным бюджетом. Изменение модели/тарифа/схемы,
-новый OCR, retry, превышение57leaves или output cap требует остановки и пересчёта.
+**До запроса денег остаётся:** exact integrated source/image; подтверждённое
+местонахождение прежнего HOME со своими данными и ресурсами (доступный после
+восстановления SSH адрес ещё не подтверждён как прежний стенд); DNS/TLS/
+авторизованные health/analyze; бесплатная native SearXNG/redirect/href приёмка;
+обычный каталог двух моделей; окончательные native settings/schema/payload после
+guardrail, включая parallel/tool_choice/caps, embedding/aux/retry owners.
+Затем основной агент заполняет неизвестные составляющие, сверяет native ledger
+limits/spend и выносит владельцу **один общий** долларовый потолок. До этого
+ни6.97, ни14.61, ни прежние$20 не являются разрешённым бюджетом. Любое изменение
+контролей/маршрута/тарифа, новый тип расходов или превышение bound требует STOP
+и пересчёта; новая cost ledger/обвязка не создаётся.
 
 Наблюдение — существующие native spend/model calls, provider-context capture и
 File/Office receipts, без нового runner/счётчика. Остановка — native Stop/отмена
