@@ -83,6 +83,7 @@ class _RequestState:
         self.round_rejected = False
         self.replay_sources = set()
         self.input_sha256 = None
+        self.active_inventory = set(scope.get("inventory") or [])
 
     @property
     def checkpoint_producer(self):
@@ -99,10 +100,21 @@ class _RequestState:
         return "<anonymizer request state>"
 
     def token(self, value, entity_type="TEXT", *, json_type=None):
-        return self.session.token(value, entity_type, json_type=json_type)
+        marker = self.session.token(value, entity_type, json_type=json_type)
+        self.active_inventory.add(marker)
+        return marker
 
     def restore(self, text, *, json_fragment=False, json_value=False):
-        return self.session.restore(text, json_fragment=json_fragment, json_value=json_value)
+        restored = self.session.restore(text, json_fragment=json_fragment, json_value=json_value)
+        self.remember_markers(text)
+        return restored
+
+    def remember_markers(self, text):
+        for match in MARKER.finditer(text):
+            if match.group() in self.session.values:
+                self.active_inventory.add(match.group())
+            if match["case"]:
+                self.active_inventory.add("[[" + match["kind"] + ":" + match["size"] + ":" + match["proof"] + "]]")
 
 
 class _PendingToken:
@@ -294,9 +306,11 @@ class CorporateAnonymizer(CustomGuardrail):
         state.tool_schemas = {name: copy.deepcopy(schemas[name])
             for name, role in scope.get("schema_roles", {}).items() if role.get("name") is True}
         try:
+            restored_inventory = set()
             for item in (scope.get("checkpoints") or []) if scope.get("saved_checkpoint") is True else []:
-                state.replay_sources.update(session.import_checkpoint(item["checkpoint"], item["receipt"]["producer"]))
-            if scope.get("saved_checkpoint") is True and set(scope.get("inventory") or []) - set(session.inventory()):
+                state.replay_sources.update(session.import_checkpoint(item["checkpoint"], item["receipt"]["producer"],
+                    inventory=restored_inventory))
+            if scope.get("saved_checkpoint") is True and set(scope.get("inventory") or []) - restored_inventory:
                 raise ContextUnavailable("Нет сохранённого checkpoint для прежних меток; исходные данные не отправлены.")
             if scope.get("saved_checkpoint") is True:
                 session.admit_opaque(self._opaque_bindings(data, state), scope["model"], state.api, state.replay_sources)
@@ -383,8 +397,10 @@ class CorporateAnonymizer(CustomGuardrail):
             # Native proxy metadata can contain datetimes. Use FastAPI's JSON
             # projection only for non-JSON values; do not rewrite the input or
             # relax canonical ordering/strict finite-number checks.
-            state.input_sha256 = hashlib.sha256(json.dumps(prepared, ensure_ascii=False, sort_keys=True,
-                separators=(",", ":"), allow_nan=False, default=jsonable_encoder).encode()).hexdigest()
+            serialized = json.dumps(prepared, ensure_ascii=False, sort_keys=True,
+                separators=(",", ":"), allow_nan=False, default=jsonable_encoder)
+            state.remember_markers(serialized)
+            state.input_sha256 = hashlib.sha256(serialized.encode()).hexdigest()
 
     def _record_opaque(self, response, state):
         if state.checkpoint_producer is not None:
@@ -539,7 +555,7 @@ class CorporateAnonymizer(CustomGuardrail):
         if (fields is not None and not isinstance(fields, dict)) or (
                 isinstance(fields, dict) and {"corporate_anonymizer_receipt", "corporate_anonymizer_checkpoint"}.intersection(fields)):
             raise ContextUnavailable("Недоверенный источник квитанции обезличивания.")
-        inventory = state.session.inventory()
+        inventory = sorted(state.active_inventory) if state.checkpoint_producer is not None else state.session.inventory()
         snapshot = (tuple(inventory), tuple(sorted((key, item["name"], item["arguments_sha256"])
                     for key, item in state.protocol_calls.items())), state.session.revision)
         if snapshot == state.receipt_snapshot and response_terminal is None:
@@ -547,7 +563,8 @@ class CorporateAnonymizer(CustomGuardrail):
         signer = getattr(state.auth_owner, "anonymizer_receipt_signer", None)
         if not callable(signer):
             raise ContextUnavailable("Подпись квитанции обезличивания недоступна.")
-        checkpoint = state.session.checkpoint(state.checkpoint_producer) if state.checkpoint_producer is not None else None
+        checkpoint = state.session.checkpoint(state.checkpoint_producer, inventory=inventory,
+            sources=state.replay_sources) if state.checkpoint_producer is not None else None
         options = {"checkpoint_sha256": hashlib.sha256(checkpoint.encode("ascii")).hexdigest()} if checkpoint is not None else {}
         if response_terminal is not None:
             options["response_terminal"] = response_terminal

@@ -316,6 +316,7 @@ jobs:
           python -m unittest discover -s deploy/openwebui-budgets/tests -p test_anonymizer_context.py -v
           python -m unittest discover -s deploy/openwebui-budgets/tests -p test_public_skill.py -v
           python -m unittest discover -s deploy/openwebui-budgets/tests -p test_anonymizer_receipts.py -v
+          python -m unittest discover -s deploy/openwebui-budgets/tests -p test_anonymizer_history.py -v
           python -m unittest discover -s deploy/openwebui-budgets/tests -p test_anonymizer_response.py -v
           python -m unittest discover -s deploy/openwebui-budgets/tests -p test_service_pipe.py -v
           PYTHONPATH="$PWD/deploy/openwebui-budgets/tests" python -m unittest \

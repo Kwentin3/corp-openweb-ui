@@ -13,6 +13,15 @@ from anonymizer_context import ContextCache, ContextUnavailable, MARKER, Session
 SECRET = b"synthetic-context-secret-at-least-32bytes"
 
 
+def legacy_checkpoint(session, producer):
+    """The retained v1 wire: cumulative maps, producer-local replay facts."""
+    value = json.loads(session._fernet().decrypt(session.checkpoint(producer)[3:].encode()))
+    value["schema"] = 1
+    for field in ("calls", "opaque_protocol"):
+        value[field] = {key: item for key, item in value[field].items() if item["producer"] == producer}
+    return session._fernet().encrypt(json.dumps(value).encode()).decode()
+
+
 @pytest.mark.parametrize("value,tag,number", [("1234567890", "jint", 1234567890), ("1234567890.0", "jfloat", 1234567890.0), ("-0.0", "jfloat", -0.0)])
 def test_issued_numeric_occurrence_retains_base_and_only_whole_json_value_gets_type(value, tag, number):
     session = Session(SECRET, "actor", "root")
@@ -93,7 +102,7 @@ def test_numeric_checkpoint_resumes_types_and_old_v1_bases_without_extra_state()
     producer = {"call_id": "numeric", "model": "test", "chat_id": "root", "message_id": "answer"}
     source = Session(SECRET, "actor", "root")
     base = source.token("1234567890", "INN_RU")
-    old_checkpoint = source.checkpoint(producer)
+    old_checkpoint = legacy_checkpoint(source, producer)
     old_resumed = Session(SECRET, "actor", "root")
     old_resumed.import_checkpoint(old_checkpoint, producer)
     assert old_resumed.restore(base, json_value=True) == "1234567890"
@@ -110,9 +119,9 @@ def test_numeric_checkpoint_resumes_types_and_old_v1_bases_without_extra_state()
         with pytest.raises(ContextUnavailable):
             Session(SECRET, actor, root).import_checkpoint(checkpoint, producer)
     # Even authenticated state must retain the exact base/value/type binding.
-    forged = json.loads(source._fernet().decrypt(checkpoint.encode()))
+    forged = json.loads(source._fernet().decrypt(checkpoint[3:].encode()))
     forged["values"][floating] = "1234567890"
-    mutated = source._fernet().encrypt(json.dumps(forged).encode()).decode()
+    mutated = "v2:" + source._fernet().encrypt(json.dumps(forged).encode()).decode()
     with pytest.raises(ContextUnavailable):
         Session(SECRET, "actor", "root").import_checkpoint(mutated, producer)
     numeric_only = Session(SECRET, "actor", "root")
@@ -379,9 +388,9 @@ def test_checkpoint_authentication_actor_root_producer_and_conflicts():
     conflicting.values[marker], conflicting.kinds[marker] = "wrong", "ORG"
     with pytest.raises(ContextUnavailable, match="конфликт"):
         conflicting.import_checkpoint(checkpoint, producer)
-    forged = json.loads(source._fernet().decrypt(checkpoint.encode()))
+    forged = json.loads(source._fernet().decrypt(checkpoint[3:].encode()))
     forged["values"][marker] = "A different exact value"
-    mutated = source._fernet().encrypt(json.dumps(forged).encode()).decode()
+    mutated = "v2:" + source._fernet().encrypt(json.dumps(forged).encode()).decode()
     assert mutated != checkpoint
     with pytest.raises(ContextUnavailable):
         Session(SECRET, "actor", "root").import_checkpoint(mutated, producer)
@@ -433,6 +442,77 @@ def test_cold_opaque_origin_requires_protected_input_and_exact_model_and_verifie
             (["a" * 64], "test", "chat", owned)):
         with pytest.raises(ContextUnavailable, match="источника"):
             resumed.admit_opaque(bindings, model, api, proof)
+
+
+def test_complete_snapshot_retains_all_active_calls_opaque_and_exact_values_after_ram_loss():
+    source = Session(SECRET, "actor", "root")
+    originals, producers, served, raw, checkpoints = [], [], [], [], []
+    legacy_bytes = 0
+    for turn in range(64):
+        producer = {"call_id": f"dispatch-{turn}", "model": "model-a" if turn < 32 else "model-b",
+            "chat_id": "root", "message_id": f"answer-{turn}"}
+        fields = {f"document_field_{index}": f"Fictional document {turn} field {index}: " + "x" * 768
+            for index in range(4)}
+        markers = {key: source.token(value, "ORG") for key, value in fields.items()}
+        exact_raw = json.dumps(markers, ensure_ascii=False, indent=2)
+        exact_served = json.dumps(fields, ensure_ascii=False)
+        source.record_call(producer, f"tool-{turn}", "research", exact_raw, exact_served)
+        source.record_opaque([hashlib.sha256(str(turn).encode()).hexdigest()], producer,
+            producer["model"], "responses", "a" * 64)
+        source.bind_url("https://example.org/" + next(iter(markers.values())), f"https://example.org/document/{turn}")
+        originals.append(fields)
+        producers.append(producer)
+        raw.append(exact_raw)
+        served.append(exact_served)
+        checkpoints.append(source.checkpoint(producer))
+        legacy_bytes += len(legacy_checkpoint(source, producer))
+    # This is synthetic fixture arithmetic, not a live model acceptance claim.
+    # The old repeated snapshots cross the unchanged 6 MiB bundle cap; one
+    # complete snapshot has ample space without dropping any model history.
+    assert legacy_bytes > 6 * 1024 * 1024
+    assert len(checkpoints[-1]) < 1024 * 1024
+    assert len(checkpoints[-1]) < 2.5 * len(checkpoints[31])
+    cold = Session(SECRET, "actor", "root")
+    sources = cold.import_checkpoint(checkpoints[-1], producers[-1])
+    assert cold.values == source.values and cold.urls == source.urls
+    assert cold.raw_calls == source.raw_calls and cold.opaque_protocol == source.opaque_protocol
+    for turn, producer in enumerate(producers):
+        assert cold.replay_arguments(f"tool-{turn}", "research", served[turn], sources=sources) == raw[turn]
+        binding = hashlib.sha256(str(turn).encode()).hexdigest()
+        cold.admit_opaque([binding], producer["model"], "responses", sources)
+        with pytest.raises(ContextUnavailable):
+            cold.admit_opaque([binding], "foreign-model", "responses", sources)
+    # A stale snapshot cannot replay a later call even when RAM contains it.
+    stale = Session(SECRET, "actor", "root")
+    stale_sources = stale.import_checkpoint(checkpoints[0], producers[0])
+    assert stale.replay_arguments("tool-63", "research", served[-1], sources=stale_sources) is None
+
+
+def test_complete_snapshot_projects_active_sources_and_accepts_retained_legacy_state():
+    source = Session(SECRET, "actor", "root")
+    first = {"call_id": "old", "model": "test", "chat_id": "root", "message_id": "a"}
+    marker = source.token("Active company", "ORG")
+    raw, served = json.dumps({"query": marker}), '{"query":"Active company"}'
+    source.record_call(first, "active-call", "research", raw, served)
+    legacy = legacy_checkpoint(source, first)
+    active_sources = source.import_checkpoint(legacy, first)
+    sibling = {**first, "call_id": "sibling", "message_id": "sibling"}
+    other_marker = source.token("Other branch company", "ORG")
+    source.record_call(sibling, "sibling-call", "research", json.dumps({"query": other_marker}),
+        '{"query":"Other branch company"}')
+    source.record_opaque(["b" * 64], sibling, "test", "responses", "c" * 64)
+    source.bind_url("https://example.org/" + other_marker, "https://example.org/sibling")
+    current = {**first, "call_id": "current", "message_id": "current"}
+    snapshot = source.checkpoint(current, inventory=[marker], sources=active_sources)
+    cold = Session(SECRET, "actor", "root")
+    restored = cold.import_checkpoint(snapshot, current)
+    assert cold.values == {marker: "Active company"} and cold.urls == {}
+    assert cold.replay_arguments("active-call", "research", served, sources=restored) == raw
+    assert cold.replay_arguments("sibling-call", "research", '{"query":"Other branch company"}', sources=restored) is None
+    assert cold.opaque_protocol == {}
+    for malformed in (snapshot[3:], "v2:" + legacy):
+        with pytest.raises(ContextUnavailable):
+            Session(SECRET, "actor", "root").import_checkpoint(malformed, current if malformed == snapshot[3:] else first)
 
 
 def test_exact_raw_call_binding_accepts_only_the_existing_responses_id_projection():

@@ -195,7 +195,7 @@ Assistant text deltas remain textual: concatenating them is **not** a typed
 JSON roundtrip guarantee. There is no new stream parser or buffering owner.
 
 Existing v1 checkpoints containing base/PER markers remain readable. New
-numeric variants use the same scoped authenticated v1 checkpoint and require
+numeric variants use the same scoped authenticated checkpoint and require
 the updated Session/guardrail pair. Release that pair together in the existing
 single worker; mixed old/new workers cannot share its RAM. An older version
 rejects numeric-variant checkpoints rather than guessing a type. Before a
@@ -369,7 +369,7 @@ Production is unchanged. Exact source, image mapping and evidence are in the
 ### Saved-history checkpoint candidate
 
 The existing Session owns exact mappings, rendered cases, approved URL pairs and
-finalized raw tool JSON. It emits a standard Fernet token with the existing
+finalized raw tool JSON. It emits a versioned Fernet envelope with the existing
 gateway-only `ANONYMIZER_MAPPING_SECRET`; the receipt binds its digest and
 actor/root/producer. The same native carrier and atomic Chats transaction store
 both before release. Native ACL-owned history supplies the opaque token to the
@@ -377,6 +377,24 @@ existing custom auth, which validates and strips the internal bulk before
 Logging/provider snapshots. Session imports it and replays only an authenticated
 call source with a matching prepared argument digest. No new endpoint, database
 or recovery service is introduced.
+
+New `v2:` checkpoints are complete snapshots: they retain earlier active
+producers' exact raw calls and opaque proofs as well as the cumulative maps.
+The prefix is covered by the existing signed digest and must agree with the
+encrypted schema. Native history follows the stock `get_message_list` parent
+chain selected by the current native message/user identity, excludes alternate
+branches, and sends the latest complete snapshot plus any later retained v1
+packets. A v1 packet still contains producer-local replay state, so a purely
+legacy chain keeps all its necessary packets. Model messages, instructions,
+documents and tools are not truncated. A genuinely oversized legacy bundle
+fails before continuation and retains history; no new recovery store is added.
+
+Only the active history's inventory and authenticated replay sources enter a
+new snapshot, including when sibling branch state remains in the shared RAM
+cache. Missing or stale checkpoint inventory is checked against the imported
+packets, independently of warm RAM. Release the native history adapter and
+Session/guardrail reader-writer together. An older worker cannot read v2; a
+rollback must retain a compatible reader for chats that have issued v2.
 
 The full Session and raw replay share the existing 4 MiB budget. JWT and receipt
 limits remain 64 KiB; the additional internal bulk is capped at 6 MiB. The server

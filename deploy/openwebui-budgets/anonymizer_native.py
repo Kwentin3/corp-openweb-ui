@@ -528,16 +528,60 @@ def _native_output_slots(message):
     return {call_id: (*call, results[call_id]) for call_id, call in calls.items() if call_id in results}
 
 
-async def native_history_context(body, request, user, root_chat_id, secret, *, checkpoints_enabled=True, model=None):
+def _active_history_messages(body, metadata, chat, messages, root_chat_id):
+    """Use the same native parent chain as load_messages_from_db, without siblings."""
+    if not messages:
+        return []
+    from open_webui.utils.misc import get_message_list
+    metadata = metadata if isinstance(metadata, dict) else {}
+    explicit = [metadata[key] for key in ("message_id", "assistant_message_id", "user_message_id")
+        if metadata.get(key) and metadata.get("chat_id") in (None, root_chat_id)]
+    head = next((mid for mid in explicit if mid in messages), None)
+    if head is None:
+        require(not explicit, "anonymizer_history_active_message_missing")
+        head = next((message["id"] for message in reversed(body.get("messages") or [])
+            if isinstance(message, dict) and message.get("id") in messages), None)
+    if head is None:
+        head = ((getattr(chat, "chat", None) or {}).get("history") or {}).get("currentId")
+        require(head is None or head in messages, "anonymizer_history_active_message_missing")
+    if head is None:
+        parents = {message.get("parentId") for message in messages.values() if isinstance(message, dict)}
+        leaves = set(messages) - parents
+        require(len(leaves) == 1, "anonymizer_history_active_branch_ambiguous")
+        head = leaves.pop()
+    chain = get_message_list(messages, head)
+    # The native walker stops at a gap/cycle. Protection must not turn that
+    # partial chain into permission to continue with incomplete state.
+    keys = {id(message): mid for mid, message in messages.items()}
+    previous = None
+    for message in chain:
+        expected_parent = message.get("parentId") in (None, "") if previous is None else message.get("parentId") == previous
+        require(isinstance(message, dict) and expected_parent,
+            "anonymizer_history_parent_chain")
+        previous = keys[id(message)]
+    active_ids = {keys[id(message)] for message in chain}
+    require(previous == head and all(mid in active_ids for mid in explicit if mid in messages),
+        "anonymizer_history_parent_chain")
+    return chain
+
+
+async def native_history_context(body, request, user, root_chat_id, secret, *, checkpoints_enabled=True, model=None,
+                                 metadata=None):
     """Recover signed source/inventory evidence from native ACL-owned history."""
     from employee_budget_provenance import (verify_anonymizer_receipt, execution_arguments_digest,
         anonymizer_checkpoint_digest, anonymizer_checkpoint_bundle_digest, anonymizer_opaque_bindings,
         ANONYMIZER_CHECKPOINT_INPUT)
     from open_webui.models.chats import Chats
 
-    require(await Chats.get_chat_by_id_and_user_id(root_chat_id, user.id) is not None, "anonymizer_history_owner")
+    chat = await Chats.get_chat_by_id_and_user_id(root_chat_id, user.id)
+    require(chat is not None, "anonymizer_history_owner")
     messages = await Chats.get_messages_map_by_chat_id(root_chat_id)
     require(isinstance(messages, dict), "anonymizer_history_messages")
+    metadata = metadata if metadata is not None else getattr(request.state, "metadata", None)
+    producer = getattr(request.state, "_corp_anonymizer_native_producers", {}).get(id(metadata), {})
+    if producer.get("root_message_id") and (producer.get("receipt", {}).get("producer") or {}).get("chat_id") != root_chat_id:
+        metadata = {"chat_id": root_chat_id, "message_id": producer["root_message_id"]}
+    active_messages = _active_history_messages(body, metadata, chat, messages, root_chat_id)
     prepared = {}
     call_ids = []
     result_ids = [message.get("tool_call_id") for message in body.get("messages") or []
@@ -556,10 +600,11 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
             except (KeyError, TypeError, ValueError):
                 continue
     result = {"inventory": set(), "url_hashes": set(), "protocol_calls": {}, "trusted_inputs": {}, "continuity": "new"}
-    checkpoints = {}
+    checkpoints = []
     opaque_origins = set()
     source_messages = {(root_chat_id, mid): message for mid, message in messages.items()}
-    for message in messages.values():
+    message_ids = {id(message): mid for mid, message in messages.items()}
+    for message in active_messages:
         if not isinstance(message, dict):
             continue
         receipts = (message.get("meta") or {}).get(RECEIPT_META_KEY) or []
@@ -567,6 +612,9 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
         container_active = bool(set(_native_output_slots(message)) & set(prepared))
         for receipt in receipts:
             receipt = verify_anonymizer_receipt(secret, receipt, actor_id=user.id, root_chat_id=root_chat_id)
+            if receipt["producer"]["chat_id"] == root_chat_id:
+                require(receipt["producer"]["message_id"] == message_ids[id(message)],
+                    "anonymizer_history_receipt_message_owner")
             result["continuity"] = "existing"
             result["inventory"].update(receipt["inventory"])
             if checkpoints_enabled and "checkpoint_sha256" in receipt:
@@ -575,7 +623,12 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
                 require(isinstance(saved, dict), "anonymizer_checkpoint_missing")
                 checkpoint = saved.get(receipt["producer"]["call_id"])
                 require(anonymizer_checkpoint_digest(checkpoint) == receipt["checkpoint_sha256"], "anonymizer_checkpoint_binding")
-                checkpoints[receipt["checkpoint_sha256"]] = {"receipt": receipt, "checkpoint": checkpoint}
+                # Complete snapshots retain earlier producers' raw replay and
+                # opaque state. Legacy v1 packets remain additive until the
+                # next complete snapshot; never discard those call-local facts.
+                if checkpoint.startswith("v2:"):
+                    checkpoints.clear()
+                checkpoints.append({"receipt": receipt, "checkpoint": checkpoint})
                 if model is None or receipt["producer"]["model"] == model:
                     opaque_origins.update(receipt.get("opaque_protocol", []))
             for call_id, descriptor in receipt["protocol_calls"].items():
@@ -637,8 +690,11 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
         require(not (set(anonymizer_opaque_bindings(body)) - opaque_origins),
                 "anonymizer_history_opaque_origin: hidden state has no verified source on protected input; history is retained")
         if checkpoints:
-            bundle = list(checkpoints.values())
-            result["checkpoint_sha256"] = anonymizer_checkpoint_bundle_digest(bundle)
+            bundle = checkpoints
+            try:
+                result["checkpoint_sha256"] = anonymizer_checkpoint_bundle_digest(bundle)
+            except ValueError:
+                require(False, "anonymizer_history_checkpoint_limit")
             carrier[ANONYMIZER_CHECKPOINT_INPUT] = bundle
     return result
 
@@ -657,6 +713,12 @@ def require(condition, code):
                 "Происхождение зашифрованного состояния не подтверждено; обработка остановлена. "
                 "Переписка не удалена. Нужна проверка происхождения администратором. "
                 "Без подтверждённого источника этот фрагмент нельзя автоматически безопасно продолжить."
+            )
+        elif code == "anonymizer_history_checkpoint_limit":
+            message = (
+                "Сохранённое состояние обезличивания превышает допустимый размер; запрос модели не отправлен. "
+                "Переписка не удалена. Нужна проверка служебного состояния администратором; "
+                "историю нельзя автоматически усекать или отправлять исходные значения."
             )
         raise ValueError(message + " (" + code + ").")
 
@@ -1501,7 +1563,7 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
     history = None
     if secret and user is not None:
         history = await native_history_context(body, request, user, root_chat_id, secret,
-            checkpoints_enabled=saved_checkpoint, model=wire_model)
+            checkpoints_enabled=saved_checkpoint, model=wire_model, metadata=metadata)
         approved.update(history["url_hashes"])
 
     operations = {}

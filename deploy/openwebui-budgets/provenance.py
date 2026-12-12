@@ -36,6 +36,9 @@ ANONYMIZER_MAX_URL_HASHES = 512
 MAX_PROVENANCE_TOKEN_BYTES = 65536
 ANONYMIZER_RECEIPT_MAX_MARKERS = 4096
 ANONYMIZER_CHECKPOINT_MAX_BYTES = 6 * 1024 * 1024
+# The runtime still caps plaintext at 4 MiB. Allow its Fernet envelope and
+# optional v2 prefix, independently of the existing 6 MiB aggregate limit.
+ANONYMIZER_CHECKPOINT_TOKEN_MAX_BYTES = 3 + 4 * ((4 * 1024 * 1024 + 258) // 3)
 ANONYMIZER_CHECKPOINT_FIELD = "corporate_anonymizer_checkpoint"
 ANONYMIZER_CHECKPOINT_INPUT = "owui_anonymizer_checkpoints"
 
@@ -54,7 +57,7 @@ def public_skill_release(descriptor: dict) -> bool:
 
 def anonymizer_checkpoint_digest(checkpoint: str) -> str:
     """Bind an opaque native Fernet token without giving the portal its key."""
-    _check(isinstance(checkpoint, str) and 0 < len(checkpoint) <= ANONYMIZER_CHECKPOINT_MAX_BYTES
+    _check(isinstance(checkpoint, str) and 0 < len(checkpoint) <= ANONYMIZER_CHECKPOINT_TOKEN_MAX_BYTES
            and checkpoint.isascii())
     return hashlib.sha256(checkpoint.encode("ascii")).hexdigest()
 

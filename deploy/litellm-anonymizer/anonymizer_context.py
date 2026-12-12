@@ -333,34 +333,54 @@ class Session:
                            for key, proof in self.opaque_protocol.items()):
                     raise ContextUnavailable("Нет проверенного источника скрытого состояния на обезличенном входе; история сохранена, запрос модели не отправлен.")
 
-    def checkpoint(self, producer):
-        """Fernet owns authenticated encryption; the portal only stores its token."""
+    def checkpoint(self, producer, *, inventory=None, sources=None):
+        """One complete snapshot; the portal need not resend its predecessors.
+
+        Fernet authenticates both the version and every retained producer. The
+        public version prefix is also covered by the existing signed digest.
+        A request may project the shared RAM owner onto its active history.
+        """
         with self._lock:
             if self.closed:
                 raise ContextUnavailable("Контекст обезличивания утрачен.")
-            value = {"schema": 1, "actor_id": self.actor, "context_id": self.context,
-                "producer": dict(producer), "values": self.values, "kinds": self.kinds,
-                "urls": self.urls,
-                "calls": {key: item for key, item in self.raw_calls.items() if item["producer"] == producer},
-                "opaque_protocol": {key: item for key, item in self.opaque_protocol.items() if item["producer"] == producer}}
+            selected = set(self.values) if inventory is None else set(inventory)
+            if selected - set(self.values):
+                raise ContextUnavailable("Нет точного состояния для checkpoint активной истории.")
+            # A rendered PER form also needs its exact original base.
+            for marker in tuple(selected):
+                parsed = MARKER.fullmatch(marker)
+                if parsed["case"]:
+                    selected.add("[[" + parsed["kind"] + ":" + parsed["size"] + ":" + parsed["proof"] + "]]")
+            value = {"schema": 2, "actor_id": self.actor, "context_id": self.context,
+                "producer": dict(producer),
+                "values": {key: self.values[key] for key in selected},
+                "kinds": {key: self.kinds[key] for key in selected},
+                "urls": {key: item for key, item in self.urls.items()
+                    if inventory is None or not MARKER.search(key) or
+                    all(match.group() in selected for match in MARKER.finditer(key))},
+                "calls": {key: item for key, item in self.raw_calls.items()
+                    if sources is None or key in sources or item["producer"] == producer},
+                "opaque_protocol": {key: item for key, item in self.opaque_protocol.items()
+                    if sources is None or "opaque:" + key in sources or item["producer"] == producer}}
             raw = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
             if len(raw) > 4 * 1024 * 1024:
                 raise ContextUnavailable("Checkpoint превышает лимит защищённого контекста; ответ остановлен.")
-            return self._fernet().encrypt(raw).decode("ascii")
+            return "v2:" + self._fernet().encrypt(raw).decode("ascii")
 
-    def import_checkpoint(self, checkpoint, producer):
+    def import_checkpoint(self, checkpoint, producer, *, inventory=None):
         from cryptography.fernet import InvalidToken
         if self.closed:
             raise ContextUnavailable("Контекст обезличивания утрачен.")
         try:
-            if not isinstance(checkpoint, str) or len(checkpoint) > 4 * ((4 * 1024 * 1024 + 258) // 3):
+            if not isinstance(checkpoint, str) or len(checkpoint) > 3 + 4 * ((4 * 1024 * 1024 + 258) // 3):
                 raise ValueError()
-            raw = self._fernet().decrypt(checkpoint.encode("ascii"))
+            complete = checkpoint.startswith("v2:")
+            raw = self._fernet().decrypt((checkpoint[3:] if complete else checkpoint).encode("ascii"))
             if len(raw) > 4 * 1024 * 1024:
                 raise ValueError()
             value = json.loads(raw)
             if (not isinstance(value, dict) or set(value) != {"schema", "actor_id", "context_id", "producer", "values", "kinds", "urls", "calls", "opaque_protocol"}
-                    or type(value["schema"]) is not int or value["schema"] != 1
+                    or type(value["schema"]) is not int or value["schema"] != (2 if complete else 1)
                     or (value["actor_id"], value["context_id"], value["producer"]) != (self.actor, self.context, producer)):
                 raise ValueError()
             values, kinds, urls, calls = (value[key] for key in ("values", "kinds", "urls", "calls"))
@@ -390,8 +410,10 @@ class Session:
             for identifier, proof in opaque.items():
                 if (not isinstance(proof, dict) or set(proof) != {"binding", "producer", "model", "api", "request_sha256"}
                         or not isinstance(proof["binding"], str) or not re.fullmatch("[a-f0-9]{64}", proof["binding"])
-                        or proof["producer"] != producer or proof["producer"].get("model") != proof["model"]
-                        or identifier != producer["call_id"] + ":" + proof["binding"]
+                        or not self._checkpoint_producer(proof["producer"])
+                        or not complete and proof["producer"] != producer
+                        or proof["producer"].get("model") != proof["model"]
+                        or identifier != proof["producer"]["call_id"] + ":" + proof["binding"]
                         or proof["api"] not in ("chat", "responses")
                         or not isinstance(proof["request_sha256"], str) or not re.fullmatch("[a-f0-9]{64}", proof["request_sha256"])):
                     raise ValueError()
@@ -399,7 +421,9 @@ class Session:
                 raise ValueError()
             for identifier, call in calls.items():
                 if (not isinstance(call, dict) or set(call) != {"producer", "call_id", "name", "raw_arguments", "served_arguments_sha256"}
-                        or call["producer"] != producer or not isinstance(call["call_id"], str)
+                        or not self._checkpoint_producer(call["producer"])
+                        or not complete and call["producer"] != producer
+                        or not isinstance(call["call_id"], str)
                         or identifier != call["producer"].get("call_id", "") + ":" + call["call_id"]
                         or not isinstance(call["name"], str) or not isinstance(call["raw_arguments"], str)
                         or not isinstance(json.loads(call["raw_arguments"]), dict)
@@ -433,7 +457,14 @@ class Session:
                 self.opaque_protocol.update(opaque)
                 self._pattern = None
                 self.revision += 1
+            if inventory is not None:
+                inventory.update(values)
             return set(calls) | {"opaque:" + digest for digest in opaque}
+
+    @staticmethod
+    def _checkpoint_producer(value):
+        return (isinstance(value, dict) and set(value) == {"call_id", "model", "chat_id", "message_id"}
+            and all(isinstance(item, str) and item for item in value.values()))
 
     def replay_arguments(self, call_id, name, arguments, *, sources=None, projected_ids=False):
         """Only authenticated saved sources can restore a provider protocol slot."""

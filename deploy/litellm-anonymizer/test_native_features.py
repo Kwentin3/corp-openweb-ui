@@ -15,7 +15,7 @@ from litellm.litellm_core_utils.prompt_templates.factory import (
     _encode_tool_call_id_with_signature, convert_to_gemini_tool_call_invoke)
 
 from anonymizer_context import ContextUnavailable, MARKER, Session
-from guardrail import _release
+from guardrail import _release, _RequestState
 from proxy_fixture import IMAGE_URL, KNOWN_INN, fixture_detector_spans, stamp_fixture_scope
 from test_native import (COMPANY, PERSON, FixedDetector, bind_component_context,
                          configured_native_auth, request_owner)
@@ -37,7 +37,9 @@ def test_checkpoint_input_digest_uses_native_datetime_projection_without_rewriti
         {"type": "function_call", "call_id": "call1", "name": "lookup", "arguments": raw},
         {"type": "function_call_output", "call_id": "call1", "output": "masked result"},
         {"role": "user", "content": "Continue"}])
-    state = SimpleNamespace(checkpoint_producer={"call_id": "test"}, input_sha256=None)
+    state = _RequestState(Session(b"test-server-secret-at-least-32-bytes", "actor", "root"),
+        {"category": "personal", "root_chat_id": "root", "chat_id": "root", "message_id": "answer",
+         "call_id": "test", "model": "test", "saved_checkpoint": True}, guardrail.contexts, object())
     # The previous canonical digest is unchanged for JSON-native Responses/CC.
     expected = hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True,
         separators=(",", ":"), allow_nan=False).encode()).hexdigest()

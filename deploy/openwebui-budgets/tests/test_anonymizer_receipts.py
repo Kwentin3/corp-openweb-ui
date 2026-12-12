@@ -82,6 +82,8 @@ class ReceiptCodecTests(unittest.TestCase):
         self.assertNotIn(packet["checkpoint"], json.dumps(protocol.decode_call(token, SECRET, user_id=USER, model=MODEL)))
         with self.assertRaises(protocol.ProtocolError):
             protocol.anonymizer_checkpoint_digest("x" * (6 * 1024 * 1024 + 1))
+        with self.assertRaises(protocol.ProtocolError):
+            protocol.anonymizer_checkpoint_digest("x" * (protocol.ANONYMIZER_CHECKPOINT_TOKEN_MAX_BYTES + 1))
         for producer in ({"call_id": ROOT_ANSWER, "model": MODEL, "operation_id": CHAT},
                          {**packet["receipt"]["producer"], "message_id": None, "service_task": "query_generation"}):
             with self.subTest(producer=producer), self.assertRaises(protocol.ProtocolError):
@@ -501,6 +503,12 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
         source = root / "models/chats.py"
         if not source.is_file():
             self.skipTest("Exact native models/chats.py source required for the storage-method proof")
+        misc_source = root / "utils/misc.py"
+        misc = ModuleType("open_webui.utils.misc")
+        walker = next(node for node in ast.parse(misc_source.read_text(encoding="utf-8")).body
+            if isinstance(node, ast.FunctionDef) and node.name == "get_message_list")
+        exec(compile(ast.Module(body=[walker], type_ignores=[]), str(misc_source), "exec"), misc.__dict__)
+        sys.modules["open_webui.utils.misc"] = misc
         self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(),
             "b784d932eb521cc0d20f1ce753285d4f7951e32232578feccbb07d4e86305faa")
         table = next(node for node in ast.parse(source.read_text(encoding="utf-8")).body
