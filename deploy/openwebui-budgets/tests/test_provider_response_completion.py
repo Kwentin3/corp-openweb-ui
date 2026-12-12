@@ -314,8 +314,8 @@ class CompletionContract(unittest.IsolatedAsyncioTestCase):
         context_tree = ast.parse((SOURCE.parent / "litellm-anonymizer/anonymizer_context.py").read_text(encoding="utf-8"))
         kinds = next(node for node in context_tree.body if isinstance(node, ast.Assign)
                      and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "KINDS")
-        marker = next(node for node in context_tree.body if isinstance(node, ast.Assign)
-                      and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "MARKER_LIKE")
+        markers = [node for node in context_tree.body if isinstance(node, ast.Assign)
+                   and isinstance(node.targets[0], ast.Name) and node.targets[0].id in ("MARKER", "MARKER_LIKE")]
         unavailable = next(node for node in context_tree.body if isinstance(node, ast.ClassDef)
                            and node.name == "ContextUnavailable")
         selected = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.ClassDef))
@@ -329,7 +329,7 @@ class CompletionContract(unittest.IsolatedAsyncioTestCase):
         namespace = dict(copy=copy, hashlib=hashlib, json=json, math=math, re=re,
                          _state=lambda data: data["state"], _release=lambda data: released.append(data))
         module = ast.Module(body=[ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
-                                  kinds, marker, unavailable, *selected, sliced], type_ignores=[])
+                                  kinds, *markers, unavailable, *selected, sliced], type_ignores=[])
         exec(compile(ast.fix_missing_locations(module), str(path), "exec"), namespace)
         session = types.SimpleNamespace(inventory=lambda: [], revision=0, values={},
                                         restore=lambda text, **kwargs: text, mask_known=lambda text, **kwargs: text)
