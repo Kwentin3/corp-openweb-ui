@@ -682,7 +682,7 @@
           </div>
 
           <div class="subzone">
-            <div class="subzone-label">6 ?????? ? production + 1 ????????????? ???????? (????????? ??? ????????)</div>
+            <div class="subzone-label">6 патчей в production, кандидат #630 и предложение #623 (проверять при апгрейде)</div>
             <div class="subgrid-2">
               <div class="node cat-patch" id="node-patch-toolctx" data-id="patch-toolctx">
                 <div class="node-top"><div class="node-title">tool-context-v0.12.2</div><span class="badge">Патч · 3 backend</span></div>
@@ -703,6 +703,10 @@
               <div class="node cat-patch" id="node-patch-response" data-id="patch-response">
                 <div class="node-top"><div class="node-title">provider-response-v0.12.2</div><span class="badge">Изолированный backend PASS</span></div>
                 <div class="node-desc">Выбор барьера по запросу, обработка ответа и сохранение tool progress перед следующим раундом</div>
+              </div>
+              <div class="node cat-patch" id="node-patch-weblinks" data-id="patch-weblinks">
+                <div class="node-top"><div class="node-title">web-link-metadata-v0.12.2</div><span class="badge">Предложение · не согласовано</span></div>
+                <div class="node-desc">Тот же response и DOM → final URL / href в native Documents; к сборке не подключён</div>
               </div>
               <div class="node cat-patch" id="node-patch-webpdf" data-id="patch-webpdf">
                 <div class="node-top"><div class="node-title">web-pdf-probe-v0.12.2</div><span class="badge">Патч · 2 backend</span></div>
@@ -984,6 +988,15 @@ const NODES = {
     externalRefs: [{ label: "Ревью и разрешённый объём #630", url: "https://github.com/Kwentin3/corp-openweb-ui/issues/630" }],
     workflows: ["patches"],
     notes: "На рабочем портале отсутствует; защита чатов OFF, качество распознавания FAIL. Изолированно подтверждены SQL checkpoint/следующий payload и HTTP cleanup; browser/полный gateway E2E этим не приняты. Удалять после штатной точки до выдачи/исполнения и сохранения tool progress при отказе следующего раунда без overlay."
+  },
+  "patch-weblinks": {
+    title: "Предложение: web-link-metadata-v0.12.2",
+    cat: "Предложение патча ядра; отдельное согласование обязательно",
+    summary: "GOAL #623: один native SafeWebBaseLoader возвращает конечный URL и href через Document.metadata из уже загруженных response/DOM. Копия HTTP/downloader и второй HTML-парсер удалены из Research-адаптера.",
+    coreLink: "Research вызывает async get_content_from_url с настоящим user; существующий #640 владеет Files/ACL/OCR. Адаптер только проецирует metadata, сохраняет file_id каждого источника и прежний лимит URL. Нового HTTP, провайдера, storage, cache или monkeypatch нет.",
+    paths: ["deploy/openwebui-patches/web-link-metadata-v0.12.2/README.md", "deploy/openwebui-patches/web-link-metadata-v0.12.2/metadata.patch", "docs/infra-ops/patch-registry.md"],
+    workflows: ["search", "patches"],
+    notes: "Не согласован, не подключён к Dockerfile/context/build и не установлен. Offline native-body цепочка и прежние handoff failure/cancellation проверки PASS; image/UI/живой Research не приняты. Удалить после квалифицированного upstream-эквивалента native Documents."
   },
   "patch-webpdf": {
     title: "Backport: web-pdf-probe-v0.12.2",
@@ -1350,7 +1363,7 @@ const WORKFLOWS = {
   },
   search: {
     desc: "<strong>5. Веб-поиск:</strong> Чат / Realtime handoff → web_search → приватный SearXNG → DuckDuckGo → сниппеты. fetch_url идёт через Privoxy; #32523 согласует заголовки/SSL. Установленный handoff → native Files/user → существующий loader/Luna, с PDF-header guard. Files до удаления пользователем; platform payer. Cap 32768 ограничивает только tool output. Dreamjob/IRS OCR/index, Word из File, reload/Luna и owner/foreign ACL приняты; фактический provider context сохранил оба текста и приоритеты инструкций без PDF-байтов. Границы и стоимость — в реестре патчей.",
-    nodes: ["user", "traefik", "owui-core", "owui-audio", "searxng", "web", "realtime-api", "patch-webpdf", "patch-webfile", "ext-ocr", "transport"],
+    nodes: ["user", "traefik", "owui-core", "owui-audio", "searxng", "web", "realtime-api", "patch-webpdf", "patch-webfile", "patch-weblinks", "ext-ocr", "transport"],
     edges: [
       { from: "user", to: "traefik", label: "1", color: "#2563eb" },
       { from: "traefik", to: "owui-core", label: "2 чат", color: "#2563eb" },
@@ -1383,8 +1396,8 @@ const WORKFLOWS = {
     ]
   },
   patches: {
-    desc: "<strong>⚠ Зона апгрейда (все патчи ядра):</strong> 6 действующих overlays OpenWebUI 0.12.2 и 1 патч LiteLLM. Backport #32523 штатно в 0.12.3. Собственный handoff снимается отдельно: только после квалификации эквивалентных upstream Files/user/processing. Отдельная коррекция Brotli-зависимости не увеличивает число core patches; её manifest и условие снятия — в реестре патчей.",
-    nodes: ["patch-toolctx", "patch-media", "patch-status", "patch-capture", "patch-webpdf", "patch-webfile", "patch-response", "litellm"],
+    desc: "<strong>⚠ Зона апгрейда (все патчи ядра):</strong> 6 действующих overlays OpenWebUI 0.12.2 и 1 патч LiteLLM. provider-response — согласованный изолированный кандидат #630; web-link-metadata — предложение #623 без разрешения на core change, к сборке не подключено. Backport #32523 штатно в 0.12.3. Собственный handoff снимается после квалификации эквивалентных upstream Files/user/processing. Brotli — отдельная зависимость; hashes и условия снятия ведутся в реестре.",
+    nodes: ["patch-toolctx", "patch-media", "patch-status", "patch-capture", "patch-webpdf", "patch-webfile", "patch-response", "patch-weblinks", "litellm"],
     edges: []
   }
 };

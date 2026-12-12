@@ -25,7 +25,7 @@ flowchart LR
     Core["Ядро: Chat / Files / RAG / ACL\n(SQLite + ChromaDB)"]
     Audio["Ядро: Audio STT & Realtime WS"]
 
-    subgraph Patches["6 ?????? ? production + 1 ????????????? ????????"]
+    subgraph Patches["6 патчей в production, кандидат #630 и предложение #623"]
       P1["tool-context-v0.12.2\n(3 backend)"]
       P2["media-upload-v0.12.2\n(2 backend + 2 frontend)"]
       P3["status-position-v0.12.2\n(1 Svelte)"]
@@ -33,6 +33,7 @@ flowchart LR
       P5["web-pdf-probe-v0.12.2\n(2 backend)"]
       P6["web-file-handoff-v0.12.2\n(2 backend)"]
       P7["provider-response-v0.12.2\n(кандидат #630, не в production)"]
+      P8["web-link-metadata-v0.12.2\n(предложение #623, не согласовано)"]
     end
 
     subgraph Ext["Штатные расширения (без правок ядра)"]
@@ -72,7 +73,8 @@ flowchart LR
   Traefik --> Audio
   Shim --> P2
   Core --> P1 --> LiteLLM
-  Core -.->|"изолированная проверка"| P5 -.-> EBud
+  Core -.->|"изолированная проверка"| P7 -.-> EBud
+  P8 -.->|"предложение: тот же response / DOM → Documents"| EBud
   LiteLLM -->|"остаток / расходы"| EBud --> P3
   Core --> ESkl
   Core --> EOff --> OfficeCLI
@@ -453,7 +455,8 @@ release builder; generated Tool вручную не поддерживается
 5. **OpenWebUI `web-pdf-probe-v0.12.2`** (2 backend-файла, production с 10.12.2026) — точный backport [upstream #32523](https://github.com/open-webui/open-webui/pull/32523), commit `a5942da0a264b4e97a5d6a18adea7d4fcbfc275a`: заголовки `WEB_LOADER_HEADERS` и SSL пробы; штатно в 0.12.3. Снять после выбора upstream release с fix и квалификации реального веб-PDF. Привязку веб-файла к Luna OCR не меняет.
 6. **OpenWebUI `web-file-handoff-v0.12.2`** (2 backend-файла, production с 10.12.2026) — собственный native File/user handoff и узкий PDF-header guard; [bundle](../deploy/openwebui-patches/web-file-handoff-v0.12.2/README.md). Снять только после квалификации эквивалентного upstream Files/user/processing; наличие #32523 в 0.12.3 недостаточно.
 7. **LiteLLM `positive-floor-v1.105.1`** (`floor.patch`) — защита месячного сброса счётчика от старого cached DB floor.
-6. **Изолированный кандидат OpenWebUI `provider-response-v0.12.2`** (3 backend-файла) — response/checkpoint/EOF middleware, private route contract в main, carrier и native HTTP cleanup в router. Installer/native B/completion прошли в bounded source-overlay контейнере; на рабочем портале не установлен.
+8. **Изолированный кандидат OpenWebUI `provider-response-v0.12.2`** (3 backend-файла) — response/checkpoint/EOF middleware, private route contract в main, carrier и native HTTP cleanup в router. Installer/native B/completion прошли в bounded source-overlay контейнере; на рабочем портале не установлен.
+9. **Предложение OpenWebUI `web-link-metadata-v0.12.2`** (1 backend-файл) — тот же response/DOM возвращает final URL/href через native Documents. Research-адаптер вызывает прежний async helper с настоящим user, сохраняя native Files/OCR и file_id каждого источника. Четыре adapter units, actual pinned helper/loader fixture и 12 handoff failure/cancellation checks PASS. Новая core-правка требует отдельного явного согласования; в сборке/на стенде/в production отсутствует. [Diff и условия снятия](../deploy/openwebui-patches/web-link-metadata-v0.12.2/README.md).
 
 ## Что на хосте и что заморожено
 

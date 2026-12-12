@@ -17,7 +17,7 @@ import json
 import math
 from pathlib import Path
 import re
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 
@@ -673,112 +673,34 @@ def _url_hash(value):
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def _native_response_links(response):
-    """Read actual DOM destinations from the native loader's same Response."""
-    from bs4 import BeautifulSoup
+async def native_fetch_with_links(request, url, user):
+    """Project native Documents; retrieval owns HTTP, parsing, Files and OCR."""
+    from open_webui.models.config import Config
+    from open_webui.retrieval.utils import get_content_from_url
     from employee_budget_provenance import ANONYMIZER_MAX_URL_HASHES
 
-    if not 200 <= response.status_code < 300:
-        return None
-    if "html" not in response.headers.get("Content-Type", "").lower():
-        return None
-    response.encoding = response.apparent_encoding  # Same decoding as SafeWebBaseLoader.lazy_load.
-    soup = BeautifulSoup(response.text, "lxml")
-    final_source = response.url
-    base = soup.find("base", href=True)
-    base_url = urljoin(final_source, base["href"]) if base else final_source
-    links = []
-    seen = set()
-    for anchor in soup.find_all("a", href=True):
-        address = urljoin(base_url, anchor["href"])
-        if _url_hash(address) and address not in seen:
-            seen.add(address)
-            links.append(address)
-            if len(links) > ANONYMIZER_MAX_URL_HASHES:
-                # Retain the native page content, but stop link enumeration at
-                # the first overflow witness. The next model request is denied.
-                return {"final_source": final_source, "links": links,
-                        "link_discovery_error": "more than 512 distinct destinations; model continuation is stopped"}
-    return {"final_source": final_source, "links": links}
-
-
-def _native_fetch_documents(request, url, config):
-    """Compose the existing binary/text routes with a per-loader response hook.
-
-    The native helper probes content type, then fetches HTML through its loader.
-    Keep that request count and all connection/redirect checks in native owners.
-    Binary extraction consumes the original probe response without a new fetch.
-    """
-    from open_webui.env import AIOHTTP_CLIENT_ALLOW_REDIRECTS
-    from open_webui.retrieval.utils import (
-        _extract_text_from_binary_response, _is_text_content_type, get_loader,
-    )
-    from open_webui.retrieval.web.utils import (
-        SafeWebBaseLoader, get_ssrf_safe_requests_session, validate_url,
-    )
-
-    validate_url(url)
-    with get_ssrf_safe_requests_session() as session:
-        response = None
-        try:
-            response = session.get(url, stream=True, timeout=30, allow_redirects=AIOHTTP_CLIENT_ALLOW_REDIRECTS)
-            response.raise_for_status()
-            content_type = response.headers.get("Content-Type", "")
-        except Exception:
-            content_type = ""
-        if response is not None and not _is_text_content_type(content_type):
-            try:
-                content, documents = _extract_text_from_binary_response(request, response, url, config)
-                return content, documents, None
-            finally:
-                response.close()
-        if response is not None:
-            response.close()
-    loader = get_loader(request, url, config)
-    captured = []
-    if isinstance(loader, SafeWebBaseLoader):
-        def capture(response, *args, **kwargs):
-            metadata = _native_response_links(response)
-            if metadata is not None:
-                captured.append(metadata)
-            return response
-        loader.requests_kwargs = {**loader.requests_kwargs, "hooks": {"response": [capture]}}
-    try:
-        documents = loader.load()
-    finally:
-        if isinstance(loader, SafeWebBaseLoader):
-            loader.session.close()
-    if documents and captured:
-        # One native URL load; the last successful response is the final target.
-        for document in documents:
-            document.metadata.update(captured[-1])
-    return " ".join(document.page_content for document in documents), documents, captured[-1] if documents and captured else None
-
-
-async def native_fetch_with_links(request, url):
-    from open_webui.models.config import Config
-    from open_webui.retrieval.utils import get_content_from_url, is_youtube_url
-
-    # Native defaults own the loader configuration keys. Do not maintain a
-    # second list of extraction credentials/settings or expose them in results.
-    config = await Config.get_many(*(key for key in Config.DEFAULTS if key.startswith(("rag.", "web."))))
-    if is_youtube_url(url):
-        content, documents = await get_content_from_url(request, url, config=config)
-        links_metadata = None
-    else:
-        content, documents, links_metadata = await asyncio.to_thread(_native_fetch_documents, request, url, config)
+    require(user is not None and bool(user.id), "anonymizer_fetch_user")
+    content, documents = await get_content_from_url(request, url, user=user)
     maximum = await Config.get("web.fetch.max_content_length")
     if content is not None and maximum and maximum > 0 and len(content) > maximum:
         content = content[:maximum] + "\n\n[Content truncated...]"
     result = {"content": content or "", "links": []}
-    if links_metadata is not None:
-        if isinstance(links_metadata.get("final_source"), str):
-            result["final_source"] = links_metadata["final_source"]
-        for address in links_metadata.get("links") or []:
+    for document in documents:
+        metadata = document.metadata
+        if _url_hash(metadata.get("final_source")):
+            result["final_source"] = metadata["final_source"]
+        for address in metadata.get("links") or []:
             if _url_hash(address) and address not in result["links"]:
                 result["links"].append(address)
-    if links_metadata is not None and links_metadata.get("link_discovery_error"):
-        result["link_discovery_error"] = links_metadata["link_discovery_error"]
+                if len(result["links"]) > ANONYMIZER_MAX_URL_HASHES:
+                    result["link_discovery_error"] = "more than 512 distinct destinations; model continuation is stopped"
+                    break
+        # The native handoff has already read this File under the real actor.
+        # Keep each ID with its source rather than inventing a shared File ID.
+        if isinstance(metadata.get("file_id"), str) and _url_hash(metadata.get("source")):
+            result.setdefault("sources", []).append({"source": metadata["source"], "file_id": metadata["file_id"]})
+        if result.get("link_discovery_error"):
+            break
     return result
 
 
@@ -1634,7 +1556,7 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
             async def fetch(*args, _name=name, **kwargs):
                 address = kwargs.get("url", args[0] if args else None)
                 require(isinstance(address, str), "anonymizer_fetch_url")
-                result = await native_fetch_with_links(request, address)
+                result = await native_fetch_with_links(request, address, user)
                 for link in result["links"]:
                     approved.add(_url_hash(link))
                 if result.get("final_source") and _url_hash(result["final_source"]):

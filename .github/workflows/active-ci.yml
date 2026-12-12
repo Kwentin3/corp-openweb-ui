@@ -320,7 +320,6 @@ jobs:
             test_cost_filter.CostFilterTests.test_response_barrier_saved_chat_api_principal_keeps_chat_contract \
             test_cost_filter.CostFilterTests.test_response_barrier_on_other_native_connection_refuses_instead_of_exempting \
             test_cost_filter.CostFilterTests.test_native_followup_replaces_body_proof_and_verified_private_producer -v
-          python -m pip install 'beautifulsoup4==4.14.3' 'lxml==6.1.1'
           python -m unittest discover -s deploy/openwebui-budgets/tests -p test_anonymizer_native_web.py -v
 
       - name: Build and qualify the declared gateway dependency layer

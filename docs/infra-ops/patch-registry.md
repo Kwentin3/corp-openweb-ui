@@ -114,6 +114,37 @@ Service/API consumer проверки описаны в том же отчёте
 Качество детектора FAIL; изолированная пригодность механизма не означает полную
 приёмку всех API, Research/Office, восстановления и пользовательского маршрута.
 
+## Предложение native HTML metadata для GOAL #623 — 12.12.2026
+
+[web-link-metadata-v0.12.2](../../deploy/openwebui-patches/web-link-metadata-v0.12.2/README.md)
+— **несогласованное предложение**, один файл `retrieval/web/utils.py`.
+Оно не подключено к Dockerfile, runtime context или release inputs и не установлено.
+Запуск GOAL #623 не даёт разрешения на эту новую правку ядра; требуется отдельное
+явное решение владельца по [diff](../../deploy/openwebui-patches/web-link-metadata-v0.12.2/metadata.patch).
+
+Подтверждённый пробел 0.12.2: штатный `SafeWebBaseLoader` уже владеет response и
+DOM, но `Documents` не содержат redirect target и href. Предложение возвращает
+`final_source` и разрешённые относительно `<base href>` адреса через прежнюю
+`Document.metadata`, без второго HTTP или разбора HTML. Исходный `source`, текст,
+title/description/language сохранены. Research-адаптер удаляет копию retrieval и
+вызывает async `get_content_from_url(request, url, user=real_user)`; PDF/File/ACL/OCR,
+SSRF, headers/SSL/redirect/timeout/fallback/cancellation остаются у существующих
+владельцев #638/#640. `file_id` каждого native источника возвращается вместе с URL.
+
+Точная версия/база/кандидат/patch hashes — в
+[manifest](../../deploy/openwebui-patches/web-link-metadata-v0.12.2/manifest.json).
+Локально выполнены: четыре проверки адаптера, actual pinned helper/loader-body
+цепочка HTML final URL/base/href → PDF → actor-bound Files с исходными байтами,
+настройками headers/SSL/timeouts, и 12 прежних handoff failure/cancellation проверок.
+Это бесплатные offline fixture leaves: OCR/модель не вызывались, image/UI/живой
+Research ими не приняты. Альтернативные configured loaders и async `alazy_load`
+не расширены; текущий Fetch использует синхронную загрузку внутри native async helper.
+
+Снять после квалифицированного upstream-эквивалента тех же Documents metadata.
+До отдельного согласования обязательны review/решение по diff, затем включение
+в существующую сборку и квалификация образа/обычного пользовательского пути.
+Новая служба, installer, parser/provider/storage или URL cache не добавляются.
+
 ## Существующие OpenWebUI 0.12.2 overlays
 
 10.12.2026 пользователь разрешил точный backport upstream
