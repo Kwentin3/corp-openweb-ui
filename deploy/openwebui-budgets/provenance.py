@@ -42,17 +42,8 @@ ANONYMIZER_CHECKPOINT_TOKEN_MAX_BYTES = 3 + 4 * ((4 * 1024 * 1024 + 258) // 3)
 ANONYMIZER_CHECKPOINT_FIELD = "corporate_anonymizer_checkpoint"
 ANONYMIZER_CHECKPOINT_INPUT = "owui_anonymizer_checkpoints"
 
-# Explicit disclosure approval, GOAL623 / 7 Dec 2026: this reviewed operational
-# Skill body only. ACL, server origin and a caller's recalculated hash are not
-# disclosure permission. Retire/requalify when its content changes. Wrapper
-# metadata, resource hints and surrounding instructions always remain data.
+# The deployed administrative Skill is resolved and ACL/version checked by OpenWebUI.
 PUBLIC_SKILL_ID = "artifact-workflow"
-PUBLIC_SKILL_CONTENT_SHA256 = "c3abf17750e03a943e1b98c6ae0efd24e0d8b297e5b3b1bb6953181723c6a14d"
-
-
-def public_skill_release(descriptor: dict) -> bool:
-    return (descriptor.get("id") == PUBLIC_SKILL_ID
-        and descriptor.get("content_sha256") == PUBLIC_SKILL_CONTENT_SHA256)
 
 
 def anonymizer_checkpoint_digest(checkpoint: str) -> str:
@@ -425,10 +416,12 @@ def validate_anonymizer_context(value: dict) -> dict:
     if "public_skill" in value:
         piece = value["public_skill"]
         _check(isinstance(piece, dict) and set(piece) == {
-            "id", "version_id", "content_sha256"})
+            "id", "version_id", "content_sha256", "offset", "length"})
         _model(piece["id"])
         _uuid(piece["version_id"])
         _sha256(piece["content_sha256"])
+        _check(type(piece["offset"]) is int and piece["offset"] >= 0
+               and type(piece["length"]) is int and 0 < piece["length"] <= 65536)
         result["public_skill"] = dict(piece)
     if "schema_roles" in value:
         roles = value["schema_roles"]

@@ -113,7 +113,6 @@ class WordTextResponseTests(unittest.TestCase):
         for mode in ("validation", "serialization"):
             schema = PublicDocumentResult.model_json_schema(mode=mode)
             envelope = schema["$defs"]["OfficeCliWordTextEnvelope"]
-            self.assertEqual(envelope["$id"], "urn:officecli:1.0.152:word:view:text")
             self.assertTrue(envelope["additionalProperties"])
             self.assertEqual(set(envelope["properties"]), {"success", "data", "warnings"})
             data = schema["$defs"]["OfficeCliWordTextData"]

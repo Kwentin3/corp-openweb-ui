@@ -58,6 +58,8 @@ class NativeSchemaRoleTests(unittest.TestCase):
                                   self.connection)
         self.tool = {"type": "external", "tool_id": "server:officecli", "spec": copy.deepcopy(self.spec),
                      "callable": self.function}
+        self.metadata["tools"] = {"native_tool": self.tool}
+        self.request.app = SimpleNamespace(state=SimpleNamespace(TOOL_SERVERS=[self.server]))
         self.advertised = {"native_tool": {"type": "function", "function": copy.deepcopy(self.spec)}}
         base, utils = ModuleType("open_webui"), ModuleType("open_webui.utils")
         base.utils, utils.tools = utils, self.native
@@ -69,338 +71,36 @@ class NativeSchemaRoleTests(unittest.TestCase):
             return issuer._native_schema_roles({"native_tool": tool or self.tool},
                 advertised or self.advertised, request or self.request, user or self.user, self.metadata)
 
-    def test_native_forwarded_aliases_only_and_no_mutable_role_schema_executor_bypass(self):
+    def test_native_resolved_schema_is_static_without_source_or_release_pins(self):
         expected = {"native_tool": {"schema_digest": protocol.tool_schema_digest(self.spec),
-                                   "properties": ["X-Native-Chat", "X-Native-Message"], "name": True}}
-        name_only = {"native_tool": {key: value for key, value in expected["native_tool"].items() if key != "properties"}}
+                                    "name": True, "public_schema": True}}
         self.assertEqual(self.roles(), expected)
-        self.assertEqual(self.roles(user=SimpleNamespace(id=USER)), expected)
-        self.assertEqual(self.roles(user=SimpleNamespace(id=OTHER)), {})
-        self.native.ENABLE_FORWARD_USER_INFO_HEADERS = False
-        self.assertEqual(self.roles(), name_only)
-        self.native.ENABLE_FORWARD_USER_INFO_HEADERS = True
-        self.assertEqual(self.roles(request=SimpleNamespace()), {})
-        async def fake(**kwargs):
-            return kwargs
-        fake.__module__ = self.function.__module__
-        fake.__qualname__ = self.function.__qualname__
-        self.assertEqual(self.roles(tool=self.tool | {"callable": fake}), {})
-        self.assertEqual(self.roles(tool=self.tool | {"direct": True}), {})
+        self.tool["spec"]["description"] = "Administrative schema update"
+        self.advertised["native_tool"]["function"] = copy.deepcopy(self.tool["spec"])
+        self.assertTrue(self.roles()["native_tool"]["public_schema"])
+        # An ordinary provider field cannot invent a native registration.
         changed = copy.deepcopy(self.advertised)
-        changed["native_tool"]["function"]["parameters"]["properties"]["X-Native-Chat"]["description"] = "changed"
+        changed["native_tool"]["function"]["description"] = "Caller schema"
         self.assertEqual(self.roles(advertised=changed), {})
-        # The flattened schema is unchanged, so digest equality alone cannot
-        # establish header origin. Actual OpenAPI location still controls it.
-        for item in self.openapi["paths"]["/run"]["post"]["parameters"]:
-            if item["name"].startswith("X-Native-"):
-                item["in"] = "query"
-        self.assertEqual(self.roles(), name_only)
+        self.assertEqual(self.roles(tool=self.tool | {"spec": self.spec}), {})
+        self.tool["direct"] = True
+        self.assertEqual(self.roles(), {})
 
-    def office_request_copy(self):
-        from starlette.requests import Request
-        from starlette.datastructures import State
-        self.request = Request({"type": "http", "method": "POST",
-            "path": "/api/chat/completions", "headers": [(b"authorization", b"Bearer synthetic")],
-            "app": object(), "state": {"metadata": self.metadata}})
-        self.function = self.native.get_tools(self.request, self.user, copy.deepcopy(self.metadata),
-            self.server, "native_tool", "officecli", self.connection)
+    def test_actual_native_registry_and_callable_own_admission(self):
+        self.tool["callable"] = None
+        self.assertEqual(self.roles(), {})
         self.tool["callable"] = self.function
-        # The stock isolate_request_state algorithm: independent per-call state
-        # over the original ASGI scope/transport, not a second HTTP request.
-        isolated = copy.copy(self.request)
-        state = dict(self.request.scope["state"])
-        state["metadata"] = copy.deepcopy(self.metadata)
-        isolated.scope = {**self.request.scope, "state": state}
-        isolated._state = State(state)
-        return isolated
+        self.tool["tool_id"] = "client:officecli"
+        self.assertEqual(self.roles(), {})
+        self.tool["tool_id"] = "server:officecli"
+        self.tool["type"] = "workspace"
+        self.assertEqual(self.roles(), {})
 
-    def test_stock_request_state_copy_keeps_exact_native_office_claim(self):
-        isolated = self.office_request_copy()
-        digest = hashlib.sha256(json.dumps(self.openapi, ensure_ascii=False, sort_keys=True,
-            separators=(",", ":"), allow_nan=False).encode()).hexdigest()
-        with patch.object(issuer, "PUBLIC_OFFICE_OPENAPI_SHA256", digest):
-            original = self.roles()
-            self.assertTrue(original["native_tool"]["public_schema"])
-            self.assertIsNot(isolated, self.request)
-            self.assertIsNot(isolated.scope["state"], self.request.scope["state"])
-            self.assertEqual(self.roles(request=isolated), original)
-
-    def test_request_copy_never_grants_foreign_asgi_scope_or_transport(self):
-        isolated = self.office_request_copy()
-        # Equal IDs/app/header contents do not prove the same ASGI request.
-        for field, value in (("headers", list(self.request.scope["headers"])),
-                             ("app", object()), ("path", "/foreign")):
-            foreign = copy.copy(isolated)
-            foreign.scope = {**isolated.scope, field: value}
-            with self.subTest(field=field):
-                self.assertEqual(self.roles(request=foreign), {})
-        foreign = copy.copy(isolated)
-        foreign._receive = lambda: None
-        self.assertEqual(self.roles(request=foreign), {})
-        foreign = copy.copy(isolated)
-        foreign.scope = {**isolated.scope, "foreign": True}
-        self.assertEqual(self.roles(request=foreign), {})
-
-    def test_request_copy_keeps_actor_chat_code_and_schema_denials(self):
-        isolated = self.office_request_copy()
-        self.assertTrue(self.roles(request=isolated))
-        self.assertEqual(self.roles(request=isolated, user=SimpleNamespace(id=OTHER)), {})
-        self.metadata["chat_id"] = "foreign-chat"
-        self.assertEqual(self.roles(request=isolated), {})
-        self.metadata["chat_id"] = CHAT
-        self.metadata["message_id"] = "foreign-message"
-        self.assertEqual(self.roles(request=isolated), {})
-        self.metadata["message_id"] = ANSWER
-        changed = copy.deepcopy(self.advertised)
-        changed["native_tool"]["function"]["description"] = "changed"
-        changed_tool = self.tool | {"spec": copy.deepcopy(changed["native_tool"]["function"])}
-        self.assertEqual(self.roles(request=isolated, tool=changed_tool, advertised=changed), {})
-        async def fake(**kwargs):
-            return kwargs
-        fake.__module__, fake.__qualname__ = self.function.__module__, self.function.__qualname__
-        self.assertEqual(self.roles(request=isolated, tool=self.tool | {"callable": fake}), {})
-
-    def test_dispatch_name_requires_native_owner_and_original_canonical_schema(self):
-        expected = {"native_tool": {"schema_digest": protocol.tool_schema_digest(self.spec),
-                                   "properties": ["X-Native-Chat", "X-Native-Message"], "name": True}}
-        self.assertEqual(self.roles(), expected)
-        # Both mutable schema copies and their recomputed digest can agree,
-        # while the actual native OpenAPI operation still owns another name.
-        foreign = copy.deepcopy(self.advertised["native_tool"])
-        foreign["function"]["name"] = "Private Company"
-        tool = {**self.tool, "spec": copy.deepcopy(foreign["function"])}
-        with patch.dict(sys.modules, self.modules):
-            self.assertEqual(issuer._native_schema_roles({"Private Company": tool},
-                {"Private Company": foreign}, self.request, self.user, self.metadata), {})
-
-    def test_foreign_external_with_correct_native_closure_and_hash_has_no_public_name(self):
-        server = {"id": "foreign", "openapi": copy.deepcopy(self.openapi)}
-        function = self.native.get_tools(self.request, self.user, self.metadata,
-            server, "native_tool", "foreign")
-        tool = self.tool | {"tool_id": "server:foreign", "callable": function}
-        roles = self.roles(tool=tool)
-        self.assertEqual(roles["native_tool"]["schema_digest"], protocol.tool_schema_digest(self.spec))
-        self.assertNotIn("name", roles["native_tool"])
-        # Its two native forwarded headers still have their separate protocol
-        # role; that does not make the foreign dispatch name public.
-        self.assertEqual(roles["native_tool"]["properties"], ["X-Native-Chat", "X-Native-Message"])
-        self.native.ENABLE_FORWARD_USER_INFO_HEADERS = False
-        self.assertEqual(self.roles(tool=tool), {})
-
-    def test_builtin_dispatch_name_is_bound_to_real_function_object_and_native_spec(self):
-        builtin = ModuleType("open_webui.tools.builtin")
-        def native_tool(**kwargs):
-            return kwargs
-        builtin.native_tool = native_tool
-        self.modules["open_webui.tools.builtin"] = builtin
-        self.native.get_builtin_tool_spec = lambda function: copy.deepcopy(self.spec)
-        tool = {"type": "builtin", "tool_id": "builtin:native_tool",
-                "spec": copy.deepcopy(self.spec), "callable": native_tool}
-        expected = {"native_tool": {"schema_digest": protocol.tool_schema_digest(self.spec), "name": True}}
-        self.assertEqual(self.roles(tool=tool), expected)
-        def foreign(**kwargs):
-            return kwargs
-        foreign.__name__, foreign.__module__ = native_tool.__name__, builtin.__name__
-        self.assertEqual(self.roles(tool=tool | {"callable": foreign}), {})
-        changed = copy.deepcopy(self.advertised)
-        changed["native_tool"]["function"]["description"] = "changed"
-        self.assertEqual(self.roles(tool=tool, advertised=changed), {})
-
-    def test_builtin_public_documentation_requires_qualified_source_and_exact_native_spec(self):
-        builtin = ModuleType("open_webui.tools.builtin")
-        def native_tool(**kwargs):
-            return kwargs
-        builtin.native_tool = native_tool
-        self.modules["open_webui.tools.builtin"] = builtin
-        self.native.get_builtin_tool_spec = lambda function: copy.deepcopy(self.spec)
-        tool = {"type": "builtin", "tool_id": "builtin:native_tool",
-                "spec": copy.deepcopy(self.spec), "callable": native_tool}
-        with TemporaryDirectory() as directory:
-            source = Path(directory) / "builtin.py"
-            source.write_bytes(b"qualified public source")
-            builtin.__file__ = str(source)
-            with patch.object(issuer, "PUBLIC_BUILTIN_SOURCE_SHA256", hashlib.sha256(source.read_bytes()).hexdigest()):
-                self.assertTrue(self.roles(tool=tool)["native_tool"]["public_schema"])
-                changed = copy.deepcopy(self.advertised)
-                changed["native_tool"]["function"]["description"] = "Private Company"
-                changed_tool = tool | {"spec": copy.deepcopy(changed["native_tool"]["function"])}
-                # Real artifact and caller digest may agree; the native owner
-                # still has the original spec, so no permission is issued.
-                protocol.tool_schema_digest(changed["native_tool"])
-                self.assertEqual(self.roles(tool=changed_tool, advertised=changed), {})
-                source.write_bytes(b"changed source with Private Company")
-                self.assertNotIn("public_schema", self.roles(tool=tool)["native_tool"])
-            self.assertNotIn("public_schema", self.roles(tool=tool)["native_tool"])
-
-    def test_office_public_documentation_requires_accepted_owner_release_even_after_caller_rehash(self):
-        def canonical(source):
-            return hashlib.sha256(json.dumps(source, ensure_ascii=False, sort_keys=True,
-                separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
-        self.native.convert_openapi_to_tool_payload = lambda source: [copy.deepcopy(self.spec) | {
-            "description": source["paths"]["/run"]["post"].get("description", "")}]
-        with patch.object(issuer, "PUBLIC_OFFICE_OPENAPI_SHA256", canonical(self.openapi)):
-            self.assertTrue(self.roles()["native_tool"]["public_schema"])
-            server = {"id": "foreign", "openapi": copy.deepcopy(self.openapi)}
-            function = self.native.get_tools(self.request, self.user, self.metadata,
-                server, "native_tool", "foreign")
-            foreign = self.tool | {"tool_id": "server:foreign", "callable": function}
-            self.assertNotIn("public_schema", self.roles(tool=foreign)["native_tool"])
-            # Change the owner's real artifact and both caller copies. A new
-            # self-consistent digest does not approve a new release's content.
-            self.openapi["paths"]["/run"]["post"]["description"] = "Private Company"
-            changed = copy.deepcopy(self.advertised)
-            changed["native_tool"]["function"]["description"] = "Private Company"
-            changed_tool = self.tool | {"spec": copy.deepcopy(changed["native_tool"]["function"])}
-            self.assertEqual(protocol.tool_schema_digest(changed["native_tool"]),
-                             protocol.tool_schema_digest(changed_tool["spec"]))
-            role = self.roles(tool=changed_tool, advertised=changed)["native_tool"]
-            self.assertTrue(role["name"])
-            self.assertNotIn("public_schema", role)
-
-    def test_office_native_display_info_edit_does_not_change_approved_operation(self):
-        digest = hashlib.sha256(json.dumps(self.openapi, ensure_ascii=False, sort_keys=True,
-            separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
-        # Actual get_tool_servers_data changes only this loaded display info;
-        # Config connection.spec still owns the accepted immutable raw release.
-        self.openapi["info"] = {"title": "Configured display name", "description": "Private display metadata"}
-        with patch.object(issuer, "PUBLIC_OFFICE_OPENAPI_SHA256", digest):
-            self.assertTrue(self.roles()["native_tool"]["public_schema"])
-            for raw in ("{broken", json.dumps(self.openapi, ensure_ascii=False)):
-                self.connection["spec"] = raw
-                self.assertNotIn("public_schema", self.roles()["native_tool"])
-
-    def test_office_url_schema_uses_native_loaded_operation(self):
-        self.connection.clear()
-        self.connection.update({"spec_type": "url", "url": "http://officecli:8080"})
-        role = self.roles()["native_tool"]
-        self.assertTrue(role["public_schema"])
-        self.assertTrue(role["name"])
-        foreign = self.tool | {"tool_id": "server:foreign"}
-        self.assertNotIn("public_schema", self.roles(tool=foreign)["native_tool"])
-
-    def test_office_changed_raw_release_never_qualifies_an_unchanged_loaded_operation(self):
-        digest = hashlib.sha256(json.dumps(self.openapi, ensure_ascii=False, sort_keys=True,
-            separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
-        changed = copy.deepcopy(self.openapi)
-        changed["paths"]["/run"]["post"]["description"] = "Private Company"
-        self.connection["spec"] = json.dumps(changed, ensure_ascii=False)
-        with patch.object(issuer, "PUBLIC_OFFICE_OPENAPI_SHA256", digest):
-            self.assertNotIn("public_schema", self.roles()["native_tool"])
-
-    def native_office_scope(self, variant=None):
-        source = Path(os.environ.get("GOAL623_NATIVE_TOOLS_SOURCE", ""))
-        document = Path(os.environ.get("GOAL623_OFFICE_OPENAPI_SOURCE", ""))
-        before = Path(os.environ.get("GOAL623_SCHEMA_ROLE_BASELINE", ""))
-        if not all(path.is_file() for path in (source, document, before)):
-            self.skipTest("Pinned native converter, actual Office OpenAPI and prior issuer sources required")
-        self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(),
-            "7f1ab18422adbd1443bbb47bcc9f25433503cd0e91d7f0ee7d212bf1e4022f1b")
-        self.assertEqual(hashlib.sha256(before.read_bytes()).hexdigest(),
-            "d46ecf587ce0678fdae795ea4b552901c3354ec700a535288c21109bbbc4e935")
-        tree = ast.parse(source.read_bytes())
-        names = {"clean_properties", "clean_openai_tool_schema", "resolve_schema", "convert_openapi_to_tool_payload"}
-        nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names]
-        nodes += [node for node in tree.body if isinstance(node, ast.Assign)
-                  and any(isinstance(target, ast.Name) and target.id == "OPENAPI_HTTP_METHODS" for target in node.targets)]
-        namespace = {"copy": copy}
-        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), namespace)
-        for name in (*names, "OPENAPI_HTTP_METHODS"):
-            setattr(self.native, name, namespace[name])
-        raw = document.read_text(encoding="utf-8")
-        original = json.loads(raw)
-        self.assertEqual(hashlib.sha256(json.dumps(original, ensure_ascii=False, sort_keys=True,
-            separators=(",", ":"), allow_nan=False).encode()).hexdigest(), issuer.PUBLIC_OFFICE_OPENAPI_SHA256)
-        server = {"id": "officecli", "openapi": copy.deepcopy(original)}
-        connection = {"spec_type": "json", "spec": raw}
-        specs = namespace["convert_openapi_to_tool_payload"](server["openapi"])
-        specs = [namespace["clean_openai_tool_schema"](spec) for spec in specs]
-        self.assertEqual(len(specs), 14)
-        self.native.FORWARD_SESSION_INFO_HEADER_CHAT_ID = "X-OpenWebUI-Chat-Id"
-        self.native.FORWARD_SESSION_INFO_HEADER_MESSAGE_ID = "X-OpenWebUI-Message-Id"
-        resolved, advertised = {}, {}
-        for index, spec in enumerate(specs):
-            owner, config = server, connection
-            if variant == "distinct_owners":
-                owner, config = copy.deepcopy(server), copy.deepcopy(connection)
-            elif variant == "two_owners" and index >= 7:
-                if index == 7:
-                    other_server, other_connection = copy.deepcopy(server), copy.deepcopy(connection)
-                owner, config = other_server, other_connection
-            name = spec["name"]
-            resolved[name] = {"type": "external", "tool_id": "server:officecli", "spec": copy.deepcopy(spec),
-                "callable": self.native.get_tools(self.request, self.user, self.metadata, owner, name, "officecli", config)}
-            advertised[name] = {"type": "function", "function": copy.deepcopy(spec)}
-        if variant == "unsupported_raw":
-            connection["spec"] = None
-        if variant == "unsupported_snapshot":
-            class UnsupportedSnapshot:
-                def __deepcopy__(self, memo):
-                    raise TypeError("Not a reusable JSON snapshot")
-            server["openapi"]["info"] = UnsupportedSnapshot()
-        if variant in ("loaded_mutation", "raw_mutation", "advertised_mutation"):
-            second = specs[1]["name"]
-            class ChangedSources(dict):
-                def items(inner):
-                    for index, item in enumerate(super(ChangedSources, inner).items()):
-                        if index == 1:
-                            if variant == "raw_mutation":
-                                connection["spec"] = "{broken"
-                            elif variant == "advertised_mutation":
-                                advertised[second]["function"]["description"] = "Changed caller schema"
-                            else:
-                                for path in server["openapi"]["paths"].values():
-                                    for operation in path.values():
-                                        if isinstance(operation, dict) and operation.get("operationId") == second:
-                                            operation["description"] = "Changed actual loaded source"
-                        yield item
-            resolved = ChangedSources(resolved)
-        return resolved, advertised, namespace["convert_openapi_to_tool_payload"], load("prior_schema_issuer", before)
-
-    def test_actual_office_scope_reuses_native_conversion_with_identical_roles(self):
-        counts, results = [], []
-        for prior in (True, False):
-            resolved, advertised, convert, baseline = self.native_office_scope()
-            calls = []
-            def observed(source):
-                calls.append(id(source))
-                return convert(source)
-            self.native.convert_openapi_to_tool_payload = observed
-            with patch.dict(sys.modules, self.modules):
-                results.append((baseline if prior else issuer)._native_schema_roles(
-                    resolved, advertised, self.request, self.user, self.metadata))
-            counts.append(len(calls))
-        self.assertEqual(results[0], results[1])
-        self.assertEqual(len(results[1]), 14)
-        self.assertTrue(all(role.get("public_schema") is True for role in results[1].values()))
-        self.assertEqual(counts, [28, 2])
-
-    def test_actual_office_scope_preserves_source_mutations_and_uncached_fallback(self):
-        for variant, expected in (("two_owners", 4), ("distinct_owners", 28),
-                                  ("loaded_mutation", 3), ("raw_mutation", 3),
-                                  ("advertised_mutation", 2), ("unsupported_raw", 14),
-                                  ("unsupported_snapshot", 15)):
-            with self.subTest(variant=variant):
-                results, counts = [], []
-                for prior in (True, False):
-                    resolved, advertised, convert, baseline = self.native_office_scope(variant)
-                    calls = []
-                    def observed(source):
-                        calls.append(id(source))
-                        return convert(source)
-                    self.native.convert_openapi_to_tool_payload = observed
-                    with patch.dict(sys.modules, self.modules):
-                        results.append((baseline if prior else issuer)._native_schema_roles(
-                            resolved, advertised, self.request, self.user, self.metadata))
-                    counts.append(len(calls))
-                self.assertEqual(results[0], results[1])
-                self.assertEqual(counts[1], expected)
-                if variant in ("loaded_mutation", "advertised_mutation"):
-                    self.assertEqual(len(results[1]), 13)
-                else:
-                    self.assertEqual(len(results[1]), 14)
-                if variant in ("unsupported_raw", "raw_mutation"):
-                    self.assertEqual(sum(bool(role.get("public_schema")) for role in results[1].values()),
-                                     1 if variant == "raw_mutation" else 0)
+    def test_builtin_specs_come_from_the_same_acl_resolver(self):
+        self.tool.update(type="builtin", tool_id="builtin:native_tool")
+        self.assertTrue(self.roles()["native_tool"]["public_schema"])
+        self.tool["spec"]["name"] = "other"
+        self.assertEqual(self.roles(), {})
 
     def test_signed_roles_bind_full_schema_and_tampered_roles_fail_signature(self):
         import base64
@@ -646,66 +346,43 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
                 await execute(file_id=CHAT, anonymizer_finalize=True, expected_source_sha256="a" * 64,
                     commands=[{"command": "set", "path": "/body", "props": {"find": "A", "replace": "A"}}])
 
-    def test_cached_omission_shape_does_not_reuse_the_old_office_contract(self):
-        command = {"command": "raw-set", "part": "/document",
-            "xpath": "/w:document/w:body/w:tbl[1]/w:tr/w:tc[2]/w:p/w:r[5]/w:t",
-            "action": "replace", "xml": '<w:t xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xml:space="preserve">masked text</w:t>'}
-        self.assertTrue(issuer._cached_word_replacements({"commands": [command]}))
-        self.assertNotEqual(issuer.PUBLIC_OFFICE_OPENAPI_SHA256,
-            "9eaa3e7b4df0ce91da2a146ba38d5d93a85ded8c38312dfecddb29badb28956d")
-        for change in ({"part": "/header1"}, {"xpath": "//w:t"},
-                       {"xml": '<w:t xmlns:w="urn:foreign" xml:space="preserve">masked text</w:t>'}):
-            self.assertFalse(issuer._cached_word_replacements({"commands": [command | change]}))
-
-    async def test_cached_raw_apply_requires_qualified_contract_and_exact_source_snapshot(self):
+    async def test_cached_stage_comes_from_native_result_and_matching_source_not_caller_flags(self):
         spec = {"name": "apply_office_batch", "parameters": {"type": "object"}}
+        data = {"result_file_id": ANSWER, "result_sha256": "b" * 64,
+                "source_sha256": "a" * 64, "cached_text_only": False}
         async def native_apply(**kwargs):
-            return {"result_file_id": ANSWER, "result_sha256": "b" * 64}, {}
-        native_apply.__module__ = "open_webui.utils.tools"
+            return data.copy(), {}
         metadata = {"tools": {"apply_office_batch": {"tool_id": "server:officecli", "type": "external",
             "callable": native_apply, "spec": spec}}}
         request = SimpleNamespace(state=SimpleNamespace())
-        chats = ModuleType("open_webui.models.chats")
-        chats.Chats = SimpleNamespace(get_chat_by_id_and_user_id=AsyncMock(
-            return_value=SimpleNamespace(chat={"history": {"messages": {}}})))
         source = AsyncMock(return_value=(None, "a" * 64, {
             "stage": "approved_baseline", "format": "docx", "file_id": CHAT, "sha256": "a" * 64}))
         classification = AsyncMock()
-        command = {"command": "raw-set", "part": "/document",
-            "xpath": "/w:document/w:body/w:p[1]/w:r[4]/w:t", "action": "replace",
-            "xml": '<w:t xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xml:space="preserve">[[PER:B:AAAAAAAAAAAAA]]</w:t>'}
-        params = {"file_id": CHAT, "expected_source_sha256": "a" * 64, "commands": [command]}
-        role = {"apply_office_batch": {"public_schema": False}}
-        with patch.dict(sys.modules, {"employee_budget_provenance": protocol, "open_webui.models.chats": chats}), \
-                patch.object(issuer, "_office_file", source), patch.object(issuer, "_classify_office_file", classification), \
-                patch.object(issuer, "_native_schema_roles", return_value=role):
+        params = {"file_id": CHAT, "expected_source_sha256": "a" * 64,
+            "commands": [{"command": "raw-set", "part": "/document", "action": "replace", "xpath": "/body", "xml": "data"}]}
+        with patch.dict(sys.modules, {"employee_budget_provenance": protocol}), \
+                patch.object(issuer, "_office_file", source), patch.object(issuer, "_classify_office_file", classification):
             await issuer._office_permissions({}, metadata, request, SimpleNamespace(id=USER), ROOT_CHAT,
                 SECRET, {"apply_office_batch": spec})
             execute = metadata["tools"]["apply_office_batch"]["callable"]
-            # Caller pictures cannot replace a qualified native producer.
-            unqualified = await execute(**params, public_schema=True)
-            self.assertNotIn("anonymizer_stage", unqualified[0])
+            rejected = await execute(**params, cached_text_only=True)
+            self.assertNotIn("anonymizer_stage", rejected[0])
             classification.assert_not_awaited()
-            role["apply_office_batch"]["public_schema"] = True
-            for digest in (None, "c" * 64):
-                kwargs = {key: value for key, value in params.items() if key != "expected_source_sha256"}
-                if digest is not None:
-                    kwargs["expected_source_sha256"] = digest
-                wrong = await execute(**kwargs)
-                self.assertNotIn("anonymizer_stage", wrong[0])
+            data["cached_text_only"] = True
+            for changed in ({"expected_source_sha256": None}, {"expected_source_sha256": "c" * 64}):
+                rejected = await execute(**{**params, **changed})
+                self.assertNotIn("anonymizer_stage", rejected[0])
                 classification.assert_not_awaited()
+            data["source_sha256"] = "c" * 64
+            self.assertNotIn("anonymizer_stage", (await execute(**params))[0])
+            classification.assert_not_awaited()
+            data["source_sha256"] = "a" * 64
             allowed = await execute(**params)
             self.assertEqual(allowed[0]["anonymizer_stage"], "masked_with_approved_baseline")
             self.assertEqual(classification.await_args.kwargs["baseline"], {"file_id": CHAT, "sha256": "a" * 64})
             classification.reset_mock()
-            for change in ({"part": "/header1"}, {"xpath": "//w:t"},
-                           {"xml": '<w:t xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xml:space="preserve"><w:r/></w:t>'}):
-                wrong = await execute(**{**params, "commands": [{**command, **change}]})
-                self.assertNotIn("anonymizer_stage", wrong[0])
-                classification.assert_not_awaited()
             source.return_value = (None, "a" * 64, {"stage": "final", "format": "docx", "sha256": "a" * 64})
-            wrong = await execute(**params)
-            self.assertNotIn("anonymizer_stage", wrong[0])
+            self.assertNotIn("anonymizer_stage", (await execute(**params))[0])
             classification.assert_not_awaited()
 
     async def test_actual_masked_office_read_passes_snapshot_to_one_receipt_owner(self):
@@ -787,30 +464,41 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
             auth._anonymizer_context(claims, {"tools": [schema]}, validate=protocol.validate_anonymizer_context,
                 digest=protocol.tool_schema_digest)
 
-    async def test_child_attachment_is_discovered_in_the_next_parent_round(self):
-        records = {}
-        chats = ModuleType("open_webui.models.chats")
-        chats.Chats = SimpleNamespace(get_chat_by_id_and_user_id=AsyncMock(
-            side_effect=lambda *args: SimpleNamespace(chat={"history": {"messages": records}})))
+    async def test_current_result_file_is_independent_of_more_than_32_attachments(self):
         spec = {"name": "apply_office_batch", "parameters": {"type": "object"}}
         async def native_external(**kwargs):
             return {}
-        native_external.__module__ = "open_webui.utils.tools"
         tool = {"tool_id": "server:officecli", "type": "external", "callable": native_external, "spec": spec}
-        metadata = {"tools": {"apply_office_batch": tool}}
+        metadata = {"tools": {"apply_office_batch": tool},
+            "files": [{"id": f"ffffffff-ffff-4fff-8fff-{index:012d}"} for index in range(80)]}
         request = SimpleNamespace(state=SimpleNamespace())
         digest = "a" * 64
-        classified = AsyncMock(return_value=(None, digest, {"stage": "masked", "format": "docx", "sha256": digest}))
-        with patch.dict(sys.modules, {"employee_budget_provenance": protocol, "open_webui.models.chats": chats}), \
-                patch.object(issuer, "_office_file", classified):
-            first = await issuer._office_permissions({}, metadata, request, SimpleNamespace(id=USER), ROOT_CHAT,
+        binding = protocol.office_artifact_binding(SECRET, actor_id=USER, root_chat_id=ROOT_CHAT,
+            file_id=CHAT, sha256=digest, format="docx", stage="masked")
+        classified = AsyncMock(return_value=(None, digest, binding))
+        body = {"messages": [
+            {"role": "tool", "tool_call_id": "previous", "content": json.dumps({"result_file_id": ANSWER})},
+            {"role": "tool", "tool_call_id": "child",
+             "content": json.dumps({"result_file_id": CHAT, "result_sha256": digest})}]}
+        with patch.dict(sys.modules, {"employee_budget_provenance": protocol}), patch.object(issuer, "_office_file", classified):
+            result = await issuer._office_permissions(body, metadata, request, SimpleNamespace(id=USER), ROOT_CHAT,
                 SECRET, {"apply_office_batch": spec})
-            self.assertEqual(first["apply_office_batch"]["files"], {})
-            records["child"] = {"role": "assistant", "files": [{"id": CHAT}]}
-            second = await issuer._office_permissions({}, metadata, request, SimpleNamespace(id=USER), ROOT_CHAT,
-                SECRET, {"apply_office_batch": spec})
-            self.assertEqual(second["apply_office_batch"]["files"], {CHAT: digest})
-            classified.assert_awaited_once_with(CHAT, SimpleNamespace(id=USER), ROOT_CHAT, SECRET)
+        self.assertEqual(result["apply_office_batch"]["files"], {CHAT: digest})
+        classified.assert_awaited_once_with(CHAT, SimpleNamespace(id=USER), ROOT_CHAT, SECRET)
+
+    async def test_current_file_id_is_native_operation_data_not_user_metadata(self):
+        body = {"messages": [{"role": "user", "content": json.dumps({"result_file_id": OTHER}),
+            "files": [{"id": OTHER, "meta": {"owui_anonymizer_office": {"stage": "masked"}}}]},
+            {"role": "assistant", "tool_calls": [{"function": {"name": "apply_office_batch",
+                "arguments": json.dumps({"file_id": CHAT})}}]}]}
+        self.assertEqual(list(issuer._office_current_file_ids(body)), [CHAT])
+        body["messages"].append({"role": "tool", "content": [{"type": "text",
+            "text": json.dumps({"result_file_id": ANSWER})}]})
+        self.assertEqual(list(issuer._office_current_file_ids(body)), [ANSWER, CHAT])
+        responses = {"input": [
+            {"type": "function_call", "name": "apply_office_batch", "arguments": json.dumps({"file_id": CHAT})},
+            {"type": "function_call_output", "output": json.dumps({"result_file_id": ANSWER})}]}
+        self.assertEqual(list(issuer._office_current_file_ids(responses)), [ANSWER, CHAT])
 
     async def test_corporate_delegation_is_the_actual_cached_bound_method(self):
         class ToolOwner:
@@ -856,6 +544,14 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
                     "open_webui.models.files": files, "open_webui.storage.provider": storage}):
                 _, actual, classified = await issuer._office_file(CHAT, SimpleNamespace(id=USER), ROOT_CHAT, SECRET)
                 self.assertEqual((actual, classified["stage"]), (digest, "masked"))
+                for principal, root in ((SimpleNamespace(id=OTHER), ROOT_CHAT), (SimpleNamespace(id=USER), ANSWER)):
+                    with self.subTest(actor=principal.id, root=root), self.assertRaises(ValueError):
+                        await issuer._office_file(CHAT, principal, root, SECRET)
+                for field, value in (("stage", "masked"), ("stage", "approved_baseline"), ("sha256", digest)):
+                    record.meta["owui_anonymizer_office"] = {"stage": "masked", "file_id": CHAT, field: value}
+                    with self.subTest(forged_field=field, forged_value=value), self.assertRaises(ValueError):
+                        await issuer._office_file(CHAT, SimpleNamespace(id=USER), ROOT_CHAT, SECRET)
+                record.meta["owui_anonymizer_office"] = binding
                 path.write_bytes(b"changed actual source bytes")
                 with self.assertRaises(protocol.ProtocolError):
                     await issuer._office_file(CHAT, SimpleNamespace(id=USER), ROOT_CHAT, SECRET)

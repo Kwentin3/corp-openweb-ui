@@ -25,19 +25,6 @@ RECEIPT_META_KEY = "owui_anonymizer"
 CHECKPOINT_META_KEY = "owui_anonymizer_checkpoints"
 OFFICE_SERVER_ID = "officecli"
 OFFICE_TOOL_ID = "server:" + OFFICE_SERVER_ID
-# Public stock docstrings/signatures qualified on the deployed a621 image.
-# A different release keeps ordinary protection until its content is qualified.
-# This pin grants no permission to runtime user values or rendered instructions.
-PUBLIC_BUILTIN_SOURCE_SHA256 = "e090238724bb955847f7d14dfa0c27b4d91a413dc0987ae81595bd46b86747f9"
-# OfficeCLI 1.0.152 / CI339 source 0bdea363, qualified image 436b500d:
-# actual runtime app.openapi() export, canonical UTF-8 JSON digest below.
-# Includes the pinned CLI's formal batch command/op enum and typed Word route.
-# Previous approved schema for rollback: a5f90273b7ade007173df10d506f8cbf48c160a530a972712b06082b4ff62241.
-# Native loader display-info edits do not identify a release;
-# its converted operation must separately match the approved raw operation.
-# Requalify on producer/schema updates or retain NER.
-# OpenAPI info/servers and execution args/results receive no disclosure grant.
-PUBLIC_OFFICE_OPENAPI_SHA256 = '54c8a4de8229b325455c119165151d2598ec1f2603bec7507fa97a5fd75f9c8b'
 
 
 def bind_native_anonymizer_producer(request, metadata, claims, secret, user):
@@ -782,187 +769,29 @@ def _executor_original(function):
     return function
 
 
-def _same_native_request(source, request):
-    """Accept the stock isolated-state copy of the same authenticated ASGI request."""
-    if source is request:
-        return True
-    from starlette.requests import Request
-    if type(source) is not Request or type(request) is not Request:
-        return False
-    origin, current = source.scope, request.scope
-    # isolate_request_state shallow-copies Request and scope, replacing state.
-    # All connection/auth scope objects and transport callbacks remain original;
-    # matching caller IDs, header bytes or application alone is insufficient.
-    return (origin.get("type") == "http"
-            and {"app", "headers", "method", "path"} <= origin.keys()
-            and origin.keys() == current.keys()
-            and all(origin[key] is current[key] for key in origin if key != "state")
-            and source._receive is request._receive
-            and source._send is request._send)
-
-
 def _native_schema_roles(resolved, advertised, request, user, metadata):
-    """Bind dispatch/header roles and separately qualified public documentation."""
-    from types import CodeType
-    import sys
+    """Use ACL-resolved native schemas; runtime arguments remain protected data.
+
+    Native get_tools/get_builtin_tools owns executor/configuration/ACL. This
+    filter binds the emitted schema to that registry rather than qualifying
+    trusted server source, closure bytecode or administrator configuration.
+    """
     from employee_budget_provenance import tool_schema_digest
 
-    # The resolver has already loaded this owner. No owner means no role.
-    native = sys.modules.get("open_webui.utils.tools")
-    builtin = sys.modules.get("open_webui.tools.builtin")
-    if native is None or user is None:
-        return {}
-    public_builtin_source = False
-    if builtin is not None:
-        try:
-            public_builtin_source = (hashlib.sha256(Path(builtin.__file__).read_bytes()).hexdigest()
-                                     == PUBLIC_BUILTIN_SOURCE_SHA256)
-        except (AttributeError, OSError, TypeError, ValueError):
-            pass  # Unknown source is protected; module/name alone is no grant.
-    headers = set()
-    if getattr(native, "ENABLE_FORWARD_USER_INFO_HEADERS", False):
-        headers = {name for name, field in (
-            (native.FORWARD_SESSION_INFO_HEADER_CHAT_ID, "chat_id"),
-            (native.FORWARD_SESSION_INFO_HEADER_MESSAGE_ID, "message_id"),
-        ) if metadata.get(field)}
-    codes, pending = set(), []
-    owner_code = getattr(getattr(native, "get_tools", None), "__code__", None)
-    if owner_code is not None:
-        pending.append(owner_code)
-    while pending:
-        code = pending.pop()
-        codes.add(id(code))
-        pending.extend(item for item in code.co_consts if isinstance(item, CodeType))
-    # Pure native conversion results live only for this synchronous scope call.
-    # Bind reuse to the actual loaded owner, Config connection and exact source;
-    # a changed loaded document must take the ordinary converter path again.
-    converted_sources, approved_sources = {}, {}
     roles = {}
+    registry = metadata.get("tools") or {}
     for name, tool in resolved.items():
-        if not isinstance(tool, dict) or tool.get("direct") or name not in advertised:
+        if (not isinstance(tool, dict) or registry.get(name) is not tool
+                or tool.get("direct") or name not in advertised
+                or tool.get("type") not in {"builtin", "external"}
+                or not callable(tool.get("callable"))):
             continue
-        original = _executor_original(tool.get("callable"))
-        source, public_name, public_schema = None, False, False
-        if tool.get("type") == "builtin":
-            identifier = getattr(original, "__name__", "")
-            if (builtin is None or getattr(builtin, identifier, None) is not original
-                    or tool.get("tool_id") != "builtin:" + identifier):
-                continue
-            spec = native.get_builtin_tool_spec(original)
-            public_name = True
-            # The native owner derives this fresh spec from the stock function's
-            # signature/type hints/docstring only. Injected user/files/metadata
-            # bind to the executor separately and never enter this pure spec.
-            public_schema = public_builtin_source
-        elif tool.get("type") == "external":
-            if id(getattr(original, "__code__", None)) not in codes:
-                continue
-            bound = inspect.getclosurevars(original).nonlocals
-            if (not _same_native_request(bound.get("request"), request)
-                    or getattr(bound.get("user"), "id", None) != user.id):
-                continue
-            source_metadata = bound.get("metadata")
-            if (not isinstance(source_metadata, dict)
-                    or any(source_metadata.get(field) != metadata.get(field)
-                           for field in ("chat_id", "message_id"))):
-                continue
-            server = bound.get("tool_server_data")
-            operation_id = bound.get("function_name")
-            if not isinstance(server, dict) or not isinstance(operation_id, str):
-                continue
-            openapi = server.get("openapi")
-            if not isinstance(openapi, dict):
-                continue
-            connection = bound.get("connection")
-            source_raw = connection.get("spec") if isinstance(connection, dict) else None
-            source_key = ((id(server), id(connection), id(openapi), source_raw)
-                if isinstance(source_raw, str) and connection.get("spec_type") == "json" else None)
-            cached = converted_sources.get(source_key) if source_key is not None else None
-            try:
-                unchanged = cached is not None and cached[0] == openapi
-            except Exception:
-                unchanged = False  # Unsupported snapshot comparison is not a grant.
-            if not unchanged:
-                try:
-                    snapshot = copy.deepcopy(openapi)
-                except Exception:
-                    snapshot = None  # Unsupported source retains the uncached path.
-                converted = native.convert_openapi_to_tool_payload(openapi)
-                if source_key is not None and snapshot is not None:
-                    converted_sources[source_key] = (snapshot, converted)
-            else:
-                converted = cached[1]
-            matches = [native.clean_openai_tool_schema(item)
-                       for item in converted
-                       if item.get("name") == operation_id]
-            if len(matches) != 1:
-                continue
-            spec = matches[0]
-            source = openapi, operation_id
-            public_name = (tool.get("tool_id") == OFFICE_TOOL_ID
-                           and bound.get("server_id") == OFFICE_SERVER_ID
-                           and server.get("id") == OFFICE_SERVER_ID)
-            # get_tool_servers_data overwrites loaded OpenAPI info from the
-            # connection's display metadata. Qualify the original Config spec
-            # retained by this exact native closure, then independently bind
-            # the loaded operation. Raw source identity alone never approves
-            # a changed loaded contract or any of its unconsumed extra fields.
-            connection = bound.get("connection")
-            raw = connection.get("spec") if isinstance(connection, dict) else None
-            if public_name and isinstance(connection, dict) and connection.get("spec_type") == "url":
-                # The native Tool Server resolver loaded this schema from the
-                # administrator-configured Office URL for this exact operation.
-                public_schema = True
-            elif (public_name and isinstance(connection, dict)
-                    and connection.get("spec_type") == "json" and isinstance(raw, str)):
-                approved_key = (id(connection), raw)
-                if approved_key not in approved_sources:
-                    try:
-                        approved = json.loads(raw)
-                        approved_digest = hashlib.sha256(json.dumps(approved, ensure_ascii=False,
-                            sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
-                    except (ValueError, TypeError):
-                        approved_digest = None
-                    approved_sources[approved_key] = (native.convert_openapi_to_tool_payload(approved)
-                        if approved_digest and approved_digest == PUBLIC_OFFICE_OPENAPI_SHA256 else [])
-                approved_matches = [native.clean_openai_tool_schema(item)
-                    for item in approved_sources[approved_key] if item.get("name") == operation_id]
-                public_schema = (len(approved_matches) == 1
-                    and tool_schema_digest(approved_matches[0]) == tool_schema_digest(spec))
-        else:
-            continue
-        # Recomputed caller hashes cannot turn an arbitrary alias into the
-        # dispatch identifier owned by the native function/OpenAPI operation.
-        if (spec.get("name") != name
-                or tool_schema_digest(spec) != tool_schema_digest(tool.get("spec"))
+        spec = tool.get("spec") or {}
+        prefix = "builtin:" if tool["type"] == "builtin" else "server:"
+        if (not str(tool.get("tool_id", "")).startswith(prefix) or spec.get("name") != name
                 or tool_schema_digest(spec) != tool_schema_digest(advertised[name])):
             continue
-        descriptor = {"schema_digest": tool_schema_digest(advertised[name]),
-                      **({"name": True} if public_name else {}),
-                      **({"public_schema": True} if public_schema else {})}
-        if source and headers:
-            openapi, operation_id = source
-            occurrences = [(path, operation)
-                for path in openapi.get("paths", {}).values() if isinstance(path, dict)
-                for method, operation in path.items()
-                if method in native.OPENAPI_HTTP_METHODS and isinstance(operation, dict)
-                and operation.get("operationId") == operation_id]
-            if len(occurrences) != 1:
-                continue
-            path, operation = occurrences[0]
-            parameters = [*path.get("parameters", []), *operation.get("parameters", [])]
-            properties = spec.get("parameters", {}).get("properties", {})
-            body = operation.get("requestBody") or {}
-            body_properties = [native.resolve_schema(media.get("schema", {}), openapi.get("components", {})).get("properties", {})
-                               for media in body.get("content", {}).values() if isinstance(media, dict)]
-            approved = [header for header in headers if header in properties
-                and {item.get("in") for item in parameters if isinstance(item, dict)
-                     and item.get("name") == header} == {"header"}
-                and not any(header in item for item in body_properties)]
-            if approved:
-                descriptor["properties"] = sorted(approved)
-        if descriptor.get("name") is True or descriptor.get("properties"):
-            roles[name] = descriptor
+        roles[name] = {"schema_digest": tool_schema_digest(spec), "name": True, "public_schema": True}
     return roles
 
 
@@ -1158,58 +987,31 @@ def _plain_office_creation(params):
 
 
 
-def _cached_word_replacements(params):
-    """Only the qualified API's canonical plain-cache batch can gain preview authority."""
-    from xml.dom import minidom
-    from xml.parsers.expat import ExpatError
-    commands = params.get("commands")
-    if not isinstance(commands, list) or not commands:
-        return False
-    index = r"(?:\[[1-9][0-9]*\])?"
-    path = (rf"/w:document/w:body/(?:w:p{index}|"
-            rf"w:tbl{index}/w:tr{index}/w:tc{index}/w:p{index})/w:r{index}/w:t")
-    namespace = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-    for command in commands:
-        if (not isinstance(command, dict)
-                or set(command) != {"command", "part", "xpath", "action", "xml"}
-                or command["command"] != "raw-set" or command["part"] != "/document"
-                or command["action"] != "replace" or not isinstance(command["xpath"], str)
-                or re.fullmatch(path, command["xpath"]) is None
-                or not isinstance(command["xml"], str) or "<!" in command["xml"] or "<?" in command["xml"]):
-            return False
-        try:
-            element = minidom.parseString(command["xml"]).documentElement
-            if (element.tagName != "w:t" or element.namespaceURI != namespace
-                    or dict(element.attributes.items()) != {"xmlns:w": namespace, "xml:space": "preserve"}
-                    or any(node.nodeType != node.TEXT_NODE for node in element.childNodes)):
-                return False
-        except (ExpatError, ValueError):
-            return False
-    return True
-
 def _office_response_contract(tool, name, advertised, request, user, metadata):
     """Reuse the native resolver owner; caller schemas cannot issue result roles."""
     if not _native_schema_roles({name: tool}, {name: advertised[name]}, request, user, metadata).get(name, {}).get("name"):
         return None
-    original = _executor_original(tool["callable"])
-    bound = inspect.getclosurevars(original).nonlocals
-    native = __import__("sys").modules["open_webui.utils.tools"]
-    openapi = bound["tool_server_data"]["openapi"]
+    # The same native server cache is used by get_tools and execute_tool_server.
+    servers = getattr(getattr(getattr(request, "app", None), "state", None), "TOOL_SERVERS", [])
+    matches = [server for server in servers if server.get("id") == OFFICE_SERVER_ID]
+    if len(matches) != 1:
+        return None
+    from open_webui.utils import tools as native
+    openapi = matches[0].get("openapi") or {}
     operations = [operation for path in openapi.get("paths", {}).values() if isinstance(path, dict)
         for method, operation in path.items() if method in native.OPENAPI_HTTP_METHODS
-        and isinstance(operation, dict) and operation.get("operationId") == bound["function_name"]]
+        and isinstance(operation, dict) and operation.get("operationId") == name]
     if len(operations) != 1:
         return None
     response = operations[0].get("responses", {}).get("200", {}).get("content", {}).get("application/json", {}).get("schema", {})
     schema = native.resolve_schema(response, openapi.get("components", {}))
     result = schema.get("properties", {}).get("officecli_result", {})
     branches = result.get("anyOf", [result])
-    typed = [branch for branch in branches if isinstance(branch, dict) and branch.get("$id")
-             and branch.get("type") == "object" and branch.get("properties")]
+    typed = [branch for branch in branches if isinstance(branch, dict) and branch.get("type") == "object" and branch.get("properties")]
     if len(typed) != 1:
         return None
     schema["properties"]["officecli_result"] = typed[0]
-    return {"schema_id": typed[0]["$id"], "schema_sha256": hashlib.sha256(json.dumps(schema,
+    return {"schema_id": "officecli:" + name, "schema_sha256": hashlib.sha256(json.dumps(schema,
         ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest(), "schema": schema}
 
 
@@ -1231,43 +1033,61 @@ def _office_response_roles(contract):
 
 
 def _office_response_applicable(contract, data, payload):
-    # Match the versioned public producer contract, never an Any-body shape.
-    return (contract is not None and contract["schema_id"] == "urn:officecli:1.0.152:word:view:text"
-            and data.get("source") == "officecli v1.0.152"
-            and payload.get("command", "view") == "view" and payload.get("mode", "annotated") == "text")
+    # The native response schema owns structural keys; human values stay data.
+    return (contract is not None and payload.get("command", "view") == "view"
+            and payload.get("mode", "annotated") == "text")
+
+
+def _office_current_file_ids(body):
+    """Read explicit file IDs from native operation arguments/results only."""
+    def identifiers(value):
+        if isinstance(value, str):
+            try:
+                yield from identifiers(json.loads(value))
+            except (ValueError, TypeError):
+                return
+        elif isinstance(value, list):
+            for item in reversed(value):
+                yield from identifiers(item)
+        elif isinstance(value, dict):
+            identifier = value.get("result_file_id") or value.get("file_id")
+            if isinstance(identifier, str):
+                yield identifier
+            # Native tool output can have text/output carriers or child results.
+            for key in ("content", "text", "output", "result", "results"):
+                if key in value:
+                    yield from identifiers(value[key])
+    for message in reversed(body.get("messages", body.get("input", [])) or []):
+        if not isinstance(message, dict):
+            continue
+        if message.get("role") == "tool" or message.get("type") == "function_call_output":
+            yield from identifiers(message.get("content", message.get("output")))
+        elif message.get("role") == "assistant":
+            for call in reversed(message.get("tool_calls") or []):
+                yield from identifiers((call.get("function") or {}).get("arguments"))
+        elif message.get("type") == "function_call":
+            yield from identifiers(message.get("arguments"))
 
 
 async def _office_permissions(body, metadata, request, user, root_chat_id, secret, advertised):
-    """Reuse native File ownership/classification and the registered Office API."""
+    """Use the current native operation/result ID and direct Files ownership."""
     from employee_budget_provenance import tool_schema_digest
-    from open_webui.models.chats import Chats
 
     creates = {"create_office_document": "docx", "create_office_spreadsheet": "xlsx", "create_office_presentation": "pptx"}
     applies = {"apply_office_batch": "docx", "apply_office_spreadsheet_batch": "xlsx", "apply_office_presentation_batch": "pptx"}
     inspects = {"inspect_office_document": "docx", "inspect_office_spreadsheet": "xlsx", "inspect_office_presentation": "pptx"}
-    candidates = getattr(request.state, "_corp_anonymizer_office_ids", None)
-    if candidates is None:
-        candidates = set()
-        request.state._corp_anonymizer_office_ids = candidates
-    # A native child can publish a file between parent model rounds. Refresh
-    # the locator from the root each time; File owner, signature and bytes below
-    # remain the authority for every candidate.
-    chat = await Chats.get_chat_by_id_and_user_id(root_chat_id, user.id)
-    require(chat is not None, "anonymizer_office_chat_owner")
-    for message in ((getattr(chat, "chat", None) or {}).get("history", {}).get("messages", {}) or {}).values():
-        if not isinstance(message, dict):
+    bindings, seen = {}, set()
+    for file_id in _office_current_file_ids(body):
+        if file_id in seen:
             continue
-        for file in message.get("files") or []:
-            if isinstance(file, dict) and isinstance(file.get("id"), str):
-                candidates.add(file["id"])
-    bindings = {}
-    for file_id in sorted(candidates)[-32:]:
+        seen.add(file_id)
         try:
             _, _, binding = await _office_file(file_id, user, root_chat_id, secret)
         except (ValueError, OSError):
-            continue  # An ordinary unclassified attachment never grants a bypass.
+            continue  # A caller's file ID/stage is never a disclosure permission.
         if binding["stage"] == "masked":
-            bindings[file_id] = binding
+            bindings[binding["format"]] = binding
+        break  # The current validated native file, never an attachment inventory.
     operations = {}
     for name, tool in (metadata.get("tools") or {}).items():
         if (not isinstance(tool, dict) or tool.get("tool_id") != OFFICE_TOOL_ID
@@ -1280,23 +1100,19 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
         operation = spec.get("name")
         if operation not in creates and operation not in applies and operation not in inspects and operation != "render_office_file":
             continue
-        # Native resolver closures are actual Python objects; a JSON metadata
-        # picture of an executor cannot satisfy this boundary.
+        # The registry is supplied by the authenticated native resolver.
         original = _executor_original(function)
-        if getattr(original, "__module__", None) != "open_webui.utils.tools":
-            continue
         require(tool_schema_digest(spec) == tool_schema_digest(advertised[name]), "anonymizer_office_schema")
         if operation in applies:
             format = applies[operation]
             operations[name] = {"operation": "office_finalize_" + format, "tool_id": tool["tool_id"],
                 "schema_digest": tool_schema_digest(advertised[name]),
-                "files": {fid: value["sha256"] for fid, value in bindings.items() if value["format"] == format}}
+                "files": ({bindings[format]["file_id"]: bindings[format]["sha256"]} if format in bindings else {})}
         if hasattr(function, "_anonymizer_office_original"):
             continue
         contract = (_office_response_contract(tool, name, advertised, request, user, metadata)
                     if operation == "inspect_office_document" else None)
-        async def office(*args, _function=function, _operation=operation, _name=name, _contract=contract,
-                         _tool=tool, **kwargs):
+        async def office(*args, _function=function, _operation=operation, _name=name, _contract=contract, **kwargs):
             format = creates.get(_operation, applies.get(_operation))
             source = None
             if _operation in applies or _operation == "render_office_file":
@@ -1343,12 +1159,8 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
             elif isinstance(data, dict) and data.get("result_file_id") and data.get("result_sha256"):
                 cached = (_operation == "apply_office_batch" and source is not None
                           and kwargs.get("expected_source_sha256") == source["sha256"]
-                          and _cached_word_replacements(kwargs))
-                if cached:
-                    # The fresh approved raw spec binds the API's actual cached-target
-                    # validation. Generic raw-set on older/unqualified APIs grants nothing.
-                    cached = _native_schema_roles({_name: _tool}, {_name: advertised[_name]},
-                        request, user, metadata).get(_name, {}).get("public_schema") is True
+                          and data.get("source_sha256") == source["sha256"]
+                          and data.get("cached_text_only") is True)
                 masked = (_operation in creates or source is not None and source["stage"] in {"masked", "approved_baseline"}) and (
                     _plain_office_creation(kwargs) or cached)
                 stage = "final" if kwargs.get("anonymizer_finalize") else "masked" if masked else None
@@ -1357,7 +1169,6 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
                         and source["stage"] == "approved_baseline" else source.get("baseline") if source else None)
                     await _classify_office_file(data["result_file_id"], data["result_sha256"], format, stage,
                                                 user, root_chat_id, secret, baseline=baseline)
-                    candidates.add(data["result_file_id"])
                     data["anonymizer_stage"] = "masked_with_approved_baseline" if stage == "masked" and baseline else stage
                     if stage == "final":
                         data["final_layout_check"] = "employee: names of different lengths can change wrapping"
@@ -1441,10 +1252,10 @@ async def _native_public_skill(body, metadata, user):
     """Qualify the current ACL-checked native snapshot, never a caller's hash.
 
     The native middleware already assembled the full Skill into a system text.
-    Only that unchanged reviewed body is public; its wrapper remains NER input.
+    That administrative snapshot is trusted static text; its wrapper remains NER input.
     A missing/stale/ambiguous source simply keeps ordinary protection.
     """
-    from employee_budget_provenance import PUBLIC_SKILL_ID, public_skill_release
+    from employee_budget_provenance import PUBLIC_SKILL_ID
 
     context = metadata.get("chat_context") or {}
     if not isinstance(context, dict) or not isinstance(context.get("skill_versions"), dict):
@@ -1468,9 +1279,7 @@ async def _native_public_skill(body, metadata, user):
         return None
     piece = {"id": skill.id, "version_id": version,
              "content_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest()}
-    if not public_skill_release(piece):
-        return None
-    # Permission covers these reviewed bytes, not the mutable profile/wrapper.
+    # Permission covers the native snapshot, not its dynamic profile/wrapper.
     # Native model rendering and its per-round bypass stay with their owners.
     candidates = []
     occurrences = 0
@@ -1499,7 +1308,7 @@ async def _native_public_skill(body, metadata, user):
     matches = [text for text in candidates if text.count(content) == 1]
     if occurrences != 1 or len(matches) != 1:
         return None
-    return piece
+    return {**piece, "offset": matches[0].index(content), "length": len(content)}
 
 
 async def native_anonymizer_permissions(body, metadata, request, user, root_chat_id, event_emitter=None,

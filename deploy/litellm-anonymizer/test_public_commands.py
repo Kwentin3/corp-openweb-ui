@@ -39,7 +39,7 @@ def owners():
 
 def bound_state(protocol):
     verb = {"type": "string", "enum": ["raw-set", "set"]}
-    item = {"$id": "urn:officecli:1.0.152:batch:item", "type": "object",
+    item = {"type": "object",
             "properties": {"command": copy.deepcopy(verb), "op": copy.deepcopy(verb)}}
     schema = {"name": "apply_office_batch", "parameters": {"type": "object", "properties": {
         "commands": {"type": "array", "items": item}}}}
@@ -105,27 +105,21 @@ def test_untrusted_schema_or_missing_producer_grants_nothing_and_drift_fails_clo
         guard._public_command_values({"commands": [{"command": "Иванов"}]}, state, "apply_office_batch")
 
 
-@pytest.mark.parametrize("verb", ["unknown", "Иванов", "[[ORG:7:AAAAAAAAAAAAA]]", 13])
-def test_unknown_or_masked_command_cannot_acquire_a_protocol_binding(verb):
-    guard, protocol = owners()
-    state = bound_state(protocol)
-    with pytest.raises(ContextUnavailable, match="Команда"):
-        guard._record_protocol(state, "call", "apply_office_batch",
-                               json.dumps({"commands": [{"command": verb}]}))
-    assert not state.session.raw_calls and not state.protocol_calls
-
-
-def test_schema_path_constants_and_same_word_in_source_json_stay_dynamic():
+def test_schema_literals_keep_their_native_position_and_unknown_values_stay_dynamic():
     guard, protocol = owners()
     state = bound_state(protocol)
     item = state.tool_schemas["apply_office_batch"]["parameters"]["properties"]["commands"]["items"]
     item["properties"]["path"] = {"type": "string", "const": "/body"}
     state.scope["schema_roles"]["apply_office_batch"]["schema_digest"] = protocol.tool_schema_digest(state.tool_schemas["apply_office_batch"])
-    raw = json.dumps({"commands": [{"command": "raw-set", "path": "/body"}]})
-    with pytest.raises(ContextUnavailable, match="исходное"):
-        guard._record_protocol(state, "call", "apply_office_batch", raw)
+    value = {"commands": [{"command": "raw-set", "path": "/body", "text": "Ivanov"}]}
+    literals = guard._public_command_values(value, state, "apply_office_batch")
+    assert literals == {("commands", 0, "command"): "raw-set", ("commands", 0, "path"): "/body"}
+    unknown = {"commands": [{"command": "unknown", "path": "dynamic path"}]}
+    assert guard._public_command_values(unknown, state, "apply_office_batch") == {}
     slots = []
-    value = {"commands": [{"command": "raw-set"}]}
+    guard._argument_strings([unknown], slots, state, "apply_office_batch", [], [])
+    assert any(slot[1] == "command" and slot[2] == "unknown" for slot in slots)
+    slots = []
     guard._strings([value], 0, slots, json_context=True)
     assert any(slot[1] == "command" and slot[2] == "raw-set" for slot in slots)
 
@@ -137,9 +131,8 @@ def test_existing_typed_word_find_replace_survives_union_without_granting_its_te
     state.session.token("set", "ORG")
     person = state.session.token("Иванов", "PER")
     parameters = state.tool_schemas["apply_office_batch"]["parameters"]
-    batch = parameters["properties"]["commands"]["items"]
-    word = {"$id": "urn:officecli:1.0.152:word:set:body:find-replace",
-            "type": "object", "properties": {
+    batch = {"type": "object", "additionalProperties": True}
+    word = {"type": "object", "properties": {
                 "command": {"type": "string", "const": "set", "enum": ["set"]},
                 "path": {"type": "string", "const": "/body", "enum": ["/body"]},
                 "props": {"type": "object", "properties": {

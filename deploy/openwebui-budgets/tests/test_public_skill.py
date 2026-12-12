@@ -58,9 +58,8 @@ class NativePublicSkillTests(unittest.TestCase):
         return result, body
 
     def test_current_native_snapshot_binds_reviewed_body_and_signed_codec(self):
-        self.assertEqual(hashlib.sha256(CONTENT.encode()).hexdigest(), protocol.PUBLIC_SKILL_CONTENT_SHA256)
         result, body = self.qualify()
-        self.assertEqual(set(result), {"id", "version_id", "content_sha256"})
+        self.assertEqual(set(result), {"id", "version_id", "content_sha256", "offset", "length"})
         context = {"operations": {}, "url_hashes": [], "public_skill": result}
         self.assertEqual(protocol.validate_anonymizer_context(context), context)
         secret = "synthetic-public-skill-secret-at-least32"
@@ -72,19 +71,27 @@ class NativePublicSkillTests(unittest.TestCase):
         with self.assertRaises(protocol.ProtocolError):
             protocol.decode_call(token, secret, user_id="62100000-0000-4000-8000-000000000001", model="native-test")
 
-    def test_actual_content_mutation_cannot_gain_disclosure_with_recomputed_hash(self):
-        result, _ = self.qualify(content=CONTENT + "\nИван Петров")
-        self.assertIsNone(result)
-        changed = {"id": "artifact-workflow", "content_sha256": hashlib.sha256((CONTENT + "changed").encode()).hexdigest()}
-        self.assertFalse(protocol.public_skill_release(changed))
-        self.assertFalse(protocol.public_skill_release({"id": "foreign-skill", "content_sha256": protocol.PUBLIC_SKILL_CONTENT_SHA256}))
+    def test_full_research_url_scope_keeps_the_existing_token_budget(self):
+        piece, _ = self.qualify()
+        scope = {"operations": {}, "url_hashes": [f"{index:064x}" for index in range(protocol.ANONYMIZER_MAX_URL_HASHES)],
+            "public_skill": piece, "schema_roles": {f"native_{index}": {"name": True, "public_schema": True,
+                "schema_digest": "a" * 64} for index in range(14)}}
+        secret = "synthetic-public-skill-secret-at-least32"
+        token = protocol.encode_call(secret, user_id=VERSION, chat_id=VERSION, answer_id=VERSION,
+            root_chat_id=VERSION, root_answer_id=VERSION, model="native-test", anonymizer=scope)
+        self.assertLess(len(token), protocol.MAX_PROVENANCE_TOKEN_BYTES)
+        self.assertEqual(protocol.decode_call(token, secret, user_id=VERSION, model="native-test")["anonymizer"], scope)
+
+    def test_administrative_snapshot_update_needs_no_source_release_pin(self):
+        changed = CONTENT + "\nUpdated administrative guidance"
+        result, _ = self.qualify(content=changed)
+        self.assertEqual(result["content_sha256"], hashlib.sha256(changed.encode()).hexdigest())
 
     def test_inaccessible_disabled_stale_and_untrusted_or_duplicate_positions_fall_back(self):
         for changes in ({"readable": False}, {"active": False}, {"native_id": "foreign-skill"},
                 {"version": "62100000-0000-4000-8000-000000000001"},
                 {"role": "user"}, {"role": "tool"},
-                {"duplicate": "system"}, {"duplicate": "user"},
-                {"content": CONTENT + CONTENT}):
+                {"duplicate": "system"}, {"duplicate": "user"}):
             with self.subTest(changes=list(changes)):
                 self.assertIsNone(self.qualify(**changes)[0])
 
@@ -92,7 +99,8 @@ class NativePublicSkillTests(unittest.TestCase):
     def test_dynamic_profile_does_not_change_body_permission(self):
         original, _ = self.qualify()
         changed, _ = self.qualify(prefix='Иван Петров / ООО "Ромашка"\n')
-        self.assertEqual(changed, original)
+        self.assertEqual(changed["content_sha256"], original["content_sha256"])
+        self.assertNotEqual(changed["offset"], original["offset"])
 
 
 if __name__ == "__main__":

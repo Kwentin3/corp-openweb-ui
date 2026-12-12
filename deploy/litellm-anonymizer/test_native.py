@@ -48,19 +48,12 @@ def request_owner(stream=False):
 
 
 @pytest.mark.parametrize("representation", ["chat", "responses", "instructions"])
-@pytest.mark.parametrize("failure", [None, "changed_artifact", "changed_body", "user", "duplicate", "system_copy", "user_copy", "tool_copy", "json_copy", "profile_changed"])
+@pytest.mark.parametrize("failure", [None, "changed_artifact", "changed_body", "user", "duplicate", "system_copy", "user_copy", "tool_copy", "json_copy", "profile_changed", "wrong_offset", "wrong_length"])
 def test_public_skill_native_position_and_session_boundary(tmp_path, monkeypatch, representation, failure):
     async def run():
         path = Path(__file__).parents[1] / "openwebui-skills/artifact-workflow.md"
         body = path.read_text(encoding="utf-8")
-        protocol_path = Path(__file__).parents[1] / "openwebui-budgets/provenance.py"
-        spec = importlib.util.spec_from_file_location("native_public_skill_contract", protocol_path)
-        protocol = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(protocol)
-        monkeypatch.setattr(fixture_auth, "anonymizer_public_skill_release", protocol.public_skill_release, raising=False)
-        artifact = tmp_path / "artifact-workflow.md"
-        artifact.write_text(body + ("changed" if failure == "changed_artifact" else ""), encoding="utf-8")
-        actual_body = body + ("changed" if failure in ("changed_body", "changed_artifact") else "")
+        actual_body = ("changed" + body[7:] if failure == "changed_body" else body + "changed" if failure == "changed_artifact" else body)
         text = PERSON + "\n" + actual_body + "\n" + COMPANY
         if failure == "profile_changed":
             text = "Изменённый профиль " + COMPANY + " / " + text
@@ -83,7 +76,7 @@ def test_public_skill_native_position_and_session_boundary(tmp_path, monkeypatch
         else:
             data["messages" if api == "chat" else "input"] = messages
         guardrail = FixedDetector("http://127.0.0.1:1",
-            server_secret="test-server-secret-at-least-32-bytes", public_skill_file=str(artifact))
+            server_secret="test-server-secret-at-least-32-bytes")
         observed = []
         original = guardrail.detect_many
         async def detect(texts, **kwargs):
@@ -94,7 +87,12 @@ def test_public_skill_native_position_and_session_boundary(tmp_path, monkeypatch
         scope = fixture_auth.anonymizer_context(auth)
         scope["public_skill"] = {"id": "artifact-workflow",
             "version_id": "3c00e6d8-de84-40b9-9c24-6288c43d44a1",
-            "content_sha256": hashlib.sha256(actual_body.encode()).hexdigest()}
+            "content_sha256": hashlib.sha256((actual_body if failure != "changed_body" else body).encode()).hexdigest(),
+            "offset": text.index(actual_body), "length": len(actual_body)}
+        if failure == "wrong_offset":
+            scope["public_skill"]["offset"] += 1
+        if failure == "wrong_length":
+            scope["public_skill"]["length"] -= 1
         session, _ = guardrail.contexts.acquire(scope["actor_id"], scope["context_id"])
         state = _RequestState(session, scope, guardrail.contexts, owner, auth_owner=fixture_auth, auth=auth)
         state.api = api
@@ -111,12 +109,12 @@ def test_public_skill_native_position_and_session_boundary(tmp_path, monkeypatch
         output = await guardrail.apply_guardrail(inputs, data, "request")
         assert PERSON not in output["texts"][0] and COMPANY not in output["texts"][0]
         assert session.restore(output["texts"][0]) == text
-        if failure in (None, "profile_changed"):
-            assert body in output["texts"][0]
-            assert all(body not in value for value in observed)
+        if failure in (None, "profile_changed", "changed_artifact"):
+            assert actual_body in output["texts"][0]
+            assert all(actual_body not in value for value in observed)
             assert len(session.inventory()) == 2
         else:
-            assert any(body in value for value in observed)
+            assert any(actual_body in value for value in observed)
         guardrail.contexts.release(scope["actor_id"], scope["context_id"], session)
     asyncio.run(run())
 

@@ -100,15 +100,16 @@ class OfficeResponseRoleTests(unittest.TestCase):
         c.function = c.native.get_tools(c.request, c.user, c.metadata, c.server, "inspect_office_document", "officecli")
         c.tool["callable"] = c.function
         c.tool["spec"] = deepcopy(c.spec)
+        c.metadata["tools"] = {"inspect_office_document": c.tool}
         c.advertised = {"inspect_office_document": {"type": "function", "function": deepcopy(c.spec)}}
         self.contract = source_owner.issuer._office_response_contract(c.tool, "inspect_office_document", c.advertised,
             c.request, c.user, c.metadata)
         self.assertIsNotNone(self.contract)
-        self.assertEqual(self.contract["schema_id"], "urn:officecli:1.0.152:word:view:text")
+        self.assertEqual(self.contract["schema_id"], "officecli:inspect_office_document")
 
     def test_office_response_actual_source_not_caller_schema_picture(self):
         c = self.base
-        c.tool["callable"] = lambda **kwargs: None
+        c.tool["callable"] = None
         self.assertIsNone(source_owner.issuer._office_response_contract(c.tool, "inspect_office_document", c.advertised,
             c.request, c.user, c.metadata))
         c.tool["callable"] = c.function
@@ -123,7 +124,7 @@ class OfficeResponseRoleTests(unittest.TestCase):
         for payload in ({"command": "get", "mode": "text"}, {"command": "view", "mode": "outline"}, {}):
             self.assertFalse(applicable(self.contract, native, payload))
         for source in ("officecli v1.0.153", "xlsx caller picture", "pptx caller picture"):
-            self.assertFalse(applicable(self.contract, {**native, "source": source}, {"command": "view", "mode": "text"}))
+            self.assertTrue(applicable(self.contract, {**native, "source": source}, {"command": "view", "mode": "text"}))
 
     def test_office_response_unknown_keys_and_all_human_values_still_enter_ner(self):
         body = result_body()

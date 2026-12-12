@@ -413,6 +413,7 @@ def test_apply_uses_native_file_result_and_preserves_source_bytes() -> None:
         },
         json={
             "output_name": "document-updated.docx",
+            "cached_text_only": True,  # Caller metadata cannot issue the server result.
             "commands": [{"command": "set", "path": "/body/p[1]", "props": {"text": "updated"}}],
         },
     )
@@ -421,6 +422,7 @@ def test_apply_uses_native_file_result_and_preserves_source_bytes() -> None:
     body = response.json()
     assert body["result_file_id"] == "result-file-id"
     assert body["source_bytes_preserved"] is True
+    assert body["cached_text_only"] is False
     assert body["bounded_processes_completed"] is True
     assert body["source_file_id"] == "resolved-file-id"
     assert [call[0] for call in files.calls] == ["resolve", "download", "download", "upload", "attach"]

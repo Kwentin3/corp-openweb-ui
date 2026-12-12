@@ -66,7 +66,6 @@ class OfficeCliWordTextData(_NativeObject):
 class OfficeCliWordTextEnvelope(_NativeObject):
     model_config = ConfigDict(
         strict=True, extra="allow",
-        json_schema_extra={"$id": "urn:officecli:1.0.152:word:view:text"},
     )
     success: Literal[True]
     data: OfficeCliWordTextData

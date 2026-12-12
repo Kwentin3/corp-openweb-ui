@@ -523,6 +523,7 @@ def test_cached_raw_draft_checks_real_zip_and_preserves_unrequested_content(muta
         assert response.status_code >= 400 and files.uploaded is None
     else:
         assert response.status_code == 200, response.text
+        assert response.json()["cached_text_only"] is True
         with ZipFile(BytesIO(files.uploaded_bytes)) as result:
             doc = ET.fromstring(result.read('word/document.xml'))
             assert next(doc.iter(word + 'default')).get(word + 'val') == 'Original role'

@@ -63,35 +63,30 @@ Tool syntax is classified by its native owner, not by a list of NER exceptions.
 JSON Schema meta-schemas and subresources identify keyword positions and valid
 `schema.type` tokens; the same bytes in a user property/default/example remain
 data. The existing OpenWebUI issuer can add optional `schema_roles` to the signed
-context for actual stock builtin or registered Office dispatch names and native
-forwarded-session header properties. Auth and the native prehook bind each role
-to the full current tool-schema digest. These roles do not grant restoration of
-original arguments. Descriptions, defaults, examples, arbitrary external names,
-user properties and values retain normal detection; caller flags cannot grant
-roles. For an immutable contract whose native issuer separately establishes
-external-disclosure permission, `public_schema` plus the signed actual schema
-digest covers exactly `name`, `description`, `parameters` and `strict`. Those
-fields remain in the model context without detection or Session additions.
-Wrapper extras, changed/unrecognized contracts and dynamic values remain
-protected. Server origin alone grants no disclosure permission. Machine keys
-and public identifiers keep their original bytes.
+context for the ACL-resolved native builtin and administrator-configured Tool
+Server schemas. The issuer binds the actual advertised schema to that registry.
+Trusted schema text and enum/const protocol literals remain unchanged; runtime
+arguments, additional fields and results still receive normal protection. Native
+tool permissions and operation-specific restoration checks continue to apply.
+The Office adapter passes native batch dictionaries to OfficeCLI for verb
+validation; it does not mirror the CLI dispatcher as a manual verb enum. Typed
+Word find/replace and cached-text replacement fields describe their existing
+semantic operations. The cached form declares raw-set, /document and replace as
+control constants; xpath and xml remain protected document data. The existing
+Office API validates actual cached nodes before/after the CLI and returns
+cached_text_only. WebUI uses that native result with the verified source
+snapshot and native File owner/stage; caller flags cannot classify a file.
+There is no second XPath/XML validator in WebUI or the proxy.
 
-The reviewed `artifact-workflow` body also has a narrow source permission. The
-native issuer checks the active readable Skill and its current snapshot/version
-against the reviewed content pin. Its existing signed context carries only the
-Skill ID, native version and body SHA. The gateway requires the canonical
-read-only file at `/app/public-artifact-workflow.md` (declared in the existing
-anonymizer Compose overlay), the matching body pin and exactly one eligible
-native system/developer/instructions occurrence. The same bytes in user/tool
-slots or duplicate raw/decoded copies do not inherit that permission.
-
-Only this body is excluded from NER and Session additions; its bytes remain in
-the model request. Surrounding profile, wrapper, metadata and history remain
-protected, including content appended later by native model/tool-loop handling.
-There is no prediction, removal or normalization of that dynamic content.
-Missing/changed artifacts or invalid source/position bindings keep normal NER.
-This is one reviewed immutable release, not a general Skill or server-origin
-exemption. Requalify the permission when its canonical content changes.
+The deployed artifact-workflow Skill is read through the native ACL/current
+snapshot owner. Its existing signed descriptor locates and hashes the exact snapshot text
+already present in the native instruction. The gateway reads those same bytes
+without a second file mount, duplicate text payload, or frozen source pin.
+Exactly one eligible system/developer/instructions occurrence can be excluded
+from detection. User/tool copies, duplicate occurrences, dynamic wrappers,
+profiles, metadata and history remain protected. Administrative updates require
+no separate anonymizer release pin. An absent or mismatched snapshot receives
+normal detection.
 
 The actual configured `user_custom_auth` must expose its trusted
 `anonymizer_context(native_auth)` and `anonymizer_tool_digest(schema)` accessors.

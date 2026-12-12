@@ -1,7 +1,6 @@
 """Public native Word body batch contract; no app, CLI, Files, or NER."""
 import ast
 from copy import deepcopy
-from enum import StrEnum
 import json
 from pathlib import Path
 import re
@@ -17,8 +16,7 @@ from pydantic import (
 def http_models():
     source = Path(__file__).parents[1] / "officecli_openapi_proof/app.py"
     names = {"NativeDocxReference", "WordBodyFindReplaceProps",
-             "WordBodyFindReplaceCommand", "ApplyOfficeBatchRequest",
-             "NativeBatchVerb", "NativeBatchCommand",
+             "WordBodyFindReplaceCommand", "WordCachedTextReplaceCommand", "ApplyOfficeBatchRequest",
              "_retain_batch_item_json", "_translate_official_prop_alias"}
     nodes = [node for node in ast.parse(source.read_text(encoding="utf-8")).body
              if isinstance(node, (ast.ClassDef, ast.FunctionDef)) and node.name in names
@@ -79,10 +77,9 @@ class WordBodyBatchTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             self.request.model_validate({"output_name": "result.docx", "commands": ["set"]})
 
-    def test_only_versioned_structural_constants_are_declared(self):
+    def test_only_structural_constants_are_declared(self):
         schema = self.request.model_json_schema()
         command = schema["$defs"]["WordBodyFindReplaceCommand"]
-        self.assertEqual(command["$id"], "urn:officecli:1.0.152:word:set:body:find-replace")
         self.assertEqual(command["properties"]["command"]["const"], "set")
         self.assertEqual(command["properties"]["path"]["const"], "/body")
         self.assertEqual(command["properties"]["command"]["enum"], ["set"])
@@ -96,36 +93,27 @@ class WordBodyBatchTests(unittest.TestCase):
         self.assertNotIn("Иванов", props["properties"])
         self.assertEqual(schema["properties"]["commands"]["minItems"], 1)
         self.assertEqual(schema["properties"]["commands"]["maxItems"], 64)
-        native = schema["$defs"]["NativeBatchCommand"]
-        self.assertEqual(native["$id"], "urn:officecli:1.0.152:batch:item")
-        self.assertEqual(native["anyOf"], [{"required": ["command"]}, {"required": ["op"]}])
-        self.assertTrue(native["additionalProperties"])
-        self.assertEqual(set(native["properties"]), {"command", "op"})
-        self.assertEqual(schema["$defs"]["NativeBatchVerb"]["enum"], [
-            "meta", "get", "query", "set", "add", "import", "remove",
-            "move", "swap", "view", "raw", "raw-set", "add-part", "validate"])
 
-    def test_complete_native_verb_vocabulary_aliases_case_and_extra_data_are_retained(self):
+    def test_cached_text_schema_exposes_only_existing_control_constants(self):
         schema = self.request.model_json_schema()
-        for verb in schema["$defs"]["NativeBatchVerb"]["enum"]:
-            for key in ("command", "op"):
-                item = {key: verb.upper(), "path": "/Иванов", "xml": "ООО Пример",
-                        "props": {"text": "Иван Петров", "number": 13}, "future": [False, None]}
-                before = deepcopy(item)
-                result = self.request.model_validate({"output_name": "result.docx", "commands": [item]})
-                self.assertIs(result.commands[0], item)
-                self.assertEqual(result.model_dump(exclude_unset=True)["commands"], [before])
-        both = {"op": "RAW-SET", "command": "SeT", "props": {"text": "Иванов"}}
-        result = self.request.model_validate({"output_name": "result.docx", "commands": [both]})
-        self.assertEqual(list(result.commands[0]), list(both))
+        cached = schema["$defs"]["WordCachedTextReplaceCommand"]["properties"]
+        for key, value in (("command", "raw-set"), ("part", "/document"), ("action", "replace")):
+            self.assertEqual(cached[key]["const"], value)
+            self.assertEqual(cached[key]["enum"], [value])
+        for key in ("xpath", "xml"):
+            self.assertEqual(cached[key]["type"], "string")
+            self.assertNotIn("const", cached[key])
+            self.assertNotIn("enum", cached[key])
 
-    def test_unknown_or_missing_native_verbs_are_refused_without_coercing_source(self):
-        for item in ({"command": "Иванов"}, {"op": "future-verb"}, {"xml": "raw-set"},
-                     {"command": None}, {"command": 13}):
-            before = deepcopy(item)
-            with self.assertRaises(ValidationError):
-                self.request.model_validate({"output_name": "result.docx", "commands": [item]})
-            self.assertEqual(item, before)
+    def test_native_cli_remains_the_verb_validator_without_rewriting_http_json(self):
+        # The adapter passes arbitrary native items through. OfficeCLI owns
+        # command availability/validation, including commands added on upgrade.
+        for item in ({"command": "future-verb"}, {"op": "RAW-SET"}, {"command": None}, {"xml": "raw-set"}):
+            original = deepcopy(item)
+            result = self.request.model_validate({"output_name": "result.docx", "commands": [item]})
+            self.assertIs(result.commands[0], item)
+            self.assertEqual(result.model_dump(exclude_unset=True)["commands"], [original])
+            self.assertEqual(item, original)
 
 
 if __name__ == "__main__":

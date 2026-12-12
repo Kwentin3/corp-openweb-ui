@@ -248,7 +248,7 @@ class CorporateAnonymizer(CustomGuardrail):
 
     def __init__(self, detector_url=None, server_secret=None, detector_token=None, detector_ca_file=None,
                  allow_http_loopback=False, context_ttl=1800, context_max_bytes=33554432,
-                 context_max_items=128, public_skill_file="/app/public-artifact-workflow.md", **kwargs):
+                 context_max_items=128, **kwargs):
         detector_url = detector_url or os.environ.get("ANONYMIZER_API_URL")
         server_secret = server_secret or os.environ.get("ANONYMIZER_MAPPING_SECRET")
         detector_token = detector_token or os.environ.get("ANONYMIZER_API_TOKEN")
@@ -256,7 +256,6 @@ class CorporateAnonymizer(CustomGuardrail):
         if not isinstance(server_secret, str) or len(server_secret.encode("utf-8")) < 32:
             raise ValueError("Anonymizer requires a server secret of at least 32 bytes")
         self.server_secret = server_secret.encode("utf-8")
-        self.public_skill_file = public_skill_file
         if not isinstance(detector_token, str) or len(detector_token) < 32:
             raise ValueError("Anonymizer requires the detector transport bearer")
         self.detector_token = detector_token
@@ -927,19 +926,12 @@ class CorporateAnonymizer(CustomGuardrail):
     def _public_skill_parts(self, inputs, data, state, texts, slots):
         """Split one qualified instruction for NER only; preserve model input.
 
-        The body comes from the declared canonical read-only artifact. The
-        authenticated issuer supplies its ACL/current-version source binding.
+        The body is already in the native instruction. The authenticated issuer
+        locates and binds its ACL/current-version Skill snapshot.
         No user/tool/history copy, JSON decoy or duplicate can inherit it.
         """
         piece = state.scope.get("public_skill")
-        release = getattr(state.auth_owner, "anonymizer_public_skill_release", None)
-        if not piece or not callable(release) or not release(piece):
-            return None
-        try:
-            body = Path(self.public_skill_file).read_text(encoding="utf-8")
-        except (OSError, TypeError, UnicodeError):
-            return None
-        if not body or hashlib.sha256(body.encode("utf-8")).hexdigest() != piece["content_sha256"]:
+        if not isinstance(piece, dict):
             return None
         try:
             messages, mappings, offset = self._native_text_mapping(inputs, data, state)
@@ -948,10 +940,19 @@ class CorporateAnonymizer(CustomGuardrail):
         eligible = ([0] if offset else [])
         eligible.extend(index for index, (message_index, _) in enumerate(mappings, offset)
             if _get(messages[message_index], "role") in {"system", "developer"})
-        matches = [index for index in eligible if texts[index].count(body) == 1]
-        if len(matches) != 1 or sum(text.count(body) for text in texts) != 1:
+        offset, length = piece.get("offset"), piece.get("length")
+        if type(offset) is not int or type(length) is not int or offset < 0 or length <= 0:
             return None
-        index = matches[0]
+        matches = []
+        for index in eligible:
+            candidate = texts[index][offset:offset + length]
+            if len(candidate) == length and hashlib.sha256(candidate.encode("utf-8")).hexdigest() == piece.get("content_sha256"):
+                matches.append((index, candidate))
+        if len(matches) != 1:
+            return None
+        index, body = matches[0]
+        if sum(text.count(body) for text in texts) != 1:
+            return None
         # The existing JSON extractor may decode nested user copies. Count its
         # actual NER slots too, and only split an intact native instruction.
         matching = [n for n, slot in enumerate(slots)
@@ -1095,7 +1096,7 @@ class CorporateAnonymizer(CustomGuardrail):
 
     @staticmethod
     def _public_command_values(value, state, name):
-        """Project only the pinned CLI DTO's finite verb fields, never source data."""
+        """Project literal enum/const values from the actual signed native schema."""
         role = state.scope.get("schema_roles", {}).get(name, {})
         if (role.get("public_schema") is not True or role.get("name") is not True
                 or getattr(state, "checkpoint_producer", None) is None):
@@ -1120,17 +1121,12 @@ class CorporateAnonymizer(CustomGuardrail):
                 return
             if isinstance(current, dict):
                 properties = node.get("properties", {})
-                if node.get("$id") == "urn:officecli:1.0.152:batch:item":
-                    if not any(current.get(field) is not None for field in ("command", "op")):
-                        raise ContextUnavailable("Не задана команда проверенной схемы OfficeCLI.")
-                    for field in ("command", "op"):
-                        actual = current.get(field)
-                        if actual is None:
-                            continue
-                        # The native batch DTO and ExecuteBatchItem accept the
-                        # same case-insensitive command/op aliases. Keep wire spelling.
-                        if not isinstance(actual, str) or actual.lower() not in finite(properties.get(field)):
-                            raise ContextUnavailable("Команда не соответствует проверенной схеме OfficeCLI.")
+                # enum/const values belong to the trusted native protocol schema.
+                # Ordinary strings, additional maps and source text stay dynamic.
+                for field in current.keys() & properties.keys():
+                    actual = current[field]
+                    values = finite(properties[field])
+                    if isinstance(actual, str) and actual.lower() in {value.lower() for value in values}:
                         literals[path + (field,)] = actual
                 for field in current.keys() & properties.keys():
                     visit(properties[field], current[field], path + (field,))
