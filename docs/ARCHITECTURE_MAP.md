@@ -266,7 +266,7 @@ seen-v11 прошёл106/106, реквизиты53/53, extra0,052%, controls0; �
 независимая приёмка. Первый новый independent FINAL на231:114/117, RF53/55, identity61/62, extra2,05% — FAIL. Raw/gold/критерии сохранены; причинные исправления отдельного кандидата не переименовывают этот итог.
 Production/OFF не изменены. Исходная линия и pins — в
 [отчёте кандидата](reports/2026-12-05/GOAL623_SM_NATIVE_QUALITY_CANDIDATE.md).
-**Текущий source-кандидат12.12:** настроенные серверные builtin/Office Tool Server
+**Текущий source-кандидат13.12:** настроенные серверные builtin/Office Tool Server
 schemas и постоянный протокол доверенные; SHA релизов/байткода, ручной список
 CLI-глаголов и версионные URN для их допуска сняты. Signed digest по-прежнему
 связывает роль с фактической advertised schema. Skill ACL/current snapshot
@@ -282,6 +282,16 @@ Session пишет полный v2 snapshot активной ветки; native 
 Office API+WebUI/proxy+native OpenAPI refresh поставляются вместе; старый cached
 schema может оставить raw-set→ORG отказ. Native history adapter и v2 reader/writer
 также обновляются совместно; rollback сохраняет совместимый reader для выданных v2.
+В защищённом Office-режиме действующий native Filter прямо выдаёт те же две
+служебные инструкции, которые добавляет сам. Existing issuer передаёт их точные
+позиции одним bounded signed context; Guardrail сохраняет их вместе с public Skill.
+Динамическое описание Skill и рабочие данные остаются под NER, без whitelist слов
+и доверия роли целиком. Закрытый native прогон13.12 сохранил обе инструкции,
+полный контекст3ролей/40tools и controls;20 проверенных вымышленных PII скрыты,
+обычная дата договора сохранена. Это не ответ реальной LLM или готовый документ.
+Image inputs не менялись: согласованно обновляются существующие mounts и native
+Function; native anonymizer_workflow=True нужен для локальной финализации.
+
 Source/integration acceptance, image и живой пользовательский путь различаются;
 production privacy OFF. Последующие срезы06–07.12 — **историческая квалификация**,
 а не действующее требование старых SHA/URN/дублирующего Skill bind.
