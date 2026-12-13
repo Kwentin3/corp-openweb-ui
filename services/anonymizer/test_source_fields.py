@@ -2044,5 +2044,47 @@ class SourceSemanticBoundaryTest(unittest.TestCase):
 
 
 
+class NativeAddressIndexTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from address_recognizer import NatashaAddressRecognizer
+
+        cls.recognizer = NatashaAddressRecognizer()
+
+    def test_leading_zero_postcodes_keep_native_address_spans(self):
+        for address in (
+            '000001, г. Учебный, ул. Примерная, д. 1',
+            '000002, г. Учебный, ул. Макетная, д. 2',
+        ):
+            with self.subTest(address=address):
+                text = f'Один и тот же адрес для юридического, фактического и почтового: {address}.'
+                spans = self.recognizer.analyze(text, ['LOCATION'])
+                self.assertTrue(any(text[r.start:r.end] == address[:6] for r in spans))
+                covered = {i for r in spans for i in range(r.start, r.end)}
+                start = text.index(address)
+                self.assertTrue(all(start + i in covered for i, c in enumerate(address) if c.isalnum()))
+
+    def test_ordinary_six_digit_ids_and_amounts_are_not_address_parts(self):
+        for text, values in (
+            ('Адрес уточняется; номер заказа 000731; сумма 004200 рублей.', ('000731', '004200')),
+            ('Адрес: г. Киров, ул. Учебная, д. 42; номер заказа 123456; сумма 654321 рублей.',
+             ('123456', '654321')),
+            ('Адрес: 000731, г. Киров, ул. Учебная, д. 42; номер заказа 000731; сумма 004200 рублей.',
+             ('000731', '004200')),
+            ('Адрес: 004200, г. Киров, ул. Учебная, д. 42; номер заказа 000731; сумма 004200 рублей.',
+             ('000731', '004200')),
+        ):
+            with self.subTest(text=text):
+                spans = self.recognizer.analyze(text, ['LOCATION'])
+                for value in values:
+                    start = text.rindex(value)
+                    self.assertFalse(any(r.start < start + len(value) and start < r.end for r in spans))
+
+    def test_native_regular_postcode_is_preserved(self):
+        text = 'Адрес: 654321, г. Киров, ул. Учебная, д. 42'
+        spans = self.recognizer.analyze(text, ['LOCATION'])
+        self.assertTrue(any(text[r.start:r.end] == '654321' for r in spans))
+
+
 if __name__ == "__main__":
     unittest.main()

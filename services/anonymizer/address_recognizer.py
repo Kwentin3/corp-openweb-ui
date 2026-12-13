@@ -23,15 +23,22 @@ class NatashaAddressRecognizer(EntityRecognizer):
 
     def load(self):
         from natasha.extractors import Extractor
-        from natasha.grammars.addr import ADDR_PART, ADDR_VALUE, LETTER, AddrPart, Building, Room
+        from natasha.grammars.addr import (
+            ADDR_PART, ADDR_VALUE, INT, LETTER, AddrPart, Building, Index, Room,
+        )
         from pymorphy3 import MorphAnalyzer
         from yargy import and_, not_, or_, rule
-        from yargy.predicates import gram, normalized
+        from yargy.predicates import gram, length_eq, normalized
         from yargy.relations import gnc_relation
 
         self.morph = self.morph or MorphAnalyzer()
         # Native Room/AddrPart facts and number grammar preserve the same
         # extractor result shape and untouched source coordinates.
+        # Natasha bounds Index numerically to 100000..999999. Retain the
+        # printed six-digit value, including leading zeros, in its native fact;
+        # the structured-address gate below still rejects isolated IDs/amounts.
+        index = rule(and_(INT, length_eq(6))).interpretation(Index.value)
+        index = index.interpretation(Index).interpretation(AddrPart.value)
         unit_value = or_(ADDR_VALUE, LETTER)
         unit = rule(
             or_(*(rule(normalized(kind)).interpretation(Room.type.const(kind))
@@ -52,7 +59,7 @@ class NatashaAddressRecognizer(EntityRecognizer):
             unit_value.interpretation(Building.number).optional(),
         ).interpretation(Building).interpretation(AddrPart.value)
         self.extractor = Extractor(
-            or_(ADDR_PART, unit, building).interpretation(AddrPart), self.morph
+            or_(ADDR_PART, index, unit, building).interpretation(AddrPart), self.morph
         )
 
     def analyze(self, text, entities, nlp_artifacts=None):
