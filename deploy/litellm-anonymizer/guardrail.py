@@ -923,48 +923,60 @@ class CorporateAnonymizer(CustomGuardrail):
             raise ContextUnavailable("Не найдено точное поле проверенного результата файла.")
         return trusted
 
-    def _public_skill_parts(self, inputs, data, state, texts, slots):
-        """Split one qualified instruction for NER only; preserve model input.
+    def _instruction_parts(self, inputs, data, state, texts, slots):
+        """Split qualified native instruction spans for NER; preserve input.
 
-        The body is already in the native instruction. The authenticated issuer
-        locates and binds its ACL/current-version Skill snapshot.
-        No user/tool/history copy, JSON decoy or duplicate can inherit it.
+        The issuer binds the existing administrative Skill/Filter values.
+        No user/tool/history copy, JSON decoy or duplicate can inherit them.
         """
-        piece = state.scope.get("public_skill")
-        if not isinstance(piece, dict):
-            return None
+        pieces = [state.scope[key] for key in ("public_skill", "office_instruction")
+                  if isinstance(state.scope.get(key), dict)]
+        if not pieces:
+            return []
         try:
             messages, mappings, offset = self._native_text_mapping(inputs, data, state)
         except ContextUnavailable:
-            return None
+            return []
         eligible = ([0] if offset else [])
         eligible.extend(index for index, (message_index, _) in enumerate(mappings, offset)
             if _get(messages[message_index], "role") in {"system", "developer"})
-        offset, length = piece.get("offset"), piece.get("length")
-        if type(offset) is not int or type(length) is not int or offset < 0 or length <= 0:
-            return None
-        matches = []
-        for index in eligible:
-            candidate = texts[index][offset:offset + length]
-            if len(candidate) == length and hashlib.sha256(candidate.encode("utf-8")).hexdigest() == piece.get("content_sha256"):
-                matches.append((index, candidate))
-        if len(matches) != 1:
-            return None
-        index, body = matches[0]
-        if sum(text.count(body) for text in texts) != 1:
-            return None
-        # The existing JSON extractor may decode nested user copies. Count its
-        # actual NER slots too, and only split an intact native instruction.
-        matching = [n for n, slot in enumerate(slots)
-                    if slot[0] is texts and slot[1] == index and slot[2] == texts[index]]
-        if len(matching) != 1 or sum(slot[2].count(body) for slot in slots) != 1:
-            return None
-        position = matching[0]
-        original = slots[position]
-        before, _, after = original[2].partition(body)
-        parts = [before, body, after]
-        slots[position:position + 1] = [(parts, n, parts[n], *original[3:]) for n in (0, 2)]
-        return index, parts
+        qualified = {}
+        for piece in pieces:
+            offset, length = piece.get("offset"), piece.get("length")
+            if type(offset) is not int or type(length) is not int or offset < 0 or length <= 0:
+                continue
+            matches = []
+            for index in eligible:
+                candidate = texts[index][offset:offset + length]
+                if len(candidate) == length and hashlib.sha256(candidate.encode("utf-8")).hexdigest() == piece.get("content_sha256"):
+                    matches.append((index, candidate))
+            if len(matches) != 1:
+                continue
+            index, body = matches[0]
+            if sum(text.count(body) for text in texts) != 1:
+                continue
+            # Count the existing JSON extractor's decoded copies too. Split
+            # only an intact native instruction, never an extracted data slot.
+            matching = [n for n, slot in enumerate(slots)
+                        if slot[0] is texts and slot[1] == index and slot[2] == texts[index]]
+            if len(matching) != 1 or sum(slot[2].count(body) for slot in slots) != 1:
+                continue
+            qualified.setdefault(matching[0], []).append((offset, offset + length, body))
+        result = []
+        for position, spans in sorted(qualified.items(), reverse=True):
+            spans.sort()
+            if any(left[1] > right[0] for left, right in zip(spans, spans[1:])):
+                continue
+            original = slots[position]
+            parts, cursor = [], 0
+            for start, end, body in spans:
+                parts.extend((original[2][cursor:start], body))
+                cursor = end
+            parts.append(original[2][cursor:])
+            slots[position:position + 1] = [(parts, n, parts[n], *original[3:])
+                                            for n in range(0, len(parts), 2)]
+            result.append((original[1], parts))
+        return result
 
     @staticmethod
     def _response_key_roles(value, descriptor):
@@ -1411,7 +1423,7 @@ class CorporateAnonymizer(CustomGuardrail):
                 _set(function, "arguments", self._arguments(raw, state, name=_get(function, "name")))
         if masking:
             self._extra_strings(request_data, slots)
-            public_piece = self._public_skill_parts(inputs, request_data, state, result["texts"], slots)
+            instruction_parts = self._instruction_parts(inputs, request_data, state, result["texts"], slots)
             originals = [slot[2] for slot in slots]
             numeric_types = []
             for container, key, *_ in slots:
@@ -1448,8 +1460,7 @@ class CorporateAnonymizer(CustomGuardrail):
                     container[key] = changed
                 else:
                     _set(container, key, changed)
-            if public_piece is not None:
-                index, parts = public_piece
+            for index, parts in instruction_parts:
                 result["texts"][index] = "".join(parts)
             for container, key, parts, encoded in content_json:
                 container[key] = "".join((encoded[index] if part == json.loads(encoded[index]) else

@@ -47,9 +47,10 @@ def request_owner(stream=False):
     return owner
 
 
+@pytest.mark.parametrize("static_owner", ["public_skill", "office_instruction"])
 @pytest.mark.parametrize("representation", ["chat", "responses", "instructions"])
 @pytest.mark.parametrize("failure", [None, "changed_artifact", "changed_body", "user", "duplicate", "system_copy", "user_copy", "tool_copy", "json_copy", "profile_changed", "wrong_offset", "wrong_length"])
-def test_public_skill_native_position_and_session_boundary(tmp_path, monkeypatch, representation, failure):
+def test_public_skill_native_position_and_session_boundary(tmp_path, monkeypatch, representation, failure, static_owner):
     async def run():
         path = Path(__file__).parents[1] / "openwebui-skills/artifact-workflow.md"
         body = path.read_text(encoding="utf-8")
@@ -85,14 +86,17 @@ def test_public_skill_native_position_and_session_boundary(tmp_path, monkeypatch
         guardrail.detect_many = detect
         auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
         scope = fixture_auth.anonymizer_context(auth)
-        scope["public_skill"] = {"id": "artifact-workflow",
+        scope[static_owner] = {"id": "artifact-workflow",
             "version_id": "3c00e6d8-de84-40b9-9c24-6288c43d44a1",
             "content_sha256": hashlib.sha256((actual_body if failure != "changed_body" else body).encode()).hexdigest(),
             "offset": text.index(actual_body), "length": len(actual_body)}
+        if static_owner == "office_instruction":
+            scope[static_owner].pop("id")
+            scope[static_owner].pop("version_id")
         if failure == "wrong_offset":
-            scope["public_skill"]["offset"] += 1
+            scope[static_owner]["offset"] += 1
         if failure == "wrong_length":
-            scope["public_skill"]["length"] -= 1
+            scope[static_owner]["length"] -= 1
         session, _ = guardrail.contexts.acquire(scope["actor_id"], scope["context_id"])
         state = _RequestState(session, scope, guardrail.contexts, owner, auth_owner=fixture_auth, auth=auth)
         state.api = api

@@ -74,7 +74,9 @@ class NativePublicSkillTests(unittest.TestCase):
     def test_full_research_url_scope_keeps_the_existing_token_budget(self):
         piece, _ = self.qualify()
         scope = {"operations": {}, "url_hashes": [f"{index:064x}" for index in range(protocol.ANONYMIZER_MAX_URL_HASHES)],
-            "public_skill": piece, "schema_roles": {f"native_{index}": {"name": True, "public_schema": True,
+            "public_skill": piece,
+            "office_instruction": {key: piece[key] for key in ("content_sha256", "offset", "length")},
+            "schema_roles": {f"native_{index}": {"name": True, "public_schema": True,
                 "schema_digest": "a" * 64} for index in range(14)}}
         secret = "synthetic-public-skill-secret-at-least32"
         token = protocol.encode_call(secret, user_id=VERSION, chat_id=VERSION, answer_id=VERSION,
@@ -101,6 +103,85 @@ class NativePublicSkillTests(unittest.TestCase):
         changed, _ = self.qualify(prefix='Иван Петров / ООО "Ромашка"\n')
         self.assertEqual(changed["content_sha256"], original["content_sha256"])
         self.assertNotEqual(changed["offset"], original["offset"])
+
+
+class NativeOfficeInstructionTests(unittest.TestCase):
+    def qualify(self, *, active=True, native_id="officecli_auto_attach_filter",
+                native_type="filter", workflow=True, role="system", duplicate=None,
+                changed_source=False, prefix="private profile\n", content=None):
+        office = load("native_office_instruction_fixture",
+                     HERE.parent / "openwebui-functions/officecli_auto_attach_filter.py")
+        module = office.Filter()
+        text = office.OFFICECLI_INSTRUCTION if content is None else content
+        module.officecli_instruction = text + "changed" if changed_source else text
+        owner = SimpleNamespace(id=native_id, type=native_type, is_active=active)
+        calls = []
+        async def get_function(identifier):
+            self.assertEqual(identifier, "officecli_auto_attach_filter")
+            return owner
+        request = object()
+        async def cached(actual_request, identifier, *, function):
+            self.assertIs(actual_request, request)
+            self.assertIs(function, owner)
+            calls.append(identifier)
+            return module, None, None
+        functions = ModuleType("open_webui.models.functions")
+        functions.Functions = SimpleNamespace(get_function_by_id=get_function)
+        plugin = ModuleType("open_webui.utils.plugin")
+        plugin.get_function_module_from_cache = cached
+        body = {"messages": [{"role": role, "content": prefix + text + "\nprivate wrapper"}]}
+        if duplicate:
+            body["messages"].append({"role": duplicate, "content": text})
+        with patch.dict(sys.modules, {"open_webui.models.functions": functions,
+                                     "open_webui.utils.plugin": plugin}):
+            result = asyncio.run(issuer._native_office_instruction(
+                body, {"officecli_native_workflow": workflow}, request))
+        return result, body, calls
+
+    def test_native_active_filter_value_and_signed_codec(self):
+        span, body, calls = self.qualify()
+        self.assertEqual(calls, ["officecli_auto_attach_filter"])
+        self.assertEqual(set(span), {"content_sha256", "offset", "length"})
+        context = {"operations": {}, "url_hashes": [], "office_instruction": span}
+        secret = "synthetic-office-instruction-secret32"
+        token = protocol.encode_call(secret, user_id=VERSION, chat_id=VERSION,
+            answer_id=VERSION, root_chat_id=VERSION, root_answer_id=VERSION,
+            model="native-test", anonymizer=context)
+        self.assertEqual(protocol.decode_call(token, secret, user_id=VERSION,
+            model="native-test")["anonymizer"], context)
+        for changes in ({"offset": True}, {"offset": -1}, {"length": 0},
+                        {"length": 65537}, {"content_sha256": "caller"}):
+            with self.subTest(changes=changes), self.assertRaises(protocol.ProtocolError):
+                protocol.validate_anonymizer_context({**context, "office_instruction": {**span, **changes}})
+
+    def test_missing_inactive_foreign_changed_and_copied_source_stays_protected(self):
+        for changes in ({"active": False}, {"native_id": "foreign-filter"},
+                        {"native_type": "pipe"}, {"workflow": False},
+                        {"changed_source": True}, {"role": "user"}, {"role": "tool"},
+                        {"duplicate": "system"}, {"duplicate": "user"}):
+            with self.subTest(changes=changes):
+                self.assertIsNone(self.qualify(**changes)[0])
+
+    def test_native_owner_update_and_private_wrapper_need_no_source_pin(self):
+        original, _, _ = self.qualify()
+        moved, _, _ = self.qualify(prefix="private updated wrapper\n")
+        changed, _, _ = self.qualify(content="Updated administrative protocol")
+        self.assertEqual(original["content_sha256"], moved["content_sha256"])
+        self.assertNotEqual(original["offset"], moved["offset"])
+        self.assertNotEqual(original["content_sha256"], changed["content_sha256"])
+
+    def test_inlet_uses_the_same_direct_native_value(self):
+        office = load("native_office_inlet_fixture",
+                     HERE.parent / "openwebui-functions/officecli_auto_attach_filter.py")
+        owner = office.Filter()
+        owner.officecli_instruction = "Updated native administrative protocol"
+        body = {"model": owner.valves.target_model_ids.split(",")[0],
+                "messages": [{"role": "system", "content": "private profile"}]}
+        metadata = {}
+        asyncio.run(owner.inlet(body, metadata))
+        self.assertIn(owner.officecli_instruction, body["messages"][0]["content"])
+        self.assertNotIn(office.OFFICECLI_INSTRUCTION, body["messages"][0]["content"])
+        self.assertTrue(metadata["officecli_native_workflow"])
 
 
 if __name__ == "__main__":

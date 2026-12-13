@@ -259,7 +259,7 @@ def office_instruction(source):
     require(isinstance(source, bytes), "office_instruction_source")
     source = source.replace(b"\r\n", b"\n")
     require(sha256(source).hexdigest() ==
-            "9edf90bfa7bab3c75d7d8d794ea39761dff3b4b14c7d985270b47b15235affe1",
+            "5eb7f7064ceecea08afc1829d335061f6beaf313c03b3553d94ecdfebd8862c9",
             "office_instruction_source")
     names = {"OFFICECLI_INSTRUCTION_MARKER", "OFFICECLI_INSTRUCTION"}
     nodes = [n for n in ast.parse(source).body if isinstance(n, ast.Assign)

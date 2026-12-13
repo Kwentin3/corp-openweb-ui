@@ -1281,8 +1281,14 @@ async def _native_public_skill(body, metadata, user):
         return None
     piece = {"id": skill.id, "version_id": version,
              "content_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest()}
-    # Permission covers the native snapshot, not its dynamic profile/wrapper.
-    # Native model rendering and its per-round bypass stay with their owners.
+    span = _native_instruction_span(body, content)
+    return {**piece, **span} if span else None
+
+
+def _native_instruction_span(body, content):
+    """Bind only one exact native instruction, never its dynamic wrapper."""
+    if not isinstance(content, str) or not content:
+        return None
     candidates = []
     occurrences = 0
     def strings(value):
@@ -1310,7 +1316,29 @@ async def _native_public_skill(body, metadata, user):
     matches = [text for text in candidates if text.count(content) == 1]
     if occurrences != 1 or len(matches) != 1:
         return None
-    return {**piece, "offset": matches[0].index(content), "length": len(content)}
+    return {"content_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+            "offset": matches[0].index(content), "length": len(content)}
+
+
+
+async def _native_office_instruction(body, metadata, request):
+    """Use the existing active administrative Filter's own instruction value."""
+    if metadata.get("officecli_native_workflow") is not True:
+        return None
+    from open_webui.models.functions import Functions
+    from open_webui.utils.plugin import get_function_module_from_cache
+
+    identifier = "officecli_auto_attach_filter"
+    owner = await Functions.get_function_by_id(identifier)
+    if (owner is None or owner.id != identifier or owner.type != "filter"
+            or owner.is_active is not True):
+        return None
+    try:
+        module, _, _ = await get_function_module_from_cache(request, identifier, function=owner)
+        return _native_instruction_span(body, getattr(module, "officecli_instruction", None))
+    except Exception:
+        # An unavailable optional source keeps normal protection.
+        return None
 
 
 async def native_anonymizer_permissions(body, metadata, request, user, root_chat_id, event_emitter=None,
@@ -1365,6 +1393,7 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
 
     schema_roles = _native_schema_roles(resolved, advertised, request, user, metadata)
     public_skill = await _native_public_skill(body, metadata, user)
+    office_instruction = await _native_office_instruction(body, metadata, request)
     approved = getattr(request.state, "_corp_anonymizer_urls", None)
     if approved is None:
         approved = set()
@@ -1459,6 +1488,7 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
     return validate_anonymizer_context({"operations": operations, "url_hashes": sorted(approved),
         **({"schema_roles": schema_roles} if schema_roles else {}),
         **({"public_skill": public_skill} if public_skill else {}),
+        **({"office_instruction": office_instruction} if office_instruction else {}),
         **({"trusted_inputs": trusted_inputs} if trusted_inputs else {}),
         **({"inventory": sorted(history["inventory"]), "protocol_calls": history["protocol_calls"],
              "continuity": history["continuity"],
