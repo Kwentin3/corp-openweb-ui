@@ -195,23 +195,24 @@ jobs:
           assert location == Path("/app/officecli_openapi_proof/app.py"), location
           schema = runtime.app.openapi()
           components = schema["components"]["schemas"]
-          verbs = [verb.value for verb in runtime.NativeBatchVerb]
-          assert len(verbs) == 14, verbs
-          assert components["NativeBatchVerb"]["enum"] == verbs
-          batch = components["NativeBatchCommand"]
-          assert batch["$id"] == "urn:officecli:1.0.152:batch:item"
-          assert batch["additionalProperties"] is True
-          assert batch["anyOf"] == [{"required": ["command"]}, {"required": ["op"]}]
-          for field in ("command", "op"):
-              assert {"$ref": "#/components/schemas/NativeBatchVerb"} in batch["properties"][field]["anyOf"]
           word = components["WordBodyFindReplaceCommand"]
           assert word["properties"]["command"]["const"] == "set"
           assert word["properties"]["path"]["const"] == "/body"
           word_value = {"command": "set", "path": "/body", "props": {"find": "{{Name}}", "replace": "Example"}}
           assert runtime.WordBodyFindReplaceCommand.model_validate(word_value).model_dump() == word_value
-          item = components["ApplyOfficeBatchRequest"]["properties"]["commands"]["items"]
+          cached = components["WordCachedTextReplaceCommand"]
+          for field, value in (("command", "raw-set"), ("part", "/document"), ("action", "replace")):
+              assert cached["properties"][field]["const"] == value
+          commands = components["ApplyOfficeBatchRequest"]["properties"]["commands"]
+          assert commands["minItems"] == 1 and commands["maxItems"] == 64
+          item = commands["items"]
           assert {"$ref": "#/components/schemas/WordBodyFindReplaceCommand"} in item["anyOf"]
-          assert {"$ref": "#/components/schemas/NativeBatchCommand"} in item["anyOf"]
+          assert {"$ref": "#/components/schemas/WordCachedTextReplaceCommand"} in item["anyOf"]
+          assert {"additionalProperties": True, "type": "object"} in item["anyOf"]
+          # The installed CLI owns native verbs; public transport retains JSON.
+          values = [word_value, {"command": "future-verb", "data": [1, True, None]}]
+          request = runtime.ApplyOfficeBatchRequest.model_validate({"output_name": "probe.docx", "commands": values})
+          assert request.model_dump(exclude_unset=True)["commands"] == values
           canonical = json.dumps(schema, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
           root = Path("/evidence")
           (root / "openapi.json").write_bytes(canonical)
@@ -223,7 +224,7 @@ jobs:
                   assert versions[name] == expected, (name, versions[name], expected)
           metadata = {"openapi_sha256": sha256(canonical).hexdigest(), "python": platform.python_version(),
                       "versions": versions, "app_location": str(location),
-                      "app_sha256": sha256(location.read_bytes()).hexdigest(), "batch_verbs": verbs}
+                      "app_sha256": sha256(location.read_bytes()).hexdigest(), "batch_item_schema": item}
           (root / "runtime-schema.json").write_text(json.dumps(metadata, ensure_ascii=False, sort_keys=True, indent=2) + "\n", encoding="utf-8")
           print("OfficeCLI runtime OpenAPI SHA256:", metadata["openapi_sha256"])
           PY
