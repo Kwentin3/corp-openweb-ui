@@ -3212,6 +3212,12 @@ live-user-outcome-20261210; секреты и task-private Compose в Git не �
 
 ## 12.12.2026 — пересмотр первой демонстрации и расчёт до расходов
 
+**Историческая оценка:** сумма8.9048608USD и её округление до$9 отозваны13.12.
+Наблюдаемый native HTTP transport допускает вторую попытку независимо от
+Router retries=0; дополнительно установлен отдельный долгий cache-write тариф.
+Актуальные условия и расчёт приведены в разделе13.12 ниже. Дата и исходный
+расчёт12.12 сохранены как история, без финансового разрешения.
+
 Это обновление существующего плана, **не разрешение запускать модели**.
 Прежние три хода, заданный музейный URL, только Luna, 28 leaves и предложенные
 $20 не являются планом новой демонстрации. Исторические запросы/результаты не
@@ -3410,3 +3416,153 @@ bind только на gateway task Docker bridge; затем точная UID/c
 по-прежнему не разрешены. Сначала требуется связный source-кандидат, обязательный
 CI/qualified images и согласованная ресурсная активация. Это разрешение не
 закрывает native Search/absoluteURL/open-source приёмку или полный GOAL.
+
+## 13.12.2026 — native две модели, HTTP-повторы и готовый configuration handoff
+
+Это продолжение того же восьмиходового сценария, с прежними исходником,
+историей, шаблоном, полным Office-артефактом и одним уже включённым резервом7Р
+для завершения **того же** файла. Его шаги и обязательная проверка скачанного
+DOCX/рендера не сокращены. Runtime source-основа — принятый59b5e8fa;
+полная runtime/пользовательская приёмка, качество/SLA и1C остаются открыты.
+Изменения ниже только подготовлены: конфигурация не активирована, стенд и
+SSH-окно не запущены, provider credentials и бюджеты не включены, платных
+model/provider/NN вызовов0. Обязательный CI и точные финальные образы ещё
+остаются отдельными gate; source verdict и mock transport их не заменяют.
+
+Через установленные Functions/BudgetAdminClient выполнен GET-only `/model/info`,
+а через штатный native admin API — GET `/api/models`; оба вернули200.
+Использовался уже существующий administrator, краткий JWT жил только в памяти.
+Новые actor/key/ledger записи не создавались; ранее удалённый тестовый actor
+не использовался. Фактически доступны прямые `gpt-6-luna` и `gpt-5.4-mini`.
+Mini опубликована как `openai/gpt-5.4-mini`, mode=`responses`,
+`supports_native_streaming=false`, workspace base=null, активна, без persistent
+inference params. Нативный metadata owner сообщает input272000,
+output128000, $0.75/$4.50 заM, cached input$0.075/M, regional multiplier1.1.
+Это доступность deployment и admin catalog, **не доказательство** доступа
+обычного пользователя сохранённого стенда.
+
+### Принятая бесплатная SDK-репетиция и сохранение входа
+
+Сохранена принятая18-case репетиция Luna ordinary/Office/OCR на существующем
+qualified Gateway: LiteLLM1.105.1, OpenAI2.33.0, HTTPX0.28.1. Полный фактический
+после-guardrail carrier из принятого R5 использован без повторной проверки R5:
+7input items, 14tools и исходные инструкции. На provider wire сохранились все
+input/tools/instructions, caps4096/16384/64000, ordinary `tool_choice=none`,
+Office `auto` и `parallel_tool_calls=false`. OCR не получает tools или историю
+основного чата. HTTP200/429/500/422 дали по одной попытке; ConnectError и
+RemoteProtocolError — по две. Тела обеих попыток идентичны. Внешнего сетевого
+provider не было: использован стандартный MockTransport в native HTTP owner.
+
+Наблюдаемый владелец повтора — `AsyncHTTPHandler.post`: после ошибки соединения
+или протокола он создаёт новую сессию и один раз повторяет POST. Это сохраняется
+при Router `num_retries=0`, SDK `max_retries=0` и отсутствии fallback. Общий
+translation retry-код для422 не является владельцем данного Responses path;
+на этом пути отдельного422-повтора не наблюдалось. Native cost owner также
+подтвердил замену ordinary input cache-write ставкой:922000токенов стоят
+0.1844USD как ordinary input либо0.2305USD как полный обычный cache write;
+эти две суммы не складываются.
+
+После установления фактической Mini route проверены только пять новых
+наблюдений: Mini success/connection/protocol и по одному success для нового
+cache default у Luna ordinary/OCR. Это не повтор18-case/R5/source review.
+Mini cap4096, `tool_choice=none`, `parallel_tool_calls=false` и полный прежний
+carrier сохранились; success дал1HTTP, connection/protocol —2HTTP. Native Mini
+cost owner вернул0.204USD input и0.018432USD output для272000/4096токенов.
+Поле cache retention заранее удалено из incoming payload: штатный Router сам
+объединил предложенный deployment `prompt_cache_retention=in_memory` с запросом
+и передал его на wire у Mini, Luna ordinary и OCR. Оно не подставлялось в mock
+handler. Пять наблюдений дали7mock HTTP dispatches, реальные provider/NN calls0.
+Все принадлежащие этим репетициям CID удалены; native transient units
+not-found/inactive, MainPID0. Приватные payload/config/evidence сохранены в
+существующем ignored `local/goal623-native-metadata/` и не публикуются.
+
+### Подготовленные native конфигурация и rollback
+
+На сохранённых конфигурациях подготовлены конкретные native bodies и обратные
+изменения, без нового runner, service, provider protocol или cost ledger:
+
+1. Gateway model list сохраняет Luna и добавляет подтверждённую Mini route.
+   Обе используют только Dummy provider credential и поддерживаемый deployment
+   `prompt_cache_retention=in_memory`. Остальные auth/callback/guardrail настройки
+   и существующий signing/checkpoint secret сохранены. Политика — native default;
+   фактический итоговый wire всё равно обязан подтвердить отсутствие override.
+2. У прямой Luna в сохранённом native ModelForm найдены три persistent override:
+   `max_tokens=12000`, `function_calling=native`, `custom_params` с parallel=false,
+   encrypted-reasoning inclusion и store=false. OCR запрещает **все** non-system
+   overrides; удаления только max_tokens недостаточно. Подготовленный native
+   model update очищает их, сохраняя возможный system, остальные metadata и ACL.
+   Подтверждённая provider vision capability явно выставляется в model metadata:
+   в сохранённой записи `vision` отсутствовал, а native OCR требует true.
+   Те же ordinary/Research/Office controls и caps перенесены в штатные
+   per-request params; общий persistent inference override не создаётся.
+3. Native Mini ModelForm имеет прямой существующий model ID, пустые persistent
+   params, vision=true и фактически объявленные production Mini cost/admin-entry
+   filter IDs. Grants используют только те же owned stage principals/permissions,
+   что Luna; чужие production ACL identities не копируются. OfficeAutoAttach
+   остаётся на Luna, восьмой ход Mini — обычный текст без Office effects.
+4. В сохранённом native connection0 список `model_ids` содержит только Luna.
+   Подготовлен список Luna+Mini с сохранением Responses/bearer/user-task headers.
+   Полный native OpenAIConfigForm требуется получать свежим GET и обновлять через
+   существующий API/settings UI, сохраняя **текущие** connection credentials.
+   Старые сохранённые ключи после их обновления не применяются.
+5. Остаются native `CHAT_RESPONSE_MAX_TOOL_CALL_ITERATIONS=6`, Tasks-off,
+   local embedding, subagents/background-off, общий anonymizer/#630 и
+   совместимый v2 reader. Только шестой ход разрешает Search/Fetch; пользователь
+   query/URL не задаёт. Восстановленный query по-прежнему не фильтруется по
+   категориям/сочетаниям/целям; ранее принятый риск и последующий remask перед
+   ordinary LLM сохраняются.
+
+Update/create/rollback bodies проверены по фактической native ModelForm JSON
+schema. Это проверка формата подготовленных изменений, не API/ACL/runtime PASS.
+Применение начинается со свежего native GET и сверки owned baseline/version.
+Rollback останавливает только принадлежащий стенд, возвращает прежний native
+connection/model state и удаляет только созданную этим изменением Mini row.
+Gateway rollback сохраняет Dummy provider credential; сохранённая byte-exact
+копия исходника не разрешает включить прежний provider key. Chats, Files,
+ledger, keys, signing/checkpoint secret и state не удаляются. При наличии v2
+данных остаётся совместимый reader; downgrade БД не входит в rollback.
+
+### Исправленный единый условный финансовый потолок
+
+Оценка12.12 **8.9048608USD/$9 отозвана**. Для прежнего числа ходов и того же
+Office-резерва остаются33logical model calls:26primary Luna+1Mini+до6повторных
+OCR. Native fresh-session retry требует консервативно учесть до66physical
+provider attempts, включая повтор уже оплаченного, но потерянного ответа.
+Tool dispatch bounds остаются18logical; partial response не разрешает повторные
+эффекты вне принятого #630 contract.
+
+Дополнительно свежий native pricing metadata содержит Luna cache-write
+ставку$0.50/M для retention выше12часов и input выше272k. У обеих моделей
+`prompt_cache_retention` — поддерживаемый параметр; установленный SDK допускает
+`in_memory`/`24h` и описывает24h default для non-ZDR. Поэтому наличие Router0
+и отсутствие явного retention поля не подтверждают меньшую сумму.
+
+Подготовлен **один кандидат17.8097216USD**, условный на фактический native
+`in_memory` wire у main/OCR/Mini, прежние пределы input/output,6раундов,
+parallel=false, отсутствие child/других paid routes, local embedding и Tasks-off:
+
+| Часть | Physical attempts | USD с прежними верхними input/output ставками |
+|---|---:|---:|
+| Luna ordinary/Research, input922000/output4096 | 24 | 5.605728 |
+| Luna Office, включая7Р, input922000/output16384 | 28 | 6.798064 |
+| Mini после reload, input272000/output4096 | 2 | 0.444864 |
+| До6OCR logical, input922000/output64000 | 12 | 3.342000 |
+| Всего | 66 | 16.190656 |
+| Native regional factor1.1, без cache-read скидок | — | **17.8097216** |
+
+Если итоговый `in_memory` не доказан, на этих же bounds дополнительная длинная
+cache-write ставка даёт альтернативную консервативную сумму
+**34.0369216USD**. Это не прибавка к17.8097216 и не второе разрешение тратить:
+меньший кандидат при потерянном retention control неприменим. Изменение цены,
+маршрута или эффективных лимитов требует STOP и пересчёта. **Ни одна сумма не
+является финансовым разрешением или hard cap общей платформы.**
+
+До запроса денег остаются exact qualified images и обязательный CI; native
+активация/readback только согласованного Dummy-provider stage; реальный
+ordinary-user catalog/ACL обеих моделей и обновлённая ToolServer schema;
+окончательные main/OCR/Mini payload/wire с `in_memory`, per-request params,
+6раундами и нулём child/paid aux; native ledger/payer readiness. Затем основной
+агент выносит владельцу один общий потолок на полный сценарий. Actual native
+Search→absolute URL→redirect HTML→href→PDF/Files/OCR, полный проверенный DOCX,
+reload и вторая модель ещё не приняты. Никакие исторические FAIL/fullGOAL пункты
+этим configuration handoff или mock результатом не переписаны в PASS.
