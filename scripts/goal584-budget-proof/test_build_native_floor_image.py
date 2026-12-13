@@ -258,6 +258,12 @@ class IdentityTests(ArtifactFixture):
 
 class BuilderCommandTests(ArtifactFixture):
     def test_actual_builder_main_commands_dockerfile_install_and_receipt_with_external_docker_doubles(self):
+        self.exercise_builder()
+
+    def test_explicit_native_builder_loads_the_same_verified_artifact_using_task_config(self):
+        self.exercise_builder('goal623-bounded')
+
+    def exercise_builder(self, builder=None):
         # Execute export/install/readback programs against disposable file copies.
         # Docker and nested test process scheduling are external boundary doubles.
         context = Path(self.directory.name) / 'main-context'
@@ -271,6 +277,10 @@ class BuilderCommandTests(ArtifactFixture):
         original_run = B.run
         actual_subprocess_run = subprocess.run
         commands = []
+        docker_config = Path(self.directory.name) / 'docker-config'
+        docker_config.mkdir()
+        build_prefix = (['docker', 'buildx', 'build', '--builder', builder, '--load']
+                        if builder else ['docker', 'build'])
         def program(script, argv=()):
             fake_pathlib = ModuleType('pathlib')
             fake_pathlib.Path = lambda value: temporary if str(value) == '/tmp/goal584-proxy_server.py' else (
@@ -300,7 +310,9 @@ class BuilderCommandTests(ArtifactFixture):
                 self.assertEqual(originals.read_bytes(), self.original[B.TARGET])
                 for name, raw in self.original.items(): self.assertEqual((context / 'original' / name).read_bytes(), raw)
                 return SimpleNamespace(returncode=0)
-            self.assertEqual(argv[:3], ['docker', 'build', '--network=none'])
+            self.assertEqual(argv[:len(build_prefix) + 1], [*build_prefix, '--network=none'])
+            if builder:
+                self.assertEqual(os.environ['DOCKER_CONFIG'], str(docker_config))
             text = (context / 'Dockerfile').read_text(encoding='utf8')
             self.assertEqual(text.splitlines()[0], 'FROM ' + I.BASE_IMAGE)
             self.assertIn('COPY LICENSE manifest.json /usr/share/doc/goal584-native-floor/', text)
@@ -318,8 +330,11 @@ class BuilderCommandTests(ArtifactFixture):
             Path(argv[argv.index('--iidfile') + 1]).write_text(image_id, encoding='ascii')
             return SimpleNamespace(returncode=0)
         stdout = io.StringIO()
+        arguments = ['builder', '--context', str(context), '--receipt', str(receipt_path)]
+        if builder:
+            arguments += ['--builder', builder, '--docker-config', str(docker_config)]
         with (patch.object(B, 'run', side_effect=run), patch.object(B.subprocess, 'run', side_effect=scheduled),
-                patch.object(sys, 'argv', ['builder', '--context', str(context), '--receipt', str(receipt_path)]), redirect_stdout(stdout)):
+                patch.dict(os.environ), patch.object(sys, 'argv', arguments), redirect_stdout(stdout)):
             B.main()
         value = json.loads(receipt_path.read_text(encoding='utf8'))
         self.assertEqual(value['image_id'], image_id)

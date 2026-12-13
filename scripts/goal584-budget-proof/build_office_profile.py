@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -44,7 +45,7 @@ def manifest(root):
         for p in paths if p.is_file()}
 
 
-def main(work, receipt, webui_only=False):
+def main(work, receipt, webui_only=False, builder=None, docker_config=None):
     repo = Path(__file__).resolve().parents[2]
     if sys.platform != 'linux':
         raise ValueError('Execution requires a separately prepared Linux CI runner')
@@ -52,6 +53,13 @@ def main(work, receipt, webui_only=False):
         raise ValueError('work-root must be a fresh absolute directory with an existing parent')
     if not receipt.is_absolute() or not receipt.resolve().is_relative_to(work) or receipt.exists():
         raise ValueError('receipt must be a fresh absolute file inside work-root')
+    if (builder is None) != (docker_config is None):
+        raise ValueError('--builder and --docker-config must be supplied together')
+    if builder is not None:
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', builder):
+            raise ValueError('Invalid Buildx builder name')
+        if not docker_config.is_absolute() or not docker_config.is_dir():
+            raise ValueError('--docker-config must be an existing absolute directory')
     head = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip()
     if os.environ.get('GITHUB_SHA', head) != head:
         raise ValueError('GITHUB_SHA differs from source HEAD')
@@ -61,8 +69,9 @@ def main(work, receipt, webui_only=False):
     (work / 'logs').mkdir()
     (work / 'home').mkdir()
     env = {'PATH': os.environ['PATH'], 'HOME': str(work / 'home'), 'LC_ALL': 'C.UTF-8',
-        'DOCKER_BUILDKIT': '1', 'DOCKER_CONFIG': str(work / 'docker-config'),
+        'DOCKER_BUILDKIT': '1', 'DOCKER_CONFIG': str(docker_config or work / 'docker-config'),
         'GIT_CONFIG_NOSYSTEM': '1', 'GIT_TERMINAL_PROMPT': '0', 'PYTHONDONTWRITEBYTECODE': '1'}
+    docker_build = ('docker', 'buildx', 'build', '--builder', builder, '--load') if builder else ('docker', 'build')
     commands = []
 
     def run(*args, cwd=repo, capture=False):
@@ -128,7 +137,7 @@ def main(work, receipt, webui_only=False):
     (work / '.build_identity').write_text(identity + '\n', encoding='ascii')
     names = ('frontend', 'webui') if webui_only else ('frontend', 'webui', 'office')
     tags = {name: f'goal584-office-{name}:{head[:12]}-{identity[:12]}' for name in names}
-    run('docker', 'build', '--platform=linux/amd64', '--target', 'frontend', '--build-context', f'media_overlay={media}',
+    run(*docker_build, '--platform=linux/amd64', '--target', 'frontend', '--build-context', f'media_overlay={media}',
         '--build-arg', f'NODE_IMAGE={NODE}', '--build-arg', f'BUILD_HASH={identity}',
         '--build-arg', f'NODE_OPTIONS={NODE_OPTIONS}',
         '--iidfile', work / 'frontend.iid', '-f', media / 'frontend.Dockerfile', '-t', tags['frontend'], upstream)
@@ -155,10 +164,10 @@ def main(work, receipt, webui_only=False):
         'sourcemap': any(name.endswith('.map') for name in files), 'build_directory': str(frontend / 'build')})
     runtime = work / 'runtime-context'
     run(sys.executable, source / INPUTS[0] / 'make_runtime_context.py', '--frontend', frontend, '--output', runtime)
-    run('docker', 'build', '--platform=linux/amd64', '--network=none', '--target', 'runtime',
+    run(*docker_build, '--platform=linux/amd64', '--network=none', '--target', 'runtime',
         '--build-arg', f'BUILD_HASH={identity}', '--iidfile', work / 'webui.iid', '-f', runtime / 'runtime.Dockerfile', '-t', tags['webui'], runtime)
     if not webui_only:
-        run('docker', 'build', '--platform=linux/amd64', '--iidfile', work / 'office.iid', '-f', source / INPUTS[4] / 'Dockerfile', '-t', tags['office'], source)
+        run(*docker_build, '--platform=linux/amd64', '--iidfile', work / 'office.iid', '-f', source / INPUTS[4] / 'Dockerfile', '-t', tags['office'], source)
     images = {}
     for name, tag in tags.items():
         frozen_id = (work / f'{name}.iid').read_text().strip()
@@ -196,5 +205,7 @@ if __name__ == '__main__':
     parser.add_argument('--work-root', required=True, type=Path)
     parser.add_argument('--receipt', required=True, type=Path)
     parser.add_argument('--webui-only', action='store_true', help='Build and inspect WebUI only; skip the Office image entirely')
+    parser.add_argument('--builder', help='Explicit existing Buildx builder; requires --docker-config')
+    parser.add_argument('--docker-config', type=Path, help='Task-owned Docker configuration for the explicit builder')
     options = parser.parse_args()
-    main(options.work_root, options.receipt, options.webui_only)
+    main(options.work_root, options.receipt, options.webui_only, options.builder, options.docker_config)
