@@ -830,6 +830,172 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "anonymizer_history_opaque_origin"):
             await issuer.native_history_context(body, self.request, self.user, CHAT, SECRET, model="foreign-model")
 
+    async def test_research_overflow_signs_empty_grant_and_retains_cold_native_history(self):
+        async def fetch_url(url):
+            return "native"
+        rows = [{"title": "Native " + str(n), "link": "https://example.org/search/" + str(n),
+                 "snippet": "Full native search snippet"} for n in range(5)]
+        async def search_web(query):
+            return json.dumps(rows)
+        tools = ModuleType("open_webui.tools")
+        tools.builtin = SimpleNamespace(search_web=search_web, fetch_url=fetch_url)
+        specs = [{"name": name, "parameters": {"type": "object"}} for name in ("search_web", "fetch_url")]
+        self.metadata["tools"] = {spec["name"]: {"tool_id": "builtin:" + spec["name"], "type": "builtin",
+            "callable": getattr(tools.builtin, spec["name"]), "spec": spec} for spec in specs}
+        schemas = [{"type": "function", "function": spec} for spec in specs]
+        schemas += [{"type": "function", "function": {"name": "unchanged_" + str(n), "parameters": {"type": "object"}}} for n in range(38)]
+        body = {"messages": [{"role": "system", "content": "All administrative instructions remain."},
+                             {"role": "developer", "content": "Preserve priority and full document context."},
+                             {"role": "user", "content": "Full document contents " + "x" * 20000}],
+                "tools": schemas, "max_tokens": 4096, "parallel_tool_calls": False}
+        before = deepcopy(body)
+        oversized = {"content": "FULL oversized page " + "y" * 30000,
+            "links": ["https://example.org/large/" + str(n) for n in range(512)],
+            "final_source": "https://example.org/large-final", "links_truncated": True}
+        normal = {"content": "FULL useful policy page " + "z" * 30000,
+            "links": ["https://example.org/policy.pdf"] + ["https://example.org/docs/" + str(n) for n in range(272)],
+            "final_source": "https://example.org/docs-final",
+            "sources": [{"source": "https://example.org/read.pdf", "file_id": ROOT_CHAT}]}
+        outputs = []
+        def retain(name, args, text):
+            call_id = "research-" + str(len(outputs))
+            outputs.extend([{"type": "function_call", "call_id": call_id, "name": name,
+                             "arguments": json.dumps(args), "status": "completed"},
+                            {"type": "function_call_output", "call_id": call_id, "status": "completed",
+                             "output": [{"type": "input_text", "text": text}]}])
+        with patch.dict(sys.modules, {"open_webui.tools": tools}), \
+                patch.object(issuer, "native_user_url_hashes", AsyncMock(return_value=set())), \
+                patch.object(issuer, "native_fetch_with_links", AsyncMock(side_effect=[
+                    deepcopy(oversized), deepcopy(normal), deepcopy(normal)])):
+            await issuer.native_anonymizer_permissions(body, self.metadata, self.request, self.user, CHAT)
+            fetch, search = (self.metadata["tools"][name]["callable"] for name in ("fetch_url", "search_web"))
+            large = await fetch(url="https://example.org/large")
+            actual = json.loads(large)
+            self.assertEqual(actual["content"], oversized["content"])
+            self.assertEqual(actual["links"], [])
+            self.assertFalse(actual["final_source_fetch_allowed"])
+            self.assertIn("descriptive only", actual["link_discovery_note"])
+            self.assertEqual(self.request.state._corp_anonymizer_urls, set())
+            retain("fetch_url", {"url": "https://example.org/large"}, large)
+            searched = await search(query="complete model-chosen query")
+            self.assertEqual(json.loads(searched), rows)
+            retain("search_web", {"query": "complete model-chosen query"}, searched)
+            fetched = await fetch(url=rows[0]["link"])
+            actual = json.loads(fetched)
+            self.assertEqual(actual, normal)
+            self.assertIn("https://example.org/policy.pdf", actual["links"])
+            retain("fetch_url", {"url": rows[0]["link"]}, fetched)
+            # The same producer may repeat known destinations without another
+            # URL batch. The actual result still receives a native receipt.
+            repeated = await fetch(url=rows[0]["link"])
+            self.assertEqual(json.loads(repeated), normal)
+            retain("fetch_url", {"url": rows[0]["link"]}, repeated)
+            self.assertFalse(getattr(self.request.state, "_corp_anonymizer_source_error", False))
+            self.assertEqual(body, before)
+
+        saved = self.normalized[(CHAT, ANSWER)]["meta"][issuer.RECEIPT_META_KEY]
+        self.assertEqual(len(saved), 1)
+        verified = protocol.verify_anonymizer_receipt(SECRET, saved[0], actor_id=USER, root_chat_id=CHAT)
+        executions = list(verified["executions"].values())
+        self.assertEqual(len(executions), 4)
+        self.assertEqual(sum(not item["url_hashes"] for item in executions), 2)
+        for text in (large, searched, fetched, repeated):
+            self.assertIn(hashlib.sha256(text.encode()).hexdigest(), {item["text_sha256"] for item in executions})
+        self.normalized[(CHAT, ANSWER)]["output"] = outputs
+        # Use the existing pinned native output-to-model converter. This is
+        # the changed Research receipt seam, not another state/SDK acceptance.
+        sys.path.insert(0, str(HERE.parents[1] / "scripts/goal584-budget-proof"))
+        import test_office_compatibility as native_profile
+        source = Path(os.environ.get("GOAL584_NATIVE_SOURCE_ROOT", str(native_profile.NATIVE)))
+        with patch.object(native_profile, "NATIVE", source):
+            native = native_profile.deployed_context_owner()
+        prepared = native["sanitize_tool_pairs"](native["process_messages_with_output"](
+            [self.normalized[(CHAT, ANSWER)]], reasoning_format="responses"))
+        replay = {"messages": [*before["messages"], *prepared], "tools": deepcopy(schemas), "max_tokens": 4096,
+                  "parallel_tool_calls": False, "litellm_metadata": {}}
+        unchanged = deepcopy(replay)
+        cold = SimpleNamespace(state=SimpleNamespace())
+        resumed = await issuer.native_history_context(replay, cold, self.user, CHAT, SECRET)
+        self.assertEqual(replay, unchanged)
+        self.assertEqual(resumed["continuity"], "existing")
+        self.assertEqual(resumed["url_hashes"], self.request.state._corp_anonymizer_urls)
+        self.assertEqual(len(replay["tools"]), 40)
+        self.assertTrue(all(text in json.dumps(replay, ensure_ascii=False) for text in
+                            ("FULL oversized page", "FULL useful policy page", "Full native search snippet")))
+
+        # Corrupt previous authority and DB failures must not masquerade as a
+        # harmless link limit, even when the incoming page itself is useful.
+        original = deepcopy(self.normalized[(CHAT, ANSWER)]["meta"])
+        self.normalized[(CHAT, ANSWER)]["meta"][issuer.RECEIPT_META_KEY][0]["signature"] = "0" * 64
+        new_page = {"content": "Retained native source", "links": ["https://example.org/brand-new"]}
+        original_scope = set(self.request.state._corp_anonymizer_urls)
+        with patch.object(issuer, "native_fetch_with_links", AsyncMock(return_value=deepcopy(new_page))):
+            retained = json.loads(await fetch(url=rows[0]["link"]))
+        self.assertEqual(retained["content"], new_page["content"])
+        self.assertEqual(retained["links"], [])
+        self.assertTrue(self.request.state._corp_anonymizer_source_error)
+        self.assertEqual(self.request.state._corp_anonymizer_urls, original_scope)
+        with patch.dict(sys.modules, {"open_webui.tools": tools}):
+            with self.assertRaisesRegex(ValueError, "native source context could not be saved"):
+                await issuer.native_anonymizer_permissions(body, self.metadata, self.request, self.user, CHAT)
+        # Repair the fixture authority before the independent DB-failure case.
+        self.normalized[(CHAT, ANSWER)]["meta"] = original
+        self.request.state._corp_anonymizer_source_error = False
+        rows.append({"title": "New native result", "link": "https://example.org/brand-new", "snippet": "Full new source snippet"})
+        expected_rows = deepcopy(rows)
+        with patch.object(self.store, "get_message_by_id_and_message_id", AsyncMock(side_effect=OSError("native DB unavailable"))):
+            retained = json.loads(await search(query="new complete model-chosen query"))
+        self.assertEqual([{key: row[key] for key in ("title", "link", "snippet")} for row in retained], expected_rows)
+        self.assertFalse(retained[-1]["fetch_allowed"])
+        rows.pop()
+        self.assertTrue(self.request.state._corp_anonymizer_source_error)
+        self.assertEqual(self.request.state._corp_anonymizer_urls, original_scope)
+        with patch.dict(sys.modules, {"open_webui.tools": tools}):
+            with self.assertRaisesRegex(ValueError, "native source context could not be saved"):
+                await issuer.native_anonymizer_permissions(body, self.metadata, self.request, self.user, CHAT)
+        self.request.state._corp_anonymizer_source_error = False
+
+        # Fill the remaining scope with a separate valid historical producer:
+        # each existing receipt stays under its unchanged 64 KiB cap.
+        current_urls = set(self.request.state._corp_anonymizer_urls)
+        prior_rows = [{"link": "https://example.net/prior/" + str(n)} for n in range(512 - len(current_urls))]
+        prior_text = json.dumps(prior_rows)
+        prior_hashes = {hashlib.sha256(row["link"].encode()).hexdigest() for row in prior_rows}
+        own = deepcopy(self.request.state._corp_anonymizer_native_producers[id(self.metadata)]["receipt"])
+        own["producer"]["call_id"] = ROOT_CHAT
+        prior = protocol.sign_anonymizer_receipt(SECRET, {**own, "url_hashes": sorted(prior_hashes),
+            "executions": {ROOT_CHAT: {"name": "search_web", "kind": "research_search",
+                "arguments_sha256": protocol.execution_arguments_digest({"query": "previous native query"}),
+                "text_sha256": hashlib.sha256(prior_text.encode()).hexdigest(), "url_hashes": sorted(prior_hashes)}}})
+        retain("search_web", {"query": "previous native query"}, prior_text)
+        async with self.store.edit_message_output(CHAT, ANSWER) as message:
+            message["meta"][issuer.RECEIPT_META_KEY].append(prior)
+            message["output"] = deepcopy(outputs)
+        replay["messages"] = [*before["messages"], *native["sanitize_tool_pairs"](
+            native["process_messages_with_output"]([self.normalized[(CHAT, ANSWER)]], reasoning_format="responses"))]
+        full = await issuer.native_history_context(replay, SimpleNamespace(state=SimpleNamespace()), self.user, CHAT, SECRET)
+        self.assertEqual(len(full["url_hashes"]), 512)
+        self.request.state._corp_anonymizer_urls.update(full["url_hashes"])
+        new_page = {"content": "FULL page at existing 512-origin scope", "links": ["https://example.net/not-granted.pdf"],
+                    "final_source": "https://example.net/not-granted-final"}
+        with patch.object(issuer, "native_fetch_with_links", AsyncMock(return_value=deepcopy(new_page))):
+            last = await fetch(url=rows[0]["link"])
+        self.assertEqual(json.loads(last)["content"], new_page["content"])
+        self.assertEqual(json.loads(last)["links"], [])
+        self.assertFalse(getattr(self.request.state, "_corp_anonymizer_source_error", False))
+        retain("fetch_url", {"url": rows[0]["link"]}, last)
+        async with self.store.edit_message_output(CHAT, ANSWER) as message:
+            message["output"] = deepcopy(outputs)
+        replay["messages"] = [*before["messages"], *native["sanitize_tool_pairs"](
+            native["process_messages_with_output"]([self.normalized[(CHAT, ANSWER)]], reasoning_format="responses"))]
+        unchanged = deepcopy(replay)
+        final = await issuer.native_history_context(replay, SimpleNamespace(state=SimpleNamespace()), self.user, CHAT, SECRET)
+        self.assertTrue(final["url_hashes"] == full["url_hashes"], "All 512 source-backed URL hashes must survive cold replay")
+        self.assertEqual(replay, unchanged)
+        receipts = self.normalized[(CHAT, ANSWER)]["meta"][issuer.RECEIPT_META_KEY]
+        stored = next(item for item in receipts if item["producer"]["call_id"] != ROOT_CHAT)
+        self.assertIn(hashlib.sha256(last.encode()).hexdigest(), {item["text_sha256"] for item in stored["executions"].values()})
+
     async def test_source_checkpoint_survives_cancel_and_a_fresh_http_request(self):
         params = {"file_id": ROOT_CHAT, "command_payload": {"command": "get", "path": "/body"}}
         office = {"file_id": ROOT_CHAT, "source_sha256": "a" * 64, "officecli_result": {"text": MARKER}}

@@ -317,24 +317,74 @@ class SignedExecutorTests(unittest.TestCase):
 
 
 class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
-    async def test_overflow_keeps_native_fetch_content_then_stops_model_continuation(self):
+    async def test_fetch_overflow_preserves_context_then_search_and_fetch_continue_at_full_scope(self):
+        async def fetch_url(url):
+            return "native"
+        rows = [{"title": "Report " + str(n), "link": "https://example.net/new/" + str(n), "snippet": "Full snippet"} for n in range(5)]
+        async def search_web(query):
+            return json.dumps(rows)
+        tools = ModuleType("open_webui.tools")
+        tools.builtin = SimpleNamespace(search_web=search_web, fetch_url=fetch_url)
+        specs = [{"name": name, "parameters": {"type": "object"}} for name in ("search_web", "fetch_url")]
+        metadata = {"tools": {spec["name"]: {"tool_id": "builtin:" + spec["name"], "type": "builtin",
+            "callable": getattr(tools.builtin, spec["name"]), "spec": spec} for spec in specs}}
+        request = SimpleNamespace(state=SimpleNamespace(metadata=metadata))
+        body = {"messages": [{"role": "system", "content": "Keep full instructions"},
+                             {"role": "user", "content": "Keep all history and document text"}],
+                "tools": [{"type": "function", "function": spec} for spec in specs]}
+        unchanged = copy.deepcopy(body)
+        content = {"content": "FULL native page text", "links": ["https://example.org/" + str(n) for n in range(513)],
+                   "final_source": "https://example.org/final", "links_truncated": True,
+                   "sources": [{"source": "https://example.org/a.pdf", "file_id": CHAT}]}
+        recorded = AsyncMock()
+        with patch.dict(sys.modules, {"employee_budget_provenance": protocol, "open_webui.tools": tools}), \
+                patch.object(issuer, "native_fetch_with_links", AsyncMock(side_effect=lambda *a: copy.deepcopy(content))), \
+                patch.object(issuer, "_record_native_execution", recorded):
+            await issuer.native_anonymizer_permissions(body, metadata, request, None, CHAT)
+            text = await metadata["tools"]["fetch_url"]["callable"](url="https://example.org/")
+            result = json.loads(text)
+            self.assertEqual(result["content"], content["content"])
+            self.assertEqual(result["sources"], content["sources"])
+            self.assertEqual(result["final_source"], content["final_source"])
+            self.assertTrue(result["links_truncated"])
+            self.assertIn("not a complete list", result["link_discovery_note"])
+            self.assertEqual(len(request.state._corp_anonymizer_urls), 512)
+            first_scope = set(request.state._corp_anonymizer_urls)
+            await issuer.native_anonymizer_permissions(body, metadata, request, None, CHAT)
+            searched = json.loads(await metadata["tools"]["search_web"]["callable"](query="model-chosen full query"))
+            self.assertEqual([{key: row[key] for key in ("title", "link", "snippet")} for row in searched], rows)
+            self.assertTrue(all(row["fetch_allowed"] is False for row in searched))
+            self.assertEqual(recorded.await_args.kwargs["urls"], set())
+            again = json.loads(await metadata["tools"]["fetch_url"]["callable"](url="https://example.org/"))
+            self.assertEqual(again["content"], content["content"])
+            await issuer.native_anonymizer_permissions(body, metadata, request, None, CHAT)
+            self.assertEqual(request.state._corp_anonymizer_urls, first_scope)
+            self.assertEqual(body, unchanged)
+
+    async def test_fetch_shares_history_budget_and_keeps_known_pdf_and_descriptive_final_source(self):
         async def fetch_url(url):
             return "native"
         tools = ModuleType("open_webui.tools")
         tools.builtin = SimpleNamespace(search_web=lambda: None, fetch_url=fetch_url)
         spec = {"name": "fetch_url", "parameters": {"type": "object"}}
         metadata = {"tools": {"fetch_url": {"tool_id": "builtin:fetch_url", "type": "builtin", "callable": fetch_url, "spec": spec}}}
-        request = SimpleNamespace(state=SimpleNamespace(metadata=metadata))
+        known_pdf = "https://example.org/report.pdf"
+        original = {issuer._url_hash(known_pdf)} | {hashlib.sha256(str(n).encode()).hexdigest() for n in range(511)}
+        request = SimpleNamespace(state=SimpleNamespace(metadata=metadata, _corp_anonymizer_urls=set(original)))
         body = {"messages": [], "tools": [{"type": "function", "function": spec}]}
-        content = {"content": "FULL native page text", "links": ["https://example.org/" + str(n) for n in range(513)],
-                   "link_discovery_error": "too many links"}
+        content = {"content": "FULL page content", "links": [known_pdf, "https://example.org/ungranted.pdf"],
+                   "final_source": "https://example.org/redirected"}
         with patch.dict(sys.modules, {"employee_budget_provenance": protocol, "open_webui.tools": tools}), \
                 patch.object(issuer, "native_fetch_with_links", AsyncMock(return_value=content)):
             await issuer.native_anonymizer_permissions(body, metadata, request, None, CHAT)
-            result = await metadata["tools"]["fetch_url"]["callable"](url="https://example.org/")
-            self.assertEqual(json.loads(result)["content"], "FULL native page text")
-            with self.assertRaisesRegex(ValueError, "native tool content is retained"):
-                await issuer.native_anonymizer_permissions(body, metadata, request, None, CHAT)
+            result = json.loads(await metadata["tools"]["fetch_url"]["callable"](url=known_pdf))
+            self.assertEqual(result["links"], [known_pdf])
+            self.assertEqual(result["content"], "FULL page content")
+            self.assertEqual(result["final_source"], "https://example.org/redirected")
+            self.assertFalse(result["final_source_fetch_allowed"])
+            self.assertTrue(result["links_truncated"])
+            context = await issuer.native_anonymizer_permissions(body, metadata, request, None, CHAT)
+            self.assertEqual(set(context["url_hashes"]), original)
 
     async def test_raw_apply_cannot_inherit_masked_preview_classification(self):
         spec = {"name": "apply_office_batch", "parameters": {"type": "object"}}

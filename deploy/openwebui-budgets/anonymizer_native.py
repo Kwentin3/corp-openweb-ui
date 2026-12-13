@@ -725,16 +725,14 @@ async def native_fetch_with_links(request, url, user):
             result["final_source"] = metadata["final_source"]
         for address in metadata.get("links") or []:
             if _url_hash(address) and address not in result["links"]:
-                result["links"].append(address)
-                if len(result["links"]) > ANONYMIZER_MAX_URL_HASHES:
-                    result["link_discovery_error"] = "more than 512 distinct destinations; model continuation is stopped"
+                if len(result["links"]) == ANONYMIZER_MAX_URL_HASHES:
+                    result["links_truncated"] = True
                     break
+                result["links"].append(address)
         # The native handoff has already read this File under the real actor.
         # Keep each ID with its source rather than inventing a shared File ID.
         if isinstance(metadata.get("file_id"), str) and _url_hash(metadata.get("source")):
             result.setdefault("sources", []).append({"source": metadata["source"], "file_id": metadata["file_id"]})
-        if result.get("link_discovery_error"):
-            break
     return result
 
 
@@ -1413,6 +1411,68 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
             checkpoints_enabled=saved_checkpoint, model=wire_model, metadata=metadata)
         approved.update(history["url_hashes"])
 
+    async def admit_urls(addresses, name, arguments):
+        from employee_budget_provenance import (ProtocolError, execution_arguments_digest,
+            sign_anonymizer_receipt, merge_anonymizer_receipts, verify_anonymizer_receipt)
+
+        proposed = set()
+        for address in addresses:
+            digest = _url_hash(address)
+            if digest and digest not in approved and len(approved) + len(proposed) < ANONYMIZER_MAX_URL_HASHES:
+                proposed.add(digest)
+        try:
+            context = getattr(request.state, "_corp_anonymizer_native_producers", {}).get(id(metadata))
+            if proposed and context is not None:
+                own, key = context["receipt"], context["secret"]
+                previous = context.get("accepted_receipt")
+                if "operation_id" not in own["producer"]:
+                    from open_webui.models.chats import Chats
+                    message = await Chats.get_message_by_id_and_message_id(own["root_chat_id"], context["root_message_id"])
+                    require(isinstance(message, dict), "anonymizer_receipt_message_owner")
+                    saved = (message.get("meta") or {}).get(RECEIPT_META_KEY) or []
+                    require(isinstance(saved, list), "anonymizer_receipt_metadata")
+                    matches = []
+                    for receipt in saved:
+                        verified = verify_anonymizer_receipt(key, receipt, actor_id=context["user"].id,
+                            root_chat_id=own["root_chat_id"])
+                        if verified["producer"]["call_id"] == own["producer"]["call_id"]:
+                            matches.append(verified)
+                    require(len(matches) <= 1, "anonymizer_duplicate_receipt_producer")
+                    previous = matches[0] if matches else None
+                execution_id = str(uuid4())
+                descriptor = {"name": name, "kind": "research_search" if operations[name]["operation"] == "research_search" else "research_fetch",
+                    "arguments_sha256": execution_arguments_digest({k: v for k, v in arguments.items() if not k.startswith("__")}),
+                    "text_sha256": "0" * 64}
+
+                def signed_projection(urls):
+                    # Only the URL grant batch varies. The actual result is signed
+                    # below; this fixed-width digest never asserts a text source.
+                    grant = sorted(urls)
+                    value = {**own, "url_hashes": grant,
+                        "executions": {execution_id: {**descriptor, "url_hashes": grant}}}
+                    signed = sign_anonymizer_receipt(key, value)
+                    return merge_anonymizer_receipts(key, previous, signed) if previous else signed
+
+                # A bad base/old receipt or DB error is not link overflow. First
+                # require the native empty execution to remain structurally valid.
+                signed_projection(set())
+                try:
+                    signed_projection(proposed)
+                except ProtocolError:
+                    proposed.clear()  # Keep the content, but grant none of this batch.
+        except Exception:
+            # Match the native recorder's source-failure contract: retain the
+            # fetched text/rows, grant nothing new, block the next model round.
+            request.state._corp_anonymizer_source_error = True
+            proposed.clear()
+        approved.update(proposed)
+        return proposed
+
+    url_limit_notice = (
+        "Link discovery is limited by this chat's existing URL scope (up to 512 URLs) and signed-receipt capacity. "
+        "Page text and search results are retained; omitted links and URLs marked "
+        "fetch_allowed=false are descriptive only, not additional fetch permissions. The returned links are not a complete list."
+    )
     operations = {}
     for name, tool in resolved.items():
         if not isinstance(tool, dict) or tool.get("direct") or name not in advertised:
@@ -1449,14 +1509,21 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
                     rows = json.loads(result) if isinstance(result, str) else result
                 except (ValueError, TypeError):
                     rows = None
+                limited = False
                 if isinstance(rows, list):
+                    urls = await admit_urls([row.get("link") for row in rows if isinstance(row, dict)], _name, kwargs)
+                    retained = []
                     for row in rows:
-                        digest = _url_hash(row.get("link")) if isinstance(row, dict) else None
-                        if digest:
-                            approved.add(digest)
-                            urls.add(digest)
-                if urls:
-                    await _record_native_execution(request, metadata, _name, kwargs, result, "research_search", urls=urls)
+                        address = row.get("link") if isinstance(row, dict) else None
+                        digest = _url_hash(address)
+                        if digest and digest not in approved:
+                            row = {**row, "fetch_allowed": False, "link_discovery_note": url_limit_notice}
+                            limited = True
+                        retained.append(row)
+                    if limited:
+                        result = json.dumps(retained, ensure_ascii=False) if isinstance(result, str) else retained
+                # An empty URL grant still binds the complete native tool result.
+                await _record_native_execution(request, metadata, _name, kwargs, result, "research_search", urls=urls)
                 return result
             search.__signature__ = inspect.signature(function)
             search._anonymizer_builtin_original = original
@@ -1466,16 +1533,22 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
                 address = kwargs.get("url", args[0] if args else None)
                 require(isinstance(address, str), "anonymizer_fetch_url")
                 result = await native_fetch_with_links(request, address, user)
+                urls = await admit_urls([result.get("final_source"), *result["links"]], _name, kwargs)
+                if (_url_hash(result.get("final_source"))
+                        and _url_hash(result["final_source"]) not in approved):
+                    result["final_source_fetch_allowed"] = False
+                    result["links_truncated"] = True
+                retained = []
                 for link in result["links"]:
-                    approved.add(_url_hash(link))
-                if result.get("final_source") and _url_hash(result["final_source"]):
-                    approved.add(_url_hash(result["final_source"]))
+                    if _url_hash(link) in approved:
+                        retained.append(link)
+                    else:
+                        result["links_truncated"] = True
+                result["links"] = retained
+                if result.get("links_truncated"):
+                    result["link_discovery_note"] = url_limit_notice
                 serialized = json.dumps(result, ensure_ascii=False)
-                urls = {_url_hash(link) for link in result["links"]}
-                if result.get("final_source") and _url_hash(result["final_source"]):
-                    urls.add(_url_hash(result["final_source"]))
-                if urls:
-                    await _record_native_execution(request, metadata, _name, kwargs, serialized, "research_fetch", urls=urls)
+                await _record_native_execution(request, metadata, _name, kwargs, serialized, "research_fetch", urls=urls)
                 return serialized
             fetch.__signature__ = inspect.signature(function)
             fetch._anonymizer_builtin_original = original

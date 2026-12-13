@@ -59,11 +59,23 @@ class NativeWebBoundTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["links"], ["https://example.org/report.pdf"])
         self.assertEqual(result["final_source"], "https://example.org/final")
 
-    async def test_overflow_retains_content_and_first_excess_destination(self):
-        result = await self.fetch([SimpleNamespace(metadata={"links": ["https://example.org/" + str(n) for n in range(600)]})])
-        self.assertEqual(len(result["links"]), 513)
-        self.assertIn("link_discovery_error", result)
+    async def test_overflow_keeps_content_pdf_and_later_source_specific_files(self):
+        links = ["https://example.org/report.pdf"] + ["https://example.org/" + str(n) for n in range(600)]
+        documents = [SimpleNamespace(metadata={"links": links, "source": "https://example.org/one.pdf", "file_id": "file-1"}),
+                     SimpleNamespace(metadata={"source": "https://example.org/two.pdf", "file_id": "file-2"})]
+        result = await self.fetch(documents)
+        self.assertEqual(result["links"], links[:512])
+        self.assertTrue(result["links_truncated"])
+        self.assertNotIn("link_discovery_error", result)
         self.assertEqual(result["content"], "Native complete content")
+        self.assertEqual(result["sources"], [{"source": doc.metadata["source"], "file_id": doc.metadata["file_id"]}
+                                            for doc in documents])
+
+    async def test_exactly_512_distinct_links_is_complete(self):
+        links = ["https://example.org/" + str(n) for n in range(512)]
+        result = await self.fetch([SimpleNamespace(metadata={"links": links + links[:2]})])
+        self.assertEqual(result["links"], links)
+        self.assertNotIn("links_truncated", result)
 
     async def test_truncation_changes_only_returned_content_and_missing_user_cannot_load(self):
         self.config.Config.get.return_value = 6
