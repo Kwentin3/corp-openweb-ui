@@ -552,6 +552,165 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
         claims = protocol.decode_call(token, SECRET, user_id=USER, model=MODEL)
         issuer.bind_native_anonymizer_producer(self.request, self.metadata, claims, SECRET, self.user)
 
+
+    async def test_office_selection_survives_template_review_native_next_turn_and_7r(self):
+        # Reuse the installed-profile converter fixture, not a second replay
+        # implementation. Only Files/SQL/Office IO are fixture leaves.
+        sys.path.insert(0, str(HERE.parents[1] / "scripts/goal584-budget-proof"))
+        from test_office_compatibility import deployed_context_owner, NATIVE
+        from typing import Optional
+        native = deployed_context_owner()
+        namespace = {"Chats": self.store, "Optional": Optional,
+            "get_message_list": sys.modules["open_webui.utils.misc"].get_message_list}
+        tree = ast.parse((NATIVE / "utils/middleware.py").read_text(encoding="utf-8"))
+        selected = [node for node in tree.body
+            if getattr(node, "name", None) == "load_messages_from_db"
+            or isinstance(node, ast.Assign) and any(getattr(target, "id", None) == "MESSAGE_REPLAY_KEYS" for target in node.targets)]
+        self.assertEqual(len(selected), 2)
+        exec(compile(ast.Module(body=selected, type_ignores=[]), str(NATIVE / "utils/middleware.py"), "exec"), namespace)
+        template, draft, final, foreign = [f"62300000-0000-4000-8000-{n:012d}" for n in range(1, 5)]
+        head = "62300000-0000-4000-8000-000000000005"
+        revised_final = "62300000-0000-4000-8000-000000000006"
+        spec = {"name": "apply_office_batch", "parameters": {"type": "object",
+            "properties": {"file_id": {"type": "string"}, "commands": {"type": "array", "items": {"type": "object"}},
+                           "expected_source_sha256": {"type": "string"}, "anonymizer_finalize": {"type": "boolean"}}}}
+        schema = {"type": "function", "function": spec}
+        self.office_selection_evidence = []
+        with TemporaryDirectory() as directory:
+            rows, hashes = {}, {}
+            for identifier, content in ((template, b"approved native template bytes"), (draft, b"masked draft version one"),
+                                         (final, b"final local restored copy"), (foreign, b"unrelated older masked document"),
+                                         (revised_final, b"revised final local restored copy")):
+                path = Path(directory) / (identifier + ".docx")
+                path.write_bytes(content)
+                hashes[identifier] = hashlib.sha256(content).hexdigest()
+                rows[identifier] = SimpleNamespace(id=identifier, user_id=USER, path=str(path), meta={})
+            rows[template].meta["owui_anonymizer_office"] = protocol.office_approved_baseline_binding(
+                SECRET, file_id=template, sha256=hashes[template], media_sha256={})
+            rows[foreign].meta["owui_anonymizer_office"] = protocol.office_artifact_binding(SECRET,
+                actor_id=USER, root_chat_id=CHAT, file_id=foreign, sha256=hashes[foreign], format="docx", stage="masked")
+            files, storage = ModuleType("open_webui.models.files"), ModuleType("open_webui.storage.provider")
+            async def update(identifier, values):
+                rows[identifier].meta.update(deepcopy(values))
+                return rows[identifier]
+            files.Files = SimpleNamespace(get_file_by_id=AsyncMock(side_effect=lambda identifier: rows.get(identifier)),
+                                          update_file_metadata_by_id=update)
+            storage.Storage = SimpleNamespace(get_file=lambda path: path)
+            final_count = 0
+            async def apply(**kwargs):
+                nonlocal final_count
+                identifier = draft
+                if kwargs.get("anonymizer_finalize"):
+                    identifier = (final, revised_final)[final_count]
+                    final_count += 1
+                return {"result_file_id": identifier, "result_sha256": hashes[identifier]}, {}
+            def tool_context():
+                return {"tools": {"apply_office_batch": {"tool_id": "server:officecli", "type": "external",
+                                                       "callable": apply, "spec": deepcopy(spec)}}}
+            outputs = []
+            def record(name, args, result):
+                call_id = "office-" + str(len(outputs))
+                outputs.extend([{"type": "function_call", "call_id": call_id, "name": name,
+                                 "arguments": json.dumps(args), "status": "completed"},
+                    {"type": "function_call_output", "call_id": call_id, "status": "completed",
+                     "output": [{"type": "input_text", "text": json.dumps(result)}]}])
+            async def body(api):
+                # The DB is authoritative on a new native turn. Include the
+                # selected parent chain and an unrelated sibling; no RAM file ID.
+                self.normalized.clear()
+                self.normalized[(CHAT, ANSWER)] = {"id": ANSWER, "role": "assistant", "parentId": None,
+                    "content": "Existing answer, sources and native outputs are retained.", "output": deepcopy(outputs)}
+                self.normalized[(CHAT, head)] = {"id": head, "role": "user", "parentId": ANSWER,
+                    "content": "Continue this exact contract. Preserve parties, payment amounts and due dates."}
+                self.normalized[(CHAT, "sibling")] = {"id": "sibling", "role": "assistant", "parentId": ANSWER,
+                    "output": [{"type": "function_call_output", "call_id": "unrelated",
+                                "output": [{"type": "input_text", "text": json.dumps({"result_file_id": foreign})}]}]}
+                saved = await namespace["load_messages_from_db"](CHAT, head)
+                self.assertEqual(len(saved), 2)
+                prepared = native["sanitize_tool_pairs"](native["process_messages_with_output"](saved, reasoning_format="responses"))
+                value = {"messages": [{"role": "system", "content": "Full native model administrative protocol."}, *prepared],
+                         "tools": [deepcopy(schema)], "temperature": .2, "max_tokens": 4096}
+                return value if api == "chat" else native["convert_to_responses_payload"](value)
+            async def permission(api, label, expected):
+                value = await body(api)
+                unchanged = deepcopy(value)
+                metadata = tool_context()
+                request = SimpleNamespace(state=SimpleNamespace(metadata=metadata))
+                result = await issuer._office_permissions(value, metadata, request, self.user, CHAT, SECRET,
+                                                           {"apply_office_batch": schema})
+                self.assertEqual(value, unchanged)
+                actual = result["apply_office_batch"]["files"]
+                self.office_selection_evidence.append({"api": api, "step": label, "body": unchanged,
+                                                       "actual": actual, "expected": expected})
+                with self.subTest(api=api, step=label):
+                    self.assertEqual(actual, expected)
+                return metadata["tools"]["apply_office_batch"]["callable"]
+            commands = [{"command": "set", "path": "/body", "props": {"find": MARKER, "replace": MARKER}}]
+            with patch.dict(sys.modules, {"open_webui.models.files": files, "open_webui.storage.provider": storage}):
+                for api in ("chat", "responses"):
+                    outputs.clear()
+                    final_count = 0
+                    record("inspect_office_document", {"file_id": template}, {"file_id": template, "source_sha256": hashes[template]})
+                    execute = await permission(api, "template", {})
+                    args = {"file_id": template, "commands": commands}
+                    returned = await execute(**args)
+                    self.assertEqual(returned[0]["anonymizer_stage"], "masked_with_approved_baseline")
+                    record("apply_office_batch", args, returned[0])
+                    await permission(api, "draft", {draft: hashes[draft]})
+                    record("inspect_office_document", {"file_id": template}, {"file_id": template, "source_sha256": hashes[template]})
+                    execute = await permission(api, "template-reviewed-next-turn-cold", {draft: hashes[draft]})
+                    with self.assertRaisesRegex(ValueError, "anonymizer_office_final_source"):
+                        await execute(file_id=template, commands=commands, anonymizer_finalize=True,
+                                      expected_source_sha256=hashes[template])
+                    record("apply_office_batch", {"file_id": template, "anonymizer_finalize": True},
+                           {"error": "Finalization requires the exact masked source."})
+                    await permission(api, "explicit-template-mutation-is-not-old-draft", {})
+                    del outputs[-2:]
+                    # A newer selected invalid source must not fall back to the
+                    # old valid draft (or to the unrelated sibling document).
+                    for change in ("actor", "chat", "stage", "bytes"):
+                        original = deepcopy(rows[foreign].meta)
+                        original_bytes = Path(rows[foreign].path).read_bytes()
+                        if change == "actor":
+                            rows[foreign].user_id = OTHER
+                        elif change == "chat":
+                            rows[foreign].meta["owui_anonymizer_office"] = protocol.office_artifact_binding(SECRET,
+                                actor_id=USER, root_chat_id=ROOT_CHAT, file_id=foreign, sha256=hashes[foreign], format="docx", stage="masked")
+                        elif change == "stage":
+                            rows[foreign].meta["owui_anonymizer_office"]["stage"] = "approved_baseline"
+                        else:
+                            Path(rows[foreign].path).write_bytes(b"changed source bytes without reclassification")
+                        record("inspect_office_document", {"file_id": foreign},
+                               {"file_id": foreign, "source_sha256": hashes[foreign]})
+                        await permission(api, "explicit-stale-or-foreign-" + change, {})
+                        del outputs[-2:]
+                        rows[foreign].user_id = USER
+                        rows[foreign].meta = original
+                        Path(rows[foreign].path).write_bytes(original_bytes)
+                    args = {"file_id": draft, "commands": commands, "anonymizer_finalize": True,
+                            "expected_source_sha256": hashes[draft]}
+                    returned = await execute(**args)
+                    self.assertEqual(returned[0]["anonymizer_stage"], "final")
+                    record("apply_office_batch", args, returned[0])
+                    execute = await permission(api, "final-is-not-an-implicit-old-draft", {})
+                    with self.assertRaisesRegex(ValueError, "anonymizer_office_final_source"):
+                        await execute(file_id=final, commands=commands, anonymizer_finalize=True,
+                                      expected_source_sha256=hashes[final])
+                    record("inspect_office_document", {"file_id": draft}, {"file_id": draft, "source_sha256": hashes[draft]})
+                    execute = await permission(api, "7R-explicit-native-masked-source", {draft: hashes[draft]})
+                    with self.assertRaisesRegex(ValueError, "anonymizer_office_final_source"):
+                        await execute(file_id=draft, commands=commands, anonymizer_finalize=True,
+                                      expected_source_sha256=hashes[final])
+                    args = {"file_id": draft, "commands": commands, "anonymizer_finalize": True,
+                            "expected_source_sha256": hashes[draft]}
+                    returned = await execute(**args)
+                    self.assertEqual(returned[0]["result_file_id"], revised_final)
+                    self.assertEqual(returned[0]["anonymizer_stage"], "final")
+                    self.assertEqual(rows[revised_final].meta["owui_anonymizer_office"]["baseline"],
+                                     {"file_id": template, "sha256": hashes[template]})
+                    record("apply_office_batch", args, returned[0])
+                    await permission(api, "7R-new-final-is-not-the-previous-masked-source", {})
+
     async def test_native_session_metadata_copy_uses_existing_signed_root(self):
         # main.py fan-out copies chat_context, changes task_id/message_id and
         # leaves request.state.metadata at the original server metadata.

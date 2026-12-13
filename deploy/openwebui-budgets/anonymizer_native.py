@@ -1040,25 +1040,25 @@ def _office_response_applicable(contract, data, payload):
             and payload.get("mode", "annotated") == "text")
 
 
-def _office_current_file_ids(body):
-    """Read explicit file IDs from native operation arguments/results only."""
-    def identifiers(value):
+def _office_current_file_ids(body, mutations):
+    """Read native IDs and whether the operation selects a mutation source."""
+    def identifiers(value, explicit=False):
         if isinstance(value, str):
             try:
-                yield from identifiers(json.loads(value))
+                yield from identifiers(json.loads(value), explicit)
             except (ValueError, TypeError):
                 return
         elif isinstance(value, list):
             for item in reversed(value):
-                yield from identifiers(item)
+                yield from identifiers(item, explicit)
         elif isinstance(value, dict):
             identifier = value.get("result_file_id") or value.get("file_id")
             if isinstance(identifier, str):
-                yield identifier
+                yield identifier, explicit or isinstance(value.get("result_file_id"), str)
             # Native tool output can have text/output carriers or child results.
             for key in ("content", "text", "output", "result", "results"):
                 if key in value:
-                    yield from identifiers(value[key])
+                    yield from identifiers(value[key], explicit)
     for message in reversed(body.get("messages", body.get("input", [])) or []):
         if not isinstance(message, dict):
             continue
@@ -1066,9 +1066,10 @@ def _office_current_file_ids(body):
             yield from identifiers(message.get("content", message.get("output")))
         elif message.get("role") == "assistant":
             for call in reversed(message.get("tool_calls") or []):
-                yield from identifiers((call.get("function") or {}).get("arguments"))
+                function = call.get("function") or {}
+                yield from identifiers(function.get("arguments"), function.get("name") in mutations)
         elif message.get("type") == "function_call":
-            yield from identifiers(message.get("arguments"))
+            yield from identifiers(message.get("arguments"), message.get("name") in mutations)
 
 
 async def _office_permissions(body, metadata, request, user, root_chat_id, secret, advertised):
@@ -1078,18 +1079,22 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
     creates = {"create_office_document": "docx", "create_office_spreadsheet": "xlsx", "create_office_presentation": "pptx"}
     applies = {"apply_office_batch": "docx", "apply_office_spreadsheet_batch": "xlsx", "apply_office_presentation_batch": "pptx"}
     inspects = {"inspect_office_document": "docx", "inspect_office_spreadsheet": "xlsx", "inspect_office_presentation": "pptx"}
+    mutations = {name for name, tool in (metadata.get("tools") or {}).items()
+                 if isinstance(tool, dict) and (tool.get("spec") or {}).get("name") in applies}
     bindings, seen = {}, set()
-    for file_id in _office_current_file_ids(body):
-        if file_id in seen:
+    for file_id, explicit in _office_current_file_ids(body, mutations):
+        if (file_id, explicit) in seen:
             continue
-        seen.add(file_id)
+        seen.add((file_id, explicit))
         try:
             _, _, binding = await _office_file(file_id, user, root_chat_id, secret)
         except (ValueError, OSError):
-            continue  # A caller's file ID/stage is never a disclosure permission.
+            break  # A stale/foreign selection cannot choose another old draft.
+        if binding["stage"] == "approved_baseline" and not explicit:
+            continue  # Inspecting the template does not select a different draft.
         if binding["stage"] == "masked":
             bindings[binding["format"]] = binding
-        break  # The current validated native file, never an attachment inventory.
+        break  # A final or explicitly selected non-masked file is not a draft.
     operations = {}
     for name, tool in (metadata.get("tools") or {}).items():
         if (not isinstance(tool, dict) or tool.get("tool_id") != OFFICE_TOOL_ID

@@ -514,14 +514,14 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
             "files": [{"id": OTHER, "meta": {"owui_anonymizer_office": {"stage": "masked"}}}]},
             {"role": "assistant", "tool_calls": [{"function": {"name": "apply_office_batch",
                 "arguments": json.dumps({"file_id": CHAT})}}]}]}
-        self.assertEqual(list(issuer._office_current_file_ids(body)), [CHAT])
+        self.assertEqual(list(issuer._office_current_file_ids(body, {"apply_office_batch"})), [(CHAT, True)])
         body["messages"].append({"role": "tool", "content": [{"type": "text",
             "text": json.dumps({"result_file_id": ANSWER})}]})
-        self.assertEqual(list(issuer._office_current_file_ids(body)), [ANSWER, CHAT])
+        self.assertEqual(list(issuer._office_current_file_ids(body, {"apply_office_batch"})), [(ANSWER, True), (CHAT, True)])
         responses = {"input": [
             {"type": "function_call", "name": "apply_office_batch", "arguments": json.dumps({"file_id": CHAT})},
             {"type": "function_call_output", "output": json.dumps({"result_file_id": ANSWER})}]}
-        self.assertEqual(list(issuer._office_current_file_ids(responses)), [ANSWER, CHAT])
+        self.assertEqual(list(issuer._office_current_file_ids(responses, {"apply_office_batch"})), [(ANSWER, True), (CHAT, True)])
 
     async def test_corporate_delegation_is_the_actual_cached_bound_method(self):
         class ToolOwner:
