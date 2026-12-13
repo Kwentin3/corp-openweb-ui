@@ -523,6 +523,55 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
             {"type": "function_call_output", "output": json.dumps({"result_file_id": ANSWER})}]}
         self.assertEqual(list(issuer._office_current_file_ids(responses, {"apply_office_batch"})), [(ANSWER, True), (CHAT, True)])
 
+    async def test_foreign_same_named_tool_cannot_select_an_office_mutation_source(self):
+        # Native function-name filters can expose Office spreadsheet operations
+        # alongside a different server's canonical apply_office_batch. All
+        # registry keys/spec names match; no unadvertised alias is assumed.
+        own_name, other_name = "apply_office_spreadsheet_batch", "apply_office_batch"
+        spec = {"name": own_name, "parameters": {"type": "object"}}
+        other_spec = {**spec, "name": other_name}
+        async def execute(**kwargs):
+            return {}
+        async def classified(identifier, *args):
+            if identifier == CHAT:
+                return None, "a" * 64, {"stage": "approved_baseline", "format": "docx", "file_id": CHAT, "sha256": "a" * 64}
+            if identifier == ANSWER:
+                return None, "b" * 64, {"stage": "masked", "format": "xlsx", "file_id": ANSWER, "sha256": "b" * 64}
+            raise AssertionError("Caller JSON must not become a current native ID")
+        for api in ("chat", "responses"):
+            with self.subTest(api=api):
+                metadata = {"tools": {
+                    own_name: {"tool_id": "server:officecli", "type": "external", "callable": execute, "spec": spec},
+                    other_name: {"tool_id": "server:other", "type": "external", "callable": execute, "spec": other_spec}}}
+                if api == "chat":
+                    body = {"messages": [
+                        {"role": "assistant", "tool_calls": [{"id": "read-draft", "type": "function", "function": {
+                            "name": "inspect_office_spreadsheet", "arguments": json.dumps({"file_id": ANSWER})}}]},
+                        {"role": "tool", "tool_call_id": "read-draft", "content": json.dumps({"file_id": ANSWER})},
+                        {"role": "assistant", "tool_calls": [{"id": "other-call", "type": "function", "function": {
+                            "name": other_name, "arguments": json.dumps({"file_id": CHAT})}}]},
+                        {"role": "tool", "tool_call_id": "other-call", "content": json.dumps({"ok": True})},
+                        {"role": "user", "content": json.dumps({"file_id": OTHER})}],
+                        "tools": [{"type": "function", "function": item} for item in (spec, other_spec)]}
+                else:
+                    body = {"input": [
+                        {"type": "function_call", "call_id": "read-draft", "name": "inspect_office_spreadsheet",
+                         "arguments": json.dumps({"file_id": ANSWER})},
+                        {"type": "function_call_output", "call_id": "read-draft", "output": json.dumps({"file_id": ANSWER})},
+                        {"type": "function_call", "call_id": "other-call", "name": other_name, "arguments": json.dumps({"file_id": CHAT})},
+                        {"type": "function_call_output", "call_id": "other-call", "output": json.dumps({"ok": True})},
+                        {"role": "user", "content": json.dumps({"file_id": OTHER})}],
+                        "tools": [{"type": "function", **item} for item in (spec, other_spec)]}
+                unchanged = copy.deepcopy(body)
+                source = AsyncMock(side_effect=classified)
+                with patch.dict(sys.modules, {"employee_budget_provenance": protocol}), patch.object(issuer, "_office_file", source):
+                    result = await issuer._office_permissions(body, metadata, SimpleNamespace(state=SimpleNamespace()),
+                        SimpleNamespace(id=USER), ROOT_CHAT, SECRET, {own_name: spec, other_name: other_spec})
+                self.assertEqual(body, unchanged)
+                self.assertEqual(result[own_name]["files"], {ANSWER: "b" * 64})
+                self.assertNotIn(other_name, result)
+                self.assertEqual([call.args[0] for call in source.await_args_list], [CHAT, ANSWER])
+
     async def test_corporate_delegation_is_the_actual_cached_bound_method(self):
         class ToolOwner:
             async def run_sub_agent(self, prompt):

@@ -1079,8 +1079,10 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
     creates = {"create_office_document": "docx", "create_office_spreadsheet": "xlsx", "create_office_presentation": "pptx"}
     applies = {"apply_office_batch": "docx", "apply_office_spreadsheet_batch": "xlsx", "apply_office_presentation_batch": "pptx"}
     inspects = {"inspect_office_document": "docx", "inspect_office_spreadsheet": "xlsx", "inspect_office_presentation": "pptx"}
-    mutations = {name for name, tool in (metadata.get("tools") or {}).items()
-                 if isinstance(tool, dict) and (tool.get("spec") or {}).get("name") in applies}
+    office_tools = [(name, tool) for name, tool in (metadata.get("tools") or {}).items()
+                    if isinstance(tool, dict) and tool.get("tool_id") == OFFICE_TOOL_ID
+                    and tool.get("type") == "external" and not tool.get("direct") and name in advertised]
+    mutations = {name for name, tool in office_tools if (tool.get("spec") or {}).get("name") in applies}
     bindings, seen = {}, set()
     for file_id, explicit in _office_current_file_ids(body, mutations):
         if (file_id, explicit) in seen:
@@ -1096,10 +1098,7 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
             bindings[binding["format"]] = binding
         break  # A final or explicitly selected non-masked file is not a draft.
     operations = {}
-    for name, tool in (metadata.get("tools") or {}).items():
-        if (not isinstance(tool, dict) or tool.get("tool_id") != OFFICE_TOOL_ID
-                or tool.get("type") != "external" or tool.get("direct") or name not in advertised):
-            continue
+    for name, tool in office_tools:
         function = tool.get("callable")
         if not callable(function):
             continue
