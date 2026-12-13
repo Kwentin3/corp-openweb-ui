@@ -75,7 +75,7 @@ class NativePublicSkillTests(unittest.TestCase):
         piece, _ = self.qualify()
         scope = {"operations": {}, "url_hashes": [f"{index:064x}" for index in range(protocol.ANONYMIZER_MAX_URL_HASHES)],
             "public_skill": piece,
-            "office_instruction": {key: piece[key] for key in ("content_sha256", "offset", "length")},
+            "office_instruction": [{key: piece[key] for key in ("content_sha256", "offset", "length")} for _ in range(2)],
             "schema_roles": {f"native_{index}": {"name": True, "public_schema": True,
                 "schema_digest": "a" * 64} for index in range(14)}}
         secret = "synthetic-public-skill-secret-at-least32"
@@ -108,7 +108,7 @@ class NativePublicSkillTests(unittest.TestCase):
 class NativeOfficeInstructionTests(unittest.TestCase):
     def qualify(self, *, active=True, native_id="officecli_auto_attach_filter",
                 native_type="filter", workflow=True, role="system", duplicate=None,
-                changed_source=False, prefix="private profile\n", content=None):
+                changed_source=False, prefix="private profile\n", content=None, protected=False):
         office = load("native_office_instruction_fixture",
                      HERE.parent / "openwebui-functions/officecli_auto_attach_filter.py")
         module = office.Filter()
@@ -129,7 +129,8 @@ class NativeOfficeInstructionTests(unittest.TestCase):
         functions.Functions = SimpleNamespace(get_function_by_id=get_function)
         plugin = ModuleType("open_webui.utils.plugin")
         plugin.get_function_module_from_cache = cached
-        body = {"messages": [{"role": role, "content": prefix + text + "\nprivate wrapper"}]}
+        headers = text + ("\n\n" + module.anonymizer_office_instruction if protected else "")
+        body = {"messages": [{"role": role, "content": prefix + headers + "\nprivate wrapper"}]}
         if duplicate:
             body["messages"].append({"role": duplicate, "content": text})
         with patch.dict(sys.modules, {"open_webui.models.functions": functions,
@@ -139,10 +140,12 @@ class NativeOfficeInstructionTests(unittest.TestCase):
         return result, body, calls
 
     def test_native_active_filter_value_and_signed_codec(self):
-        span, body, calls = self.qualify()
+        spans, body, calls = self.qualify(protected=True)
+        self.assertEqual(len(spans), 2)
+        span = spans[0]
         self.assertEqual(calls, ["officecli_auto_attach_filter"])
         self.assertEqual(set(span), {"content_sha256", "offset", "length"})
-        context = {"operations": {}, "url_hashes": [], "office_instruction": span}
+        context = {"operations": {}, "url_hashes": [], "office_instruction": spans}
         secret = "synthetic-office-instruction-secret32"
         token = protocol.encode_call(secret, user_id=VERSION, chat_id=VERSION,
             answer_id=VERSION, root_chat_id=VERSION, root_answer_id=VERSION,
@@ -152,7 +155,7 @@ class NativeOfficeInstructionTests(unittest.TestCase):
         for changes in ({"offset": True}, {"offset": -1}, {"length": 0},
                         {"length": 65537}, {"content_sha256": "caller"}):
             with self.subTest(changes=changes), self.assertRaises(protocol.ProtocolError):
-                protocol.validate_anonymizer_context({**context, "office_instruction": {**span, **changes}})
+                protocol.validate_anonymizer_context({**context, "office_instruction": [{**span, **changes}]})
 
     def test_missing_inactive_foreign_changed_and_copied_source_stays_protected(self):
         for changes in ({"active": False}, {"native_id": "foreign-filter"},
@@ -166,9 +169,46 @@ class NativeOfficeInstructionTests(unittest.TestCase):
         original, _, _ = self.qualify()
         moved, _, _ = self.qualify(prefix="private updated wrapper\n")
         changed, _, _ = self.qualify(content="Updated administrative protocol")
-        self.assertEqual(original["content_sha256"], moved["content_sha256"])
-        self.assertNotEqual(original["offset"], moved["offset"])
-        self.assertNotEqual(original["content_sha256"], changed["content_sha256"])
+        self.assertEqual(original[0]["content_sha256"], moved[0]["content_sha256"])
+        self.assertNotEqual(original[0]["offset"], moved[0]["offset"])
+        self.assertNotEqual(original[0]["content_sha256"], changed[0]["content_sha256"])
+
+    def test_each_header_qualifies_independently(self):
+        both, _, _ = self.qualify(protected=True)
+        for changes in ({"changed_source": True}, {"duplicate": "user"}):
+            with self.subTest(changes=changes):
+                remaining, _, _ = self.qualify(protected=True, **changes)
+                self.assertEqual(len(remaining), 1)
+                self.assertEqual(remaining[0]["content_sha256"], both[1]["content_sha256"])
+        context = {"operations": {}, "url_hashes": []}
+        for invalid in ([], both * 2, both[0]):
+            with self.subTest(invalid=type(invalid).__name__), self.assertRaises(protocol.ProtocolError):
+                protocol.validate_anonymizer_context({**context, "office_instruction": invalid})
+
+    def test_protected_inlet_adds_missing_headers_independently_and_once(self):
+        office = load("native_office_protected_inlet_fixture",
+                     HERE.parent / "openwebui-functions/officecli_auto_attach_filter.py")
+        for first_present, final_present in ((False, False), (True, False), (False, True), (True, True)):
+            with self.subTest(first=first_present, final=final_present):
+                owner = office.Filter()
+                owner.valves.anonymizer_workflow = True
+                prefix = "private model profile"
+                before = prefix
+                if first_present:
+                    before += "\\n\\n" + owner.officecli_instruction
+                if final_present:
+                    before += "\\n\\n" + owner.anonymizer_office_instruction
+                body = {"model": owner.valves.target_model_ids.split(",")[0],
+                        "messages": [{"role": "system", "content": before},
+                                     {"role": "user", "content": "private work data"}]}
+                metadata = {}
+                asyncio.run(owner.inlet(body, metadata))
+                asyncio.run(owner.inlet(body, metadata))
+                header = body["messages"][0]["content"]
+                self.assertTrue(header.startswith(prefix))
+                self.assertEqual(header.count(owner.officecli_instruction), 1)
+                self.assertEqual(header.count(owner.anonymizer_office_instruction), 1)
+                self.assertEqual(body["messages"][1], {"role": "user", "content": "private work data"})
 
     def test_inlet_uses_the_same_direct_native_value(self):
         office = load("native_office_inlet_fixture",

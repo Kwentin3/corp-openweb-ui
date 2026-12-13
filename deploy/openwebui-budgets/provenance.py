@@ -424,12 +424,14 @@ def validate_anonymizer_context(value: dict) -> dict:
                and type(piece["length"]) is int and 0 < piece["length"] <= 65536)
         result["public_skill"] = dict(piece)
     if "office_instruction" in value:
-        piece = value["office_instruction"]
-        _check(isinstance(piece, dict) and set(piece) == {"content_sha256", "offset", "length"})
-        _sha256(piece["content_sha256"])
-        _check(type(piece["offset"]) is int and piece["offset"] >= 0
-               and type(piece["length"]) is int and 0 < piece["length"] <= 65536)
-        result["office_instruction"] = dict(piece)
+        pieces = value["office_instruction"]
+        _check(isinstance(pieces, list) and 0 < len(pieces) <= 2)
+        for piece in pieces:
+            _check(isinstance(piece, dict) and set(piece) == {"content_sha256", "offset", "length"})
+            _sha256(piece["content_sha256"])
+            _check(type(piece["offset"]) is int and piece["offset"] >= 0
+                   and type(piece["length"]) is int and 0 < piece["length"] <= 65536)
+        result["office_instruction"] = [dict(piece) for piece in pieces]
     if "schema_roles" in value:
         roles = value["schema_roles"]
         _check(isinstance(roles, dict))

@@ -1335,7 +1335,10 @@ async def _native_office_instruction(body, metadata, request):
         return None
     try:
         module, _, _ = await get_function_module_from_cache(request, identifier, function=owner)
-        return _native_instruction_span(body, getattr(module, "officecli_instruction", None))
+        spans = [_native_instruction_span(body, content) for content in (
+            getattr(module, "officecli_instruction", None),
+            getattr(module, "anonymizer_office_instruction", None))]
+        return [span for span in spans if span] or None
     except Exception:
         # An unavailable optional source keeps normal protection.
         return None

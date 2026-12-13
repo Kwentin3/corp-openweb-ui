@@ -739,6 +739,7 @@ def _append_instruction(messages: list[Any], instruction=OFFICECLI_INSTRUCTION, 
 class Filter:
     # The native owner exposes the same administrative text it inserts.
     officecli_instruction = OFFICECLI_INSTRUCTION
+    anonymizer_office_instruction = ANONYMIZER_OFFICE_INSTRUCTION
 
     class Valves(BaseModel):
         native_corporate_delegation: bool = Field(
@@ -1047,6 +1048,6 @@ class Filter:
         if isinstance(messages, list):
             _append_instruction(messages, self.officecli_instruction)
             if valves.anonymizer_workflow:
-                _append_instruction(messages, ANONYMIZER_OFFICE_INSTRUCTION, ANONYMIZER_OFFICE_MARKER)
+                _append_instruction(messages, self.anonymizer_office_instruction, ANONYMIZER_OFFICE_MARKER)
 
         return body

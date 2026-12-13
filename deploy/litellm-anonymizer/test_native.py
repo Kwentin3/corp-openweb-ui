@@ -97,6 +97,8 @@ def test_public_skill_native_position_and_session_boundary(tmp_path, monkeypatch
             scope[static_owner]["offset"] += 1
         if failure == "wrong_length":
             scope[static_owner]["length"] -= 1
+        if static_owner == "office_instruction":
+            scope[static_owner] = [scope[static_owner]]
         session, _ = guardrail.contexts.acquire(scope["actor_id"], scope["context_id"])
         state = _RequestState(session, scope, guardrail.contexts, owner, auth_owner=fixture_auth, auth=auth)
         state.api = api
@@ -119,6 +121,74 @@ def test_public_skill_native_position_and_session_boundary(tmp_path, monkeypatch
             assert len(session.inventory()) == 2
         else:
             assert any(actual_body in value for value in observed)
+        guardrail.contexts.release(scope["actor_id"], scope["context_id"], session)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("representation", ["chat", "responses", "instructions"])
+@pytest.mark.parametrize("changed_final_span", [False, True])
+def test_protected_office_headers_and_skill_keep_independent_native_spans(monkeypatch, representation, changed_final_span):
+    async def run():
+        path = Path(__file__).parents[1] / "openwebui-functions/officecli_auto_attach_filter.py"
+        spec = importlib.util.spec_from_file_location("protected_office_header_fixture", path)
+        office = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(office)
+        headers = [office.Filter().officecli_instruction, office.Filter().anonymizer_office_instruction]
+        skill = (Path(__file__).parents[1] / "openwebui-skills/artifact-workflow.md").read_text(encoding="utf-8")
+        text = "\\n\\n".join([*headers, skill, "dynamic Skill description: DOCX"])
+        messages = [{"role": "developer", "content": text},
+                    {"role": "user", "content": PERSON + " / DOCX / source preservation"}]
+        data = {"litellm_logging_obj": request_owner()}
+        api = "chat" if representation == "chat" else "responses"
+        if representation == "instructions":
+            data.update(instructions=text, input=messages[1:])
+        else:
+            data["messages" if api == "chat" else "input"] = messages
+        observed = []
+        class RecordedDetector(FixedDetector):
+            async def detect_many(self, texts, **kwargs):
+                observed.extend(texts)
+                result = await super().detect_many(texts, **kwargs)
+                for value, spans in zip(texts, result):
+                    for original in ("DOCX", "source preservation"):
+                        start = 0
+                        while (start := value.find(original, start)) >= 0:
+                            spans.append(dict(start=start, end=start + len(original), entity_type="ORG", score=1.0))
+                            start += len(original)
+                return result
+        guardrail = RecordedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        scope = fixture_auth.anonymizer_context(auth)
+        def span(value):
+            return {"content_sha256": hashlib.sha256(value.encode()).hexdigest(),
+                    "offset": text.index(value), "length": len(value)}
+        scope["office_instruction"] = [span(value) for value in headers]
+        if changed_final_span:
+            scope["office_instruction"][1]["offset"] += 1
+        scope["public_skill"] = {**span(skill), "id": "artifact-workflow",
+            "version_id": "3c00e6d8-de84-40b9-9c24-6288c43d44a1"}
+        session, _ = guardrail.contexts.acquire(scope["actor_id"], scope["context_id"])
+        owner = data["litellm_logging_obj"]
+        state = _RequestState(session, scope, guardrail.contexts, owner, auth_owner=fixture_auth, auth=auth)
+        state.api = api
+        owner._corp_anonymizer_request = state
+        if api == "chat":
+            texts, mapping = [], []
+            for index, message in enumerate(messages):
+                from litellm.llms.openai.chat.guardrail_translation.handler import OpenAIChatCompletionsHandler
+                OpenAIChatCompletionsHandler()._extract_inputs(message, index, texts, [], [], mapping, [])
+            inputs = {"texts": texts}
+        else:
+            from guardrail import ResponsesInputHandler
+            inputs = ResponsesInputHandler()._extract_guardrail_inputs(data, data["input"], ()).inputs
+        output = await guardrail.apply_guardrail(inputs, data, "request")
+        assert headers[0] in output["texts"][0] and skill in output["texts"][0]
+        assert (headers[1] in output["texts"][0]) is not changed_final_span
+        assert any(headers[1] in value for value in observed) is changed_final_span
+        assert "dynamic Skill description: DOCX" not in output["texts"][0]
+        assert all(value not in output["texts"][-1] for value in (PERSON, "DOCX", "source preservation"))
+        assert session.restore(output["texts"][0]) == text
+        assert session.restore(output["texts"][-1]) == messages[-1]["content"]
         guardrail.contexts.release(scope["actor_id"], scope["context_id"], session)
     asyncio.run(run())
 

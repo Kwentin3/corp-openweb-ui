@@ -929,8 +929,11 @@ class CorporateAnonymizer(CustomGuardrail):
         The issuer binds the existing administrative Skill/Filter values.
         No user/tool/history copy, JSON decoy or duplicate can inherit them.
         """
-        pieces = [state.scope[key] for key in ("public_skill", "office_instruction")
-                  if isinstance(state.scope.get(key), dict)]
+        skill = state.scope.get("public_skill")
+        pieces = [skill] if isinstance(skill, dict) else []
+        office = state.scope.get("office_instruction")
+        if isinstance(office, list):
+            pieces.extend(piece for piece in office if isinstance(piece, dict))
         if not pieces:
             return []
         try:
