@@ -1262,8 +1262,8 @@ class CorporateAnonymizer(CustomGuardrail):
         # Only the already visible selector can reach this local guide endpoint.
         # record_call still masks the saved replay independently of this dispatch.
         if (operation == "office_skill" and state.checkpoint_producer is not None and state.allow_raw_projection
-                and isinstance(parsed, dict) and set(parsed) == {"skill"}
-                and isinstance(parsed["skill"], str) and parsed["skill"].strip()
+                and isinstance(parsed, dict) and set(parsed) <= {"skill", "path"} and parsed.get("path") is None
+                and isinstance(parsed.get("skill"), str) and parsed["skill"].strip()
                 and not MARKER_LIKE.search(parsed["skill"])):
             return json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
         literals = self._public_command_values(parsed, state, name)

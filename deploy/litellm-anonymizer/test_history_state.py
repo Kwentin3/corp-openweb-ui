@@ -19,7 +19,8 @@ from test_native import FixedDetector, request_owner, configured_native_auth
 SECRET = "test-server-secret-at-least-32-bytes"
 
 
-def test_open_office_skill_reaches_only_local_execution_and_replays_masked(monkeypatch):
+@pytest.mark.parametrize("optional", [{}, {"path": None}])
+def test_open_office_skill_reaches_only_local_execution_and_replays_masked(monkeypatch, optional):
     async def run():
         monkeypatch.setattr(fixture_auth, "anonymizer_opaque_bindings", lambda _: [], raising=False)
         monkeypatch.setattr(fixture_auth, "anonymizer_arguments_digest", Session._arguments_digest, raising=False)
@@ -40,11 +41,11 @@ def test_open_office_skill_reaches_only_local_execution_and_replays_masked(monke
         try:
             state = data["litellm_logging_obj"]._corp_anonymizer_request
             marker = state.token("word", "ORG")
-            raw = '{"skill":"word"}'
+            raw = json.dumps({"skill": "word", **optional}, separators=(",", ":"))
             served = guard._arguments(raw, state, name=name)
             assert served == raw
-            for payload in ({"skill": marker}, {"skill": "word", "path": "reference/index.md"},
-                            {"skill": "word", "extra": True}, {"topic": "word"}):
+            for payload in ({"skill": marker, **optional}, {"skill": "word", "path": "reference/index.md"},
+                            {"skill": "word", "extra": None}, {"topic": "word"}):
                 protected = guard._arguments(json.dumps(payload), state, name=name)
                 assert marker in protected and "word" not in protected
             assert marker in guard._arguments(raw, state, name="other")
@@ -55,9 +56,9 @@ def test_open_office_skill_reaches_only_local_execution_and_replays_masked(monke
             state.allow_raw_projection = True
             guard._record_protocol(state, "call", name, raw)
             saved, = state.session.raw_calls.values()
-            assert saved["served_arguments_sha256"] == Session._arguments_digest({"skill": "word"})
-            assert json.loads(saved["raw_arguments"]) == {"skill": marker}
-            assert state.protocol_calls["call"]["arguments_sha256"] == Session._arguments_digest({"skill": marker})
+            assert saved["served_arguments_sha256"] == Session._arguments_digest({"skill": "word", **optional})
+            assert json.loads(saved["raw_arguments"]) == {"skill": marker, **optional}
+            assert state.protocol_calls["call"]["arguments_sha256"] == Session._arguments_digest({"skill": marker, **optional})
             checkpoint = state.session.checkpoint(state.checkpoint_producer, inventory=state.active_inventory)
             scope.update(message_id="next", call_id="next", continuity="existing", inventory=[marker],
                 protocol_calls=state.protocol_calls, operations={}, schema_roles={},
