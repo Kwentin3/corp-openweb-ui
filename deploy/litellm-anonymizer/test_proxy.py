@@ -337,7 +337,7 @@ def test_native_proxy_known_number_next_turn_uses_detector_field_owner(native_pr
         first_outbound = json.dumps(server.provider_requests[-1], ensure_ascii=False)
         first_marker = next(match.group() for match in MARKER.finditer(first_outbound) if match["kind"] == "INN")
         value = int(KNOWN_INN) if numeric else KNOWN_INN
-        raw = json.dumps({"Код заказа": value, "ИНН": value, "company": COMPANY}, ensure_ascii=True)
+        raw = json.dumps({"Код заказа": value, "order_id": value, "ИНН": value, "company": COMPANY}, ensure_ascii=True)
         followup = _chat_payload()
         followup["messages"].extend([
             {"role": "assistant", "content": None, "tool_calls": [{"id": "call_next", "type": "function",
@@ -347,7 +347,8 @@ def test_native_proxy_known_number_next_turn_uses_detector_field_owner(native_pr
         assert response.status_code == 200, response.text
         actual = next(message for message in server.provider_requests[-1]["messages"] if message["role"] == "tool")
         actual = json.loads(actual["content"])
-        assert actual["Код заказа"] == value and type(actual["Код заказа"]) is type(value)
+        assert actual["Код заказа"] == actual["order_id"] == actual["ИНН"]
+        assert KNOWN_INN not in json.dumps(server.provider_requests[-1])
         issued, base = MARKER.fullmatch(actual["ИНН"]), MARKER.fullmatch(first_marker)
         assert issued and base
         assert base["json_type"] is None and base["case"] is None

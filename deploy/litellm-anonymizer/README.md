@@ -150,10 +150,11 @@ Objects with duplicate keys fail closed before decoding can discard a value.
 Decoded JSON keys keep the existing protected detector slots: a key that needs
 masking is rejected, without renaming machine/control keys. Sensitive dynamic
 data keys therefore remain an explicit unsupported input representation.
-The detector's field-context owner can retain an ordinary numeric order ID even
-when the same digits were previously a sensitive INN. Gateway code does not
-classify field labels. Field-free JSON scalars remain conservative; PERSON/ORG
-do not receive a numeric-field exemption. Overlap handling partitions observed
+An exact INN already known to the session stays masked even in an `order_id`
+or `Код заказа` field. The detector still decides whether a previously unseen
+number is sensitive. Ordinary codes, dates and amounts with no sensitive spans
+keep their values and types. Numeric fields never exempt PERSON or ORG.
+Field-free JSON scalars remain conservative. Overlap handling partitions observed
 boundaries and never merges separate participants into a new identity.
 Source marker lookalikes become one-pass literal markers, never permission to
 read another value. Changed or unknown output markers fail closed.

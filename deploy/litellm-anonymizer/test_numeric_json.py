@@ -78,7 +78,7 @@ class NumericJsonBoundaryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.restore(text), {"inn": 1234567890})
 
     async def test_no_spans_preserve_ordinary_numbers_and_do_not_issue_markers(self):
-        value = {"order_id": 1234567890, "price": 185.5, "amount": 44520, "bool": True, "null": None}
+        value = {"order_id": 1234567890, "date": "2026-12-14", "price": 185.5, "amount": 44520, "bool": True, "null": None}
         original, text = await self.mask(value)
         self.assertEqual(text, original)
         self.assertEqual(self.session.values, {})
@@ -99,15 +99,21 @@ class NumericJsonBoundaryTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(type(after["nested"][3]), str)
         self.assertEqual(after, value)
 
-    async def test_known_numeric_repetition_keeps_plain_base_and_negative_field_context(self):
+    async def test_known_numeric_repetition_keeps_plain_base_and_protects_order_id(self):
         self.sensitive(1234567890, ["inn"])
         await self.mask({"inn": 1234567890})
         self.sent.clear()
+        self.sensitive(1234567890, ["order_id"])
         _, text = await self.mask({"inn": 1234567890, "order_id": 1234567890})
         hidden = json.loads(text)
         self.assertTrue(hidden["inn"].endswith("|jint]]"))
-        self.assertIs(type(hidden["order_id"]), int)
-        self.assertTrue(any(body.get("ad_hoc_recognizers") for body in self.sent))
+        self.assertEqual(hidden["order_id"], hidden["inn"])
+        wire = next(body for body in self.sent if body.get("context") == ["order_id"])
+        self.assertIn({"supported_entity": "INN", "supported_language": "ru", "deny_list": ["1234567890"]},
+                      wire["ad_hoc_recognizers"])
+        restored = await self.restore(text)
+        self.assertIs(type(restored["order_id"]), int)
+        self.assertEqual(restored["order_id"], 1234567890)
         base = self.session.token("1234567890", "INN_RU")
         self.assertEqual(self.session.mask_known("1234567890"), base)
 

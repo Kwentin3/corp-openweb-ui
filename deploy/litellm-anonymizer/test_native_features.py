@@ -377,7 +377,7 @@ def test_known_inn_next_turn_respects_actual_json_key_and_preserves_exact_map(ap
         value = int(KNOWN_INN) if numeric else KNOWN_INN
         # Actual decoded keys come from the source JSON, including escaped
         # Unicode and quoted values, rather than any metadata/context flag.
-        raw = json.dumps({"Код заказа": value, "ИНН": value, "company": COMPANY,
+        raw = json.dumps({"Код заказа": value, "order_id": value, "ИНН": value, "company": COMPANY,
                           "nested": {"Код заказа": PERSON}}, ensure_ascii=True)
         if api == "chat":
             data = {"model": "test", "litellm_logging_obj": request_owner(), "messages": [
@@ -392,7 +392,8 @@ def test_known_inn_next_turn_respects_actual_json_key_and_preserves_exact_map(ap
         raw_outbound = (next(message["content"] for message in data["messages"] if message.get("role") == "tool")
                         if api == "chat" else next(item["output"] for item in data["input"] if item.get("type") == "function_call_output"))
         outbound = json.loads(raw_outbound)
-        assert outbound["Код заказа"] == value and type(outbound["Код заказа"]) is type(value)
+        assert outbound["Код заказа"] == outbound["order_id"] == outbound["ИНН"]
+        assert KNOWN_INN not in raw_outbound
         issued, base = MARKER.fullmatch(outbound["ИНН"]), MARKER.fullmatch(marker)
         assert issued and base
         assert base["json_type"] is None and base["case"] is None
@@ -407,6 +408,7 @@ def test_known_inn_next_turn_respects_actual_json_key_and_preserves_exact_map(ap
         restored = json.loads(guardrail._restore_text(raw_outbound, state))
         assert restored["ИНН"] == value and type(restored["ИНН"]) is type(value)
         assert restored["Код заказа"] == value and type(restored["Код заказа"]) is type(value)
+        assert restored["order_id"] == value and type(restored["order_id"]) is type(value)
         _release(data)
     asyncio.run(run())
 

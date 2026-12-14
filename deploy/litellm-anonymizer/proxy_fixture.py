@@ -44,10 +44,10 @@ def fixture_detector_spans(text, *, ad_hoc_recognizers=(), context=(), base_ner=
     candidates += [(entry["supported_entity"], value) for entry in ad_hoc_recognizers for value in entry["deny_list"]]
     spans = []
     for entity, value in set(candidates):
-        # Two exact golden inputs represent the detector owner's negative case.
-        # PERSON/ORG are never exempted by the numeric field context.
-        if entity in ("INN", "INN_RU") and value == KNOWN_INN and (
-            (list(context) == ["Код заказа"] and text == KNOWN_INN)
+        # The ordinary-field negative applies only to the baseline detector.
+        # A session-known INN remains private in the same field.
+        if entity == "INN_RU" and value == KNOWN_INN and (
+            (list(context) in (["Код заказа"], ["order_id"]) and text == KNOWN_INN)
             or text == "Код заказа: " + KNOWN_INN
         ):
             continue
