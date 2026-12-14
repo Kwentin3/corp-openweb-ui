@@ -23,7 +23,7 @@ from anonymizer_detector import DetectorClient, DetectorInputLimitError
 
 MODEL_HINT = (
     "Чувствительные значения представлены служебными метками в двойных квадратных скобках. "
-    "Сохраняйте тип, длину и идентификатор каждой метки точно; не угадывайте исходное значение. "
+    "Копируйте метку целиком вместе с обеими парами скобок, в том числе в аргументах инструментов. Не используйте отдельно идентификатор из метки и не угадывайте исходное значение. "
     "Совпадение метки само по себе не объединяет людей или компании: различайте их по ролям и остальным реквизитам. "
     "Только для ФИО типа PER можно добавить перед закрывающими скобками |nomn, |gent, |datv, "
     "|accs, |ablt или |loct для нужного русского падежа. Для реквизитов падеж недопустим. "
@@ -486,9 +486,22 @@ class CorporateAnonymizer(CustomGuardrail):
             )
             state = _state(data)
             self._visible_response(result, state)
-            return self._attach_receipt(result, state, response_terminal=self._response_terminal(result, state))
+            return self._attach_receipt(result, state, response_terminal=self._response_terminal(result, state),
+                                        final_owner=data["litellm_logging_obj"] if state.api == "responses" else None)
         finally:
             _release(data)
+
+    async def async_post_call_response_headers_hook(self, data, user_api_key_dict, response, **kwargs):
+        # LiteLLM rewrites Responses IDs after guardrails. This final native
+        # hook sees the ID WebUI will receive. Never sign a replacement object.
+        owner = data.get("litellm_logging_obj")
+        pending = getattr(owner, "_corp_response_receipt", None)
+        if pending is not None:
+            del owner._corp_response_receipt
+            served, attach = pending
+            if served is response:
+                attach()
+        return {}
 
     async def async_post_call_failure_hook(self, request_data, original_exception, user_api_key_dict, traceback_str=None):
         _release(request_data)
@@ -547,7 +560,7 @@ class CorporateAnonymizer(CustomGuardrail):
         state.protocol_calls[call_id] = descriptor
 
     @staticmethod
-    def _attach_receipt(event, state, *, response_terminal=None):
+    def _attach_receipt(event, state, *, response_terminal=None, final_owner=None):
         if not state.saved_receipt or event is None:
             return event
         fields = _get(event, "provider_specific_fields")
@@ -574,14 +587,22 @@ class CorporateAnonymizer(CustomGuardrail):
                 opaque_protocol=sorted({proof["binding"] for proof in state.session.opaque_protocol.values()
                     if proof["producer"] == state.checkpoint_producer
                     and (proof["model"], proof["api"]) == (state.scope["model"], state.api)}))
-        receipt = signer(state.auth, inventory=inventory, protocol_calls=dict(state.protocol_calls), **options)
-        if not isinstance(receipt, dict):
-            raise ContextUnavailable("Квитанция сохранённого чата не подтверждена.")
-        # Internal delta snapshots and native raw SDK/Logging objects keep their
-        # masked representation. Only this served copy acquires the carrier.
         served = copy.deepcopy(event)
-        _set(served, "provider_specific_fields", {**(fields or {}), "corporate_anonymizer_receipt": receipt,
-            **({"corporate_anonymizer_checkpoint": checkpoint} if checkpoint is not None else {})})
+        auth, calls = state.auth, dict(state.protocol_calls)
+
+        def attach():
+            if final_owner is not None and response_terminal is not None:
+                options["response_terminal"] = {**response_terminal, "id": _get(served, "id")}
+            receipt = signer(auth, inventory=inventory, protocol_calls=calls, **options)
+            if not isinstance(receipt, dict):
+                raise ContextUnavailable("Квитанция сохранённого чата не подтверждена.")
+            _set(served, "provider_specific_fields", {**(fields or {}), "corporate_anonymizer_receipt": receipt,
+                **({"corporate_anonymizer_checkpoint": checkpoint} if checkpoint is not None else {})})
+
+        if final_owner is None:
+            attach()
+        else:
+            final_owner._corp_response_receipt = (served, attach)
         state.receipt_snapshot = snapshot
         return served
 
@@ -805,7 +826,11 @@ class CorporateAnonymizer(CustomGuardrail):
             # Validate the actual detector contract even though replacement owns
             # the entire original URI, rather than a decoded substring/offset.
             self._mask_spans(decoded_scan[url], spans, state)
-            if spans:
+            # Underscores are word characters in ordinary text but delimit
+            # filename components. Check exact session candidates without
+            # changing the URL or issuing markers for a rewritten spelling.
+            decoded = decoded_scan[url]
+            if spans or ("_" in decoded and state.session.known_recognizers(decoded.split("_"))):
                 protected_urls.add(url)
         for index, start, end, url in url_occurrences:
             if url in protected_urls:
@@ -898,7 +923,8 @@ class CorporateAnonymizer(CustomGuardrail):
     def _native_result_text_permissions(inputs, data, state):
         """Bind file results to native tool slots, never a global text hash."""
         permissions = state.scope.get("trusted_inputs") or {}
-        if not permissions:
+        calls = state.scope.get("protocol_calls") or {}
+        if not permissions and not calls:
             return {}
         messages, mappings, offset = CorporateAnonymizer._native_text_mapping(inputs, data, state)
         trusted, used = {}, set()
@@ -907,6 +933,11 @@ class CorporateAnonymizer(CustomGuardrail):
             identifier = _get(message, "call_id") if _get(message, "type") == "function_call_output" else _get(message, "tool_call_id")
             permission = permissions.get(identifier)
             if permission is None:
+                name = calls.get(identifier, {}).get("name")
+                if (name and content_index is None and (_get(message, "role") == "tool"
+                        or _get(message, "type") == "function_call_output")
+                        and state.scope.get("schema_roles", {}).get(name, {}).get("public_schema")):
+                    trusted[index] = {"kind": "public_command", "name": name}
                 continue
             field = "output" if _get(message, "type") == "function_call_output" else "content"
             content = _get(message, field)
@@ -1154,17 +1185,23 @@ class CorporateAnonymizer(CustomGuardrail):
         visit(_get(_get(schema, "function", schema), "parameters"), value, ())
         return literals
 
-    def _argument_strings(self, holder, slots, state, name, arguments, content_json, *, trusted=False):
+    def _argument_strings(self, holder, slots, state, name, arguments, content_json, *, trusted=False, result=False):
         text_fields = {}
         roles = {}
-        for path in self._public_command_values(holder[0], state, name):
+        literals = self._public_command_values(holder[0], state, name)
+        for path in literals:
             container = holder[0]
             for step in path[:-1]:
                 container = container[step]
             role = roles.setdefault(id(container), {"keys": set(), "values": set()})
             role["keys"].add(path[-1])
             role["values"].add(path[-1])
-        if (state.scope.get("operations", {}).get(name, {}).get("operation") == "delegate"
+        if result and literals and isinstance(holder[0], dict):
+            # Native summaries count the same public enum values by name.
+            for counts in holder[0].values():
+                if isinstance(counts, dict) and all(type(n) is int for n in counts.values()):
+                    roles[id(counts)] = {"keys": counts.keys() & set(literals.values())}
+        if (not result and state.scope.get("operations", {}).get(name, {}).get("operation") == "delegate"
                 and isinstance(holder[0], dict)):
             _, carriers, encoded_tasks = self._delegate_text_fields(holder[0])
             for container, key in carriers:
@@ -1369,7 +1406,7 @@ class CorporateAnonymizer(CustomGuardrail):
                     arguments.append((result["texts"], index, holder))
                     self._strings(holder, 0, slots, trusted=index in trusted_texts, json_context=True,
                                   schema_roles=self._response_key_roles(holder[0], response_roles))
-                elif text in argument_texts:
+                elif text in argument_texts and result_permissions.get(index, {}).get("kind") != "public_command":
                     holder = [json.loads(text)]
                     arguments.append((result["texts"], index, holder))
                     # A raw JSON string is not a unique native call identity.
@@ -1383,6 +1420,10 @@ class CorporateAnonymizer(CustomGuardrail):
                     if encoded:
                         content_json.append((result["texts"], index, parts, encoded))
                         for part in range(len(parts)):
+                            command = result_permissions.get(index, {}).get("name")
+                            if command and part in encoded and len(parts) == 3 and not (parts[0] + parts[2]).strip():
+                                self._argument_strings([parts[part]], slots, state, command, arguments, content_json, result=True)
+                                continue
                             self._strings(parts, part, slots, trusted=index in trusted_texts,
                                           json_context=part in encoded)
                     else:
@@ -1489,6 +1530,7 @@ class CorporateAnonymizer(CustomGuardrail):
         last_deltas = {}
         tool_buffers, tool_names, tool_events, tool_ids = {}, {}, {}, {}
         sequence_offset = 0
+        created_id = advertised_id = None
 
         def delta(key, text, *, json_fragment=False, final=False):
             if key not in channels and len(channels) >= 256:
@@ -1661,7 +1703,18 @@ class CorporateAnonymizer(CustomGuardrail):
                     for key in tool_names.keys() | tool_ids.keys()
                 )
                 terminal = self._response_terminal(event, state) if calls_admitted else None
-                yield self._attach_receipt(event, state, response_terminal=terminal)
+                if terminal and kind == "response.completed" and created_id is not None:
+                    if terminal["id"] != created_id:
+                        raise ContextUnavailable("Responses ID changed within the stream")
+                    terminal["id"] = advertised_id
+                if kind == "response.created":
+                    created_id = _get(envelope, "id")
+                served = self._attach_receipt(event, state, response_terminal=terminal)
+                yield served
+                if kind == "response.created":
+                    # ResponsesIDSecurity rewrites the served frame in place
+                    # and reuses that ID for the rest of this stream.
+                    advertised_id = _get(_get(served, "response"), "id")
             if any(p.pending for p in channels.values()):
                 raise ValueError("Incomplete anonymizer marker at stream end")
             if tool_buffers:

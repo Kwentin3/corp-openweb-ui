@@ -19,7 +19,7 @@ class DetectorInputLimitError(ValueError):
 
 
 class DetectorClient:
-    def __init__(self, url, token, ca_file, *, allow_http_loopback=False, timeout=20.0):
+    def __init__(self, url, token, ca_file, *, allow_http_loopback=False, timeout=30.0):
         parsed = urlsplit(url)
         loopback = parsed.hostname == "localhost"
         try:

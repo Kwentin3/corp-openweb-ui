@@ -131,6 +131,14 @@ class Session:
             for marker, value in self.values.items():
                 if self.kinds[marker] != "LIT":
                     kinds.setdefault(value, set()).add(self.kinds[marker])
+                # A prior ORG can include a prefix and paired quotes. Offer
+                # only its whole printed name, never an alias for its marker.
+                if self.kinds[marker] == "ORG":
+                    quoted = re.fullmatch(r'[А-ЯЁ]{2,}[ \t]+(?:«([^«»\r\n]+)»|"([^"\r\n]+)")', value)
+                    if quoted:
+                        name = (quoted[1] or quoted[2]).strip()
+                        if name and name[0].isupper():
+                            kinds.setdefault(name, set()).add("ORG")
             if not kinds:
                 return []
             pattern = re.compile("|".join(
@@ -176,7 +184,14 @@ class Session:
             def canonical(match):
                 markers = candidates[match.group()]
                 if len(markers) != 1 and local_markers:
-                    markers = markers & local
+                    local_matches = markers & local
+                    if len(local_matches) == 1:
+                        return next(iter(local_matches))
+                    # A fresh source spelling is authoritative even if NER
+                    # disagrees on its type. Never infer a rendered case or
+                    # reconstruct an ambiguous provider/protocol occurrence.
+                    if json_type is None and all(MARKER.fullmatch(m)["case"] is None for m in markers):
+                        return self.token(match.group(), "DAT")
                 if len(markers) != 1:
                     raise ContextUnavailable("Исходная форма соответствует нескольким меткам; точное состояние вызова должно быть восстановлено из источника.")
                 return next(iter(markers))

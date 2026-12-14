@@ -36,6 +36,7 @@ def test_complete_snapshot_at_guardrail_boundary_preserves_context_or_refuses_be
         source.record_call(first, "old-call", "research", raw, served)
         stale = source.checkpoint(first)
         company = source.token('ООО "Ромашка"', "ORG")
+        legal = source.token("ПАО «Северный Ветер»", "ORG")
         checkpoint = source.checkpoint(last)
         scope.update(chat_id=root, message_id="answer-3", call_id="current", model="test",
             saved_checkpoint=True, inventory=source.inventory(), continuity="existing",
@@ -66,7 +67,8 @@ def test_complete_snapshot_at_guardrail_boundary_preserves_context_or_refuses_be
             {"role": "user", "content": 'Contract with ООО "Ромашка". Document: ' + "terms " * 200},
             {"role": "assistant", "tool_calls": [{"id": "old-call", "type": "function",
                 "function": {"name": "research", "arguments": served}}]},
-            {"role": "tool", "tool_call_id": "old-call", "content": 'ООО "Ромашка" pays the supplier.'},
+            {"role": "tool", "tool_call_id": "old-call", "content": json.dumps({
+                "company": 'ООО "Ромашка" pays the supplier.', "title": "Северный Ветер — документы"}, ensure_ascii=False)},
             {"role": "user", "content": "Continue from the complete history."}], "tools": [schema]}
         before = copy.deepcopy({key: value for key, value in data.items() if key != "litellm_logging_obj"})
         try:
@@ -86,8 +88,11 @@ def test_complete_snapshot_at_guardrail_boundary_preserves_context_or_refuses_be
             assert data["tools"] == before["tools"]
             assert data["messages"][2]["tool_calls"][0]["function"]["arguments"] == raw
             assert "terms " * 200 in data["messages"][1]["content"]
-            assert state.session.restore(data["messages"][3]["content"]) == before["messages"][3]["content"]
-            assert {person, company}.issubset(state.active_inventory)
+            result = json.loads(data["messages"][3]["content"])
+            assert {key: state.session.restore(value) for key, value in result.items()} == json.loads(before["messages"][3]["content"])
+            short = result["title"].removesuffix(" — документы")
+            assert short != legal and state.session.values[short] == "Северный Ветер"
+            assert {person, company, legal, short}.issubset(state.active_inventory)
             resumed = Session(SECRET.encode(), actor, root)
             complete = state.session.checkpoint(state.checkpoint_producer, inventory=state.active_inventory,
                 sources=state.replay_sources)

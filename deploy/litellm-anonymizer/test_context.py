@@ -170,6 +170,18 @@ def test_known_values_survive_child_as_exact_native_detector_candidates():
     asyncio.run(run())
 
 
+def test_quoted_org_only_offers_the_exact_complete_name_to_the_detector():
+    session = Session(SECRET, "actor", "root")
+    session.token("ПАО «Ветроград»", "ORG")
+    session.token('АО "Северный Берег"', "ORG")
+    session.token("ПАО «Чужой»", "LIT")
+    before = session.inventory()
+    assert session.known_recognizers(["Ветроград — документы", "Северный Берег"]) == [{
+        "supported_entity": "ORG", "supported_language": "ru", "deny_list": ["Ветроград", "Северный Берег"]}]
+    assert not session.known_recognizers(["Ветроградский", "ветроград", "Берег", "Чужой"])
+    assert session.inventory() == before
+
+
 def test_actor_root_isolation_and_active_lease_survives_pressure():
     async def run():
         cache = ContextCache(SECRET, max_contexts=1, max_bytes=4096)
@@ -255,15 +267,16 @@ def test_ambiguous_case_inverse_requires_original_protocol_instead_of_guessing()
     variant = first[:-2] + "|gent]]"
     session.values[variant], session.kinds[variant] = "Ивана", "PER"
     session._pattern = None
-    with pytest.raises(ContextUnavailable, match="нескольким"):
-        session.mask_known("Ивана")
+    for local in (False, True):
+        with pytest.raises(ContextUnavailable, match="нескольким"):
+            session.mask_known("Ивана", local_markers=local)
     assert session.mask_known(second + " " + variant) == second + " " + variant
 
 
 def test_fresh_scalar_uses_only_its_unique_issued_type_for_an_exact_repeat():
     session = Session(SECRET, "actor", "root")
     person = session.token("Вершина", "PERSON")
-    location = session.token("Вершина", "LOCATION")
+    session.token("Вершина", "LOCATION")
     before = dict(session.values)
     scalar = "Повтор Вершина; уже определено " + person
     with pytest.raises(ContextUnavailable, match="нескольким"):
@@ -272,9 +285,22 @@ def test_fresh_scalar_uses_only_its_unique_issued_type_for_an_exact_repeat():
     assert masked == "Повтор " + person + "; уже определено " + person
     assert session.restore(masked) == "Повтор Вершина; уже определено Вершина"
     assert session.values == before
-    for unresolved in ("Вершина", "Вершина " + person + " " + location):
-        with pytest.raises(ContextUnavailable, match="нескольким"):
-            session.mask_known(unresolved, local_markers=True)
+
+
+@pytest.mark.parametrize("value,kind", [("Заказчик", "PER"), ("Общество", "ORG"), ("ИСПДн", "ORG")])
+def test_fresh_exact_spelling_with_conflicting_types_is_neutral_only_in_source(value, kind):
+    session = Session(SECRET, "actor", "root")
+    first = session.token(value, kind)
+    second = session.token(value, "LOC")
+    masked = session.mask_known(value, local_markers=True)
+    assert MARKER.fullmatch(masked)["kind"] == "DAT"
+    assert session.restore(masked) == value
+    suffix = " " + first + " " + second
+    assert session.mask_known(value + suffix, local_markers=True) == masked + suffix
+    with pytest.raises(ContextUnavailable, match="нескольким"):
+        session.mask_known(value)
+    with pytest.raises(ContextUnavailable):
+        session.restore(masked[:-2] + "|gent]]")
 
 
 def test_prepared_source_marker_does_not_authorize_a_type_for_an_ambiguous_form():
@@ -285,8 +311,9 @@ def test_prepared_source_marker_does_not_authorize_a_type_for_an_ambiguous_form(
     prepared = session.prepare(original)
     assert person not in prepared
     assert session.restore(prepared) == original
-    with pytest.raises(ContextUnavailable, match="нескольким"):
-        session.mask_known(prepared, local_markers=True)
+    masked = session.mask_known(prepared, local_markers=True)
+    assert MARKER.fullmatch(masked.split()[0])["kind"] == "DAT"
+    assert session.restore(masked) == original
 
 
 @pytest.mark.parametrize("value,tag,number_type", [("1234", "jint", int), ("1234.5", "jfloat", float)])
@@ -295,6 +322,8 @@ def test_local_numeric_variants_resolve_only_their_owned_base_without_type_loss(
     typed = session.token(value, "INN_RU", json_type=tag)
     session.token(value, "LOCATION")
     base = typed.replace("|" + tag, "")
+    with pytest.raises(ContextUnavailable, match="нескольким"):
+        session.mask_known(value, json_type=tag, local_markers=True)
     masked = session.mask_known(value + " " + typed, local_markers=True)
     assert masked == base + " " + typed
     assert session.restore(masked) == value + " " + value

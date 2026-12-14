@@ -208,6 +208,51 @@ def test_signed_gemini_server_side_invocation_replays_known_masked_state_exactly
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("api", ["chat", "responses"])
+@pytest.mark.parametrize("origin", ["bound", "foreign", "user"])
+def test_task_result_enum_and_counts_require_the_bound_native_result(monkeypatch, api, origin):
+    from proxy_fixture import fixture_auth
+
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        monkeypatch.setattr(fixture_auth, "anonymizer_opaque_bindings", lambda data: [], raising=False)
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        scope = auth._fixture_anonymizer_scope
+        task = {"type": "object", "properties": {"content": {"type": "string"},
+            "status": {"type": "string", "enum": ["pending", "in_progress", "completed"]}}}
+        spec = {"name": "create_tasks", "parameters": {"type": "object", "properties": {
+            "tasks": {"type": "array", "items": task}}}}
+        tool = {"type": "function", "function": spec} if api == "chat" else {"type": "function", **spec}
+        scope.update(chat_id=scope["context_id"], message_id="answer", call_id="current", model="test",
+            saved_checkpoint=True, protocol_calls={"task-call": {"name": "create_tasks"}},
+            schema_roles={"create_tasks": {"name": True, "public_schema": True,
+                "schema_digest": fixture_auth.anonymizer_tool_digest(tool)}})
+        session, _ = guardrail.contexts.acquire(scope["actor_id"], scope["context_id"])
+        private = session.token("pending", "ORG")
+        guardrail.contexts.release(scope["actor_id"], scope["context_id"], session)
+        summary = {"total": 1, "pending": 1, "in_progress": 0, "completed": 0}
+        result = json.dumps({"tasks": [{"status": "pending", "content": PERSON, "note": "pending"}], "summary": summary})
+        call = "foreign" if origin == "foreign" else "task-call"
+        message = ({"role": "tool", "tool_call_id": call, "content": result} if api == "chat" else
+                   {"type": "function_call_output", "call_id": call, "output": result})
+        if origin == "user":
+            message = {"role": "user", "tool_call_id": call, "content": result}
+        key = "messages" if api == "chat" else "input"
+        data = {"model": "test", "litellm_logging_obj": request_owner(), key: [message], "tools": [tool]}
+        if origin != "bound":
+            with pytest.raises(ContextUnavailable, match="машинном ключе"):
+                await guardrail.async_pre_call_hook(auth, DualCache(), data, "acompletion" if api == "chat" else "aresponses")
+            return
+        await guardrail.async_pre_call_hook(auth, DualCache(), data, "acompletion" if api == "chat" else "aresponses")
+        final = json.loads(data[key][0]["content" if api == "chat" else "output"])
+        assert final["summary"] == summary
+        row, = final["tasks"]
+        assert row["status"] == "pending" and row["note"] == private
+        assert MARKER.fullmatch(row["content"]) and session.restore(row["content"]) == PERSON
+        _release(data)
+    asyncio.run(run())
+
+
 def test_known_json_tool_result_does_not_depend_on_repeated_ner():
     async def run():
         guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
@@ -232,6 +277,31 @@ def test_known_json_tool_result_does_not_depend_on_repeated_ner():
         assert any(COMPANY in texts and context == ["company"] and
                    {"supported_entity": "ORG", "supported_language": "ru", "deny_list": [COMPANY]} in known
                    for texts, known, context in calls)
+        _release(data)
+    asyncio.run(run())
+
+
+def test_encoded_filename_with_session_company_binds_only_exact_approved_url():
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        data = {"litellm_logging_obj": request_owner()}
+        bind_component_context(guardrail, data)
+        state = data["litellm_logging_obj"]._corp_anonymizer_request
+        state.token("ПАО «Ветроград»", "ORG")
+        url = "https://example.test/files/" + quote("Условия_Ветроград_ред5.pdf")
+        other = "https://example.test/files/" + quote("Условия_Ветроградский_ред5.pdf")
+        state.scope["url_hashes"] = [hashlib.sha256(url.encode()).hexdigest()]
+        state.scope["operations"]["fetch_url"] = {"operation": "research_fetch"}
+        raw = json.dumps({"url": url})
+        masked = await guardrail.apply_guardrail(inputs={"texts": [raw, other]}, request_data=data, input_type="request")
+        args, unrelated = masked["texts"]
+        marker = json.loads(args)["url"]
+        assert MARKER.fullmatch(marker)["kind"] == "DAT" and state.restore(marker) == url
+        assert unrelated == other
+        assert json.loads(guardrail._arguments(args, state, name="fetch_url")) == {"url": url}
+        state.scope["url_hashes"] = [hashlib.sha256(other.encode()).hexdigest()]
+        with pytest.raises(ContextUnavailable, match="URL"):
+            guardrail._arguments(args, state, name="fetch_url")
         _release(data)
     asyncio.run(run())
 
@@ -400,6 +470,81 @@ def test_history_thinking_and_reasoning_items_are_scanned_without_rewriting_sign
             assert PERSON not in item["summary"][0]["text"]
             assert item["id"] == "rs1" and item["encrypted_content"] == "cipher"
             _release(data)
+    asyncio.run(run())
+
+
+async def _responses_receipt_proxy(monkeypatch, *, stream):
+    from unittest.mock import Mock
+    from litellm.proxy.hooks.responses_id_security import ResponsesIDSecurity
+    from litellm.proxy.utils import ProxyLogging
+    from guardrail import CorporateAnonymizer
+    from proxy_fixture import fixture_auth
+
+    # LiteLLM discovers the headers hook only on the concrete callback class.
+    monkeypatch.setattr(CorporateAnonymizer, "detect_many", FixedDetector.detect_many)
+    guardrail = CorporateAnonymizer("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes",
+        detector_token="synthetic-detector-token-at-least-32-bytes", allow_http_loopback=True,
+        guardrail_name="masked", default_on=True, event_hook="post_call")
+    monkeypatch.setenv("LITELLM_SALT_KEY", "test-signing-key")
+    security = ResponsesIDSecurity(general_settings_reader=lambda: {})
+    proxy = ProxyLogging(DualCache())
+    monkeypatch.setattr("litellm.callbacks", [guardrail, security])
+    signer = Mock(side_effect=lambda actor, **fields: fields)
+    monkeypatch.setattr(fixture_auth, "anonymizer_receipt_signer", signer, raising=False)
+    auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="employee", request_route="/v1/responses"))
+    scope = auth._fixture_anonymizer_scope
+    scope.update(chat_id=scope["context_id"], message_id="answer", call_id="dispatch", model="test")
+    data = {"model": "test", "input": "hello", "stream": stream, "litellm_logging_obj": request_owner(stream=stream)}
+    await guardrail.async_pre_call_hook(auth, DualCache(), data, "aresponses")
+    return proxy, auth, data, signer
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_nonstream_receipt_signs_only_served_responses_id(monkeypatch, replace):
+    from litellm.types.llms.openai import ResponsesAPIResponse
+
+    async def run():
+        proxy, auth, data, signer = await _responses_receipt_proxy(monkeypatch, stream=False)
+        raw = ResponsesAPIResponse(id="resp_test", created_at=1, model="test", status="completed", output=[])
+        served = await proxy.post_call_success_hook(data=data, user_api_key_dict=auth, response=raw)
+        assert served.id != raw.id
+        signer.assert_not_called()
+        final = copy.deepcopy(served) if replace else served
+        await proxy.post_call_response_headers_hook(data=data, user_api_key_dict=auth, response=final)
+        fields = final.model_dump().get("provider_specific_fields") or {}
+        if replace:
+            signer.assert_not_called()
+            assert "corporate_anonymizer_receipt" not in fields
+        else:
+            signer.assert_called_once()
+            assert fields["corporate_anonymizer_receipt"]["response_terminal"]["id"] == final.id
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("changed_id", [False, True])
+def test_stream_receipt_binds_created_and_completed_responses_id(monkeypatch, changed_id):
+    from litellm.types.llms.openai import ResponseCompletedEvent, ResponseCreatedEvent, ResponsesAPIResponse
+
+    async def run():
+        proxy, auth, data, signer = await _responses_receipt_proxy(monkeypatch, stream=True)
+
+        async def events():
+            yield ResponseCreatedEvent(type="response.created", response=ResponsesAPIResponse(
+                id="resp_test", created_at=1, model="test", status="in_progress", output=[]))
+            yield ResponseCompletedEvent(type="response.completed", response=ResponsesAPIResponse(
+                id="resp_other" if changed_id else "resp_test", created_at=1, model="test", status="completed", output=[]))
+
+        frames = proxy.async_post_call_streaming_iterator_hook(response=events(), user_api_key_dict=auth, request_data=data)
+        created = await anext(frames)
+        assert created.response.id != "resp_test"
+        if changed_id:
+            with pytest.raises(ContextUnavailable, match="Responses ID changed"):
+                await anext(frames)
+            assert all("response_terminal" not in call.kwargs for call in signer.call_args_list)
+        else:
+            completed, = [frame async for frame in frames]
+            receipt = completed.model_dump()["provider_specific_fields"]["corporate_anonymizer_receipt"]
+            assert receipt["response_terminal"]["id"] == completed.response.id == created.response.id
     asyncio.run(run())
 
 
