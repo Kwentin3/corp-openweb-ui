@@ -60,8 +60,7 @@ class AnalyzerApiTest(unittest.TestCase):
         response = self.client.post("/analyze", headers=self.headers, json=body)
         self.assertEqual(response.status_code, 200)
         results = response.get_json()
-        self.assertFalse(any(r["entity_type"] == "INN" for r in results[0]))
-        for index in (1, 2):
+        for index in (0, 1, 2):
             self.assertIn(value, [texts[index][r["start"]:r["end"]] for r in results[index] if r["entity_type"] == "INN"])
 
     def test_native_ad_hoc_subset_cannot_supply_patterns_or_lower_scores(self):
@@ -73,14 +72,14 @@ class AnalyzerApiTest(unittest.TestCase):
         response = self.client.post("/analyze", headers=self.headers, json={"text": "x", "language": "ru", "ad_hoc_recognizers": [{"supported_entity": "INN", "deny_list": ["x"] * 257}]})
         self.assertEqual(response.status_code, 413)
 
-    def test_native_json_key_context_classifies_only_numeric_scalars(self):
+    def test_native_json_key_context_preserves_exact_known_values(self):
         value = "3405073817"
         known = [{"supported_entity": "INN", "deny_list": [value]}]
-        for key, protected in (("Код заказа", False), ("ИНН", True), ("Счёт", True)):
+        for key in ("Код заказа", "ИНН", "Счёт"):
             with self.subTest(key=key):
                 response = self.client.post("/analyze", headers=self.headers, json={"text": [value], "language": "ru", "context": [key], "ad_hoc_recognizers": known})
                 self.assertEqual(response.status_code, 200)
-                self.assertEqual(any(r["entity_type"] == "INN" for r in response.get_json()[0]), protected)
+                self.assertTrue(any(r["entity_type"] == "INN" for r in response.get_json()[0]))
         for entity, text in (("PERSON", "Серов Виктор Семёнович"), ("ORGANIZATION", "Пробная мастерская"), ("INN", f"ИНН: {value}")):
             body = {"text": text, "language": "ru", "context": ["Код заказа"], "ad_hoc_recognizers": [{"supported_entity": entity, "deny_list": [text if entity != "INN" else value]}]}
             response = self.client.post("/analyze", headers=self.headers, json=body)
