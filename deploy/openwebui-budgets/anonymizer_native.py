@@ -639,6 +639,13 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
                 if execution["kind"] not in {"masked_office", "office_response"}:
                     if container_active or matches.intersection(prepared):
                         result["url_hashes"].update(execution["url_hashes"])
+                    if execution["kind"] == "research_search":
+                        exact = [cid for cid in matches if call_ids.count(cid) == result_ids.count(cid) == 1
+                                 and prepared.get(cid) == (execution["name"], execution["arguments_sha256"])
+                                 and texts.get(cid) == execution["text_sha256"]]
+                        if len(exact) == 1:
+                            result["trusted_inputs"][exact[0]] = {"kind": "research_search",
+                                "text_sha256": execution["text_sha256"]}
                     continue
                 try:
                     _, actual, binding = await _office_file(execution["file_id"], user, root_chat_id, secret,
@@ -1564,7 +1571,8 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
             "description": "Изображения и скриншоты из вашего сообщения передаются выбранной внешней ИИ-модели в исходном виде. Обезличивание текста не скрывает сведения внутри изображения.",
             "done": True, "hidden": False}})
         request.state._corp_anonymizer_image_notice = True
-    trusted_inputs = history["trusted_inputs"] if history is not None and office_workflow else {}
+    trusted_inputs = {cid: entry for cid, entry in history["trusted_inputs"].items()
+                      if office_workflow or entry["kind"] == "research_search"} if history is not None else {}
     return validate_anonymizer_context({"operations": operations, "url_hashes": sorted(approved),
         **({"schema_roles": schema_roles} if schema_roles else {}),
         **({"public_skill": public_skill} if public_skill else {}),

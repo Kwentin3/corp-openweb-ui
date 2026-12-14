@@ -92,7 +92,7 @@ def test_indivisible_text_or_wire_limit_is_content_free_and_never_sent(reason):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("split", ["text_items", "known_values"])
+@pytest.mark.parametrize("split", ["text_items", "known_values", "ocr_and_guide"])
 def test_multiple_complete_items_may_exceed_one_batch_limits_without_rejection(split):
     async def run():
         requests = []
@@ -102,7 +102,9 @@ def test_multiple_complete_items_may_exceed_one_batch_limits_without_rejection(s
             return httpx.Response(200, json=[[] for _ in body["text"]])
         values = [f"known_{index:03}" for index in range(257)]
         texts = values if split == "text_items" else [" ".join(values[:200]), " ".join(values[200:])]
-        known = [] if split == "text_items" else [{"supported_entity": "ORG", "deny_list": values}]
+        known = [{"supported_entity": "ORG", "deny_list": values}] if split == "known_values" else []
+        if split == "ocr_and_guide":
+            texts = ["a" * 52590, "b" * 42289]
         detector = DetectorClient("http://127.0.0.1:1", "synthetic", None, allow_http_loopback=True)
         await detector.close()
         detector.client = httpx.AsyncClient(transport=httpx.MockTransport(respond), trust_env=False)

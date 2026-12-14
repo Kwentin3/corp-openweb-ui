@@ -471,17 +471,20 @@ def validate_anonymizer_context(value: dict) -> dict:
             # Opaque provider IDs may carry a thought signature. The existing
             # signed-token total bound applies; never truncate their bytes.
             _check(isinstance(call_id, str) and 0 < len(call_id) <= MAX_PROVENANCE_TOKEN_BYTES and all(ord(c) >= 32 for c in call_id))
-            _check(isinstance(descriptor, dict)
-                   and {"text_sha256", "kind", "file_id", "source_sha256"} <= set(descriptor)
+            _check(isinstance(descriptor, dict))
+            if descriptor.get("kind") == "research_search":
+                _check(set(descriptor) == {"kind", "text_sha256"})
+                _sha256(descriptor["text_sha256"])
+                continue
+            _check({"text_sha256", "kind", "file_id", "source_sha256"} <= set(descriptor)
                    and set(descriptor) <= {"text_sha256", "kind", "file_id", "source_sha256", "response_roles"}
                    and descriptor["kind"] in {"masked_office", "office_response"})
             _check(descriptor["kind"] != "office_response" or "response_roles" in descriptor)
             if "response_roles" in descriptor:
                 _anonymizer_response_roles(descriptor["response_roles"])
             _uuid(descriptor["file_id"])
-            for key in ("text_sha256", "source_sha256"):
-                digest = descriptor[key]
-                _check(isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest))
+            _sha256(descriptor["text_sha256"])
+            _sha256(descriptor["source_sha256"])
         result["trusted_inputs"] = {call_id: {**descriptor, **({"response_roles": _anonymizer_response_roles(descriptor["response_roles"])}
             if "response_roles" in descriptor else {})} for call_id, descriptor in inputs.items()}
     if "inventory" in value:

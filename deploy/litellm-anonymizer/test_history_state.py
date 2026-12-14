@@ -2,7 +2,9 @@
 
 import asyncio
 import copy
+import hashlib
 import json
+from urllib.parse import quote
 
 import pytest
 from litellm.caching.caching import DualCache
@@ -99,6 +101,70 @@ def test_complete_snapshot_at_guardrail_boundary_preserves_context_or_refuses_be
             sources = resumed.import_checkpoint(complete, state.checkpoint_producer)
             assert resumed.replay_arguments("old-call", "research", served, sources=sources) == raw
             assert "Company from another branch" not in resumed.values.values()
+        finally:
+            await guardrail.async_post_call_failure_hook(data, RuntimeError("synthetic cleanup"), auth)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("warm", [False, True])
+@pytest.mark.parametrize("api", ["chat", "responses"])
+@pytest.mark.parametrize("raw_kind", ["newly_protected_uri", "public_uri", "masked_uri"])
+def test_saved_raw_uri_cannot_override_current_native_url_protection(monkeypatch, warm, api, raw_kind):
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret=SECRET, guardrail_name="anonymizer")
+        # The replay decision is independent of tool-name capabilities.
+        spec = {"name": "opaque_history", "parameters": {
+            "type": "object", "properties": {"url": {"type": "string"}}}}
+        schema = {"type": "function", **({"function": spec} if api == "chat" else spec)}
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"), [schema])
+        scope = auth._fixture_anonymizer_scope
+        actor, root = scope["actor_id"], scope["context_id"]
+        producer = {"call_id": "first", "model": "test", "chat_id": root, "message_id": "answer-1"}
+        source = Session(SECRET.encode(), actor, root)
+        private = "Иван Петров" if raw_kind != "public_uri" else "public query"
+        uri = "https://example.test/lookup?q=" + quote(private, safe="")
+        argument = uri
+        if raw_kind == "masked_uri":
+            argument = source.token(uri, "URL")
+            source.bind_url(argument, uri)
+        raw = '{\n  "url": ' + json.dumps(argument) + '\n}'
+        served = json.dumps({"url": uri})
+        source.record_call(producer, "old-call", spec["name"], raw, served)
+        checkpoint = source.checkpoint(producer)
+        scope.update(chat_id=root, message_id="answer-2", call_id="current", model="test",
+            saved_checkpoint=True, inventory=source.inventory(), continuity="existing",
+            checkpoints=[{"receipt": {"producer": producer}, "checkpoint": checkpoint}],
+            url_hashes=[hashlib.sha256(uri.encode()).hexdigest()])
+        if warm:
+            cached, _ = guardrail.contexts.acquire(actor, root)
+            cached.import_checkpoint(checkpoint, producer)
+            guardrail.contexts.release(actor, root, cached)
+        from litellm.proxy.types_utils.utils import get_instance_fn
+        from pathlib import Path
+        config = str(Path(__file__).resolve().parents[1] / "openwebui-budgets/config.yaml")
+        monkeypatch.setattr(fixture_auth, "anonymizer_opaque_bindings",
+            get_instance_fn("provenance.anonymizer_opaque_bindings", config_file_path=config), raising=False)
+        owner = request_owner()
+        call = ({"role": "assistant", "tool_calls": [{"id": "old-call", "type": "function",
+            "function": {"name": spec["name"], "arguments": served}}]} if api == "chat" else
+            {"type": "function_call", "id": "fc-old", "call_id": "old-call",
+             "name": spec["name"], "arguments": served})
+        data = {"model": "test", "litellm_logging_obj": owner, "tools": [schema],
+            "messages" if api == "chat" else "input": [
+                {"role": "user", "content": "Continue from the complete history."}, call]}
+        try:
+            if raw_kind == "newly_protected_uri":
+                with pytest.raises(ContextUnavailable, match="ссылка с защищёнными данными") as error:
+                    await guardrail.async_pre_call_hook(auth, DualCache(), data,
+                        "acompletion" if api == "chat" else "aresponses")
+                assert uri not in str(error.value)
+                assert not hasattr(owner, "_corp_anonymizer_request")
+                return
+            await guardrail.async_pre_call_hook(auth, DualCache(), data,
+                "acompletion" if api == "chat" else "aresponses")
+            arguments = (data["messages"][1]["tool_calls"][0]["function"]["arguments"] if api == "chat"
+                         else data["input"][1]["arguments"])
+            assert arguments == raw  # Preserve the exact authenticated model protocol bytes.
         finally:
             await guardrail.async_post_call_failure_hook(data, RuntimeError("synthetic cleanup"), auth)
     asyncio.run(run())

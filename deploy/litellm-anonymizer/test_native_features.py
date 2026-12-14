@@ -186,6 +186,45 @@ def test_trusted_office_result_is_bound_to_native_source_slot_not_global_text_ha
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("api", ["chat", "responses"])
+def test_saved_search_row_keys_are_protocol_only_in_the_exact_native_result(api):
+    async def run():
+        guard = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        scope = auth._fixture_anonymizer_scope
+        session, _ = guard.contexts.acquire(scope["actor_id"], scope["context_id"])
+        session.token("title", "ORG")  # Statistical false positive in the installed Office guide.
+        guard.contexts.release(scope["actor_id"], scope["context_id"], session)
+        field = "content" if api == "chat" else "output"
+        message = ({"role": "tool", "tool_call_id": "search"} if api == "chat"
+                   else {"type": "function_call_output", "call_id": "search"})
+        row = {"title": COMPANY, "link": "https://example.test", "snippet": "title"}
+        def request(body):
+            return {"model": "test", "litellm_logging_obj": request_owner(),
+                    "messages" if api == "chat" else "input": [{**message, field: body}]}
+        call = "acompletion" if api == "chat" else "aresponses"
+        for extra in ({}, {"detail": {"title": "x"}}, {PERSON: "x"}):
+            text = json.dumps([{**row, **extra}], ensure_ascii=False)
+            scope["trusted_inputs"] = {"search": {"kind": "research_search",
+                "text_sha256": hashlib.sha256(text.encode()).hexdigest()}}
+            data = request(text)
+            if extra:
+                with pytest.raises(ContextUnavailable):
+                    await guard.async_pre_call_hook(auth, DualCache(), data, call)
+                continue
+            await guard.async_pre_call_hook(auth, DualCache(), data, call)
+            result, = json.loads(data.get("messages", data.get("input"))[0][field])
+            assert result.keys() == row.keys()
+            assert MARKER.fullmatch(result["title"]) and MARKER.fullmatch(result["snippet"])
+            assert result["link"] == row["link"]
+            _release(data)
+            with pytest.raises(ContextUnavailable):
+                await guard.async_pre_call_hook(auth, DualCache(), request(text + " "), call)
+            with pytest.raises(ContextUnavailable):
+                await guard.async_pre_call_hook(auth, DualCache(), request(text.replace("example", "other")), call)
+    asyncio.run(run())
+
+
 def test_signed_gemini_server_side_invocation_replays_known_masked_state_exactly():
     async def run():
         guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")

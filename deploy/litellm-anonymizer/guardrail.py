@@ -389,7 +389,8 @@ class CorporateAnonymizer(CustomGuardrail):
         return accessor(value.model_dump() if hasattr(value, "model_dump") else value)
 
     def _finish_input(self, data, state, replay):
-        self._apply_saved_calls(data, replay)
+        if replay:
+            self._apply_saved_calls(data, replay, state)
         if state.checkpoint_producer is not None:
             prepared = {key: data[key] for key in ("model", "messages", "input", "instructions", "tools",
                         "response_format", "text", "extra_body", "metadata") if key in data}
@@ -407,8 +408,10 @@ class CorporateAnonymizer(CustomGuardrail):
                                         state.scope["model"], state.api, state.input_sha256)
 
     @staticmethod
-    def _apply_saved_calls(data, slots):
+    def _apply_saved_calls(data, slots, state):
+        protected_uris = set(state.session.urls.values())
         for field, index, offset, call_id, name, raw in slots:
+            raw_strings = []
             try:
                 message = data[field][index]
                 if offset is None:
@@ -420,9 +423,15 @@ class CorporateAnonymizer(CustomGuardrail):
                     function = call["function"]
                 if not valid or function.get("name") != name:
                     raise ValueError()
-                function["arguments"] = raw
+                if protected_uris:
+                    CorporateAnonymizer._strings([json.loads(raw)], 0, raw_strings)
             except (KeyError, TypeError, IndexError, AttributeError, ValueError):
                 raise ContextUnavailable("Штатное поле прежнего вызова изменилось; raw повтор остановлен.") from None
+            # Only the native signed-source URI binding grants this decision;
+            # generic DAT tokens and morphological protocol forms do not.
+            if any(text in protected_uris for _, _, text, *_ in raw_strings):
+                raise ContextUnavailable("В истории инструмента есть ссылка с защищёнными данными. Повторите поиск с сообщения до этой ссылки.")
+            function["arguments"] = raw
 
     @staticmethod
     def _images(data):
@@ -921,7 +930,7 @@ class CorporateAnonymizer(CustomGuardrail):
 
     @staticmethod
     def _native_result_text_permissions(inputs, data, state):
-        """Bind file results to native tool slots, never a global text hash."""
+        """Bind exact results to native tool slots, never a global text hash."""
         permissions = state.scope.get("trusted_inputs") or {}
         calls = state.scope.get("protocol_calls") or {}
         if not permissions and not calls:
@@ -943,7 +952,7 @@ class CorporateAnonymizer(CustomGuardrail):
             content = _get(message, field)
             if ((_get(message, "role") != "tool" and _get(message, "type") != "function_call_output")
                     or content_index is not None or not isinstance(content, str)
-                    or permission.get("kind") not in {"masked_office", "office_response"}
+                    or permission.get("kind") not in {"masked_office", "office_response", "research_search"}
                     or hashlib.sha256(content.encode("utf-8")).hexdigest() != permission.get("text_sha256")):
                 raise ContextUnavailable("Проверенный результат чтения файла изменён; передача остановлена.")
             if permission["kind"] == "masked_office":
@@ -1397,7 +1406,13 @@ class CorporateAnonymizer(CustomGuardrail):
             result_permissions = self._native_result_text_permissions(inputs, request_data, state)
             trusted_texts = {index for index, permission in result_permissions.items() if permission["kind"] == "masked_office"}
             for index, text in enumerate(result["texts"]):
-                response_roles = result_permissions.get(index, {}).get("response_roles")
+                permission = result_permissions.get(index, {})
+                response_roles = permission.get("response_roles")
+                if permission.get("kind") == "research_search":
+                    # Builtin search_web constructs these row keys. The signed
+                    # result binds their position, never the source values.
+                    response_roles = {"projection": {"items": {"properties": {
+                        "title": {}, "link": {}, "snippet": {}}}}}
                 if response_roles:
                     try:
                         holder = [json.loads(text)]
@@ -1406,7 +1421,7 @@ class CorporateAnonymizer(CustomGuardrail):
                     arguments.append((result["texts"], index, holder))
                     self._strings(holder, 0, slots, trusted=index in trusted_texts, json_context=True,
                                   schema_roles=self._response_key_roles(holder[0], response_roles))
-                elif text in argument_texts and result_permissions.get(index, {}).get("kind") != "public_command":
+                elif text in argument_texts and permission.get("kind") != "public_command":
                     holder = [json.loads(text)]
                     arguments.append((result["texts"], index, holder))
                     # A raw JSON string is not a unique native call identity.
@@ -1420,7 +1435,7 @@ class CorporateAnonymizer(CustomGuardrail):
                     if encoded:
                         content_json.append((result["texts"], index, parts, encoded))
                         for part in range(len(parts)):
-                            command = result_permissions.get(index, {}).get("name")
+                            command = permission.get("name")
                             if command and part in encoded and len(parts) == 3 and not (parts[0] + parts[2]).strip():
                                 self._argument_strings([parts[part]], slots, state, command, arguments, content_json, result=True)
                                 continue

@@ -98,7 +98,9 @@ class DetectorClient:
             # Split between complete texts, never truncate a semantic value.
             candidate = batch + [text]
             matches = {(kind, value) for kind, value in known if value in text}
-            if batch and limit_violation(candidate, known_batch | matches) is not None:
+            # The native worker processes items serially. Keep multi-item
+            # batches below half its 100k input cap, preserving whole fields.
+            if batch and (sum(map(len, candidate)) > 50_000 or limit_violation(candidate, known_batch | matches) is not None):
                 await send()
                 batch = []
                 known_batch = set()

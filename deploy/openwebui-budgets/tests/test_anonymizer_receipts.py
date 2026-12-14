@@ -1002,7 +1002,7 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
         office_text = json.dumps(office, indent=2, ensure_ascii=False)
         url = "https://example.org/company"
         url_hash = hashlib.sha256(url.encode()).hexdigest()
-        search_text = json.dumps([{"link": url}])
+        search_text = json.dumps([{"title": "Example", "link": url, "snippet": "Native result"}])
         async def checkpoint_then_cancel():
             await issuer._record_native_execution(self.request, self.metadata, "inspect_office_document", params,
                 office, "masked_office", file_id=ROOT_CHAT, source_sha256="a" * 64)
@@ -1031,23 +1031,47 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
             body["messages"].extend([{"role": "assistant", "tool_calls": [{"id": call_id, "function": {"name": name, "arguments": json.dumps(args)}}]},
                                      {"role": "tool", "tool_call_id": call_id, "content": text}])
         self.normalized[(CHAT, ANSWER)]["output"] = outputs
-        classified = AsyncMock(return_value=(None, "a" * 64, {"stage": "masked"}))
+        classified = AsyncMock(return_value=(None, "a" * 64, {"stage": "masked", "format": "docx"}))
         with patch.object(issuer, "_office_file", classified):
             resumed = await issuer.native_history_context(body, fresh, self.user, CHAT, SECRET)
             self.assertEqual(resumed["url_hashes"], {url_hash})
             self.assertEqual(resumed["trusted_inputs"]["office-call"]["file_id"], ROOT_CHAT)
+            search = {"search-call": {"kind": "research_search", "text_sha256": hashlib.sha256(search_text.encode()).hexdigest()}}
+            self.assertEqual(resumed["trusted_inputs"]["search-call"], search["search-call"])
+            # A subsequent model may have neither web tools nor an Office workflow.
+            tools = ModuleType("open_webui.tools")
+            tools.builtin = SimpleNamespace()
+            fresh.state.metadata = {}
+            with patch.dict(sys.modules, {"open_webui.tools": tools}):
+                for office in (False, True):
+                    context = await issuer.native_anonymizer_permissions(body, fresh.state.metadata, fresh, self.user,
+                        CHAT, secret=SECRET, office_workflow=office)
+                    self.assertEqual(context["trusted_inputs"], resumed["trusted_inputs"] if office else search)
+                    self.assertEqual(context["url_hashes"], [url_hash])
+            for change in ("args", "text", "duplicate-call", "duplicate-result"):
+                altered = deepcopy(body)
+                messages = altered["messages"]
+                if change == "args":
+                    messages[2]["tool_calls"][0]["function"]["arguments"] = "{}"
+                elif change == "text":
+                    messages[3]["content"] += " "
+                else:
+                    messages.append(messages[2 if change == "duplicate-call" else 3])
+                invalid = await issuer.native_history_context(altered, fresh, self.user, CHAT, SECRET)
+                self.assertNotIn("search-call", invalid["trusted_inputs"])
+                self.assertEqual(invalid["url_hashes"], {url_hash})
             body["messages"][1]["content"] += "mutated"
             rejected = await issuer.native_history_context(body, fresh, self.user, CHAT, SECRET)
-            self.assertEqual(rejected["trusted_inputs"], {})
+            self.assertEqual(rejected["trusted_inputs"], search)
             self.assertEqual(rejected["continuity"], "existing")
             body["messages"][1]["content"] = office_text
             body["messages"][0]["tool_calls"][0]["function"]["name"] = "fetch_url"
             foreign = await issuer.native_history_context(body, fresh, self.user, CHAT, SECRET)
-            self.assertEqual(foreign["trusted_inputs"], {})
+            self.assertEqual(foreign["trusted_inputs"], search)
             body["messages"][0]["tool_calls"][0]["function"]["name"] = "inspect_office_document"
             classified.return_value = (None, "b" * 64, {"stage": "masked"})
             changed = await issuer.native_history_context(body, fresh, self.user, CHAT, SECRET)
-            self.assertEqual(changed["trusted_inputs"], {})
+            self.assertEqual(changed["trusted_inputs"], search)
 
 
 class NativeBaselineTests(unittest.IsolatedAsyncioTestCase):
