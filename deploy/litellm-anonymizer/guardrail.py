@@ -946,7 +946,7 @@ class CorporateAnonymizer(CustomGuardrail):
 
     @staticmethod
     def _native_result_text_permissions(inputs, data, state):
-        """Bind exact results to native tool slots, never a global text hash."""
+        """Bind arguments and results to native slots, never a global text hash."""
         permissions = state.scope.get("trusted_inputs") or {}
         calls = state.scope.get("protocol_calls") or {}
         if not permissions and not calls:
@@ -955,6 +955,12 @@ class CorporateAnonymizer(CustomGuardrail):
         trusted, used = {}, set()
         for index, (message_index, content_index) in enumerate(mappings, offset):
             message = messages[message_index]
+            if (state.api == "responses" and _get(message, "type") == "function_call"
+                    and _get(message, "role") in (None, "assistant") and content_index is None):
+                identifier, name = _get(message, "call_id"), _get(message, "name")
+                if name and calls.get(identifier, {}).get("name") == name:
+                    trusted[index] = {"kind": "arguments", "name": name, "call_id": identifier}
+                continue
             identifier = _get(message, "call_id") if _get(message, "type") == "function_call_output" else _get(message, "tool_call_id")
             permission = permissions.get(identifier)
             if permission is None:
@@ -1210,10 +1216,19 @@ class CorporateAnonymizer(CustomGuardrail):
         visit(_get(_get(schema, "function", schema), "parameters"), value, ())
         return literals
 
-    def _argument_strings(self, holder, slots, state, name, arguments, content_json, *, trusted=False, result=False):
+    def _argument_strings(self, holder, slots, state, name, arguments, content_json, *, call_id=None, trusted=False, result=False):
         text_fields = {}
         roles = {}
-        literals = self._public_command_values(holder[0], state, name)
+        if call_id and isinstance(holder[0], dict) and state.scope.get("protocol_calls", {}).get(call_id, {}).get("name") == name:
+            schema = state.tool_schemas.get(name)
+            if schema and state.scope.get("schema_roles", {}).get(name, {}).get("public_schema"):
+                parameters = _get(_get(schema, "function", schema), "parameters")
+                if isinstance(parameters, dict) and isinstance(parameters.get("properties"), dict):
+                    roles[id(holder[0])] = {"keys": set(parameters["properties"]), "values": set()}
+            elif name == "search_web" and state.scope.get("trusted_inputs", {}).get(call_id, {}).get("kind") == "research_search":
+                # The exact signed search execution survives a later turn without web tools.
+                roles[id(holder[0])] = {"keys": {"query"}, "values": set()}
+        literals = self._public_command_values(holder[0], state, name) if result or call_id else {}
         for path in literals:
             container = holder[0]
             for step in path[:-1]:
@@ -1440,12 +1455,11 @@ class CorporateAnonymizer(CustomGuardrail):
                 elif text in argument_texts and permission.get("kind") != "public_command":
                     holder = [json.loads(text)]
                     arguments.append((result["texts"], index, holder))
-                    # A raw JSON string is not a unique native call identity.
-                    # Ambiguous historical names retain the generic data path.
+                    # An equal text may select a codec, never a protocol grant.
                     names = argument_names.get(text, ())
-                    name = next(iter(names)) if len(names) == 1 else None
+                    name = permission.get("name") or (next(iter(names)) if len(names) == 1 else None)
                     self._argument_strings(holder, slots, state, name, arguments,
-                                           content_json, trusted=index in trusted_texts)
+                                           content_json, call_id=permission.get("call_id"), trusted=index in trusted_texts)
                 else:
                     parts, encoded = _json_text_parts(text)
                     if encoded:
@@ -1492,7 +1506,8 @@ class CorporateAnonymizer(CustomGuardrail):
             if masking:
                 holder = [json.loads(raw)]
                 arguments.append((function, "arguments", holder))
-                self._argument_strings(holder, slots, state, _get(function, "name"), arguments, content_json)
+                self._argument_strings(holder, slots, state, _get(function, "name"), arguments, content_json,
+                                       call_id=_get(call, "id"))
             else:
                 self._record_protocol(state, _get(call, "id"), _get(function, "name"), raw)
                 _set(function, "arguments", self._arguments(raw, state, name=_get(function, "name")))

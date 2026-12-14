@@ -225,6 +225,62 @@ def test_saved_search_row_keys_are_protocol_only_in_the_exact_native_result(api)
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("api", ["chat", "responses"])
+@pytest.mark.parametrize("name", ["search_web", "search_knowledge_bases"])
+def test_signed_search_argument_keys_only_at_native_root(api, name):
+    from proxy_fixture import fixture_auth
+
+    async def run():
+        guard = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        scope = auth._fixture_anonymizer_scope
+        scope["protocol_calls"] = {"search": {"name": name}}
+        session, _ = guard.contexts.acquire(scope["actor_id"], scope["context_id"])
+        session.token("query", "ORG")
+        guard.contexts.release(scope["actor_id"], scope["context_id"], session)
+        tools = []
+        if name == "search_web":  # Historical search with web tools now disabled.
+            scope["trusted_inputs"] = {"search": {"kind": "research_search",
+                "text_sha256": hashlib.sha256(b"[]").hexdigest()}}
+        else:
+            spec = {"name": name, "parameters": {"type": "object", "properties": {"query": {"type": "string"}}}}
+            tool = {"type": "function", "function": spec} if api == "chat" else {"type": "function", **spec}
+            tools.append(tool)
+            scope["schema_roles"] = {name: {"name": True, "public_schema": True,
+                "schema_digest": fixture_auth.anonymizer_tool_digest(tool)}}
+        for case in ("valid", "nested", "extra", "user", "foreign"):
+            payload = {"query": COMPANY}
+            if case == "nested":
+                payload["query"] = dict(payload)
+            if case == "extra":
+                payload[PERSON] = "x"
+            raw = json.dumps(payload, ensure_ascii=False)
+            identifier = "other" if case == "foreign" else "search"
+            function = {"name": name, "arguments": raw}
+            data = {"model": "test", "litellm_logging_obj": request_owner(), "tools": tools}
+            if api == "chat":
+                messages = data["messages"] = [{"role": "assistant", "tool_calls": [
+                    {"type": "function", "id": identifier, "function": function}]},
+                    {"role": "tool", "tool_call_id": "search", "content": "[]"}]
+            else:
+                function.update(type="function_call", call_id=identifier)
+                messages = data["input"] = [function, {"type": "function_call_output", "call_id": "search", "output": "[]"}]
+            if case == "user":
+                messages.append({"role": "user", "content": raw})
+            run_hook = guard.async_pre_call_hook(auth, DualCache(), data, "acompletion" if api == "chat" else "aresponses")
+            if case != "valid":
+                with pytest.raises(ContextUnavailable, match="машинном ключе"):
+                    await run_hook
+                continue
+            await run_hook
+            call = messages[0]["tool_calls"][0]["function"] if api == "chat" else messages[0]
+            masked = json.loads(call["arguments"])
+            assert set(masked) == {"query"} and session.restore(masked["query"]) == COMPANY
+            assert MARKER.fullmatch(masked["query"])
+            _release(data)
+    asyncio.run(run())
+
+
 def test_signed_gemini_server_side_invocation_replays_known_masked_state_exactly():
     async def run():
         guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
