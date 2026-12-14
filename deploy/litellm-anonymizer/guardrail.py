@@ -6,6 +6,7 @@ server-authenticated operation descriptors permit original tool arguments.
 
 import copy
 import hashlib
+from itertools import chain
 import json
 import math
 import os
@@ -20,6 +21,8 @@ from litellm.llms.openai.responses.guardrail_translation.handler import OpenAIRe
 from anonymizer_context import ContextCache, ContextUnavailable, KINDS, MARKER, MARKER_LIKE, Session
 from anonymizer_detector import DetectorClient, DetectorInputLimitError
 
+
+_URL = re.compile(r"https?://[^\s<>\"']+")
 
 MODEL_HINT = (
     "Чувствительные значения представлены служебными метками в двойных квадратных скобках. "
@@ -819,15 +822,16 @@ class CorporateAnonymizer(CustomGuardrail):
         encoded_urls = {}
         url_occurrences = []
         for index, (text, context, kind) in enumerate(unique):
-            for found in re.finditer(r"https?://[^\s<>\"']+", text):
+            for found in _URL.finditer(text):
                 url = found.group().rstrip(".,;)")
                 try:
                     decoded = unquote(url, errors="strict")
                 except UnicodeDecodeError:
                     raise ContextUnavailable("URL содержит неподдерживаемую кодировку; исходный адрес не отправлен.") from None
-                if decoded != url:
+                if decoded != url or "_" in url:
                     key = (url, context, kind)
-                    encoded_urls[key] = decoded
+                    if decoded != url:
+                        encoded_urls[key] = decoded
                     url_occurrences.append((index, found.start(), found.start() + len(url), key))
         decoded_urls = list(encoded_urls)
         decoded_scan = {url: MARKER.sub(lambda match: " " * len(match.group()), encoded_urls[url]) for url in decoded_urls}
@@ -865,14 +869,12 @@ class CorporateAnonymizer(CustomGuardrail):
             # Validate the actual detector contract even though replacement owns
             # the entire original URI, rather than a decoded substring/offset.
             self._mask_spans(decoded_scan[url], spans, state)
-            # Underscores are word characters in ordinary text but delimit
-            # filename components. Check exact session candidates without
-            # changing the URL or issuing markers for a rewritten spelling.
-            decoded = decoded_scan[url]
-            if spans or ("_" in decoded and state.session.known_recognizers(decoded.split("_"))):
+            if spans:
                 protected_urls.add(url)
         for index, start, end, url in url_occurrences:
-            if url in protected_urls:
+            # Filename delimiters apply to both raw and percent-encoded URLs.
+            decoded = decoded_scan.get(url, scan[index][start:end])
+            if url in protected_urls or ("_" in decoded and state.session.known_recognizers(decoded.split("_"))):
                 result[index] = [*result[index], {"start": start, "end": end, "entity_type": "URL", "score": 1.0}]
         spans_by_input = dict(zip(unique, result))
         mask_keys = list(dict.fromkeys(zip(zip(prepared, contexts, source_kinds), numeric_types)))
@@ -883,18 +885,7 @@ class CorporateAnonymizer(CustomGuardrail):
         for url in decoded_urls:
             if state.session.mask_known(encoded_urls[url]) != encoded_urls[url]:
                 state.token(url[0], "URL")
-        rewritten = [masked[key] for key in zip(zip(prepared, contexts, source_kinds), numeric_types)]
-        for original, changed in zip(texts, rewritten):
-            # Whole original URL approval comes from the signed source owner.
-            for found in re.finditer(r"https?://[^\s<>\"']+", original):
-                url = found.group().rstrip(".,;)")
-                if hashlib.sha256(url.encode("utf-8")).hexdigest() not in state.scope.get("url_hashes", []):
-                    continue
-                # This is an exact approved URI reference, not a source rewrite.
-                representation = state.session.mask_known(state.session.prepare(url))
-                if MARKER.search(representation):
-                    state.session.bind_url(representation, url)
-        return rewritten
+        return [masked[key] for key in zip(zip(prepared, contexts, source_kinds), numeric_types)]
 
     @staticmethod
     def _strings(container, key, slots, *, schema=False, trusted=False, protocol=False, json_context=False, context=None, schema_roles=None, machine_value=False, text_fields=None, content_json=None):
@@ -1565,6 +1556,16 @@ class CorporateAnonymizer(CustomGuardrail):
                         # _mask_many prepared source lookalikes before issuing
                         # these local markers; only this fresh text slot opts in.
                         changed = state.session.mask_known(changed, local_markers=True)
+                        # Bind only the emitted URL (or whole-URL token) that
+                        # restores to a signed original in this source slot.
+                        if state.scope.get("url_hashes") and "http" in original:
+                            urls = {m.group().rstrip(".,;)") for m in _URL.finditer(original)}
+                            for found in chain(_URL.finditer(changed), MARKER.finditer(changed)):
+                                masked_url = found.group().rstrip(".,;)")
+                                if MARKER.search(masked_url):
+                                    url = state.session.restore(masked_url)
+                                    if url in urls and hashlib.sha256(url.encode()).hexdigest() in state.scope["url_hashes"]:
+                                        state.session.bind_url(masked_url, url)
                 if type(current) in (int, float) and changed == original:
                     continue
                 if isinstance(container, list):

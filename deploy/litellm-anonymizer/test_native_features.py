@@ -4,6 +4,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from urllib.parse import quote
 
 import pytest
@@ -376,18 +377,21 @@ def test_known_json_tool_result_does_not_depend_on_repeated_ner():
     asyncio.run(run())
 
 
-def test_encoded_filename_with_session_company_binds_only_exact_approved_url():
+@pytest.mark.parametrize("encoded", [True, False])
+def test_filename_with_session_company_binds_only_exact_approved_url(encoded):
     async def run():
         guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
         data = {"litellm_logging_obj": request_owner()}
         bind_component_context(guardrail, data)
         state = data["litellm_logging_obj"]._corp_anonymizer_request
         state.token("ПАО «Ветроград»", "ORG")
-        url = "https://example.test/files/" + quote("Условия_Ветроград_ред5.pdf")
-        other = "https://example.test/files/" + quote("Условия_Ветроградский_ред5.pdf")
+        url = "https://example.test/files/Условия_Ветроград_ред5.pdf"
+        other = "https://example.test/files/Условия_Ветроградский_ред5.pdf"
+        if encoded:
+            url, other = quote(url, safe=":/"), quote(other, safe=":/")
         state.scope["url_hashes"] = [hashlib.sha256(url.encode()).hexdigest()]
         state.scope["operations"]["fetch_url"] = {"operation": "research_fetch"}
-        raw = json.dumps({"url": url})
+        raw = json.dumps({"url": url}, ensure_ascii=False)
         masked = await guardrail.apply_guardrail(inputs={"texts": [raw, other]}, request_data=data, input_type="request")
         args, unrelated = masked["texts"]
         marker = json.loads(args)["url"]
@@ -397,6 +401,32 @@ def test_encoded_filename_with_session_company_binds_only_exact_approved_url():
         state.scope["url_hashes"] = [hashlib.sha256(other.encode()).hexdigest()]
         with pytest.raises(ContextUnavailable, match="URL"):
             guardrail._arguments(args, state, name="fetch_url")
+        _release(data)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("detected", [False, True])
+def test_approved_source_url_with_ambiguous_name_binds_only_its_exact_spelling(detected):
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        data = {"litellm_logging_obj": request_owner()}
+        bind_component_context(guardrail, data)
+        state = data["litellm_logging_obj"]._corp_anonymizer_request
+        org = state.token("Atlas", "ORG")
+        loc = state.token("Atlas", "LOC")
+        if not detected:
+            guardrail.detect_many = AsyncMock(return_value=[[]])
+        url = "https://example.test/Atlas/policy"
+        state.scope["url_hashes"] = [hashlib.sha256(url.encode()).hexdigest()]
+        state.scope["operations"]["fetch"] = {"operation": "research_fetch"}
+        result = await guardrail.apply_guardrail(inputs={"texts": [url]}, request_data=data, input_type="request")
+        masked = result["texts"][0]
+        assert masked == url.replace("Atlas", loc if detected else state.token("Atlas", "DAT"))
+        assert json.loads(guardrail._arguments(json.dumps({"url": masked}), state, name="fetch"))["url"] == url
+        with pytest.raises(ContextUnavailable, match="URL"):
+            guardrail._arguments(json.dumps({"url": masked + "/other"}), state, name="fetch")
+        with pytest.raises(ContextUnavailable, match="URL"):
+            guardrail._arguments(json.dumps({"url": url.replace("Atlas", org)}), state, name="fetch")
         _release(data)
     asyncio.run(run())
 
