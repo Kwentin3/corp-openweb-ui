@@ -86,6 +86,8 @@ class _RequestState:
         self.replay_sources = set()
         self.input_sha256 = None
         self.active_inventory = set(scope.get("inventory") or [])
+        self.allow_raw_projection = False
+        self.projected_protocol = False
 
     @property
     def checkpoint_producer(self):
@@ -302,6 +304,7 @@ class CorporateAnonymizer(CustomGuardrail):
             session, scope, self.contexts, owner, auth_owner=configured_auth, auth=user_api_key_dict)
         owner._corp_anonymizer_request.api = "responses" if call_type in ("responses", "aresponses") else "chat"
         state = owner._corp_anonymizer_request
+        state.allow_raw_projection = state.api == "responses" and data.get("store") is False
         # Keep the already owner/digest-verified native public contract in this
         # request only. Caller schemas and header-only roles grant no key origin.
         state.tool_schemas = {name: copy.deepcopy(schemas[name])
@@ -314,7 +317,9 @@ class CorporateAnonymizer(CustomGuardrail):
             if scope.get("saved_checkpoint") is True and set(scope.get("inventory") or []) - restored_inventory:
                 raise ContextUnavailable("Нет сохранённого checkpoint для прежних меток; исходные данные не отправлены.")
             if scope.get("saved_checkpoint") is True:
-                session.admit_opaque(self._opaque_bindings(data, state), scope["model"], state.api, state.replay_sources)
+                opaque = self._opaque_bindings(data, state)
+                session.admit_opaque(opaque, scope["model"], state.api, state.replay_sources)
+                state.allow_raw_projection &= not opaque
         except BaseException:
             _release(data)
             raise
@@ -406,7 +411,12 @@ class CorporateAnonymizer(CustomGuardrail):
 
     def _record_opaque(self, response, state):
         if state.checkpoint_producer is not None:
-            state.session.record_opaque(self._opaque_bindings(response, state), state.checkpoint_producer,
+            bindings = self._opaque_bindings(response, state)
+            if bindings:
+                if getattr(state, "projected_protocol", False):
+                    raise ContextUnavailable("Скрытое состояние требует точных аргументов; изменённый повтор остановлен.")
+                state.allow_raw_projection = False
+            state.session.record_opaque(bindings, state.checkpoint_producer,
                                         state.scope["model"], state.api, state.input_sha256)
 
     @staticmethod
@@ -541,12 +551,8 @@ class CorporateAnonymizer(CustomGuardrail):
             raise ContextUnavailable("Нет проверенной привязки завершённого вызова инструмента.")
         try:
             raw = json.loads(raw_arguments)
-            descriptor = {"name": name, "arguments_sha256": digest(raw)}
         except (TypeError, ValueError):
             raise ContextUnavailable("Невозможно подтвердить завершённые аргументы инструмента.") from None
-        previous = state.protocol_calls.get(call_id)
-        if previous is not None and previous != descriptor:
-            raise ContextUnavailable("Завершённый вызов инструмента изменён; ответ остановлен.")
         if call_id not in state.protocol_calls and len(state.protocol_calls) >= 64:
             raise ContextUnavailable("Превышен лимит привязок инструментов.")
         if state.checkpoint_producer is not None:
@@ -565,8 +571,16 @@ class CorporateAnonymizer(CustomGuardrail):
                 if isinstance(raw, dict) and isinstance(properties, dict):
                     keys = frozenset((key,) for key in raw if key in properties)
             served = self._arguments(raw_arguments, state, name=name)
-            state.session.record_call(state.checkpoint_producer, call_id, name, raw_arguments, served,
-                                      key_positions=keys | frozenset(literals), literal_values=literals)
+            chosen = state.session.record_call(state.checkpoint_producer, call_id, name, raw_arguments, served,
+                key_positions=keys | frozenset(literals), literal_values=literals,
+                allow_projection=getattr(state, "allow_raw_projection", False))
+            if chosen != raw_arguments:
+                state.projected_protocol = True
+                raw = json.loads(chosen)
+        descriptor = {"name": name, "arguments_sha256": digest(raw)}
+        previous = state.protocol_calls.get(call_id)
+        if previous is not None and previous != descriptor:
+            raise ContextUnavailable("Завершённый вызов инструмента изменён; ответ остановлен.")
         # A rejected raw source must never acquire a published protocol binding.
         state.protocol_calls[call_id] = descriptor
 

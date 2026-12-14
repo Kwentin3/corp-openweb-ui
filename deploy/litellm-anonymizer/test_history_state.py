@@ -19,6 +19,62 @@ from test_native import FixedDetector, request_owner, configured_native_auth
 SECRET = "test-server-secret-at-least-32-bytes"
 
 
+@pytest.mark.parametrize("api,store,opaque_at", [
+    ("responses", False, None), ("responses", True, None), ("responses", None, None),
+    ("chat", False, None), ("responses", False, "before"), ("responses", False, "after"),
+])
+def test_native_saved_call_projection_requires_explicit_stateless_nonopaque_responses(monkeypatch, api, store, opaque_at):
+    async def run():
+        from pathlib import Path
+        from litellm.proxy.types_utils.utils import get_instance_fn
+        config = str(Path(__file__).resolve().parents[1] / "openwebui-budgets/config.yaml")
+        monkeypatch.setattr(fixture_auth, "anonymizer_opaque_bindings",
+            get_instance_fn("provenance.anonymizer_opaque_bindings", config_file_path=config), raising=False)
+        digest = get_instance_fn("provenance.execution_arguments_digest", config_file_path=config)
+        monkeypatch.setattr(fixture_auth, "anonymizer_arguments_digest", digest, raising=False)
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret=SECRET, guardrail_name="anonymizer")
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        scope = auth._fixture_anonymizer_scope
+        scope.update(chat_id=scope["context_id"], message_id="answer", call_id="dispatch", model="test",
+            saved_checkpoint=True, inventory=[], checkpoints=[], continuity="new")
+        owner = request_owner()
+        data = {"model": "test", "litellm_logging_obj": owner,
+            "messages" if api == "chat" else "input": [{"role": "user", "content": "A safe request."}]}
+        if store is not None:
+            data["store"] = store
+        try:
+            await guardrail.async_pre_call_hook(auth, DualCache(), data,
+                "acompletion" if api == "chat" else "aresponses")
+            state = owner._corp_anonymizer_request
+            for word in ("File ID", "DOCX", "ID"):
+                state.session.token(word, "ORG")
+            raw = '{\n "tasks": [{"prompt":"Return DOCX using File ID; keep ID."}]\n}'
+            opaque = {"output": [{"type": "reasoning", "id": "rs-test", "summary": [],
+                                   "encrypted_content": "opaque-native-bytes"}]}
+            if opaque_at == "before":
+                guardrail._record_opaque(opaque, state)
+            if not (api == "responses" and store is False and opaque_at != "before"):
+                with pytest.raises(ContextUnavailable, match="исходное"):
+                    guardrail._record_protocol(state, "call", "native_task", raw)
+                assert state.protocol_calls == {} and state.session.raw_calls == {}
+                return
+            guardrail._record_protocol(state, "call", "native_task", raw)
+            chosen = next(iter(state.session.raw_calls.values()))["raw_arguments"]
+            assert chosen != raw and "File ID" not in chosen and "DOCX" not in chosen
+            assert state.protocol_calls["call"] == {"name": "native_task", "arguments_sha256": digest(json.loads(chosen))}
+            guardrail._record_protocol(state, "call", "native_task", raw)  # Repeated native done event.
+            cold = Session(SECRET.encode(), scope["actor_id"], scope["context_id"])
+            sources = cold.import_checkpoint(state.session.checkpoint(state.checkpoint_producer), state.checkpoint_producer)
+            served = guardrail._arguments(raw, state, name="native_task")
+            assert cold.replay_arguments("call", "native_task", served, sources=sources) == chosen
+            if opaque_at == "after":
+                with pytest.raises(ContextUnavailable, match="Скрытое состояние"):
+                    guardrail._record_opaque(opaque, state)
+        finally:
+            await guardrail.async_post_call_failure_hook(data, RuntimeError("synthetic cleanup"), auth)
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("warm", [False, True])
 @pytest.mark.parametrize("failure", [None, "missing", "stale", "tampered", "foreign"])
 def test_complete_snapshot_at_guardrail_boundary_preserves_context_or_refuses_before_rewrite(monkeypatch, warm, failure):

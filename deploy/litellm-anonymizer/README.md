@@ -387,6 +387,15 @@ Logging/provider snapshots. Session imports it and replays only an authenticated
 call source with a matching prepared argument digest. No new endpoint, database
 or recovery service is introduced.
 
+Arguments needing no known-value replacement retain their exact provider bytes.
+For saved Responses with explicit `store=False` and no opaque input/output,
+Session can apply its existing known-value masking before retaining a new call;
+the protocol receipt binds that protected source. Existing case/type markers,
+attested keys and finite schema literals keep their established meaning.
+Untrusted sensitive keys still refuse. Chat Completions and opaque state require
+exact raw arguments; opaque output arriving after projection also refuses.
+Previously signed call sources and checkpoints are never rewritten.
+
 New `v2:` checkpoints are complete snapshots: they retain earlier active
 producers' exact raw calls and opaque proofs as well as the cumulative maps.
 The prefix is covered by the existing signed digest and must agree with the

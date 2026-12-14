@@ -13,6 +13,46 @@ from anonymizer_context import ContextCache, ContextUnavailable, MARKER, Session
 SECRET = b"synthetic-context-secret-at-least-32bytes"
 
 
+@pytest.mark.parametrize("allow", [False, True])
+def test_saved_call_known_value_projection_keeps_keys_literals_case_and_numeric_types(allow):
+    session = Session(SECRET, "actor", "root")
+    producer = {"call_id": "dispatch", "model": "test", "chat_id": "root", "message_id": "answer"}
+    words = [session.token(word, "ORG") for word in ("File ID", "DOCX", "ID")]
+    person = session.token("Иван Петров", "PER")[:-2] + "|datv]]"
+    session.token("pending", "ORG")
+    session.token("1234567890", "INN")
+    raw = json.dumps({"tasks": [{"prompt": "File ID DOCX ID " + person}],
+        "number": 1234567890, "amount": 185.5, "state": "pending", "enabled": True}, indent=2)
+    options = {"key_positions": {("tasks",), ("state",)}, "literal_values": {("state",): "pending"}}
+    if not allow:
+        with pytest.raises(ContextUnavailable, match="исходное"):
+            session.record_call(producer, "call", "native_task", raw, raw, **options)
+        assert session.raw_calls == {}
+        return
+    chosen = session.record_call(producer, "call", "native_task", raw, raw, allow_projection=True, **options)
+    projected = json.loads(chosen)
+    assert projected["tasks"][0]["prompt"] == " ".join([*words, person])
+    assert MARKER.fullmatch(projected["number"])["json_type"] == "jint"
+    assert projected["amount"] == 185.5 and type(projected["amount"]) is float
+    assert projected["state"] == "pending" and projected["enabled"] is True
+    assert session.record_call(producer, "call", "native_task", raw, raw, allow_projection=True, **options) == chosen
+    cold = Session(SECRET, "actor", "root")
+    sources = cold.import_checkpoint(session.checkpoint(producer), producer)
+    assert cold.replay_arguments("call", "native_task", raw, sources=sources) == chosen
+    safe_raw = '{\n  "prompt": "' + person + '"\n}'
+    assert session.record_call(producer, "exact", "native_task", safe_raw, safe_raw,
+        allow_projection=True) == safe_raw
+
+
+def test_saved_call_projection_does_not_rewrite_unknown_machine_keys():
+    session = Session(SECRET, "actor", "root")
+    session.token("private-key", "ORG")
+    producer = {"call_id": "dispatch", "model": "test", "chat_id": "root", "message_id": "answer"}
+    with pytest.raises(ContextUnavailable, match="машинный ключ"):
+        session.record_call(producer, "call", "native_task", '{"private-key":"safe"}', '{}', allow_projection=True)
+    assert session.raw_calls == {}
+
+
 def legacy_checkpoint(session, producer):
     """The retained v1 wire: cumulative maps, producer-local replay facts."""
     value = json.loads(session._fernet().decrypt(session.checkpoint(producer)[3:].encode()))

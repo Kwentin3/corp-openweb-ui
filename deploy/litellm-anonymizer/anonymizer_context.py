@@ -265,7 +265,7 @@ class Session:
                 self.urls[masked] = original
                 self.revision += 1
 
-    def record_call(self, producer, call_id, name, raw_arguments, served_arguments, *, key_positions=(), literal_values=None):
+    def record_call(self, producer, call_id, name, raw_arguments, served_arguments, *, key_positions=(), literal_values=None, allow_projection=False):
         """Retain exact JSON with owner-attested keys and finite schema literals."""
         if self.closed:
             raise ContextUnavailable("Контекст обезличивания утрачен.")
@@ -278,25 +278,28 @@ class Session:
             if path in literals:
                 if not isinstance(value, str) or value != literals[path] or MARKER_LIKE.search(value):
                     raise ContextUnavailable("Публичный литерал не соответствует проверенной схеме вызова.")
-                return
+                return value
             if isinstance(value, str):
                 self.validate_markers(value)
-                if self.mask_known(value) != value:
-                    raise ContextUnavailable("Raw история инструмента содержит исходное значение; точный повтор запрещён.")
+                return self.mask_known(value)
             elif type(value) in (int, float):
-                if self.mask_known(str(value)) != str(value):
-                    raise ContextUnavailable("Raw история инструмента содержит исходный реквизит; точный повтор запрещён.")
+                masked = self.mask_known(str(value), json_type="jint" if type(value) is int else "jfloat")
+                return masked if masked != str(value) else value
             elif isinstance(value, list):
-                for index, item in enumerate(value):
-                    protected(item, path + (index,))
+                return [protected(item, path + (index,)) for index, item in enumerate(value)]
             elif isinstance(value, dict):
                 for key, item in value.items():
                     if path + (key,) in checked_keys:
                         self.validate_markers(key)
-                    else:
-                        protected(key)
-                    protected(item, path + (key,))
-        protected(raw)
+                    elif protected(key) != key:
+                        raise ContextUnavailable("Raw история инструмента: машинный ключ содержит исходное значение; повтор запрещён.")
+                return {key: protected(item, path + (key,)) for key, item in value.items()}
+            return value
+        projected = protected(raw)
+        if projected != raw:
+            if not allow_projection:
+                raise ContextUnavailable("Raw история инструмента содержит исходное значение; точный повтор запрещён.")
+            raw_arguments = json.dumps(projected, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
         descriptor = {"producer": dict(producer), "call_id": call_id, "name": name,
             "raw_arguments": raw_arguments, "served_arguments_sha256": self._arguments_digest(served)}
         identifier = producer["call_id"] + ":" + call_id
@@ -310,6 +313,7 @@ class Session:
                 self.size += amount
                 self.raw_calls[identifier] = descriptor
                 self.revision += 1
+        return raw_arguments
 
     @staticmethod
     def _arguments_digest(value):
