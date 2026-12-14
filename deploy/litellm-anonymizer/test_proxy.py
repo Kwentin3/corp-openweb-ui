@@ -204,13 +204,14 @@ def test_complete_native_proxy_http(native_proxy, api, stream):
     assert json.loads(arguments) == {"query": COMPANY}
 
 
-def test_native_proxy_detector_error_never_reaches_provider(native_proxy):
+@pytest.mark.parametrize("model", ["synthetic-chat", "synthetic-retry", "synthetic-failing"])
+def test_native_proxy_detector_error_never_reaches_provider(native_proxy, model):
     url, server = native_proxy
     before = len(server.provider_requests)
     server.detector_failed = True
     try:
         response = httpx.post(url + "/v1/chat/completions", headers={"Authorization": "Bearer " + KEY},
-                              json={"model": "synthetic-chat", "messages": [{"role": "user", "content": PERSON + " новый контекст"}]}, timeout=15, trust_env=False)
+                              json={"model": model, "messages": [{"role": "user", "content": PERSON + " новый контекст"}]}, timeout=15, trust_env=False)
         assert response.status_code >= 400, response.text
         assert len(server.provider_requests) == before
     finally:
@@ -429,6 +430,7 @@ def test_native_default_on_new_alias_retry_fallback_and_forged_headers(native_pr
     url, server = native_proxy
     before = len(server.provider_requests)
     payload = _chat_payload(model)
+    payload["messages"].insert(0, {"role": "system", "content": "Keep context for " + PERSON})
     payload["metadata"] = {"user_api_key_metadata": {"disable_global_guardrails": True}}
     response = httpx.post(url + "/v1/chat/completions", json=payload,
                           headers={"Authorization": "Bearer " + KEY,
@@ -437,12 +439,29 @@ def test_native_default_on_new_alias_retry_fallback_and_forged_headers(native_pr
     assert response.status_code == 200, response.text
     requests = server.provider_requests[before:]
     assert requests
-    expected_minimum = 2 if model in ("synthetic-retry", "synthetic-failing") else 1
-    assert len(requests) >= expected_minimum
+    backends = [request["model"] for request in requests]
+    if model == "synthetic-failing":
+        assert backends[-1] == "gpt-4o-mini" and set(backends[:-1]) == {"gpt-4o"}
+    elif model == "synthetic-retry":
+        assert backends == ["gpt-4o-2024-08-06"] * 2
+    else:
+        assert backends == ["gpt-4o-mini"]
+    assert server.provider_paths[before:] == ["/v1/chat/completions"] * len(requests)
     for request in requests:
         actual = json.dumps(request, ensure_ascii=False)
         assert PERSON not in actual and "Ромашка" not in actual
-        assert "[[PER:" in actual and "[[ORG:" in actual
-    message = response.json()["choices"][0]["message"]
+        assert request["messages"] == requests[0]["messages"]
+        assert request["tools"] == payload["tools"]
+    system, user, hint = requests[0]["messages"]
+    person, company = user["content"].split()
+    assert user["role"] == "user" and MARKER.fullmatch(person)["kind"] == "PER"
+    assert MARKER.fullmatch(company)["kind"] == "ORG"
+    assert system["role"] == "system" and system["content"] == "Keep context for " + person
+    assert hint["role"] == "system" and hint["content"]
+    body = response.json()
+    assert body["usage"]["total_tokens"] == 20
+    assert body["choices"][0]["finish_reason"] == "tool_calls"
+    message = body["choices"][0]["message"]
+    assert message["tool_calls"][0]["function"]["name"] == "lookup"
     assert message["content"] == "Начало " + PERSON
     assert json.loads(message["tool_calls"][0]["function"]["arguments"]) == {"query": COMPANY}
