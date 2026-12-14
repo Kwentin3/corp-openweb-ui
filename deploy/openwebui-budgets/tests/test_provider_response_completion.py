@@ -323,7 +323,7 @@ class CompletionContract(unittest.IsolatedAsyncioTestCase):
         owner = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "CorporateAnonymizer")
         methods = [node for node in owner.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                    and node.name in ("_attach_receipt", "_response_terminal", "_record_protocol", "_arguments", "_usage_only_tail",
-                                    "async_post_call_streaming_iterator_hook", "_restore_item")]
+                                    "async_post_call_streaming_iterator_hook", "_restore_item", "_public_command_values")]
         sliced = ast.ClassDef(name="ActualGuardrail", bases=[], keywords=[], body=methods, decorator_list=[])
         released = []
         namespace = dict(copy=copy, hashlib=hashlib, json=json, math=math, re=re,

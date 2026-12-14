@@ -72,8 +72,9 @@ remain below the regex library's 60-second skip-on-timeout behavior.
 
 ## TLS, GATE and direct gateway requests
 
-Use the administrator's existing restricted HTTPS ingress. The current route
-terminates public TLS on GATE and connects to this service over separate HTTPS.
+Use the administrator's existing restricted HTTPS ingress (GATE). Verify the
+public listener and the HTTPS connection to the detector separately. A valid
+public certificate alone cannot establish the upstream protocol or CA policy.
 Restrict the ingress listener to the actual portal egress
 source; preserve the separately agreed SSH route. Store the private forwarding
 parameters in the operations record, not in public examples.
@@ -95,7 +96,12 @@ when the leaf has less than 14 days remaining. Observe `systemctl --failed`,
 journal through the existing operator workflow. Certificate renewal uses native
 OpenSSL/the existing certificate owner, followed by a service restart and HTTPS
 check. This timer does not send external notifications or renew certificates.
-Record expiry and the renewal owner in private deployment evidence.
+Record each certificate’s expiry and renewal owner in private deployment
+evidence. Before the warning date, verify that the administrator can renew the
+backend leaf with the existing CA. Preserve its required SANs and file modes.
+Verify the new chain before switching, and retain the old key and certificate
+together for rollback. Check the health unit and an authenticated request over
+the full route after the restart. The timer covers only the detector leaf.
 
 Add `compose/openwebui.anonymizer.compose.yml` to the existing Compose invocation
 with a reviewed native guardrail config. Preserve its other overlays, budgets,

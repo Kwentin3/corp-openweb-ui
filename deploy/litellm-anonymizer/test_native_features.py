@@ -587,6 +587,42 @@ def test_stream_receipt_binds_created_and_completed_responses_id(monkeypatch, ch
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("part_only", [False, True])
+def test_buffered_response_parts_restore_visible_fields_and_keep_refusal(monkeypatch, part_only):
+    from litellm.responses.streaming_iterator import build_synthetic_response_events
+    from litellm.types.llms.openai import ResponsesAPIResponse
+
+    async def run():
+        proxy, auth, data, signer = await _responses_receipt_proxy(monkeypatch, stream=True)
+        marker = data["litellm_logging_obj"]._corp_anonymizer_request.token(PERSON, "PER")
+        response = ResponsesAPIResponse(id="resp_test", created_at=1, model="test", status="completed", output=[
+            {"type": "reasoning", "id": "rs_test", "summary": [{"type": "summary_text", "text": marker}]},
+            {"type": "message", "id": "msg_test", "role": "assistant", "status": "completed",
+             "content": [{"type": "refusal", "refusal": marker}]}])
+        frames = build_synthetic_response_events(transformed=response, logging_obj=None, chunk_size=5)
+        if part_only:
+            # A later incomplete projection cannot undo an observed refusal.
+            frames = [frame for frame in frames if frame.type in (
+                "response.created", "response.content_part.done", "response.completed")]
+            frames[-1].response.output = []
+        before = [frame.model_dump() for frame in frames]
+
+        async def events():
+            for frame in frames:
+                yield frame
+
+        served = [frame async for frame in proxy.async_post_call_streaming_iterator_hook(
+            response=events(), user_api_key_dict=auth, request_data=data)]
+        parts = {event.type: event.part.model_dump() for event in served if hasattr(event, "part")}
+        assert parts["response.content_part.done"]["refusal"] == PERSON
+        if not part_only:
+            assert parts["response.content_part.added"]["refusal"] == PERSON
+            assert parts["response.reasoning_summary_part.done"]["text"] == PERSON
+        assert all("response_terminal" not in call.kwargs for call in signer.call_args_list)
+        assert [frame.model_dump() for frame in frames] == before
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("api,output_kind", [("chat", "refusal"), ("responses", "text"), ("responses", "refusal")])
 def test_visible_reasoning_refusal_and_opaque_fields(api, output_kind):
     async def run():

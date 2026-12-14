@@ -1683,10 +1683,11 @@ class CorporateAnonymizer(CustomGuardrail):
                         yield self._attach_receipt(flushed, state)
                         tool_buffers.pop(key)
                     _set(event, "arguments", restored)
-                elif kind in ("response.content_part.added", "response.content_part.done"):
-                    part = _get(event, "part")
-                    if _get(part, "type") == "output_text":
-                        _set(part, "text", self._restore_text(_get(part, "text", ""), state))
+                elif kind in ("response.content_part.added", "response.content_part.done",
+                              "response.reasoning_summary_part.added", "response.reasoning_summary_part.done"):
+                    # Buffered Responses repeats the same visible part outside its item.
+                    field = "summary" if kind.startswith("response.reasoning_summary_part.") else "content"
+                    await self._restore_item({field: [_get(event, "part")]}, state)
                 elif kind in ("response.output_item.added", "response.output_item.done"):
                     item = _get(event, "item")
                     if _get(item, "type") == "function_call":
