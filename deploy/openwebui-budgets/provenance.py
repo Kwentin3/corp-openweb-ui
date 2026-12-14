@@ -31,7 +31,7 @@ _CALL_IDS = {"chat_id", "answer_id", *_ROOT_IDS}
 _SERVICE_IDS = {"payer_id", "chat_id"}
 SERVICE_TASKS = frozenset({"title_generation", "tags_generation", "follow_up_generation", "query_generation"})
 ANONYMIZER_OPERATIONS = frozenset({"research_search", "research_fetch", "office_finalize_docx",
-    "office_finalize_xlsx", "office_finalize_pptx", "delegate", "client_return"})
+    "office_finalize_xlsx", "office_finalize_pptx", "office_skill", "delegate", "client_return"})
 ANONYMIZER_MAX_URL_HASHES = 512
 MAX_PROVENANCE_TOKEN_BYTES = 65536
 ANONYMIZER_RECEIPT_MAX_MARKERS = 4096
@@ -400,6 +400,8 @@ def validate_anonymizer_context(value: dict) -> dict:
                and set(descriptor) <= {"operation", "tool_id", "schema_digest", "files"})
         _check(isinstance(descriptor["operation"], str) and descriptor["operation"] in ANONYMIZER_OPERATIONS)
         _model(descriptor["tool_id"])
+        if descriptor["operation"] == "office_skill":
+            _check(name == "load_officecli_skill" and descriptor["tool_id"] == "server:officecli")
         digest = descriptor["schema_digest"]
         _check(isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest))
         if "files" in descriptor:

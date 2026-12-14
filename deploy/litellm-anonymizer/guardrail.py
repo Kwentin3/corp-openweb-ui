@@ -1257,6 +1257,15 @@ class CorporateAnonymizer(CustomGuardrail):
             if MARKER_LIKE.search(raw) or state.session.mask_known(raw) != raw:
                 raise ContextUnavailable("Неполные JSON-аргументы содержат защищённые значения; выполнение остановлено.") from None
             return raw
+        capability = state.scope.get("operations", {}).get(name, {})
+        operation = capability.get("operation")
+        # Only the already visible selector can reach this local guide endpoint.
+        # record_call still masks the saved replay independently of this dispatch.
+        if (operation == "office_skill" and state.checkpoint_producer is not None and state.allow_raw_projection
+                and isinstance(parsed, dict) and set(parsed) == {"skill"}
+                and isinstance(parsed["skill"], str) and parsed["skill"].strip()
+                and not MARKER_LIKE.search(parsed["skill"])):
+            return json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
         literals = self._public_command_values(parsed, state, name)
         def known(value, path=()):
             if path in literals and value == literals[path]:
@@ -1277,8 +1286,6 @@ class CorporateAnonymizer(CustomGuardrail):
         if not MARKER_LIKE.search(encoded):
             return raw
         state.session.validate_markers(encoded)
-        capability = state.scope.get("operations", {}).get(name, {})
-        operation = capability.get("operation")
         if not isinstance(parsed, dict):
             raise ContextUnavailable("Неизвестный формат аргументов проверенной операции.")
         if operation == "research_search":

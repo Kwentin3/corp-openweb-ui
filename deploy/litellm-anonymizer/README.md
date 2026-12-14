@@ -216,6 +216,17 @@ a verified operation and exact advertised schema digest:
   cell/run at the exact path and bound SHA before stripping it for native batch
   execution. Initial Office receives markers.
 
+Office guide selection uses the existing signed operation scope. The native
+resolver binds the registered internal server, the exact POST
+/v1/officecli/skills/load operation and its advertised schema. In stateless
+Responses without opaque content, one already open, non-marker model-supplied
+skill value reaches the installed CLI unchanged. The checkpoint independently
+retains its masked projection and the digest of the actual execution arguments.
+Submitted markers are never decoded here; path and extra fields receive no
+permission. Document contents, guide results and the next LLM input keep their
+existing checks. No second catalog or instruction parser is introduced.
+Live document acceptance after this source change remains outstanding. Once the installed author exposes guide names in the native OpenAPI enum, the existing public-schema path can replace this narrow operation case.
+
 For a finalized DOCX with legacy FORMTEXT fields, the existing Office service
 copies each native query result into its matching field default before
 validation and upload. OfficeCLI 1.0.152 updates the displayed cache but has no

@@ -70,7 +70,8 @@ def test_only_bound_native_command_positions_survive_restore_record_and_request_
     guard._record_protocol(state, "call", "apply_office_batch", raw)
     assert state.session.replay_arguments("call", "apply_office_batch", raw) == raw
     slots = []
-    guard._argument_strings([arguments], slots, state, "apply_office_batch", [], [])
+    state.scope["protocol_calls"] = state.protocol_calls
+    guard._argument_strings([arguments], slots, state, "apply_office_batch", [], [], call_id="call")
     assert not any(slot[0] is arguments["commands"][0] and slot[1] == field for slot in slots)
     assert any(slot[1] == "xml" and slot[2] == person for slot in slots)
 

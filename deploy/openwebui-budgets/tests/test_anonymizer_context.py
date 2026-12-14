@@ -71,6 +71,43 @@ class NativeSchemaRoleTests(unittest.TestCase):
             return issuer._native_schema_roles({"native_tool": tool or self.tool},
                 advertised or self.advertised, request or self.request, user or self.user, self.metadata)
 
+    def test_office_skill_requires_unique_native_dispatch_and_signed_schema(self):
+        import asyncio
+        name, path = "load_officecli_skill", "/v1/officecli/skills/load"
+        self.spec.update(name=name, parameters={"type": "object", "properties": {"skill": {"type": "string"}}})
+        self.tool.update(spec=self.spec, callable=self.native.get_tools(
+            self.request, self.user, self.metadata, self.server, name, "officecli"))
+        self.metadata["tools"] = {name: self.tool}
+        operation = {"operationId": name}
+        self.openapi["paths"] = {path: {"post": operation}}
+        advertised = {name: {"type": "function", "function": copy.deepcopy(self.spec)}}
+
+        def permissions():
+            with patch.dict(sys.modules, self.modules):
+                return asyncio.run(issuer._office_permissions({}, self.metadata, self.request,
+                    self.user, ROOT_CHAT, SECRET, advertised))
+
+        token = protocol.encode_call(SECRET, user_id=USER, chat_id=CHAT, answer_id=ANSWER,
+            root_chat_id=ROOT_CHAT, root_answer_id=ROOT_ANSWER, model=MODEL,
+            anonymizer={"operations": permissions(), "url_hashes": []})
+        claims = protocol.decode_call(token, SECRET, user_id=USER, model=MODEL)
+        context = auth._anonymizer_context(claims, {"tools": list(advertised.values())},
+            validate=protocol.validate_anonymizer_context, digest=protocol.tool_schema_digest)
+        self.assertEqual(context["operations"], {name: {"operation": "office_skill",
+            "tool_id": "server:officecli", "schema_digest": protocol.tool_schema_digest(self.spec)}})
+        with patch.object(self.request.app.state, "TOOL_SERVERS", [self.server, self.server]):
+            self.assertEqual(permissions(), {})
+        for target, changed in (
+            (self.tool, {"tool_id": "server:foreign"}), (self.tool, {"direct": True}),
+            (self.server, {"id": "other"}), (operation, {"operationId": "get_officecli_help"}),
+            (self.openapi, {"paths": {"/other": {"post": operation}}}),
+            (self.openapi["paths"], {"/other": {"post": operation}}),
+            (self.openapi, {"paths": {path: {"get": operation}}}),
+            (advertised[name]["function"], {"description": "changed"}),
+        ):
+            with self.subTest(changed=changed), patch.dict(target, changed):
+                self.assertEqual(permissions(), {})
+
     def test_native_resolved_schema_is_static_without_source_or_release_pins(self):
         expected = {"native_tool": {"schema_digest": protocol.tool_schema_digest(self.spec),
                                     "name": True, "public_schema": True}}

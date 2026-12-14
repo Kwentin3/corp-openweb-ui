@@ -994,8 +994,8 @@ def _plain_office_creation(params):
 
 
 
-def _office_response_contract(tool, name, advertised, request, user, metadata):
-    """Reuse the native resolver owner; caller schemas cannot issue result roles."""
+def _office_operation(tool, name, advertised, request, user, metadata):
+    """Resolve one registered Office operation from the native server cache."""
     if not _native_schema_roles({name: tool}, {name: advertised[name]}, request, user, metadata).get(name, {}).get("name"):
         return None
     # The same native server cache is used by get_tools and execute_tool_server.
@@ -1005,12 +1005,19 @@ def _office_response_contract(tool, name, advertised, request, user, metadata):
         return None
     from open_webui.utils import tools as native
     openapi = matches[0].get("openapi") or {}
-    operations = [operation for path in openapi.get("paths", {}).values() if isinstance(path, dict)
-        for method, operation in path.items() if method in native.OPENAPI_HTTP_METHODS
+    operations = [(path, method, operation, openapi) for path, methods in openapi.get("paths", {}).items()
+        if isinstance(methods, dict) for method, operation in methods.items() if method in native.OPENAPI_HTTP_METHODS
         and isinstance(operation, dict) and operation.get("operationId") == name]
-    if len(operations) != 1:
+    return operations[0] if len(operations) == 1 else None
+
+
+def _office_response_contract(tool, name, advertised, request, user, metadata):
+    resolved = _office_operation(tool, name, advertised, request, user, metadata)
+    if resolved is None:
         return None
-    response = operations[0].get("responses", {}).get("200", {}).get("content", {}).get("application/json", {}).get("schema", {})
+    from open_webui.utils import tools as native
+    _, _, operation, openapi = resolved
+    response = operation.get("responses", {}).get("200", {}).get("content", {}).get("application/json", {}).get("schema", {})
     schema = native.resolve_schema(response, openapi.get("components", {}))
     result = schema.get("properties", {}).get("officecli_result", {})
     branches = result.get("anyOf", [result])
@@ -1109,6 +1116,12 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
             continue
         spec = tool.get("spec") or {}
         operation = spec.get("name")
+        if operation == "load_officecli_skill":
+            resolved = _office_operation(tool, name, advertised, request, user, metadata)
+            if resolved and resolved[:2] == ("/v1/officecli/skills/load", "post"):
+                operations[name] = {"operation": "office_skill", "tool_id": tool["tool_id"],
+                    "schema_digest": tool_schema_digest(spec)}
+            continue
         if operation not in creates and operation not in applies and operation not in inspects and operation != "render_office_file":
             continue
         # The registry is supplied by the authenticated native resolver.
