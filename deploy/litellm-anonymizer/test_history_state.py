@@ -268,7 +268,7 @@ def test_saved_raw_uri_cannot_override_current_native_url_protection(monkeypatch
             "function": {"name": spec["name"], "arguments": served}}]} if api == "chat" else
             {"type": "function_call", "id": "fc-old", "call_id": "old-call",
              "name": spec["name"], "arguments": served})
-        data = {"model": "test", "litellm_logging_obj": owner, "tools": [schema], "store": False,
+        data = {"model": "test", "litellm_logging_obj": owner, "tools": [] if fetch else [schema], "store": False,
             "messages" if api == "chat" else "input": [
                 {"role": "user", "content": "Continue from the complete history."}, call]}
         try:
