@@ -436,7 +436,21 @@ class CorporateAnonymizer(CustomGuardrail):
                 if not valid or function.get("name") != name:
                     raise ValueError()
                 if protected_uris:
-                    CorporateAnonymizer._strings([json.loads(raw)], 0, raw_strings)
+                    saved = json.loads(raw)
+                    CorporateAnonymizer._strings([saved], 0, raw_strings)
+                    # A later fetch can make a previously public URL sensitive.
+                    # Keep the current reversible projection, never change the signed source.
+                    if (state.allow_raw_projection and name == "fetch_url" and set(saved) == {"url"}
+                            and isinstance(saved["url"], str) and saved["url"] in protected_uris
+                            and state.scope.get("protocol_calls", {}).get(call_id) == {
+                                "name": name, "arguments_sha256": state.auth_owner.anonymizer_arguments_digest(saved)}
+                            and hashlib.sha256(saved["url"].encode()).hexdigest() in state.scope.get("url_hashes", [])):
+                        current = json.loads(function["arguments"])
+                        if (set(current) == {"url"} and isinstance(current["url"], str)
+                                and MARKER.search(current["url"])
+                                and state.session.urls.get(current["url"]) == saved["url"]):
+                            state.projected_protocol = True
+                            continue
             except (KeyError, TypeError, IndexError, AttributeError, ValueError):
                 raise ContextUnavailable("Штатное поле прежнего вызова изменилось; raw повтор остановлен.") from None
             # Only the native signed-source URI binding grants this decision;

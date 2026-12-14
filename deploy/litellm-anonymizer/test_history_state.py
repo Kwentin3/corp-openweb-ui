@@ -223,12 +223,12 @@ def test_complete_snapshot_at_guardrail_boundary_preserves_context_or_refuses_be
 
 @pytest.mark.parametrize("warm", [False, True])
 @pytest.mark.parametrize("api", ["chat", "responses"])
-@pytest.mark.parametrize("raw_kind", ["newly_protected_uri", "public_uri", "masked_uri"])
+@pytest.mark.parametrize("raw_kind", ["newly_protected_uri", "public_uri", "masked_uri", "signed_fetch", "wrong_digest"])
 def test_saved_raw_uri_cannot_override_current_native_url_protection(monkeypatch, warm, api, raw_kind):
     async def run():
         guardrail = FixedDetector("http://127.0.0.1:1", server_secret=SECRET, guardrail_name="anonymizer")
-        # The replay decision is independent of tool-name capabilities.
-        spec = {"name": "opaque_history", "parameters": {
+        fetch = raw_kind in ("signed_fetch", "wrong_digest")
+        spec = {"name": "fetch_url" if fetch else "opaque_history", "parameters": {
             "type": "object", "properties": {"url": {"type": "string"}}}}
         schema = {"type": "function", **({"function": spec} if api == "chat" else spec)}
         auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"), [schema])
@@ -260,15 +260,19 @@ def test_saved_raw_uri_cannot_override_current_native_url_protection(monkeypatch
         monkeypatch.setattr(fixture_auth, "anonymizer_opaque_bindings",
             get_instance_fn("provenance.anonymizer_opaque_bindings", config_file_path=config), raising=False)
         owner = request_owner()
+        if fetch:
+            monkeypatch.setattr(fixture_auth, "anonymizer_arguments_digest", Session._arguments_digest, raising=False)
+            scope["protocol_calls"] = {"old-call": {"name": spec["name"], "arguments_sha256":
+                Session._arguments_digest({"url": uri}) if raw_kind == "signed_fetch" else "0" * 64}}
         call = ({"role": "assistant", "tool_calls": [{"id": "old-call", "type": "function",
             "function": {"name": spec["name"], "arguments": served}}]} if api == "chat" else
             {"type": "function_call", "id": "fc-old", "call_id": "old-call",
              "name": spec["name"], "arguments": served})
-        data = {"model": "test", "litellm_logging_obj": owner, "tools": [schema],
+        data = {"model": "test", "litellm_logging_obj": owner, "tools": [schema], "store": False,
             "messages" if api == "chat" else "input": [
                 {"role": "user", "content": "Continue from the complete history."}, call]}
         try:
-            if raw_kind == "newly_protected_uri":
+            if raw_kind in ("newly_protected_uri", "wrong_digest") or fetch and api == "chat":
                 with pytest.raises(ContextUnavailable, match="ссылка с защищёнными данными") as error:
                     await guardrail.async_pre_call_hook(auth, DualCache(), data,
                         "acompletion" if api == "chat" else "aresponses")
@@ -279,6 +283,15 @@ def test_saved_raw_uri_cannot_override_current_native_url_protection(monkeypatch
                 "acompletion" if api == "chat" else "aresponses")
             arguments = (data["messages"][1]["tool_calls"][0]["function"]["arguments"] if api == "chat"
                          else data["input"][1]["arguments"])
+            if fetch:
+                state = owner._corp_anonymizer_request
+                assert state.projected_protocol and uri not in arguments
+                assert state.session.urls[json.loads(arguments)["url"]] == uri
+                assert state.session.replay_arguments("old-call", spec["name"], served, sources=state.replay_sources) == raw
+                with pytest.raises(ContextUnavailable, match="Скрытое состояние"):
+                    guardrail._record_opaque({"output": [{"type": "reasoning", "id": "rs1",
+                        "encrypted_content": "opaque-native-bytes"}]}, state)
+                return
             assert arguments == raw  # Preserve the exact authenticated model protocol bytes.
         finally:
             await guardrail.async_post_call_failure_hook(data, RuntimeError("synthetic cleanup"), auth)
