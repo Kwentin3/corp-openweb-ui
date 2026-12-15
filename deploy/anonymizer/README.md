@@ -72,6 +72,11 @@ remain below the regex library's 60-second skip-on-timeout behavior.
 
 ## TLS, GATE and direct gateway requests
 
+`GATE` is a historical label for the public HTTPS entrypoint, not evidence of
+an additional VPS. The actual public 443 forwarding configuration and its owner
+remain unverified. The checks below describe the required TLS properties;
+they do not prove the live topology. Resolve this gap before release acceptance.
+
 Use the administrator's existing restricted HTTPS ingress (GATE). Verify the
 public listener and the HTTPS connection to the detector separately. A valid
 public certificate alone cannot establish the upstream protocol or CA policy.
