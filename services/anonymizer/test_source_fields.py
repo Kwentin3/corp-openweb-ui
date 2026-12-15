@@ -78,6 +78,23 @@ class SourceFieldTest(unittest.TestCase):
         spec.loader.exec_module(module)
         return module.Session(b"source-field-regression-secret-32-bytes", "actor", "context")
 
+    def actual_mask(self, text, results):
+        import ast
+        import math
+        from pathlib import Path
+
+        source = Path(__file__).resolve().parents[2] / "deploy/litellm-anonymizer/guardrail.py"
+        tree = ast.parse(source.read_text())
+        owner = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "CorporateAnonymizer")
+        method = next(node for node in owner.body if isinstance(node, ast.FunctionDef) and node.name == "_mask_spans")
+        namespace = {"math": math}
+        exec(compile(ast.Module(body=[method], type_ignores=[]), str(source), "exec"), namespace)
+        session = self.actual_session()
+        spans = [dict(start=r.start, end=r.end, entity_type=r.entity_type, score=r.score) for r in results]
+        masked = namespace["_mask_spans"](None, text, spans, session)
+        self.assertEqual(session.restore(masked), text)
+        return masked
+
     def document_repeats(self, text, anchors, subjects=(), other=(), enhancer=None):
         import spacy
         from presidio_analyzer.nlp_engine import NlpArtifacts
@@ -430,6 +447,11 @@ class SourceFieldTest(unittest.TestCase):
                 output = SourceFieldContextEnhancer().enhance_using_context(text, [raw, other], None, [])
                 self.assertEqual([(r.start, r.end) for r in output],
                                  [(start, start + len(company)), (other_start, other_start + len(recipient))])
+                expected = [RecognizerResult("ORGANIZATION", start, start + len(company), .85),
+                            RecognizerResult("ORGANIZATION", other_start, other_start + len(recipient), .73)]
+                masked = self.actual_mask(text, output)
+                self.assertEqual(masked, self.actual_mask(text, expected))
+                self.assertIn(" просит получателя ", masked)
                 self.assertEqual((raw.entity_type, raw.score, other.entity_type, other.score),
                                  ("ORGANIZATION", .85, "ORGANIZATION", .73))
 
@@ -657,6 +679,8 @@ class SourceFieldTest(unittest.TestCase):
                 output = SourceFieldContextEnhancer().enhance_using_context(text, [raw], None, [])
                 start = text.index("АО")
                 self.assertEqual([(r.start, r.end) for r in output], [(start, len(text))])
+                expected = [RecognizerResult("ORGANIZATION", start, len(text), .85)]
+                self.assertEqual(self.actual_mask(text, output), self.actual_mask(text, expected))
                 self.assertFalse(any(f.kind == "BUSINESS" for f in source_fields(text)))
 
     def test_dash_in_prose_does_not_declare_a_company_or_address(self):
@@ -2257,15 +2281,16 @@ class PublicBusinessSpansTest(unittest.TestCase):
         self.assertEqual(self.enhance(text, [rejected]), [])
 
     def test_role_named_company_does_not_disable_a_different_public_role(self):
-        company = 'АО «Исполнитель»'
-        text = f"{company} подтвердило запрос. Исполнитель обязан передать комплект. Заказчик обязан принять комплект."
-        organization = self.native(text, company, "ORGANIZATION")
-        private = self.native(text, "Исполнитель", last=True)
-        public = self.native(text, "Заказчик")
-        output = self.enhance(text, [organization, private, public])
-        self.assertIn(organization, output)
-        self.assertTrue(any(r.start == private.start and r.end == private.end for r in output))
-        self.assertNotIn(public, output)
+        for company in ('АО «Исполнитель»', 'АО Исполнитель'):
+            with self.subTest(company=company):
+                text = f"{company} подтвердило запрос. Исполнитель обязан передать комплект. Заказчик обязан принять комплект."
+                organization = self.native(text, company, "ORGANIZATION")
+                private = self.native(text, "Исполнитель", last=True)
+                public = self.native(text, "Заказчик")
+                output = self.enhance(text, [organization, private, public])
+                self.assertIn(organization, output)
+                self.assertTrue(any(r.start == private.start and r.end == private.end for r in output))
+                self.assertNotIn(public, output)
 
     def test_private_forms_keep_source_capitalization_and_do_not_expand_generic_roles(self):
         for private_word, private_form in (("Клиент", "Клиентом"), ("КЛИЕНТ", "КЛИЕНТОМ")):
@@ -2292,6 +2317,100 @@ class PublicBusinessSpansTest(unittest.TestCase):
         doc = self.engine.nlp["ru"](doc)
         self.assertTrue(doc.spans["public_business"])
         self.assertEqual([(span.start_char, span.end_char, span.label_) for span in doc.ents], before)
+
+
+class SourceFieldsDocReuseTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import spacy
+        from pymorphy3 import MorphAnalyzer
+
+        cls.nlp = spacy.blank("ru")
+        cls.morph = MorphAnalyzer()
+        cls.analyzer = AnalyzerEngine(
+            registry=create_registry(cls.morph), supported_languages=["ru"],
+            nlp_engine=NoOpNlpEngine(models=[{"lang_code": "ru", "model_name": ""}]),
+            context_aware_enhancer=SourceFieldContextEnhancer(),
+        )
+
+    def artifacts(self, text):
+        from presidio_analyzer.nlp_engine import NlpArtifacts
+
+        doc = self.nlp.make_doc(text)
+        return NlpArtifacts([], doc, [token.idx for token in doc], [], None, "ru")
+
+    def test_morph_identity_views_and_mutable_results_are_isolated(self):
+        import field_context
+        from pymorphy3 import MorphAnalyzer
+        from unittest.mock import patch
+
+        text = "ИНН: 77О7О83893"
+        artifacts = self.artifacts(text)
+        other_morph = MorphAnalyzer()
+        views = (None, self.morph, other_morph)
+        expected = [source_fields(text, morph) for morph in views]
+        with patch("field_context._table_fields", wraps=field_context._table_fields) as work:
+            for morph, original in zip(views, expected):
+                first = source_fields(text, morph, nlp_artifacts=artifacts)
+                self.assertEqual(original, first)
+                first.append(field_context.Field("BUSINESS", 0, 1, 0))
+                second = source_fields(text, morph, nlp_artifacts=artifacts)
+                self.assertEqual(original, second)
+                self.assertIsNot(first, second)
+            self.assertEqual(3, work.call_count)
+
+    def test_exact_text_and_no_doc_keep_uncached_fallback(self):
+        import field_context
+        from unittest.mock import patch
+
+        text = "ИНН: 77О7О83893"
+        changed = "КПП: 77О7О83893"
+        artifacts = self.artifacts(text)
+        expected = source_fields(changed, self.morph)
+        with patch("field_context._table_fields", wraps=field_context._table_fields) as work:
+            original = source_fields(text, self.morph, nlp_artifacts=artifacts)
+            for _ in range(2):
+                self.assertEqual(expected, source_fields(changed, self.morph, nlp_artifacts=artifacts))
+            self.assertEqual(original, source_fields(text, self.morph, nlp_artifacts=artifacts))
+            self.assertEqual(3, work.call_count)
+        no_doc = self.analyzer.nlp_engine.process_text(changed, "ru")
+        with patch("field_context._table_fields", wraps=field_context._table_fields) as work:
+            for _ in range(2):
+                self.assertEqual(expected, source_fields(changed, self.morph, nlp_artifacts=no_doc))
+            self.assertEqual(2, work.call_count)
+
+    def test_empty_basefields_are_reused_only_on_the_same_doc(self):
+        import field_context
+        from unittest.mock import patch
+
+        text = "Обычный свободный текст."
+        artifacts = self.artifacts(text)
+        with patch("field_context._table_fields", wraps=field_context._table_fields) as work:
+            for _ in range(2):
+                self.assertEqual([], source_fields(text, nlp_artifacts=artifacts))
+            self.assertEqual([], source_fields(text, nlp_artifacts=self.artifacts(text)))
+            self.assertEqual(2, work.call_count)
+
+    def test_context_and_known_decisions_rerun_with_reused_basefields(self):
+        import field_context
+        from field_context import known_value_recognizer
+        from unittest.mock import patch
+
+        text = "1234567890"
+        artifacts = self.artifacts(text)
+        with patch("field_context._table_fields", wraps=field_context._table_fields) as work, \
+                patch("field_context._public_business_fields", wraps=field_context._public_business_fields) as public:
+            ordinary = self.analyzer.analyze(text, "ru", context=["номер заказа"], nlp_artifacts=artifacts)
+            typed = self.analyzer.analyze(text, "ru", context=["ИНН"], nlp_artifacts=artifacts)
+            known = self.analyzer.analyze(
+                text, "ru", context=["номер заказа"], nlp_artifacts=artifacts,
+                ad_hoc_recognizers=[known_value_recognizer("INN_RU", [text], name="KnownSession0")],
+            )
+            self.assertEqual([], ordinary)
+            for results in (typed, known):
+                self.assertTrue(any(r.entity_type == "INN_RU" and r.start == 0 and r.end == len(text) for r in results))
+            self.assertEqual(2, work.call_count)
+            self.assertEqual(3, public.call_count)
 
 
 if __name__ == "__main__":

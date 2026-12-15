@@ -569,8 +569,19 @@ def _metadata_fields(text, lines, fields, table_rows, morph=None):
             and not any(owner.start() < f.end and f.start < owner.end() for owner in quoted)]
 
 
-def source_fields(text, morph=None):
+def source_fields(text, morph=None, *, nlp_artifacts=None):
     """Only explicitly signed values; offsets always refer to untouched input."""
+    doc = getattr(nlp_artifacts, "tokens", None)
+    cache = getattr(doc, "user_data", None)
+    if not isinstance(cache, dict) or getattr(doc, "text", None) != text:
+        cache = None
+    key = ("corp_anonymizer", "source_fields", id(morph))
+    if cache is not None:
+        saved = cache.get(key)
+        if saved is not None and saved[0] == text and saved[1] is morph:
+            return list(saved[2])
+    # Only immutable basefields belong to this native Doc. Context/known/public
+    # decisions run in their existing owners, on each caller's separate list.
     lines = list(re.finditer(r"[^\n]*(?:\n|$)", text))
     fields, table_rows = _table_fields(lines)
     # Untyped physical cells retain their native bounds. Reuse the same signed
@@ -782,10 +793,13 @@ def source_fields(text, morph=None):
     fields.extend(_identifier_fields(text, lines, fields, morph))
     fields.extend(_metadata_fields(text, lines, fields, table_rows, morph))
     typed = [f for f in fields if f.kind in {"PERSON", "ORGANIZATION", "LOCATION", "SENSITIVE"}]
-    return [f for f in fields if f.kind not in {"BUSINESS", "BUSINESS_ID", "PHONE_ID"} or not any(
+    fields = [f for f in fields if f.kind not in {"BUSINESS", "BUSINESS_ID", "PHONE_ID"} or not any(
         owner.header < f.header and owner.start <= f.header and f.end <= owner.end
         for owner in typed
     )]
+    if cache is not None:
+        cache[key] = (text, morph, tuple(fields))
+    return fields
 
 
 def known_value_recognizer(entity, values, name="KnownSourceValues"):
@@ -966,7 +980,7 @@ class SignedFieldRecognizer(EntityRecognizer):
     def analyze(self, text, entities, nlp_artifacts=None):
         results = []
         companies = []
-        for field in source_fields(text, self.morph):
+        for field in source_fields(text, self.morph, nlp_artifacts=nlp_artifacts):
             value = text[field.start:field.end]
             entity = field.entity if field.kind == "SENSITIVE" else field.kind
             if entity not in self.supported_entities or entity not in entities or not value:
@@ -1024,7 +1038,7 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
 
     def enhance_using_context(self, text, raw_results, nlp_artifacts, recognizers, context=None):
         morph = next((r.morph for r in recognizers if r.name == "NatashaAddressRecognizer"), None)
-        fields = source_fields(text, morph)
+        fields = source_fields(text, morph, nlp_artifacts=nlp_artifacts)
         neural = {"SpacyRecognizer", "SlovnetRecognizer"}
         private_bounds = [(f.start, f.end) for f in fields if f.kind in {"PERSON", "ORGANIZATION", "LOCATION", "SENSITIVE"}]
         private_bounds.extend((m.start(), m.end()) for m in QUOTED_COMPANY.finditer(text))
@@ -1040,11 +1054,22 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
             if r.entity_type in {"ORGANIZATION", "ORG"} and (_known_result(r) or
                 (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY) not in neural))
         company_bounds.extend(strong_company_bounds)
-        # A company can itself be named after a party role. Keep all such
-        # ambiguous role mentions private, including inflected bare repeats;
-        # do not invent a second source-name/identity resolver.
+
+        def complete_name(start, end):
+            value = text[start:end].strip()
+            quoted = QUOTED_COMPANY.fullmatch(value)
+            if quoted:
+                return (quoted.group("guillemet") or quoted.group("quoted")).strip()
+            value = re.sub(rf"^{LEGAL_FORM}[ \t]+", "", value, count=1)
+            if (value[:1], value[-1:]) in {("«", "»"), ('"', '"')}:
+                return value[1:-1].strip()
+            return value
+
+        company_names = {bound: complete_name(*bound) for bound in company_bounds}
+        # A complete company name may itself be a party word. A component of
+        # a compound name cannot make the same ordinary word private elsewhere.
         private_roles = {expression: "ORGANIZATION" for expression in PARTY_ROLES if any(
-            re.search(rf"(?<![\w-]){expression}(?![\w-])", text[start:end], re.I)
+            re.fullmatch(expression, company_names[(start, end)], re.I)
             for start, end in (strong_company_bounds if expression in declared_public else company_bounds))}
         fields.extend(f for f in public if f.kind != "ROLE_CONTEXT" or not any(
             re.search(rf"(?<![\w-]){expression}(?![\w-])", text[f.start:f.end], re.I) for expression in private_roles))
@@ -1295,8 +1320,8 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                         private_roles.setdefault(expression, result.entity_type)
         occupied = {(r.start, r.end, r.entity_type) for r in results}
         for expression, entity in private_roles.items():
-            source_values = [m.group() for start, end in company_bounds
-                             for m in re.finditer(rf"(?<![\w-]){expression}(?![\w-])", text[start:end], re.I)]
+            source_values = [value for value in company_names.values()
+                             if re.fullmatch(expression, value, re.I)]
             source_values.extend(text[r.start:r.end].strip() for r in results
                                  if re.fullmatch(expression, text[r.start:r.end].strip(), re.I))
             # Keep the literal owner's printed capitalization. A private/name

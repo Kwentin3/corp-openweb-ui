@@ -95,7 +95,7 @@ class NatashaAddressRecognizer(EntityRecognizer):
         # address. The ready grammar owns all returned source spans. Unlabelled
         # locations continue to rely on the existing NER.
         ranges = {(s.start, s.stop) for s in sentenize(text) if re.search(r"\bадрес\w*\b", s.text, re.I)}
-        fields = source_fields(text)
+        fields = source_fields(text, nlp_artifacts=nlp_artifacts)
         ranges.update((f.start, f.end) for f in fields if f.kind == "LOCATION")
         return self._analyze_ranges(text, ranges, fields)
 
@@ -107,7 +107,7 @@ class NatashaAddressRecognizer(EntityRecognizer):
         ranges = {(s.start, s.stop) for s in sentenize(text)
                   if any(r.start < s.stop and s.start < r.end for r in locations)
                   and not re.search(r"\bадрес\w*\b", s.text, re.I)}
-        additions = self._analyze_ranges(text, ranges)
+        additions = self._analyze_ranges(text, ranges, nlp_artifacts=nlp_artifacts)
         for result in additions:
             result.recognition_metadata = {
                 RecognizerResult.RECOGNIZER_IDENTIFIER_KEY: self.id,
@@ -115,8 +115,8 @@ class NatashaAddressRecognizer(EntityRecognizer):
             }
         return [*raw_recognizer_results, *additions]
 
-    def _analyze_ranges(self, text, ranges, fields=None):
-        fields = source_fields(text) if fields is None else fields
+    def _analyze_ranges(self, text, ranges, fields=None, *, nlp_artifacts=None):
+        fields = source_fields(text, nlp_artifacts=nlp_artifacts) if fields is None else fields
         protected = [(f.start, f.end) for f in fields
                      if f.kind in {"PERSON", "ORGANIZATION", "SENSITIVE"}]
         accepted = set()
