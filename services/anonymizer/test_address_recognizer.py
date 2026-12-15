@@ -6,6 +6,7 @@ from unittest.mock import patch
 from presidio_analyzer import RecognizerResult
 
 from address_recognizer import NatashaAddressRecognizer, _ADDITIONAL_ROOM_TYPES
+from field_context import Field
 
 
 class NativeAddressGateTest(unittest.TestCase):
@@ -112,6 +113,30 @@ class NativeAddressGateTest(unittest.TestCase):
             begin = text.index(value)
             self.assertTrue(all(index in covered for index in range(begin, begin + len(value))
                                 if text[index].isalnum()), value)
+
+    def test_repeated_fragment_reruns_city_protection_and_global_offsets(self):
+        fragment = "г. Казань, ул. Лесная, д. 7"
+        text = "Казань, 15.12.2026\n" + fragment
+        start = len(text) - len(fragment)
+        ranges = {(start, len(text))}
+        public = self.recognizer._analyze_ranges(text, ranges, [])
+        dateline = (0, len("Казань"))
+        self.assertIn(dateline, self.spans(public))
+
+        # The same native parts cannot authorize city propagation when the
+        # current source fields protect that city as a private company value.
+        city = text.index("Казань", start)
+        protected = [Field("ORGANIZATION", city, city + len("Казань"), city)]
+        private = self.recognizer._analyze_ranges(text, ranges, protected)
+        self.assertNotIn(dateline, self.spans(private))
+        self.assertEqual(self.spans(public) - {dateline}, self.spans(private))
+
+        # Reusing relative facts must also preserve offsets in another source.
+        prefix = "Справка.\n"
+        shifted = self.recognizer._analyze_ranges(
+            prefix + text, {(start + len(prefix), len(prefix + text))}, [])
+        self.assertEqual({(a + len(prefix), b + len(prefix))
+                          for a, b in self.spans(public)}, self.spans(shifted))
 
 
 if __name__ == "__main__":
