@@ -25,9 +25,15 @@ class NatashaAddressRecognizer(EntityRecognizer):
         from natasha.extractors import Extractor
         from natasha.grammars.addr import (
             ADDR_PART, ADDR_VALUE, INT, LETTER, AddrPart, Building, Index, Room,
+            AUTO_OKRUG, BULVAR_WORDS, COUNTRY, DEREVNYA_WORDS, DOM_WORDS,
+            FED_OKRUG_WORDS, GOROD_NAME, GOROD_WORDS, KORPUS_WORDS, KRAI_WORDS,
+            KVARTIRA_WORDS, NABEREG_WORDS, OBLAST_WORDS, OFIS_WORDS,
+            PEREULOK_WORDS, PLOSHAD_WORDS, POSELOK_WORDS, PROEZD_WORDS,
+            PROSPEKT_WORDS, RAION_WORDS, RESPUBLIKA_ABBR, RESPUBLIKA_WORDS,
+            SELO_WORDS, SHOSSE_WORDS, STREET_WORDS, STROENIE_WORDS,
         )
         from pymorphy3 import MorphAnalyzer
-        from yargy import and_, not_, or_, rule
+        from yargy import Parser, and_, not_, or_, rule
         from yargy.predicates import gram, length_eq, normalized
         from yargy.relations import gnc_relation
 
@@ -61,6 +67,26 @@ class NatashaAddressRecognizer(EntityRecognizer):
         self.extractor = Extractor(
             or_(ADDR_PART, index, unit, building).interpretation(AddrPart), self.morph
         )
+        # Every accepted cluster needs two disjoint native anchors. Each has a
+        # mandatory native type word, or a ready bare-place/index rule. This
+        # deliberately permits extra candidates: only the unchanged full
+        # extractor below can declare an address and return source spans.
+        self.anchor_parser = Parser(or_(
+            index, COUNTRY, FED_OKRUG_WORDS, RESPUBLIKA_WORDS, RESPUBLIKA_ABBR,
+            KRAI_WORDS, OBLAST_WORDS, AUTO_OKRUG, RAION_WORDS,
+            GOROD_WORDS, GOROD_NAME, DEREVNYA_WORDS, SELO_WORDS, POSELOK_WORDS,
+            STREET_WORDS, PROEZD_WORDS, PROSPEKT_WORDS, PEREULOK_WORDS,
+            PLOSHAD_WORDS, SHOSSE_WORDS, NABEREG_WORDS, BULVAR_WORDS,
+            DOM_WORDS, KORPUS_WORDS, STROENIE_WORDS, OFIS_WORDS, KVARTIRA_WORDS,
+        ), tokenizer=self.extractor.parser.tokenizer)
+
+    def _has_two_possible_anchors(self, text):
+        # extract() retains overlapping alternatives; findall() would select
+        # one alternative and could hide a second, disjoint possible anchor.
+        spans = sorted((m.span.stop, m.span.start)
+                       for m in self.anchor_parser.extract(text))
+        return bool(spans) and any(start >= spans[0][0]
+                                   for _, start in spans[1:])
 
     def analyze(self, text, entities, nlp_artifacts=None):
         if "LOCATION" not in entities:
@@ -96,7 +122,10 @@ class NatashaAddressRecognizer(EntityRecognizer):
         accepted = set()
         cities = set()
         for start, end in sorted(ranges):
-            parts = list(self.extractor(text[start:end]))
+            fragment = text[start:end]
+            if not self._has_two_possible_anchors(fragment):
+                continue
+            parts = list(self.extractor(fragment))
             groups = []
             for part in parts:
                 gap = "" if not groups else text[start + groups[-1][-1].stop:start + part.start]
