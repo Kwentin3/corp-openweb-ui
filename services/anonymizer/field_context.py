@@ -93,8 +93,47 @@ DOCUMENT_LINE = re.compile(rf"^[ \t]*(?!{LEGAL_FORM}(?!\w))[А-ЯЁA-Z][А-ЯЁA
 # A complete typed party form is public without inferring any arbitrary title.
 PARTY_DOCUMENT_LINE = re.compile(rf"(?i)^[ \t]*(?:{DOCUMENT}|анкета)[ \t]+{PARTY_ROLE}[ \t]+№[ \t]*(?P<id>{IDENTIFIER})[ \t]*$")
 DOCUMENT_DATE = r"[0-9]{2}\.[0-9]{2}\.[0-9]{4}(?!\w)"
-METADATA_KINDS = {"METADATA", "DOCUMENT_HEADER", "BUSINESS_ID"}
+METADATA_KINDS = {"METADATA", "DOCUMENT_HEADER", "BUSINESS_ID", "ROLE_CONTEXT"}
 ORG_ALIAS_CLAUSE = re.compile(r'[ \t]+(?:использует[ \t]+сокращение|[—–-][ \t]+сокращение|обозначается[ \t]+как)[ \t]+(?:«(?P<guillemet>[^«»\n]+)»|"(?P<quoted>[^"\n]+)"|(?P<plain>[^\W\d_]+(?:-[^\W\d_]+)*))(?=[ \t]*(?:[,;!?)]|\.(?!\w)|$))', re.I)
+
+
+def configure_public_business_spans(nlp):
+    """Native, non-destructive business conventions on the already loaded Doc.
+
+    These are document types, internal departments and relational party roles,
+    never participant names. SpanRuler leaves doc.ents intact: the existing
+    source-field owner applies the same private-value protections below.
+    """
+    ruler = nlp.add_pipe("span_ruler", name="public_business", config={
+        "spans_key": "public_business", "annotate_ents": False, "validate": True,
+    })
+    role = {"LOWER": {"REGEX": rf"^{PARTY_ROLE}$"}}
+    patterns = [
+        [{"LOWER": {"IN": ["со", "с", "на"]}}, {"LOWER": {"IN": ["стороны", "стороне"]}}, role],
+        [{"LOWER": {"REGEX": r"^представител(?:ь|я|ю|ем|е|и|ей|ям|ями|ях)$"}}, role],
+        [{"LOWER": {"IN": ["на", "со", "с"]}}, {"LOWER": {"IN": ["складе", "склада"]}}, role],
+    ]
+    ruler.add_patterns([{"label": "ROLE_CONTEXT", "pattern": pattern} for pattern in patterns])
+    # A type/purpose alone is ambiguous. A title additionally needs its printed
+    # document number, date or reporting period and the first source position.
+    document = [
+        {"LOWER": {"REGEX": r"^(?:дополнительн|служебн|докладн|объяснительн|пояснительн|сопроводительн|гарантийн|авансов|товарн|транспортн|коммерческ)[а-яё]+$"}, "OP": "?"},
+        {"LOWER": {"IN": ["акт", "договор", "соглашение", "протокол", "накладная", "заявка", "письмо", "записка", "отчет", "отчёт", "счет", "счёт", "уведомление", "доверенность", "спецификация", "распоряжение", "приказ"]}},
+    ]
+    purposes = {"LOWER": {"IN": ["сверки", "приемки", "приёмки", "передачи", "приема", "приёма", "сдачи", "оказания", "выполнения", "проверки", "работ", "услуг"]}, "OP": "+"}
+    department = [
+        {"LOWER": {"IN": ["в", "для", "на"]}},
+        {"LOWER": {"REGEX": r"^(?:финансов|юридическ|техническ|кадров|коммерческ|планов|производственн|административн|информационн)[а-яё]+$"}, "OP": "?"},
+        {"LOWER": {"IN": ["службу", "службы", "отдел", "отдела", "управление", "управления", "департамент", "департамента", "бухгалтерию", "бухгалтерии", "дирекцию", "дирекции", "комиссию", "комиссии"]}},
+    ]
+    suffixes = [
+        [{"ORTH": "№"}, {"TEXT": {"REGEX": r"[0-9]"}}],
+        [{"LOWER": "от"}, {"TEXT": {"REGEX": r"^[0-9]{1,2}[./-][0-9]{1,2}[./-][0-9]{2,4}$"}}],
+        [{"LOWER": "за"}, {"LOWER": {"IN": ["период", "квартал", "месяц", "год"]}}, {"LOWER": "с", "OP": "?"}, {"TEXT": {"REGEX": r"^[0-9]"}}],
+    ]
+    ruler.add_patterns([{"label": "DOCUMENT_HEADER", "pattern": prefix + suffix}
+                        for prefix in (document, document + [purposes], document + department)
+                        for suffix in suffixes])
 
 
 @dataclass(frozen=True)
@@ -106,6 +145,17 @@ class Field:
     entity: str | None = None
     # A source address slot or complete legal/quoted company owns full bounds.
     declared: bool = False
+
+
+def _public_business_fields(text, nlp_artifacts):
+    doc = getattr(nlp_artifacts, "tokens", None)
+    if not hasattr(doc, "spans"):
+        return []
+    return [Field(span.label_, span.start_char, span.end_char, span.start_char)
+            for span in doc.spans.get("public_business", ())
+            if span.label_ == "ROLE_CONTEXT" or (
+                span.label_ == "DOCUMENT_HEADER" and not text[:span.start_char].strip()
+                and "\n" not in span.text)]
 
 
 # Immediate decoded keys use the same field owner as signed source values.
@@ -910,12 +960,23 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
     def enhance_using_context(self, text, raw_results, nlp_artifacts, recognizers, context=None):
         morph = next((r.morph for r in recognizers if r.name == "NatashaAddressRecognizer"), None)
         fields = source_fields(text, morph)
+        public = _public_business_fields(text, nlp_artifacts)
+        company_bounds = [(r.start, r.end) for r in raw_results if r.entity_type in {"ORGANIZATION", "ORG"}]
+        company_bounds.extend((f.start, f.end) for f in fields if f.kind == "ORGANIZATION")
+        # A company can itself be named after a party role. Keep all such
+        # ambiguous role mentions private, including inflected bare repeats;
+        # do not invent a second source-name/identity resolver.
+        role_named_company = any(re.search(rf"(?<![\w-]){PARTY_ROLE}(?![\w-])", text[start:end], re.I)
+                                 for start, end in company_bounds)
+        fields.extend(f for f in public if f.kind != "ROLE_CONTEXT" or not role_named_company)
         metadata = [f for f in fields if f.kind in METADATA_KINDS]
         known = {id(r) for r in raw_results if _known_result(r)}
         affected = [(r.start, r.end) for r in raw_results if id(r) not in known
                     and (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY) in {"SpacyRecognizer", "SlovnetRecognizer"}
                     and ((r.entity_type == "PERSON" and "\n" in text[r.start:r.end])
-                         or any(f.start <= r.start and r.end <= f.end for f in metadata))]
+                         or any(f.start <= r.start and r.end <= f.end for f in metadata)
+                         or (r.entity_type == "PERSON" and any(
+                             f.kind == "ROLE_CONTEXT" and f.start <= r.start < f.end < r.end for f in metadata)))]
         names = _complete_name_spans(text, recognizers, affected) if affected else []
         observed_people = {(r.start, r.end) for r in raw_results if r.entity_type == "PERSON" and id(r) not in known
                            and (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY) in {"SpacyRecognizer", "SlovnetRecognizer"}}
@@ -952,6 +1013,19 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                     result.end = len(text[:field.header].rstrip())
                     break
             if result.end > result.start:
+                if result.entity_type == "PERSON" and id(result) not in known and owner in {"SpacyRecognizer", "SlovnetRecognizer"}:
+                    for field in metadata:
+                        if not (field.kind == "ROLE_CONTEXT" and field.start <= result.start < field.end < result.end):
+                            continue
+                        # The role can be fused with the following surname.
+                        # Clip only to an independently observed complete native
+                        # name which covers the entire remaining private span.
+                        starts = [start for start, end in names if (start, end) in observed_people
+                                  and field.end <= start < result.end <= end
+                                  and not text[field.end:start].strip()]
+                        if starts and not any(a < field.end and result.start < b for a, b in protected):
+                            result.start = min(starts)
+                            break
                 if (result.entity_type == "PERSON" and id(result) not in known
                         and owner in {"SpacyRecognizer", "SlovnetRecognizer"}
                         and "\n" in text[result.start:result.end]):
@@ -1054,8 +1128,9 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
             if any(f.kind == "HEADER" and f.start <= result.start and result.end <= f.end for f in fields):
                 continue
             if result.entity_type in {"PERSON", "ORGANIZATION", "LOCATION"} and owner in {"SpacyRecognizer", "SlovnetRecognizer"} and any(
-                    f.start <= result.start and result.end <= f.end
+                    f.start <= result.start and result.start + len(text[result.start:result.end].rstrip()) <= f.end
                     and not (f.kind == "DOCUMENT_HEADER" and result.entity_type == "PERSON")
+                    and not (f.kind == "ROLE_CONTEXT" and result.entity_type == "ORGANIZATION")
                     for f in metadata) and not any(start < result.end and result.start < end for start, end in protected):
                 continue
             # A ready email owns its exact interval. A containing statistical

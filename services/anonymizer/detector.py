@@ -13,7 +13,9 @@ from presidio_ru_recognizers import register_all_ru_recognizers
 from slovnet import NER
 
 from address_recognizer import NatashaAddressRecognizer
-from field_context import SignedFieldRecognizer, SourceFieldContextEnhancer
+from field_context import (
+    SignedFieldRecognizer, SourceFieldContextEnhancer, configure_public_business_spans,
+)
 
 
 class SlovnetRecognizer(EntityRecognizer):
@@ -209,7 +211,7 @@ def create_spacy_analyzer(model_dir: Path | None = None, pinned_model: str = "ru
             supported_entities=["PERSON", "ORGANIZATION", "LOCATION"],
         )
     )
-    return AnalyzerEngine(
+    analyzer = AnalyzerEngine(
         registry=registry,
         nlp_engine=SpacyNlpEngine(
             models=[{"lang_code": "ru", "model_name": pinned_model}]
@@ -218,6 +220,8 @@ def create_spacy_analyzer(model_dir: Path | None = None, pinned_model: str = "ru
         log_decision_process=False,
         context_aware_enhancer=SourceFieldContextEnhancer(),
     )
+    configure_public_business_spans(analyzer.nlp_engine.get_nlp("ru"))
+    return analyzer
 
 
 def create_pii_guard_analyzer(model_dir: Path) -> AnalyzerEngine:

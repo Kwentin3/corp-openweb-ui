@@ -1451,6 +1451,34 @@ class SourceFieldTest(unittest.TestCase):
                 SourceFieldContextEnhancer().enhance_using_context(text, [raw, *self.native_name_results(text)], self.native_sentence_artifacts(text), [self.native_name_grammar()])
                 self.assertEqual((raw.start, raw.end, raw.entity_type, raw.score), (0, len(text), "PERSON", .73))
 
+    def test_public_role_fused_with_surname_requires_a_separate_complete_native_person(self):
+        import spacy
+        from presidio_analyzer.nlp_engine import SpacyNlpEngine
+        from field_context import configure_public_business_spans
+
+        text = "🙂 Передано представителю Перевозчика Климову Арсению Викторовичу."
+        nlp = spacy.blank("ru")
+        configure_public_business_spans(nlp)
+        engine = SpacyNlpEngine()
+        engine.nlp = {"ru": nlp}
+        artifacts = engine.process_text(text, "ru")
+        grammar = self.native_name_grammar()
+        full_name = "Климову Арсению Викторовичу"
+        facts = self.native_name_results(text)
+        self.assertTrue(any(text[r.start:r.end] == full_name for r in facts))
+        raw = self.native_result(text, "Перевозчика Климову", "PERSON", "SpacyRecognizer")
+        output = SourceFieldContextEnhancer().enhance_using_context(text, [raw, *facts], artifacts, [grammar])
+        self.assertIn(raw, output)
+        self.assertEqual(text[raw.start:raw.end], "Климову")
+        self.assertTrue(any(text[r.start:r.end] == full_name for r in output))
+        for recognizers, observed, owner in (([], facts, "SpacyRecognizer"),
+                                             ([grammar], [], "SpacyRecognizer"),
+                                             ([grammar], facts, "KnownSourceValues")):
+            raw = self.native_result(text, "Перевозчика Климову", "PERSON", owner)
+            before = (raw.start, raw.end)
+            SourceFieldContextEnhancer().enhance_using_context(text, [raw, *observed], artifacts, recognizers)
+            self.assertEqual((raw.start, raw.end), before)
+
     def test_greeting_fact_before_newline_cannot_clip_the_real_surname(self):
         first_line, surname = "Уважаемый Виктор Леонидович", "Громов"
         text = f"{first_line}\n{surname}.\nПрошу передать комплект."
@@ -2084,6 +2112,92 @@ class NativeAddressIndexTest(unittest.TestCase):
         text = 'Адрес: 654321, г. Киров, ул. Учебная, д. 42'
         spans = self.recognizer.analyze(text, ['LOCATION'])
         self.assertTrue(any(text[r.start:r.end] == '654321' for r in spans))
+
+
+class PublicBusinessSpansTest(unittest.TestCase):
+    """Native token rules and their privacy boundary, without another NER model."""
+
+    @classmethod
+    def setUpClass(cls):
+        import spacy
+        from presidio_analyzer.nlp_engine import SpacyNlpEngine
+        from field_context import configure_public_business_spans
+
+        nlp = spacy.blank("ru")
+        configure_public_business_spans(nlp)
+        cls.engine = SpacyNlpEngine()
+        cls.engine.nlp = {"ru": nlp}
+
+    @staticmethod
+    def native(text, value, entity="PERSON", owner="SpacyRecognizer", *, last=False):
+        start = text.rindex(value) if last else text.index(value)
+        return RecognizerResult(entity, start, start + len(value), .85,
+            recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: owner})
+
+    def enhance(self, text, results):
+        artifacts = self.engine.process_text(text, "ru")
+        self.assertEqual(artifacts.tokens.text, text)
+        return SourceFieldContextEnhancer().enhance_using_context(text, results, artifacts, [])
+
+    def test_relational_roles_keep_the_adjacent_person_and_source_offsets(self):
+        for phrase, role in (("Со стороны Заказчика", "Заказчика"),
+                             ("Представителю Подрядчика", "Подрядчика"),
+                             ("На складе Получателя", "Получателя"),
+                             ("На стороне Исполнителя", "Исполнителя")):
+            text = f"🙂 {phrase} — Громов Виктор Леонидович."
+            public = self.native(text, role + " ")
+            person = self.native(text, "Громов Виктор Леонидович")
+            before = (person.start, person.end, person.entity_type, person.score)
+            with self.subTest(phrase=phrase):
+                output = self.enhance(text, [public, person])
+                self.assertNotIn(public, output)
+                self.assertIn(person, output)
+                self.assertEqual((person.start, person.end, person.entity_type, person.score), before)
+
+    def test_general_document_conventions_require_a_structured_suffix_and_source_position(self):
+        for title, value in (("СЛУЖЕБНАЯ ЗАПИСКА № ВН-54", "СЛУЖЕБНАЯ ЗАПИСКА"),
+                             ("Акт приемки от 08.03.2028", "Акт приемки"),
+                             ("ОТЧЁТ за квартал 2028", "ОТЧЁТ"),
+                             ("ЗАПИСКА В ЮРИДИЧЕСКУЮ СЛУЖБУ от 08.03.2028", "ЮРИДИЧЕСКУЮ")):
+            with self.subTest(title=title):
+                raw = self.native(title, value, "ORGANIZATION")
+                self.assertNotIn(raw, self.enhance(title, [raw]))
+                text = "Организация: " + title
+                private = self.native(text, value, "ORGANIZATION")
+                self.assertIn(private, self.enhance(text, [private]))
+        for text in ("Северный стенд № ВН-54 от 08.03.2028", "СЛУЖЕБНАЯ ЗАПИСКА"):
+            private = self.native(text, text, "ORGANIZATION")
+            self.assertIn(private, self.enhance(text, [private]))
+
+    def test_role_named_companies_and_known_values_outrank_the_public_convention(self):
+        for company in ('ООО «Поставщик»', "Поставщик"):
+            text = f"{company} подтвердил заявку. Со стороны Поставщика — Громов Виктор Леонидович."
+            organization = self.native(text, company, "ORGANIZATION")
+            role = self.native(text, "Поставщика", last=True)
+            with self.subTest(company=company):
+                self.assertIn(role, self.enhance(text, [organization, role]))
+        text = "Со стороны Заказчика — Громов Виктор Леонидович."
+        for entity, owner in (("ORGANIZATION", "SpacyRecognizer"),
+                              ("PERSON", "KnownSourceValues"), ("PER", "KnownSession0")):
+            private = self.native(text, "Заказчика", entity, owner)
+            with self.subTest(entity=entity, owner=owner):
+                self.assertIn(private, self.enhance(text, [private]))
+
+    def test_ruler_leaves_crossing_entities_and_unlabelled_organizations_intact(self):
+        text = "Представитель Перевозчика Громов Виктор Леонидович"
+        crossing = self.native(text, "Перевозчика Громов Виктор Леонидович")
+        self.assertIn(crossing, self.enhance(text, [crossing]))
+        for text in ('АНО «Центр независимой экспертизы»', 'ТР', '«Северный контур»',
+                     'Заказчик-Петров подтвердил получение.', 'Обсудили Поставщика.'):
+            private = self.native(text, text, "ORGANIZATION")
+            self.assertIn(private, self.enhance(text, [private]))
+        from spacy.tokens import Span
+        doc = self.engine.nlp["ru"].make_doc("Представитель Перевозчика Громов Виктор Леонидович")
+        doc.ents = [Span(doc, 1, len(doc), label="PERSON")]
+        before = [(span.start_char, span.end_char, span.label_) for span in doc.ents]
+        doc = self.engine.nlp["ru"](doc)
+        self.assertTrue(doc.spans["public_business"])
+        self.assertEqual([(span.start_char, span.end_char, span.label_) for span in doc.ents], before)
 
 
 if __name__ == "__main__":
