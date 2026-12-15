@@ -56,8 +56,30 @@ or establish complete recognition-quality or user-workflow acceptance.
 Install the three checked-in unit files into `/etc/systemd/system/`, run
 `systemd-analyze verify` on those exact files, then `systemctl daemon-reload`
 and `systemctl enable --now anonymizer.service anonymizer-health.timer`.
-The unit defaults to two sync workers, one thread each, within the same
-4 GiB/2 CPU/96-task hard limits on the 8 GiB VPS. On 2026-12-08, a bounded
+The deployment candidate defaults to three sync workers, one thread each,
+within the unchanged 4 GiB/2 CPU/96-task limits. This file does not change the
+running two-worker installation. The 2026-12-15 isolated NN check of source
+`f5829962` used three workers/2 CPU and a tighter 3 GiB cap: after three distinct
+workers were warmed, the three parallel known90 requests completed in
+13.163219/13.298667/13.266781 seconds with exact replies. It was one warmed
+detector cohort, not full-main-turn, p95, cold or three-employee acceptance.
+The earlier single cold measurements were about 17 seconds; the 15-second
+first-turn requirement remains open. See the
+[CPU report](../../docs/reports/2026-12-15/GOAL623_CPU_PDF_NATIVE.md).
+
+The source retains up to 256 exact fragments and native address parts in each
+worker's RAM, potentially including PII, until eviction or worker exit; there
+is no TTL. Dynamic protection, known values and mapping decisions run again.
+An explicitly approved native pilot must verify the current source/environment
+selectors and service UID, reuse the retained prepared DAWG2 environment and
+read-only models without installs, and preserve the previous source, real
+environment and two-worker unit for rollback. Stop the service before the two
+atomic selector changes, then reload the reviewed unit and check authenticated
+HTTPS and source/reply pins. A failed health, pin, reply or service check calls
+for rollback through the same native service. CI remains mandatory; a billing
+lock is not a waiver or permission to merge or activate the portal guardrail.
+
+Historical evidence: on 2026-12-08, a bounded
 TTIN1→2/TTOU2→1 trial of the explicitly selected spaCy/SM838 environment and source
 completed the actual three-user full-context workload in **10.334188145 s**
 against the strict 15-second limit (299 checks, nine fixed LLM leaves, paid0).
