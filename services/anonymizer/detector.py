@@ -220,7 +220,11 @@ def create_spacy_analyzer(model_dir: Path | None = None, pinned_model: str = "ru
         log_decision_process=False,
         context_aware_enhancer=SourceFieldContextEnhancer(),
     )
-    configure_public_business_spans(analyzer.nlp_engine.get_nlp("ru"))
+    nlp = analyzer.nlp_engine.get_nlp("ru")
+    # Our recognizers use entities, lemmas, POS and morphology, never dependency
+    # trees. Keep those native components and omit the unused parser's work.
+    nlp.disable_pipe("parser")
+    configure_public_business_spans(nlp)
     return analyzer
 
 
