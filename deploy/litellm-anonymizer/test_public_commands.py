@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+from urllib.parse import urlsplit
 from types import SimpleNamespace
 
 import pytest
@@ -16,7 +17,7 @@ def owners():
     source = Path(__file__).with_name("guardrail.py")
     tree = ast.parse(source.read_text(encoding="utf-8"))
     functions = {"_get", "_set", "_json_text_parts"}
-    methods = {"_public_command_values", "_argument_strings", "_strings", "_arguments", "_record_protocol", "_office_arguments"}
+    methods = {"_public_command_values", "_argument_strings", "_strings", "_arguments", "_record_protocol", "_office_arguments", "_native_url_allowed"}
     nodes = []
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name in functions:

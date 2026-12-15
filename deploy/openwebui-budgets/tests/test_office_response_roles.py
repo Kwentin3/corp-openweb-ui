@@ -17,7 +17,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, computed_field
 import test_anonymizer_context as source_owner
 import test_anonymizer_receipts as storage_owner
 from test_provenance import protocol, SECRET, USER, OTHER, CHAT, ANSWER, ROOT_CHAT
@@ -29,17 +29,18 @@ sys.path.insert(0, str(OFFICE))
 from officecli_openapi_proof.word_text_response import OfficeCliDocumentResult
 
 
-def public_schema():
+def public_schema(model_name="DocumentInspectionResponse"):
     # Execute the actual HTTP models, not a second field/type definition.
     module = ast.parse((OFFICE / "officecli_openapi_proof/app.py").read_text(encoding="utf-8"))
     nodes = [node for node in module.body if isinstance(node, ast.ClassDef)
-             and node.name in {"InspectionResponse", "DocumentInspectionResponse"}]
-    namespace = {"BaseModel": BaseModel, "Any": Any, "OfficeCliDocumentResult": OfficeCliDocumentResult}
+             and node.name in {"InspectionResponse", "DocumentInspectionResponse", "ApplyResponse"}]
+    namespace = {"BaseModel": BaseModel, "Any": Any, "Field": Field, "computed_field": computed_field,
+        "OfficeCliDocumentResult": OfficeCliDocumentResult}
     exec(compile(ast.Module(body=nodes, type_ignores=[]), "<actual HTTP owner models>", "exec"), namespace)
-    schema = namespace["DocumentInspectionResponse"].model_json_schema(ref_template="#/components/schemas/{model}")
+    schema = namespace[model_name].model_json_schema(ref_template="#/components/schemas/{model}")
     definitions = schema.pop("$defs", {})
-    return {"$ref": "#/components/schemas/DocumentInspectionResponse"}, {
-        "schemas": {**definitions, "DocumentInspectionResponse": schema}}
+    return {"$ref": "#/components/schemas/" + model_name}, {
+        "schemas": {**definitions, model_name: schema}}
 
 
 def native_resolver():
@@ -106,6 +107,32 @@ class OfficeResponseRoleTests(unittest.TestCase):
             c.request, c.user, c.metadata)
         self.assertIsNotNone(self.contract)
         self.assertEqual(self.contract["schema_id"], "officecli:inspect_office_document")
+
+    def test_native_apply_response_schema_binds_ids_but_keeps_result_values_dynamic(self):
+        c = self.base
+        name = "apply_office_batch"
+        schema, components = public_schema("ApplyResponse")
+        operation = c.openapi["paths"]["/run"]["post"]
+        operation["operationId"] = name
+        operation["responses"] = {"200": {"content": {"application/json": {"schema": schema}}}}
+        c.openapi["components"] = components
+        c.spec["name"] = name
+        c.tool["spec"] = deepcopy(c.spec)
+        c.metadata["tools"] = {name: c.tool}
+        advertised = {name: {"type": "function", "function": deepcopy(c.spec)}}
+        contract = source_owner.issuer._office_response_contract(c.tool, name, advertised, c.request, c.user, c.metadata)
+        self.assertIsNotNone(contract)
+        roles = source_owner.issuer._office_response_roles(contract)
+        protocol._anonymizer_response_roles(roles)
+        self.assertTrue({"source_file_id", "source_sha256", "result_file_id", "result_sha256"}
+            <= roles["projection"]["properties"].keys())
+        body = {"source_file_id": ROOT_CHAT, "source_sha256": "a" * 64, "result_file_id": ANSWER,
+            "result_sha256": "b" * 64, "result_file": {"filename": "ООО Пример"}}
+        guard, slots = consumer(), []
+        guard._strings([body], 0, slots, json_context=True,
+            schema_roles=guard._response_key_roles(body, roles))
+        self.assertNotIn("source_file_id", [slot[2] for slot in slots if slot[5] == "json_key"])
+        self.assertIn("ООО Пример", [slot[2] for slot in slots if slot[5] == "text"])
 
     def test_office_response_actual_source_not_caller_schema_picture(self):
         c = self.base

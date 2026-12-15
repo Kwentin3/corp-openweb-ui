@@ -17,20 +17,20 @@ and reparsed the response. That copy is removed in the candidate.
 `_document_from_html`. That method uses the same soup to resolve `<base href>`
 and anchor hrefs into `Document.metadata.final_source` and `links`. It leaves
 the original `source`, extracted text and other metadata intact. The adapter
-only projects these native values, validates URLs and retains its existing
-destination limit. Returned Research link metadata can be a subset: the adapter
-keeps at most 512 destinations across existing chat, Search and fetch grants,
-without removing history or page text. A limit notice marks omitted links;
-Search rows stay intact and ungranted rows are marked fetch_allowed=false.
-The existing signed-receipt capacity is also checked with its native signer and
-merge against the actual same-producer receipt. If the proposed grant batch does
-not fit while an empty execution does, none of that batch becomes a fetch grant;
-the content and Search rows remain available with an explicit descriptive-only
-notice. Known grants are kept. No receipt codec, size limit or historical proof
-is changed. A full URL scope does not stop continuation merely because new links
-were found. Genuine receipt-base, storage or concurrent-merge errors still fail
-closed with history retained. Descriptive
-final_source remains visible even when it cannot receive a new fetch grant.
+only projects these native values and validates URLs. It preserves all distinct
+native hrefs in DOM order, including a new PDF after the first 512 links. The
+existing signed execution descriptor binds the complete result and its actual
+operation arguments. On the following request, the same actor/chat's native
+history must contain the exact call/result pair before `trusted_inputs` qualifies
+it. The gateway checks a chosen address in the qualified result's structured
+`links`/`final_source` or Search row `link`; prose, nested JSON and another tool's
+lookalike result grant no URL authority. Text and all result values still receive
+ordinary masking. No suffix prioritization or duplicate URL-hash registry is
+used. The existing 512-entry URL hash field remains readable for prior receipts;
+new Search/Fetch results add only their whole-result digest. Receipt/checkpoint
+size limits and codecs are unchanged. Storage/signature failures retain the
+source result and stop model continuation. Native document metadata and its
+Website/Files/Knowledge RAG indexing shape remain unchanged.
 It calls async `get_content_from_url(request, url, user=user)`;
 the approved #640 owner handles native File identity, ACL and Luna OCR.
 
@@ -61,7 +61,8 @@ bytes and actor-bound completed text, using two native HTML requests and one
 native binary request. The existing handoff probe covers failures, raw-PDF
 fallback and cancellation. Neither probe calls an OCR/model provider or proves
 browser acceptance. The probe emits source hashes so evidence stays tied to the
-reviewed bytes.
+reviewed bytes. Its large-page case follows the newly discovered 1627th href
+to the native PDF/File path while retaining complete useful text and DOM order.
 
 The existing `active-ci` component job applies exact source/patch/candidate SHA
 checks in the pinned image, then runs the same offline native-body probe from

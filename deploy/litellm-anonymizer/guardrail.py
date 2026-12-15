@@ -12,7 +12,7 @@ import math
 import os
 from pathlib import Path
 import re
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 from fastapi.encoders import jsonable_encoder
 from litellm.integrations.custom_guardrail import CustomGuardrail
@@ -91,6 +91,7 @@ class _RequestState:
         self.active_inventory = set(scope.get("inventory") or [])
         self.allow_raw_projection = False
         self.projected_protocol = False
+        self.native_results = ()
 
     @property
     def checkpoint_producer(self):
@@ -447,7 +448,7 @@ class CorporateAnonymizer(CustomGuardrail):
                             and isinstance(saved["url"], str) and saved["url"] in protected_uris
                             and state.scope.get("protocol_calls", {}).get(call_id) == {
                                 "name": name, "arguments_sha256": state.auth_owner.anonymizer_arguments_digest(saved)}
-                            and hashlib.sha256(saved["url"].encode()).hexdigest() in state.scope.get("url_hashes", [])):
+                            and CorporateAnonymizer._native_url_allowed(saved["url"], state)):
                         current = json.loads(function["arguments"])
                         if (set(current) == {"url"} and isinstance(current["url"], str)
                                 and MARKER.search(current["url"])
@@ -952,12 +953,14 @@ class CorporateAnonymizer(CustomGuardrail):
     @staticmethod
     def _native_result_text_permissions(inputs, data, state):
         """Bind arguments and results to native slots, never a global text hash."""
+        state.native_results = ()
         permissions = state.scope.get("trusted_inputs") or {}
         calls = state.scope.get("protocol_calls") or {}
         if not permissions and not calls:
             return {}
         messages, mappings, offset = CorporateAnonymizer._native_text_mapping(inputs, data, state)
         trusted, used = {}, set()
+        native_results = []
         for index, (message_index, content_index) in enumerate(mappings, offset):
             message = messages[message_index]
             if (state.api == "responses" and _get(message, "type") == "function_call"
@@ -979,16 +982,45 @@ class CorporateAnonymizer(CustomGuardrail):
             content = _get(message, field)
             if ((_get(message, "role") != "tool" and _get(message, "type") != "function_call_output")
                     or content_index is not None or not isinstance(content, str)
-                    or permission.get("kind") not in {"masked_office", "office_response", "research_search"}
+                    or permission.get("kind") not in {"masked_office", "office_response", "research_search", "research_fetch"}
                     or hashlib.sha256(content.encode("utf-8")).hexdigest() != permission.get("text_sha256")):
                 raise ContextUnavailable("Проверенный результат чтения файла изменён; передача остановлена.")
             if permission["kind"] == "masked_office":
                 state.session.validate_markers(content)
+            elif permission["kind"] in {"research_search", "research_fetch"}:
+                try:
+                    native_results.append((permission["kind"], json.loads(content)))
+                except ValueError as error:
+                    raise ContextUnavailable("Подтверждённый результат Research изменил формат; передача остановлена.") from error
             trusted[index] = permission
             used.add(identifier)
         if used != set(permissions):
             raise ContextUnavailable("Не найдено точное поле проверенного результата файла.")
+        # Request-local parsed native results, never another URL receipt/list.
+        # Keep their source values separate from the ordinary masking writeback.
+        state.native_results = tuple(native_results)
         return trusted
+
+    @staticmethod
+    def _native_url_allowed(url, state):
+        """Qualify one URL from the exact native result's structured positions."""
+        try:
+            parsed = urlsplit(url)
+        except (ValueError, TypeError):
+            return False
+        if (parsed.scheme not in {"http", "https"} or not parsed.netloc
+                or parsed.username or parsed.password or len(url) > 8192):
+            return False
+        if hashlib.sha256(url.encode("utf-8")).hexdigest() in state.scope.get("url_hashes", []):
+            return True  # Existing receipts remain readable, without migration.
+        for kind, result in getattr(state, "native_results", ()):
+            if kind == "research_fetch" and isinstance(result, dict):
+                if url == result.get("final_source") or isinstance(result.get("links"), list) and url in result["links"]:
+                    return True
+            elif kind == "research_search" and isinstance(result, list):
+                if any(isinstance(row, dict) and url == row.get("link") for row in result):
+                    return True
+        return False
 
     def _instruction_parts(self, inputs, data, state, texts, slots):
         """Split qualified native instruction spans for NER; preserve input.
@@ -1302,7 +1334,7 @@ class CorporateAnonymizer(CustomGuardrail):
             field = "url"
             masked = parsed.get(field)
             original = state.session.urls.get(masked)
-            if original is None or hashlib.sha256(original.encode("utf-8")).hexdigest() not in state.scope.get("url_hashes", []):
+            if original is None or not self._native_url_allowed(original, state):
                 raise ContextUnavailable("Нельзя раскрыть данные в изменённом или непроверенном URL.")
             parsed[field] = original
         elif operation == "delegate":
@@ -1456,6 +1488,10 @@ class CorporateAnonymizer(CustomGuardrail):
                     # result binds their position, never the source values.
                     response_roles = {"projection": {"items": {"properties": {
                         "title": {}, "link": {}, "snippet": {}}}}}
+                elif permission.get("kind") == "research_fetch":
+                    response_roles = {"projection": {"properties": {
+                        "content": {}, "links": {"items": {}}, "final_source": {},
+                        "sources": {"items": {"properties": {"source": {}, "file_id": {}}}}}}}
                 if response_roles:
                     try:
                         holder = [json.loads(text)]
@@ -1558,13 +1594,13 @@ class CorporateAnonymizer(CustomGuardrail):
                         changed = state.session.mask_known(changed, local_markers=True)
                         # Bind only the emitted URL (or whole-URL token) that
                         # restores to a signed original in this source slot.
-                        if state.scope.get("url_hashes") and "http" in original:
+                        if (state.scope.get("url_hashes") or getattr(state, "native_results", ())) and "http" in original:
                             urls = {m.group().rstrip(".,;)") for m in _URL.finditer(original)}
                             for found in chain(_URL.finditer(changed), MARKER.finditer(changed)):
                                 masked_url = found.group().rstrip(".,;)")
                                 if MARKER.search(masked_url):
                                     url = state.session.restore(masked_url)
-                                    if url in urls and hashlib.sha256(url.encode()).hexdigest() in state.scope["url_hashes"]:
+                                    if url in urls and self._native_url_allowed(url, state):
                                         state.session.bind_url(masked_url, url)
                 if type(current) in (int, float) and changed == original:
                     continue

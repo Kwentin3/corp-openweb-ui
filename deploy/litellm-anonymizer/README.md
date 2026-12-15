@@ -78,6 +78,33 @@ cached_text_only. WebUI uses that native result with the verified source
 snapshot and native File owner/stage; caller flags cannot classify a file.
 There is no second XPath/XML validator in WebUI or the proxy.
 
+Current Office selection uses paired calls/results of the resolved native Office
+operations; generic PDF, Knowledge and other Tool file IDs do not select a draft.
+An issued final result's existing signed `office_response` descriptor binds its
+complete ApplyResponse to the exact masked `source_file_id`/SHA. The following
+edit can therefore use that native source without searching for an older draft.
+The source is rechecked through Files for actor/chat/stage/signature and current
+bytes; a modified/missing result binding stops selection. A 7R edit produces new
+masked bytes before its own local finalization. Old final results without this
+proof receive no automatic source fallback. Final originals remain local.
+
+Native Search/Fetch results use the existing signed whole-result digest instead
+of accumulating per-URL hashes. Exact saved call/result admission qualifies only
+their structured link fields for on-demand URL restoration. All text/values are
+still masked, and the existing Session owns reversible URL pairs. Old <=512 URL
+hash receipts and v1/v2 checkpoints remain readable; size limits are unchanged.
+An ordinary new native Tool uses the general resolved-schema path without an
+anonymizer change. The local Office guide selector keeps its narrow compatibility
+case because the installed catalog is not an enum in its public schema: only an
+literal selector, with no marker/path/extra argument, passes to that local read
+operation; its saved model replay and an unknown-selector error still receive
+masking. Pinned OfficeCLI 1.0.152 exposes its catalog as Markdown and keeps the
+name map private; neither CLI nor its MCP tools/list exposes a structured catalog
+enum. A future supported catalog constraint should be projected by this existing
+Office service into OpenAPI before removing the compatibility case. Release that
+service schema and refresh the configured native OpenWebUI URL schema before
+changing the consumer, and retain the matching service/adapter rollback pair.
+
 The deployed artifact-workflow Skill is read through the native ACL/current
 snapshot owner. Its existing signed descriptor locates and hashes the exact snapshot text
 already present in the native instruction. The gateway reads those same bytes

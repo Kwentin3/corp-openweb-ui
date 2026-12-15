@@ -123,7 +123,16 @@ async def main():
         assert [item[1]["timeout"] for item in seen] == [30, 17]
         assert all(item[2]["User-Agent"] == web.WEB_LOADER_HEADERS["User-Agent"] for item in seen)
         seen.clear()
-        result = await issuer.native_fetch_with_links(None, result["links"][0], actor)
+        html = ('<html><head><base href="../dept/"></head><body>Complete native text '
+                + ''.join(f'<a href="navigation/{n}">Navigation</a>' for n in range(1626))
+                + '<a href="report.pdf">Late PDF</a></body></html>')
+        result = await issuer.native_fetch_with_links(None, source, actor)
+        assert result["content"] == BeautifulSoup(html, "lxml").get_text()
+        assert len(result["links"]) == 1627 and result["links"][1626] == pdf
+        assert "links_truncated" not in result
+        assert [item[0] for item in seen] == [source, source], seen
+        seen.clear()
+        result = await issuer.native_fetch_with_links(None, result["links"][1626], actor)
         assert result == {"content": "Native OCR text", "links": [], "sources": [{"source": pdf, "file_id": "native-file-1"}]}, result
         assert [item[0] for item in seen] == [pdf]
         assert uploaded_bytes == [b"%PDF-1.7\nsource bytes\x00\xff"]
@@ -131,6 +140,7 @@ async def main():
     print(json.dumps({"native_web_sha256": sha256(web_path.read_bytes()).hexdigest(),
         "native_retrieval_sha256": sha256(retrieval_path.read_bytes()).hexdigest(),
         "same_response_dom_final_base_links": "PASS", "native_html_two_requests_no_metadata_refetch": "PASS",
+        "native_1627_links_keep_complete_text_and_unknown_late_pdf": "PASS",
         "native_pdf_one_request_actor_file_original_bytes_completed_text": "PASS", "headers_ssl_timeouts": "PASS"}))
 
 

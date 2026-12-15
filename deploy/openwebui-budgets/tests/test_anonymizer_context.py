@@ -354,7 +354,7 @@ class SignedExecutorTests(unittest.TestCase):
 
 
 class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
-    async def test_fetch_overflow_preserves_context_then_search_and_fetch_continue_at_full_scope(self):
+    async def test_full_native_results_preserve_context_without_url_grant_batches(self):
         async def fetch_url(url):
             return "native"
         rows = [{"title": "Report " + str(n), "link": "https://example.net/new/" + str(n), "snippet": "Full snippet"} for n in range(5)]
@@ -384,21 +384,22 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["sources"], content["sources"])
             self.assertEqual(result["final_source"], content["final_source"])
             self.assertTrue(result["links_truncated"])
-            self.assertIn("not a complete list", result["link_discovery_note"])
-            self.assertEqual(len(request.state._corp_anonymizer_urls), 512)
+            self.assertEqual(result["links"], content["links"])
+            self.assertNotIn("link_discovery_note", result)
+            self.assertEqual(request.state._corp_anonymizer_urls, set())
             first_scope = set(request.state._corp_anonymizer_urls)
             await issuer.native_anonymizer_permissions(body, metadata, request, None, CHAT)
             searched = json.loads(await metadata["tools"]["search_web"]["callable"](query="model-chosen full query"))
             self.assertEqual([{key: row[key] for key in ("title", "link", "snippet")} for row in searched], rows)
-            self.assertTrue(all(row["fetch_allowed"] is False for row in searched))
-            self.assertEqual(recorded.await_args.kwargs["urls"], set())
+            self.assertTrue(all("fetch_allowed" not in row for row in searched))
+            self.assertNotIn("urls", recorded.await_args.kwargs)
             again = json.loads(await metadata["tools"]["fetch_url"]["callable"](url="https://example.org/"))
             self.assertEqual(again["content"], content["content"])
             await issuer.native_anonymizer_permissions(body, metadata, request, None, CHAT)
             self.assertEqual(request.state._corp_anonymizer_urls, first_scope)
             self.assertEqual(body, unchanged)
 
-    async def test_fetch_shares_history_budget_and_keeps_known_pdf_and_descriptive_final_source(self):
+    async def test_fetch_keeps_new_links_and_existing_legacy_hash_scope_unchanged(self):
         async def fetch_url(url):
             return "native"
         tools = ModuleType("open_webui.tools")
@@ -415,11 +416,11 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(issuer, "native_fetch_with_links", AsyncMock(return_value=content)):
             await issuer.native_anonymizer_permissions(body, metadata, request, None, CHAT)
             result = json.loads(await metadata["tools"]["fetch_url"]["callable"](url=known_pdf))
-            self.assertEqual(result["links"], [known_pdf])
+            self.assertEqual(result["links"], content["links"])
             self.assertEqual(result["content"], "FULL page content")
             self.assertEqual(result["final_source"], "https://example.org/redirected")
-            self.assertFalse(result["final_source_fetch_allowed"])
-            self.assertTrue(result["links_truncated"])
+            self.assertNotIn("final_source_fetch_allowed", result)
+            self.assertNotIn("links_truncated", result)
             context = await issuer.native_anonymizer_permissions(body, metadata, request, None, CHAT)
             self.assertEqual(set(context["url_hashes"]), original)
 
@@ -587,7 +588,8 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
             file_id=CHAT, sha256=digest, format="docx", stage="masked")
         classified = AsyncMock(return_value=(None, digest, binding))
         body = {"messages": [
-            {"role": "tool", "tool_call_id": "previous", "content": json.dumps({"result_file_id": ANSWER})},
+            {"role": "assistant", "tool_calls": [{"id": "child", "function": {
+                "name": "apply_office_batch", "arguments": "{}"}}]},
             {"role": "tool", "tool_call_id": "child",
              "content": json.dumps({"result_file_id": CHAT, "result_sha256": digest})}]}
         with patch.dict(sys.modules, {"employee_budget_provenance": protocol}), patch.object(issuer, "_office_file", classified):
@@ -599,16 +601,18 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
     async def test_current_file_id_is_native_operation_data_not_user_metadata(self):
         body = {"messages": [{"role": "user", "content": json.dumps({"result_file_id": OTHER}),
             "files": [{"id": OTHER, "meta": {"owui_anonymizer_office": {"stage": "masked"}}}]},
-            {"role": "assistant", "tool_calls": [{"function": {"name": "apply_office_batch",
+            {"role": "assistant", "tool_calls": [{"id": "current", "function": {"name": "apply_office_batch",
                 "arguments": json.dumps({"file_id": CHAT})}}]}]}
-        self.assertEqual(list(issuer._office_current_file_ids(body, {"apply_office_batch"})), [(CHAT, True)])
-        body["messages"].append({"role": "tool", "content": [{"type": "text",
+        self.assertEqual(list(issuer._office_current_file_ids(body, {"apply_office_batch"})), [])
+        body["messages"].append({"role": "tool", "tool_call_id": "current", "content": [{"type": "text",
             "text": json.dumps({"result_file_id": ANSWER})}]})
-        self.assertEqual(list(issuer._office_current_file_ids(body, {"apply_office_batch"})), [(ANSWER, True), (CHAT, True)])
+        self.assertEqual([(item[0], item[1]) for item in issuer._office_current_file_ids(body, {"apply_office_batch"})],
+                         [(ANSWER, True), (CHAT, True)])
         responses = {"input": [
-            {"type": "function_call", "name": "apply_office_batch", "arguments": json.dumps({"file_id": CHAT})},
-            {"type": "function_call_output", "output": json.dumps({"result_file_id": ANSWER})}]}
-        self.assertEqual(list(issuer._office_current_file_ids(responses, {"apply_office_batch"})), [(ANSWER, True), (CHAT, True)])
+            {"type": "function_call", "call_id": "current", "name": "apply_office_batch", "arguments": json.dumps({"file_id": CHAT})},
+            {"type": "function_call_output", "call_id": "current", "output": json.dumps({"result_file_id": ANSWER})}]}
+        self.assertEqual([(item[0], item[1]) for item in issuer._office_current_file_ids(responses, {"apply_office_batch"})],
+                         [(ANSWER, True), (CHAT, True)])
 
     async def test_foreign_same_named_tool_cannot_select_an_office_mutation_source(self):
         # Native function-name filters can expose Office spreadsheet operations
@@ -617,6 +621,7 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
         own_name, other_name = "apply_office_spreadsheet_batch", "apply_office_batch"
         spec = {"name": own_name, "parameters": {"type": "object"}}
         other_spec = {**spec, "name": other_name}
+        inspect_spec = {**spec, "name": "inspect_office_spreadsheet"}
         async def execute(**kwargs):
             return {}
         async def classified(identifier, *args):
@@ -629,6 +634,7 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(api=api):
                 metadata = {"tools": {
                     own_name: {"tool_id": "server:officecli", "type": "external", "callable": execute, "spec": spec},
+                    "inspect_office_spreadsheet": {"tool_id": "server:officecli", "type": "external", "callable": execute, "spec": inspect_spec},
                     other_name: {"tool_id": "server:other", "type": "external", "callable": execute, "spec": other_spec}}}
                 if api == "chat":
                     body = {"messages": [
@@ -653,11 +659,12 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
                 source = AsyncMock(side_effect=classified)
                 with patch.dict(sys.modules, {"employee_budget_provenance": protocol}), patch.object(issuer, "_office_file", source):
                     result = await issuer._office_permissions(body, metadata, SimpleNamespace(state=SimpleNamespace()),
-                        SimpleNamespace(id=USER), ROOT_CHAT, SECRET, {own_name: spec, other_name: other_spec})
+                        SimpleNamespace(id=USER), ROOT_CHAT, SECRET,
+                        {own_name: spec, other_name: other_spec, "inspect_office_spreadsheet": inspect_spec})
                 self.assertEqual(body, unchanged)
                 self.assertEqual(result[own_name]["files"], {ANSWER: "b" * 64})
                 self.assertNotIn(other_name, result)
-                self.assertEqual([call.args[0] for call in source.await_args_list], [CHAT, ANSWER])
+                self.assertEqual([call.args[0] for call in source.await_args_list], [ANSWER])
 
     async def test_corporate_delegation_is_the_actual_cached_bound_method(self):
         class ToolOwner:
@@ -742,7 +749,7 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(admitted["url_hashes"], [])
             await tool["callable"](query="person")
             next_round = await issuer.native_anonymizer_permissions(body, metadata, request, None, CHAT)
-            self.assertEqual(next_round["url_hashes"], [hashlib.sha256(address.encode()).hexdigest()])
+            self.assertEqual(next_round["url_hashes"], [])  # Whole native result is signed, not another URL list.
             tool["callable"] = shadow
             rejected = await issuer.native_anonymizer_permissions(body, metadata, request, None, CHAT)
             self.assertEqual(rejected["operations"], {})

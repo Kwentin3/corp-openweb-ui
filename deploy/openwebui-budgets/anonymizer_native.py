@@ -449,13 +449,11 @@ def _native_tool_text(result):
 
 
 async def _record_native_execution(request, metadata, name, arguments, result, kind, *, urls=None, file_id=None, source_sha256=None, response_roles=None):
-    from employee_budget_provenance import sign_anonymizer_receipt, execution_arguments_digest, ANONYMIZER_MAX_URL_HASHES
+    from employee_budget_provenance import sign_anonymizer_receipt, execution_arguments_digest
 
     context = getattr(request.state, "_corp_anonymizer_native_producers", {}).get(id(metadata))
     if context is None:
         return  # Low-level component use has no native producer; it cannot persist authority.
-    if urls is not None and len(urls) > ANONYMIZER_MAX_URL_HASHES:
-        return  # The native result survives; the following request rejects URL overflow.
     arguments = {key: value for key, value in arguments.items() if not key.startswith("__")}
     descriptor = {"name": name, "arguments_sha256": execution_arguments_digest(arguments),
         "text_sha256": hashlib.sha256(_native_tool_text(result).encode()).hexdigest(), "kind": kind}
@@ -639,12 +637,12 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
                 if execution["kind"] not in {"masked_office", "office_response"}:
                     if container_active or matches.intersection(prepared):
                         result["url_hashes"].update(execution["url_hashes"])
-                    if execution["kind"] == "research_search":
+                    if execution["kind"] in {"research_search", "research_fetch"}:
                         exact = [cid for cid in matches if call_ids.count(cid) == result_ids.count(cid) == 1
                                  and prepared.get(cid) == (execution["name"], execution["arguments_sha256"])
                                  and texts.get(cid) == execution["text_sha256"]]
-                        if len(exact) == 1:
-                            result["trusted_inputs"][exact[0]] = {"kind": "research_search",
+                        for call_id in exact:
+                            result["trusted_inputs"][call_id] = {"kind": execution["kind"],
                                 "text_sha256": execution["text_sha256"]}
                     continue
                 try:
@@ -718,24 +716,23 @@ async def native_fetch_with_links(request, url, user):
     """Project native Documents; retrieval owns HTTP, parsing, Files and OCR."""
     from open_webui.models.config import Config
     from open_webui.retrieval.utils import get_content_from_url
-    from employee_budget_provenance import ANONYMIZER_MAX_URL_HASHES
-
     require(user is not None and bool(user.id), "anonymizer_fetch_user")
     content, documents = await get_content_from_url(request, url, user=user)
     maximum = await Config.get("web.fetch.max_content_length")
     if content is not None and maximum and maximum > 0 and len(content) > maximum:
         content = content[:maximum] + "\n\n[Content truncated...]"
     result = {"content": content or "", "links": []}
+    selected = set()
     for document in documents:
         metadata = document.metadata
         if _url_hash(metadata.get("final_source")):
             result["final_source"] = metadata["final_source"]
         for address in metadata.get("links") or []:
-            if _url_hash(address) and address not in result["links"]:
-                if len(result["links"]) == ANONYMIZER_MAX_URL_HASHES:
-                    result["links_truncated"] = True
-                    break
-                result["links"].append(address)
+            digest = _url_hash(address)
+            if not digest or address in selected:
+                continue
+            selected.add(address)
+            result["links"].append(address)
         # The native handoff has already read this File under the real actor.
         # Keep each ID with its source rather than inventing a shared File ID.
         if isinstance(metadata.get("file_id"), str) and _url_hash(metadata.get("source")):
@@ -1019,12 +1016,15 @@ def _office_response_contract(tool, name, advertised, request, user, metadata):
     _, _, operation, openapi = resolved
     response = operation.get("responses", {}).get("200", {}).get("content", {}).get("application/json", {}).get("schema", {})
     schema = native.resolve_schema(response, openapi.get("components", {}))
-    result = schema.get("properties", {}).get("officecli_result", {})
-    branches = result.get("anyOf", [result])
-    typed = [branch for branch in branches if isinstance(branch, dict) and branch.get("type") == "object" and branch.get("properties")]
-    if len(typed) != 1:
+    if not isinstance(schema.get("properties"), dict):
         return None
-    schema["properties"]["officecli_result"] = typed[0]
+    if "officecli_result" in schema["properties"]:
+        result = schema["properties"]["officecli_result"]
+        branches = result.get("anyOf", [result])
+        typed = [branch for branch in branches if isinstance(branch, dict) and branch.get("type") == "object" and branch.get("properties")]
+        if len(typed) != 1:
+            return None
+        schema["properties"]["officecli_result"] = typed[0]
     return {"schema_id": "officecli:" + name, "schema_sha256": hashlib.sha256(json.dumps(schema,
         ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest(), "schema": schema}
 
@@ -1052,39 +1052,61 @@ def _office_response_applicable(contract, data, payload):
             and payload.get("mode", "annotated") == "text")
 
 
-def _office_current_file_ids(body, mutations):
-    """Read native IDs and whether the operation selects a mutation source."""
-    def identifiers(value, explicit=False):
-        if isinstance(value, str):
-            try:
-                yield from identifiers(json.loads(value), explicit)
-            except (ValueError, TypeError):
-                return
-        elif isinstance(value, list):
-            for item in reversed(value):
-                yield from identifiers(item, explicit)
-        elif isinstance(value, dict):
-            identifier = value.get("result_file_id") or value.get("file_id")
-            if isinstance(identifier, str):
-                yield identifier, explicit or isinstance(value.get("result_file_id"), str)
-            # Native tool output can have text/output carriers or child results.
-            for key in ("content", "text", "output", "result", "results"):
-                if key in value:
-                    yield from identifiers(value[key], explicit)
-    for message in reversed(body.get("messages", body.get("input", [])) or []):
+def _office_current_file_ids(body, mutations, selections=None):
+    """Read only paired native Office operations, never generic File metadata."""
+    selections = mutations if selections is None else selections
+    calls, results, ordered = {}, {}, []
+    for message in body.get("messages", body.get("input", [])) or []:
         if not isinstance(message, dict):
             continue
-        if message.get("role") == "tool" or message.get("type") == "function_call_output":
-            yield from identifiers(message.get("content", message.get("output")))
+        if message.get("type") == "function_call":
+            entries = [(message.get("call_id"), message)]
         elif message.get("role") == "assistant":
-            for call in reversed(message.get("tool_calls") or []):
-                function = call.get("function") or {}
-                yield from identifiers(function.get("arguments"), function.get("name") in mutations)
-        elif message.get("type") == "function_call":
-            yield from identifiers(message.get("arguments"), message.get("name") in mutations)
+            entries = [(call.get("id"), call.get("function") or {})
+                for call in message.get("tool_calls") or [] if isinstance(call, dict)]
+        else:
+            entries = []
+        for call_id, function in entries:
+            if isinstance(call_id, str):
+                calls.setdefault(call_id, []).append(function)
+                ordered.append(("call", call_id, function))
+        if message.get("role") == "tool" or message.get("type") == "function_call_output":
+            call_id = message.get("tool_call_id", message.get("call_id"))
+            if isinstance(call_id, str):
+                results.setdefault(call_id, []).append(message)
+                ordered.append(("result", call_id, message))
+    for kind, call_id, value in reversed(ordered):
+        if len(calls.get(call_id, [])) != 1 or len(results.get(call_id, [])) != 1:
+            continue
+        name = calls[call_id][0].get("name")
+        if name not in selections:
+            continue
+        if kind == "result":
+            if value.get("status") == "failed":
+                continue
+            data = value.get("content", value.get("output"))
+            if isinstance(data, list):
+                data = "".join(item.get("text", "") for item in data if isinstance(item, dict)
+                    and item.get("type") in {"input_text", "output_text", "text"})
+        elif name in mutations:
+            data = value.get("arguments")
+        else:
+            continue
+        text_sha256 = hashlib.sha256(_native_tool_text(data).encode()).hexdigest() if kind == "result" else None
+        try:
+            data = json.loads(data) if isinstance(data, str) else data
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(data, dict) or data.get("error"):
+            continue
+        identifier = data.get("result_file_id") if kind == "result" else None
+        explicit = kind == "call" or isinstance(identifier, str)
+        identifier = identifier or data.get("file_id")
+        if isinstance(identifier, str):
+            yield identifier, explicit, data, call_id, text_sha256
 
 
-async def _office_permissions(body, metadata, request, user, root_chat_id, secret, advertised):
+async def _office_permissions(body, metadata, request, user, root_chat_id, secret, advertised, *, history=None):
     """Use the current native operation/result ID and direct Files ownership."""
     from employee_budget_provenance import tool_schema_digest
 
@@ -1095,17 +1117,45 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
                     if isinstance(tool, dict) and tool.get("tool_id") == OFFICE_TOOL_ID
                     and tool.get("type") == "external" and not tool.get("direct") and name in advertised]
     mutations = {name for name, tool in office_tools if (tool.get("spec") or {}).get("name") in applies}
+    selections = {name for name, tool in office_tools
+        if (tool.get("spec") or {}).get("name") in {*creates, *applies, *inspects, "render_office_file"}
+        and _native_schema_roles({name: tool}, {name: advertised[name]}, request, user, metadata).get(name)}
     bindings, seen = {}, set()
-    for file_id, explicit in _office_current_file_ids(body, mutations):
+    for file_id, explicit, data, call_id, text_sha256 in _office_current_file_ids(body, mutations, selections):
         if (file_id, explicit) in seen:
             continue
         seen.add((file_id, explicit))
         try:
-            _, _, binding = await _office_file(file_id, user, root_chat_id, secret)
+            _, actual, binding = await _office_file(file_id, user, root_chat_id, secret)
         except (ValueError, OSError):
-            break  # A stale/foreign selection cannot choose another old draft.
+            if explicit:
+                break  # An invalid mutation/result must not select an old draft.
+            continue  # A separate inspection is not a document mutation.
+        expected = data.get("result_sha256") if data.get("result_file_id") else data.get("source_sha256")
+        if expected is not None and expected != actual:
+            break
+        proof = (history or {}).get("trusted_inputs", {}).get(call_id, {})
+        if history is not None and data.get("result_file_id"):
+            if proof.get("kind") != "office_response" or proof.get("text_sha256") != text_sha256:
+                break
+            if binding["stage"] == "masked" and (proof.get("file_id") != file_id or proof.get("source_sha256") != actual):
+                break
         if binding["stage"] == "approved_baseline" and not explicit:
             continue  # Inspecting the template does not select a different draft.
+        if binding["stage"] == "final":
+            # A real issued result binds its exact masked source in the existing
+            # execution receipt. Never search backwards for a convenient draft.
+            source_id, source_sha256 = data.get("source_file_id"), data.get("source_sha256")
+            if (proof.get("kind") == "office_response" and proof.get("file_id") == source_id
+                    and proof.get("source_sha256") == source_sha256
+                    and proof.get("text_sha256") == text_sha256
+                    and data.get("result_file_id") == file_id and expected == actual):
+                try:
+                    _, source_actual, source = await _office_file(source_id, user, root_chat_id, secret)
+                except (ValueError, OSError):
+                    break
+                if source["stage"] == "masked" and source_actual == source_sha256 and source["format"] == binding["format"]:
+                    binding = source
         if binding["stage"] == "masked":
             bindings[binding["format"]] = binding
         break  # A final or explicitly selected non-masked file is not a draft.
@@ -1135,7 +1185,7 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
         if hasattr(function, "_anonymizer_office_original"):
             continue
         contract = (_office_response_contract(tool, name, advertised, request, user, metadata)
-                    if operation == "inspect_office_document" else None)
+                    if operation == "inspect_office_document" or operation in applies or operation in creates else None)
         async def office(*args, _function=function, _operation=operation, _name=name, _contract=contract, **kwargs):
             format = creates.get(_operation, applies.get(_operation))
             source = None
@@ -1196,6 +1246,13 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
                     data["anonymizer_stage"] = "masked_with_approved_baseline" if stage == "masked" and baseline else stage
                     if stage == "final":
                         data["final_layout_check"] = "employee: names of different lengths can change wrapping"
+                    if _contract:
+                        selected = source if stage == "final" else {"file_id": data["result_file_id"], "sha256": data["result_sha256"]}
+                        if (stage != "final" or data.get("source_file_id") == selected["file_id"]
+                                and data.get("source_sha256") == selected["sha256"]):
+                            await _record_native_execution(request, metadata, _name, kwargs, result,
+                                "office_response", file_id=selected["file_id"], source_sha256=selected["sha256"],
+                                response_roles=_office_response_roles(_contract))
             return result
         office.__signature__ = inspect.signature(function)
         office._anonymizer_office_original = original
@@ -1431,68 +1488,6 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
             checkpoints_enabled=saved_checkpoint, model=wire_model, metadata=metadata)
         approved.update(history["url_hashes"])
 
-    async def admit_urls(addresses, name, arguments):
-        from employee_budget_provenance import (ProtocolError, execution_arguments_digest,
-            sign_anonymizer_receipt, merge_anonymizer_receipts, verify_anonymizer_receipt)
-
-        proposed = set()
-        for address in addresses:
-            digest = _url_hash(address)
-            if digest and digest not in approved and len(approved) + len(proposed) < ANONYMIZER_MAX_URL_HASHES:
-                proposed.add(digest)
-        try:
-            context = getattr(request.state, "_corp_anonymizer_native_producers", {}).get(id(metadata))
-            if proposed and context is not None:
-                own, key = context["receipt"], context["secret"]
-                previous = context.get("accepted_receipt")
-                if "operation_id" not in own["producer"]:
-                    from open_webui.models.chats import Chats
-                    message = await Chats.get_message_by_id_and_message_id(own["root_chat_id"], context["root_message_id"])
-                    require(isinstance(message, dict), "anonymizer_receipt_message_owner")
-                    saved = (message.get("meta") or {}).get(RECEIPT_META_KEY) or []
-                    require(isinstance(saved, list), "anonymizer_receipt_metadata")
-                    matches = []
-                    for receipt in saved:
-                        verified = verify_anonymizer_receipt(key, receipt, actor_id=context["user"].id,
-                            root_chat_id=own["root_chat_id"])
-                        if verified["producer"]["call_id"] == own["producer"]["call_id"]:
-                            matches.append(verified)
-                    require(len(matches) <= 1, "anonymizer_duplicate_receipt_producer")
-                    previous = matches[0] if matches else None
-                execution_id = str(uuid4())
-                descriptor = {"name": name, "kind": "research_search" if operations[name]["operation"] == "research_search" else "research_fetch",
-                    "arguments_sha256": execution_arguments_digest({k: v for k, v in arguments.items() if not k.startswith("__")}),
-                    "text_sha256": "0" * 64}
-
-                def signed_projection(urls):
-                    # Only the URL grant batch varies. The actual result is signed
-                    # below; this fixed-width digest never asserts a text source.
-                    grant = sorted(urls)
-                    value = {**own, "url_hashes": grant,
-                        "executions": {execution_id: {**descriptor, "url_hashes": grant}}}
-                    signed = sign_anonymizer_receipt(key, value)
-                    return merge_anonymizer_receipts(key, previous, signed) if previous else signed
-
-                # A bad base/old receipt or DB error is not link overflow. First
-                # require the native empty execution to remain structurally valid.
-                signed_projection(set())
-                try:
-                    signed_projection(proposed)
-                except ProtocolError:
-                    proposed.clear()  # Keep the content, but grant none of this batch.
-        except Exception:
-            # Match the native recorder's source-failure contract: retain the
-            # fetched text/rows, grant nothing new, block the next model round.
-            request.state._corp_anonymizer_source_error = True
-            proposed.clear()
-        approved.update(proposed)
-        return proposed
-
-    url_limit_notice = (
-        "Link discovery is limited by this chat's existing URL scope (up to 512 URLs) and signed-receipt capacity. "
-        "Page text and search results are retained; omitted links and URLs marked "
-        "fetch_allowed=false are descriptive only, not additional fetch permissions. The returned links are not a complete list."
-    )
     operations = {}
     for name, tool in resolved.items():
         if not isinstance(tool, dict) or tool.get("direct") or name not in advertised:
@@ -1520,30 +1515,11 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
         operations[name] = {"operation": operation, "tool_id": tool["tool_id"],
                             "schema_digest": tool_schema_digest(advertised[name])}
         if operation == "research_search" and not hasattr(function, "_anonymizer_builtin_original"):
-            # Preserve the existing native callable/loader and only retain hashes
-            # of structured result URLs for the following model round.
+            # The existing receipt binds the complete native result. Structured
+            # result URLs qualify on demand; no second list of URL grants grows.
             async def search(*args, _function=function, _name=name, **kwargs):
                 result = await _function(*args, **kwargs)
-                urls = set()
-                try:
-                    rows = json.loads(result) if isinstance(result, str) else result
-                except (ValueError, TypeError):
-                    rows = None
-                limited = False
-                if isinstance(rows, list):
-                    urls = await admit_urls([row.get("link") for row in rows if isinstance(row, dict)], _name, kwargs)
-                    retained = []
-                    for row in rows:
-                        address = row.get("link") if isinstance(row, dict) else None
-                        digest = _url_hash(address)
-                        if digest and digest not in approved:
-                            row = {**row, "fetch_allowed": False, "link_discovery_note": url_limit_notice}
-                            limited = True
-                        retained.append(row)
-                    if limited:
-                        result = json.dumps(retained, ensure_ascii=False) if isinstance(result, str) else retained
-                # An empty URL grant still binds the complete native tool result.
-                await _record_native_execution(request, metadata, _name, kwargs, result, "research_search", urls=urls)
+                await _record_native_execution(request, metadata, _name, kwargs, result, "research_search")
                 return result
             search.__signature__ = inspect.signature(function)
             search._anonymizer_builtin_original = original
@@ -1553,22 +1529,8 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
                 address = kwargs.get("url", args[0] if args else None)
                 require(isinstance(address, str), "anonymizer_fetch_url")
                 result = await native_fetch_with_links(request, address, user)
-                urls = await admit_urls([result.get("final_source"), *result["links"]], _name, kwargs)
-                if (_url_hash(result.get("final_source"))
-                        and _url_hash(result["final_source"]) not in approved):
-                    result["final_source_fetch_allowed"] = False
-                    result["links_truncated"] = True
-                retained = []
-                for link in result["links"]:
-                    if _url_hash(link) in approved:
-                        retained.append(link)
-                    else:
-                        result["links_truncated"] = True
-                result["links"] = retained
-                if result.get("links_truncated"):
-                    result["link_discovery_note"] = url_limit_notice
                 serialized = json.dumps(result, ensure_ascii=False)
-                await _record_native_execution(request, metadata, _name, kwargs, serialized, "research_fetch", urls=urls)
+                await _record_native_execution(request, metadata, _name, kwargs, serialized, "research_fetch")
                 return serialized
             fetch.__signature__ = inspect.signature(function)
             fetch._anonymizer_builtin_original = original
@@ -1576,7 +1538,7 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
     require(len(approved) <= ANONYMIZER_MAX_URL_HASHES, "anonymizer_url_limit: more than 512 destinations; native tool content is retained")
     if office_workflow:
         require(isinstance(secret, str) and bool(secret), "anonymizer_office_signer")
-        operations.update(await _office_permissions(body, metadata, request, user, root_chat_id, secret, advertised))
+        operations.update(await _office_permissions(body, metadata, request, user, root_chat_id, secret, advertised, history=history))
     user_images = await native_user_image_hashes(body, request, user, root_chat_id)
     if user_images and not getattr(request.state, "_corp_anonymizer_image_notice", False):
         require(callable(event_emitter), "anonymizer_image_notice_unavailable")
@@ -1585,7 +1547,7 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
             "done": True, "hidden": False}})
         request.state._corp_anonymizer_image_notice = True
     trusted_inputs = {cid: entry for cid, entry in history["trusted_inputs"].items()
-                      if office_workflow or entry["kind"] == "research_search"} if history is not None else {}
+                      if office_workflow or entry["kind"] in {"research_search", "research_fetch"}} if history is not None else {}
     return validate_anonymizer_context({"operations": operations, "url_hashes": sorted(approved),
         **({"schema_roles": schema_roles} if schema_roles else {}),
         **({"public_skill": public_skill} if public_skill else {}),

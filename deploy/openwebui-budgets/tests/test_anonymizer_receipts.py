@@ -571,16 +571,23 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
         template, draft, final, foreign = [f"62300000-0000-4000-8000-{n:012d}" for n in range(1, 5)]
         head = "62300000-0000-4000-8000-000000000005"
         revised_final = "62300000-0000-4000-8000-000000000006"
+        revised_draft = "62300000-0000-4000-8000-000000000007"
         spec = {"name": "apply_office_batch", "parameters": {"type": "object",
             "properties": {"file_id": {"type": "string"}, "commands": {"type": "array", "items": {"type": "object"}},
                            "expected_source_sha256": {"type": "string"}, "anonymizer_finalize": {"type": "boolean"}}}}
         schema = {"type": "function", "function": spec}
+        inspect_spec = {"name": "inspect_office_document", "parameters": {"type": "object"}}
+        inspect_schema = {"type": "function", "function": inspect_spec}
+        contract = {"schema_id": "officecli:apply_office_batch", "schema_sha256": "a" * 64,
+            "schema": {"properties": {key: {} for key in (
+                "source_file_id", "source_sha256", "result_file_id", "result_sha256")}}}
         self.office_selection_evidence = []
         with TemporaryDirectory() as directory:
             rows, hashes = {}, {}
             for identifier, content in ((template, b"approved native template bytes"), (draft, b"masked draft version one"),
                                          (final, b"final local restored copy"), (foreign, b"unrelated older masked document"),
-                                         (revised_final, b"revised final local restored copy")):
+                                         (revised_final, b"revised final local restored copy"),
+                                         (revised_draft, b"masked revised version 7R with current edits")):
                 path = Path(directory) / (identifier + ".docx")
                 path.write_bytes(content)
                 hashes[identifier] = hashlib.sha256(content).hexdigest()
@@ -603,41 +610,66 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
                 if kwargs.get("anonymizer_finalize"):
                     identifier = (final, revised_final)[final_count]
                     final_count += 1
-                return {"result_file_id": identifier, "result_sha256": hashes[identifier]}, {}
+                elif kwargs["file_id"] == draft:
+                    identifier = revised_draft
+                return {"source_file_id": kwargs["file_id"], "source_sha256": hashes[kwargs["file_id"]],
+                        "result_file_id": identifier, "result_sha256": hashes[identifier]}, {}
             def tool_context():
-                return {"tools": {"apply_office_batch": {"tool_id": "server:officecli", "type": "external",
-                                                       "callable": apply, "spec": deepcopy(spec)}}}
+                return {"chat_id": CHAT, "message_id": head, "tools": {"apply_office_batch": {"tool_id": "server:officecli", "type": "external",
+                                                       "callable": apply, "spec": deepcopy(spec)},
+                    "inspect_office_document": {"tool_id": "server:officecli", "type": "external",
+                                               "callable": apply, "spec": deepcopy(inspect_spec)}}}
             outputs = []
             def record(name, args, result):
                 call_id = "office-" + str(len(outputs))
                 outputs.extend([{"type": "function_call", "call_id": call_id, "name": name,
                                  "arguments": json.dumps(args), "status": "completed"},
                     {"type": "function_call_output", "call_id": call_id, "status": "completed",
-                     "output": [{"type": "input_text", "text": json.dumps(result)}]}])
+                     "output": [{"type": "input_text", "text": json.dumps(result, indent=2, ensure_ascii=False)}]}])
             async def body(api):
                 # The DB is authoritative on a new native turn. Include the
                 # selected parent chain and an unrelated sibling; no RAM file ID.
+                retained_meta = deepcopy(self.normalized.get((CHAT, ANSWER), {}).get("meta") or {})
                 self.normalized.clear()
                 self.normalized[(CHAT, ANSWER)] = {"id": ANSWER, "role": "assistant", "parentId": None,
-                    "content": "Existing answer, sources and native outputs are retained.", "output": deepcopy(outputs)}
+                    "content": "Existing answer, sources and native outputs are retained.", "output": deepcopy(outputs),
+                    "meta": retained_meta}
                 self.normalized[(CHAT, head)] = {"id": head, "role": "user", "parentId": ANSWER,
                     "content": "Continue this exact contract. Preserve parties, payment amounts and due dates."}
                 self.normalized[(CHAT, "sibling")] = {"id": "sibling", "role": "assistant", "parentId": ANSWER,
                     "output": [{"type": "function_call_output", "call_id": "unrelated",
                                 "output": [{"type": "input_text", "text": json.dumps({"result_file_id": foreign})}]}]}
+                self.chat.chat["history"]["messages"] = {mid: deepcopy(value)
+                    for (cid, mid), value in self.normalized.items() if cid == CHAT}
                 saved = await namespace["load_messages_from_db"](CHAT, head)
                 self.assertEqual(len(saved), 2)
                 prepared = native["sanitize_tool_pairs"](native["process_messages_with_output"](saved, reasoning_format="responses"))
                 value = {"messages": [{"role": "system", "content": "Full native model administrative protocol."}, *prepared],
-                         "tools": [deepcopy(schema)], "temperature": .2, "max_tokens": 4096}
+                         "tools": [deepcopy(schema), deepcopy(inspect_schema)], "temperature": .2, "max_tokens": 4096}
                 return value if api == "chat" else native["convert_to_responses_payload"](value)
-            async def permission(api, label, expected):
+            async def permission(api, label, expected, *, changed_result=None):
                 value = await body(api)
+                if changed_result:
+                    for message in value.get("messages", value.get("input", [])):
+                        field = "content" if message.get("role") == "tool" else "output" if message.get("type") == "function_call_output" else None
+                        if field and isinstance(message.get(field), str):
+                            try:
+                                result = json.loads(message[field])
+                            except ValueError:
+                                continue
+                            if isinstance(result, dict) and result.get("result_file_id") == final:
+                                result.update(changed_result)
+                                message[field] = json.dumps(result, indent=2, ensure_ascii=False)
                 unchanged = deepcopy(value)
                 metadata = tool_context()
                 request = SimpleNamespace(state=SimpleNamespace(metadata=metadata))
+                request.state._corp_anonymizer_native_producers = self.request.state._corp_anonymizer_native_producers
+                request.state._corp_anonymizer_native_producers[id(metadata)] = deepcopy(
+                    self.request.state._corp_anonymizer_native_producers[id(self.metadata)])
+                native_body = value if api == "chat" else await body("chat")
+                history = await issuer.native_history_context(native_body, request, self.user, CHAT, SECRET, checkpoints_enabled=False)
                 result = await issuer._office_permissions(value, metadata, request, self.user, CHAT, SECRET,
-                                                           {"apply_office_batch": schema})
+                    {"apply_office_batch": schema, "inspect_office_document": inspect_schema}, history=history)
                 self.assertEqual(value, unchanged)
                 actual = result["apply_office_batch"]["files"]
                 self.office_selection_evidence.append({"api": api, "step": label, "body": unchanged,
@@ -646,9 +678,11 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(actual, expected)
                 return metadata["tools"]["apply_office_batch"]["callable"]
             commands = [{"command": "set", "path": "/body", "props": {"find": MARKER, "replace": MARKER}}]
-            with patch.dict(sys.modules, {"open_webui.models.files": files, "open_webui.storage.provider": storage}):
+            with patch.dict(sys.modules, {"open_webui.models.files": files, "open_webui.storage.provider": storage}), \
+                    patch.object(issuer, "_office_response_contract", return_value=contract):
                 for api in ("chat", "responses"):
                     outputs.clear()
+                    self.normalized.clear()
                     final_count = 0
                     record("inspect_office_document", {"file_id": template}, {"file_id": template, "source_sha256": hashes[template]})
                     execute = await permission(api, "template", {})
@@ -680,8 +714,7 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
                             rows[foreign].meta["owui_anonymizer_office"]["stage"] = "approved_baseline"
                         else:
                             Path(rows[foreign].path).write_bytes(b"changed source bytes without reclassification")
-                        record("inspect_office_document", {"file_id": foreign},
-                               {"file_id": foreign, "source_sha256": hashes[foreign]})
+                        record("apply_office_batch", {"file_id": foreign}, {"error": "Invalid mutation source"})
                         await permission(api, "explicit-stale-or-foreign-" + change, {})
                         del outputs[-2:]
                         rows[foreign].user_id = USER
@@ -692,24 +725,58 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
                     returned = await execute(**args)
                     self.assertEqual(returned[0]["anonymizer_stage"], "final")
                     record("apply_office_batch", args, returned[0])
-                    execute = await permission(api, "final-is-not-an-implicit-old-draft", {})
+                    issued = deepcopy(returned[0])
+                    for name, identifier in (("fetch_url", foreign), ("query_knowledge", "not-a-uuid"),
+                                             ("ordinary_new_tool", OTHER)):
+                        record(name, {}, {"file_id": identifier, "result_file_id": identifier})
+                    execute = await permission(api, "issued-final-exact-native-source-with-unrelated-files", {draft: hashes[draft]})
+                    for label, changed in (
+                        ("source-id", {"source_file_id": foreign}),
+                        ("source-sha", {"source_sha256": hashes[foreign]}),
+                        ("result-id-old-draft", {"result_file_id": foreign, "result_sha256": hashes[foreign]}),
+                        ("extra-body", {"unverified": "changed"}),
+                    ):
+                        await permission(api, "issued-final-tampered-" + label, {}, changed_result=changed)
+                    for change in ("actor", "chat", "stage", "bytes"):
+                        original_meta = deepcopy(rows[draft].meta)
+                        original_bytes = Path(rows[draft].path).read_bytes()
+                        if change == "actor":
+                            rows[draft].user_id = OTHER
+                        elif change == "chat":
+                            rows[draft].meta["owui_anonymizer_office"] = protocol.office_artifact_binding(SECRET,
+                                actor_id=USER, root_chat_id=ROOT_CHAT, file_id=draft, sha256=hashes[draft], format="docx", stage="masked")
+                        elif change == "stage":
+                            rows[draft].meta["owui_anonymizer_office"]["stage"] = "final"
+                        else:
+                            Path(rows[draft].path).write_bytes(b"changed current masked version")
+                        await permission(api, "issued-final-source-changed-" + change, {})
+                        rows[draft].user_id = USER
+                        rows[draft].meta = original_meta
+                        Path(rows[draft].path).write_bytes(original_bytes)
                     with self.assertRaisesRegex(ValueError, "anonymizer_office_final_source"):
                         await execute(file_id=final, commands=commands, anonymizer_finalize=True,
                                       expected_source_sha256=hashes[final])
-                    record("inspect_office_document", {"file_id": draft}, {"file_id": draft, "source_sha256": hashes[draft]})
-                    execute = await permission(api, "7R-explicit-native-masked-source", {draft: hashes[draft]})
+                    # The next edit takes its source from the actual signed
+                    # ApplyResponse, without an out-of-band masked UUID/inspection.
+                    revision_args = {"file_id": issued["source_file_id"], "expected_source_sha256": issued["source_sha256"],
+                        "commands": [{"command": "set", "path": "/body", "props": {"find": "version 7", "replace": "version 7R"}}]}
+                    revised = await execute(**revision_args)
+                    self.assertEqual(revised[0]["result_file_id"], revised_draft)
+                    self.assertEqual(revised[0]["anonymizer_stage"], "masked_with_approved_baseline")
+                    record("apply_office_batch", revision_args, revised[0])
+                    execute = await permission(api, "7R-new-masked-bytes-before-final", {revised_draft: hashes[revised_draft]})
                     with self.assertRaisesRegex(ValueError, "anonymizer_office_final_source"):
-                        await execute(file_id=draft, commands=commands, anonymizer_finalize=True,
+                        await execute(file_id=revised_draft, commands=commands, anonymizer_finalize=True,
                                       expected_source_sha256=hashes[final])
-                    args = {"file_id": draft, "commands": commands, "anonymizer_finalize": True,
-                            "expected_source_sha256": hashes[draft]}
+                    args = {"file_id": revised[0]["result_file_id"], "commands": commands, "anonymizer_finalize": True,
+                            "expected_source_sha256": revised[0]["result_sha256"]}
                     returned = await execute(**args)
                     self.assertEqual(returned[0]["result_file_id"], revised_final)
                     self.assertEqual(returned[0]["anonymizer_stage"], "final")
                     self.assertEqual(rows[revised_final].meta["owui_anonymizer_office"]["baseline"],
                                      {"file_id": template, "sha256": hashes[template]})
                     record("apply_office_batch", args, returned[0])
-                    await permission(api, "7R-new-final-is-not-the-previous-masked-source", {})
+                    await permission(api, "7R-new-final-keeps-exact-revised-masked-source", {revised_draft: hashes[revised_draft]})
 
     async def test_native_session_metadata_copy_uses_existing_signed_root(self):
         # main.py fan-out copies chat_context, changes task_id/message_id and
@@ -830,7 +897,7 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "anonymizer_history_opaque_origin"):
             await issuer.native_history_context(body, self.request, self.user, CHAT, SECRET, model="foreign-model")
 
-    async def test_research_overflow_signs_empty_grant_and_retains_cold_native_history(self):
+    async def test_complete_native_research_results_survive_cold_history_and_legacy_512(self):
         async def fetch_url(url):
             return "native"
         rows = [{"title": "Native " + str(n), "link": "https://example.org/search/" + str(n),
@@ -850,8 +917,8 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
                 "tools": schemas, "max_tokens": 4096, "parallel_tool_calls": False}
         before = deepcopy(body)
         oversized = {"content": "FULL oversized page " + "y" * 30000,
-            "links": ["https://example.org/large/" + str(n) for n in range(512)],
-            "final_source": "https://example.org/large-final", "links_truncated": True}
+            "links": ["https://example.org/large/" + str(n) for n in range(1626)] + ["https://example.org/new-policy.pdf"],
+            "final_source": "https://example.org/large-final"}
         normal = {"content": "FULL useful policy page " + "z" * 30000,
             "links": ["https://example.org/policy.pdf"] + ["https://example.org/docs/" + str(n) for n in range(272)],
             "final_source": "https://example.org/docs-final",
@@ -872,9 +939,10 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
             large = await fetch(url="https://example.org/large")
             actual = json.loads(large)
             self.assertEqual(actual["content"], oversized["content"])
-            self.assertEqual(actual["links"], [])
-            self.assertFalse(actual["final_source_fetch_allowed"])
-            self.assertIn("descriptive only", actual["link_discovery_note"])
+            self.assertEqual(actual["links"], oversized["links"])
+            self.assertEqual(actual["links"][1626], "https://example.org/new-policy.pdf")
+            self.assertNotIn("final_source_fetch_allowed", actual)
+            self.assertNotIn("link_discovery_note", actual)
             self.assertEqual(self.request.state._corp_anonymizer_urls, set())
             retain("fetch_url", {"url": "https://example.org/large"}, large)
             searched = await search(query="complete model-chosen query")
@@ -898,7 +966,7 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
         verified = protocol.verify_anonymizer_receipt(SECRET, saved[0], actor_id=USER, root_chat_id=CHAT)
         executions = list(verified["executions"].values())
         self.assertEqual(len(executions), 4)
-        self.assertEqual(sum(not item["url_hashes"] for item in executions), 2)
+        self.assertEqual(sum(not item["url_hashes"] for item in executions), 4)
         for text in (large, searched, fetched, repeated):
             self.assertIn(hashlib.sha256(text.encode()).hexdigest(), {item["text_sha256"] for item in executions})
         self.normalized[(CHAT, ANSWER)]["output"] = outputs
@@ -919,6 +987,31 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(replay, unchanged)
         self.assertEqual(resumed["continuity"], "existing")
         self.assertEqual(resumed["url_hashes"], self.request.state._corp_anonymizer_urls)
+        self.assertEqual(len(resumed["trusted_inputs"]), 4)
+        for change in ("links", "body", "operation", "arguments", "duplicate-call", "duplicate-result"):
+            altered = deepcopy(replay)
+            calls = altered["messages"]
+            function = next(message for message in calls if message.get("role") == "assistant"
+                and any(call.get("id") == "research-0" for call in message.get("tool_calls") or []))
+            output = next(message for message in calls if message.get("role") == "tool" and message.get("tool_call_id") == "research-0")
+            if change in {"links", "body"}:
+                source = json.loads(output["content"])
+                if change == "links":
+                    source["links"][-1] = "https://example.net/forged.pdf"
+                else:
+                    source["content"] += "changed"
+                output["content"] = json.dumps(source, ensure_ascii=False)
+            elif change == "operation":
+                function["tool_calls"][0]["function"]["name"] = "ordinary_shadow_fetch"
+            elif change == "arguments":
+                function["tool_calls"][0]["function"]["arguments"] = '{}'
+            else:
+                calls.append(deepcopy(function if change == "duplicate-call" else output))
+            rejected = await issuer.native_history_context(altered, SimpleNamespace(state=SimpleNamespace()), self.user, CHAT, SECRET)
+            self.assertNotIn("research-0", rejected["trusted_inputs"])
+        for user, chat_id in ((SimpleNamespace(id=OTHER), CHAT), (self.user, ROOT_CHAT)):
+            with self.assertRaisesRegex(ValueError, "anonymizer_history_owner"):
+                await issuer.native_history_context(deepcopy(replay), SimpleNamespace(state=SimpleNamespace()), user, chat_id, SECRET)
         self.assertEqual(len(replay["tools"]), 40)
         self.assertTrue(all(text in json.dumps(replay, ensure_ascii=False) for text in
                             ("FULL oversized page", "FULL useful policy page", "Full native search snippet")))
@@ -927,12 +1020,13 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
         # harmless link limit, even when the incoming page itself is useful.
         original = deepcopy(self.normalized[(CHAT, ANSWER)]["meta"])
         self.normalized[(CHAT, ANSWER)]["meta"][issuer.RECEIPT_META_KEY][0]["signature"] = "0" * 64
+        self.chat.chat["history"]["messages"][ANSWER]["meta"] = deepcopy(self.normalized[(CHAT, ANSWER)]["meta"])
         new_page = {"content": "Retained native source", "links": ["https://example.org/brand-new"]}
         original_scope = set(self.request.state._corp_anonymizer_urls)
         with patch.object(issuer, "native_fetch_with_links", AsyncMock(return_value=deepcopy(new_page))):
             retained = json.loads(await fetch(url=rows[0]["link"]))
         self.assertEqual(retained["content"], new_page["content"])
-        self.assertEqual(retained["links"], [])
+        self.assertEqual(retained["links"], new_page["links"])
         self.assertTrue(self.request.state._corp_anonymizer_source_error)
         self.assertEqual(self.request.state._corp_anonymizer_urls, original_scope)
         with patch.dict(sys.modules, {"open_webui.tools": tools}):
@@ -940,13 +1034,14 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
                 await issuer.native_anonymizer_permissions(body, self.metadata, self.request, self.user, CHAT)
         # Repair the fixture authority before the independent DB-failure case.
         self.normalized[(CHAT, ANSWER)]["meta"] = original
+        self.chat.chat["history"]["messages"][ANSWER]["meta"] = deepcopy(original)
         self.request.state._corp_anonymizer_source_error = False
         rows.append({"title": "New native result", "link": "https://example.org/brand-new", "snippet": "Full new source snippet"})
         expected_rows = deepcopy(rows)
         with patch.object(self.store, "get_message_by_id_and_message_id", AsyncMock(side_effect=OSError("native DB unavailable"))):
             retained = json.loads(await search(query="new complete model-chosen query"))
         self.assertEqual([{key: row[key] for key in ("title", "link", "snippet")} for row in retained], expected_rows)
-        self.assertFalse(retained[-1]["fetch_allowed"])
+        self.assertNotIn("fetch_allowed", retained[-1])
         rows.pop()
         self.assertTrue(self.request.state._corp_anonymizer_source_error)
         self.assertEqual(self.request.state._corp_anonymizer_urls, original_scope)
@@ -958,19 +1053,21 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
         # Fill the remaining scope with a separate valid historical producer:
         # each existing receipt stays under its unchanged 64 KiB cap.
         current_urls = set(self.request.state._corp_anonymizer_urls)
-        prior_rows = [{"link": "https://example.net/prior/" + str(n)} for n in range(512 - len(current_urls))]
-        prior_text = json.dumps(prior_rows)
-        prior_hashes = {hashlib.sha256(row["link"].encode()).hexdigest() for row in prior_rows}
         own = deepcopy(self.request.state._corp_anonymizer_native_producers[id(self.metadata)]["receipt"])
-        own["producer"]["call_id"] = ROOT_CHAT
-        prior = protocol.sign_anonymizer_receipt(SECRET, {**own, "url_hashes": sorted(prior_hashes),
-            "executions": {ROOT_CHAT: {"name": "search_web", "kind": "research_search",
-                "arguments_sha256": protocol.execution_arguments_digest({"query": "previous native query"}),
-                "text_sha256": hashlib.sha256(prior_text.encode()).hexdigest(), "url_hashes": sorted(prior_hashes)}}})
-        retain("search_web", {"query": "previous native query"}, prior_text)
-        async with self.store.edit_message_output(CHAT, ANSWER) as message:
-            message["meta"][issuer.RECEIPT_META_KEY].append(prior)
-            message["output"] = deepcopy(outputs)
+        for batch, producer_id in enumerate((ROOT_CHAT, OTHER)):
+            prior_rows = [{"link": "https://example.net/prior/" + str(n)} for n in range(batch * 256, (batch + 1) * 256)]
+            prior_text = json.dumps(prior_rows)
+            prior_hashes = {hashlib.sha256(row["link"].encode()).hexdigest() for row in prior_rows}
+            own["producer"]["call_id"] = producer_id
+            args = {"query": "previous native query " + str(batch)}
+            prior = protocol.sign_anonymizer_receipt(SECRET, {**own, "url_hashes": sorted(prior_hashes),
+                "executions": {producer_id: {"name": "search_web", "kind": "research_search",
+                    "arguments_sha256": protocol.execution_arguments_digest(args),
+                    "text_sha256": hashlib.sha256(prior_text.encode()).hexdigest(), "url_hashes": sorted(prior_hashes)}}})
+            retain("search_web", args, prior_text)
+            async with self.store.edit_message_output(CHAT, ANSWER) as message:
+                message["meta"][issuer.RECEIPT_META_KEY].append(prior)
+                message["output"] = deepcopy(outputs)
         replay["messages"] = [*before["messages"], *native["sanitize_tool_pairs"](
             native["process_messages_with_output"]([self.normalized[(CHAT, ANSWER)]], reasoning_format="responses"))]
         full = await issuer.native_history_context(replay, SimpleNamespace(state=SimpleNamespace()), self.user, CHAT, SECRET)
@@ -981,7 +1078,7 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(issuer, "native_fetch_with_links", AsyncMock(return_value=deepcopy(new_page))):
             last = await fetch(url=rows[0]["link"])
         self.assertEqual(json.loads(last)["content"], new_page["content"])
-        self.assertEqual(json.loads(last)["links"], [])
+        self.assertEqual(json.loads(last)["links"], new_page["links"])
         self.assertFalse(getattr(self.request.state, "_corp_anonymizer_source_error", False))
         retain("fetch_url", {"url": rows[0]["link"]}, last)
         async with self.store.edit_message_output(CHAT, ANSWER) as message:
@@ -993,7 +1090,7 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(final["url_hashes"] == full["url_hashes"], "All 512 source-backed URL hashes must survive cold replay")
         self.assertEqual(replay, unchanged)
         receipts = self.normalized[(CHAT, ANSWER)]["meta"][issuer.RECEIPT_META_KEY]
-        stored = next(item for item in receipts if item["producer"]["call_id"] != ROOT_CHAT)
+        stored = next(item for item in receipts if item["producer"]["call_id"] not in {ROOT_CHAT, OTHER})
         self.assertIn(hashlib.sha256(last.encode()).hexdigest(), {item["text_sha256"] for item in stored["executions"].values()})
 
     async def test_source_checkpoint_survives_cancel_and_a_fresh_http_request(self):

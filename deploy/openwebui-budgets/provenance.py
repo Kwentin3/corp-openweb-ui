@@ -474,7 +474,7 @@ def validate_anonymizer_context(value: dict) -> dict:
             # signed-token total bound applies; never truncate their bytes.
             _check(isinstance(call_id, str) and 0 < len(call_id) <= MAX_PROVENANCE_TOKEN_BYTES and all(ord(c) >= 32 for c in call_id))
             _check(isinstance(descriptor, dict))
-            if descriptor.get("kind") == "research_search":
+            if descriptor.get("kind") in {"research_search", "research_fetch"}:
                 _check(set(descriptor) == {"kind", "text_sha256"})
                 _sha256(descriptor["text_sha256"])
                 continue
