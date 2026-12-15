@@ -1479,6 +1479,44 @@ class SourceFieldTest(unittest.TestCase):
             SourceFieldContextEnhancer().enhance_using_context(text, [raw, *observed], artifacts, recognizers)
             self.assertEqual((raw.start, raw.end), before)
 
+    def test_company_requisites_bridge_declares_roles_before_weak_ner_can_seed_forms(self):
+        company = 'АО «Учебный блок»'
+        text = f'{company} (ИНН 1234567890), в дальнейшем Подрядчик, согласовало условия. Подрядчик поручает подготовку. Контакт Подрядчика: Серов Виктор Семёнович.'
+        morph = next(r.morph for r in self.analyzer.registry.recognizers if r.name == "NatashaAddressRecognizer")
+        metadata = [f for f in source_fields(text, morph) if f.kind == "METADATA"]
+        self.assertEqual([text[f.start:f.end] for f in metadata], ["Подрядчик", "Подрядчик", "Подрядчика"])
+        for entity in ("PERSON", "LOCATION", "ORGANIZATION"):
+            raw = [self.native_result(text, company, "ORGANIZATION", "SpacyRecognizer")]
+            raw.extend(RecognizerResult(entity, f.start, f.end, .85,
+                recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: "SpacyRecognizer"}) for f in metadata)
+            private = self.native_result(text, "Серов Виктор Семёнович", "PERSON", "SpacyRecognizer")
+            output = SourceFieldContextEnhancer().enhance_using_context(text, [*raw, private], None, self.analyzer.registry.recognizers)
+            self.assertIn(private, output)
+            self.assertFalse(any(r.start < f.end and f.start < r.end for r in output for f in metadata))
+
+    def test_native_instrumental_organization_references_share_declared_role_owner(self):
+        company = 'АО «Исполнитель»'
+        text = f'{company} и ООО «Учебный контур» подписали соглашение. Продавцом является первая компания, Покупателем — вторая. Покупатель поручает подготовку. Представитель Покупателя подписал акт. Документы Исполнителя проверены.'
+        morph = next(r.morph for r in self.analyzer.registry.recognizers if r.name == "NatashaAddressRecognizer")
+        metadata = [f for f in source_fields(text, morph) if f.kind == "METADATA"]
+        self.assertEqual([text[f.start:f.end] for f in metadata], ["Продавцом", "Покупателем", "Покупатель", "Покупателя"])
+        raw = [self.native_result(text, company, "ORGANIZATION", "SpacyRecognizer")]
+        raw.extend(RecognizerResult("PERSON", f.start, f.end, .85,
+            recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: "SpacyRecognizer"}) for f in metadata)
+        output = SourceFieldContextEnhancer().enhance_using_context(text, raw, None, self.analyzer.registry.recognizers)
+        self.assertFalse(any(r.start < f.end and f.start < r.end for r in output for f in metadata))
+        start = text.index("Исполнителя")
+        self.assertTrue(any(r.start == start and r.end == start + len("Исполнителя") for r in output))
+
+    def test_declared_public_role_does_not_inherit_an_earlier_weak_private_paradigm(self):
+        text = 'Поставщика упомянули ранее. АО «Учебный контур», в дальнейшем Поставщик, согласовало условия. Документы переданы Поставщиком.'
+        for entity in ("PERSON", "LOCATION", "ORGANIZATION"):
+            weak = self.native_result(text, "Поставщика", entity, "SpacyRecognizer")
+            output = SourceFieldContextEnhancer().enhance_using_context(text, [weak], None, self.analyzer.registry.recognizers)
+            self.assertIn(weak, output)
+            start = text.index("Поставщиком")
+            self.assertFalse(any(r.start < start + len("Поставщиком") and start < r.end for r in output))
+
     def test_greeting_fact_before_newline_cannot_clip_the_real_surname(self):
         first_line, surname = "Уважаемый Виктор Леонидович", "Громов"
         text = f"{first_line}\n{surname}.\nПрошу передать комплект."
@@ -2182,6 +2220,62 @@ class PublicBusinessSpansTest(unittest.TestCase):
             private = self.native(text, "Заказчика", entity, owner)
             with self.subTest(entity=entity, owner=owner):
                 self.assertIn(private, self.enhance(text, [private]))
+
+    def test_role_definition_and_obligation_are_native_public_context(self):
+        text = "Договорная роль обозначается Получатель. Получатель обязан принять комплект. Громов Виктор Леонидович подтвердил получение."
+        first = self.native(text, "Получатель")
+        second = self.native(text, "Получатель", last=True)
+        person = self.native(text, "Громов Виктор Леонидович")
+        output = self.enhance(text, [first, second, person])
+        self.assertNotIn(first, output)
+        self.assertNotIn(second, output)
+        self.assertIn(person, output)
+
+    def test_transfer_clause_public_bounds_cover_only_party_tokens(self):
+        text = "Поставщик передаёт документы Громову Виктору Леонидовичу Покупателю."
+        supplier = self.native(text, "Поставщик")
+        buyer = self.native(text, "Покупателю", "LOCATION")
+        person = self.native(text, "Громову Виктору Леонидовичу")
+        before = (person.start, person.end)
+        output = self.enhance(text, [supplier, buyer, person])
+        self.assertNotIn(supplier, output)
+        self.assertNotIn(buyer, output)
+        self.assertIn(person, output)
+        self.assertEqual((person.start, person.end), before)
+
+    def test_accepted_private_role_word_keeps_its_forms_without_reclassifying_it(self):
+        text = "Оплату принимает Заказчик. Со стороны Заказчика действует Громов Виктор Леонидович. Документы выданы Заказчику."
+        private = self.native(text, "Заказчик", "PERSON")
+        person = self.native(text, "Громов Виктор Леонидович")
+        output = self.enhance(text, [private, person])
+        for value in ("Заказчик", "Заказчика", "Заказчику"):
+            start = text.index(value)
+            self.assertTrue(any(r.start == start and r.end == start + len(value)
+                                and r.entity_type == "PERSON" for r in output))
+        text = "Заказчик обязан передать комплект. Документы выданы Заказчику."
+        rejected = self.native(text, "Заказчик")
+        self.assertEqual(self.enhance(text, [rejected]), [])
+
+    def test_role_named_company_does_not_disable_a_different_public_role(self):
+        company = 'АО «Исполнитель»'
+        text = f"{company} подтвердило запрос. Исполнитель обязан передать комплект. Заказчик обязан принять комплект."
+        organization = self.native(text, company, "ORGANIZATION")
+        private = self.native(text, "Исполнитель", last=True)
+        public = self.native(text, "Заказчик")
+        output = self.enhance(text, [organization, private, public])
+        self.assertIn(organization, output)
+        self.assertTrue(any(r.start == private.start and r.end == private.end for r in output))
+        self.assertNotIn(public, output)
+
+    def test_private_forms_keep_source_capitalization_and_do_not_expand_generic_roles(self):
+        for private_word, private_form in (("Клиент", "Клиентом"), ("КЛИЕНТ", "КЛИЕНТОМ")):
+            text = f"Получатель платежа — {private_word}. Документы подписаны {private_form}. Сведения получены клиентом при использовании услуги."
+            private = self.native(text, private_word)
+            output = self.enhance(text, [private])
+            start = text.index(private_form)
+            self.assertTrue(any(r.start == start and r.end == start + len(private_form) for r in output))
+            generic = text.index("клиентом")
+            self.assertFalse(any(r.start < generic + len("клиентом") and generic < r.end for r in output))
 
     def test_ruler_leaves_crossing_entities_and_unlabelled_organizations_intact(self):
         text = "Представитель Перевозчика Громов Виктор Леонидович"

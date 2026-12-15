@@ -9,9 +9,9 @@ from dataclasses import dataclass
 import csv
 import re
 
-from razdel import sentenize
+from razdel import sentenize, tokenize
 
-from presidio_analyzer import EntityRecognizer, PatternRecognizer, RecognizerResult
+from presidio_analyzer import EntityRecognizer, Pattern, PatternRecognizer, RecognizerResult
 from presidio_analyzer.context_aware_enhancers import ContextAwareEnhancer
 from presidio_analyzer.predefined_recognizers import PhoneRecognizer
 
@@ -86,7 +86,7 @@ PARTY_ROLE = r"(?:" + "|".join(PARTY_ROLES) + r")"
 # An unknown owner, quoted name or lowercase place stays part of the value.
 ADDRESS_SLOT = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS_INTRODUCER})(?:[ \t]+{PARTY_ROLE}[ \t]*:[ \t]*|[ \t]*:[ \t]*|[ \t]+)")
 PARTY_ALIAS = re.compile(rf"(?i){QUOTED_COMPANY.pattern}[ \t]*\([ \t]*далее[ \t]*[—–-][ \t]*(?P<role>{PARTY_ROLE})[ \t]*\)")
-PARTY_NAMED = re.compile(rf"(?i){QUOTED_COMPANY.pattern}[ \t]*,[ \t]*(?:именуем(?:ый|ая|ое|ые)[ \t]+(?:(?:далее|в[ \t]+дальнейшем)[ \t]+)?|далее[ \t]+)(?P<role>{PARTY_ROLE})(?=[ \t]*(?:[,.;)]|$))")
+PARTY_NAMED = re.compile(rf"(?i){QUOTED_COMPANY.pattern}(?:[ \t]*\([^()\r\n]*\))?[ \t]*,[ \t]*(?:именуем(?:ый|ая|ое|ые)[ \t]+(?:(?:далее|в[ \t]+дальнейшем)[ \t]+)?|(?:далее|в[ \t]+дальнейшем)[ \t]+)(?P<role>{PARTY_ROLE})(?=[ \t]*(?:[,.;)]|$))")
 REQUISITES = re.compile(rf"(?i)(?<!\w)реквизиты[ \t]+{PARTY_ROLE}[ \t]*:")
 IDENTIFIER = r"[^\W_]+(?:[-/.][^\W_]+)*"
 DOCUMENT_LINE = re.compile(rf"^[ \t]*(?!{LEGAL_FORM}(?!\w))[А-ЯЁA-Z][А-ЯЁA-Z \t-]{{1,79}}[ \t]+№[ \t]*(?P<id>{IDENTIFIER})(?!\w)")
@@ -114,6 +114,13 @@ def configure_public_business_spans(nlp):
         [{"LOWER": {"IN": ["на", "со", "с"]}}, {"LOWER": {"IN": ["складе", "склада"]}}, role],
     ]
     ruler.add_patterns([{"label": "ROLE_CONTEXT", "pattern": pattern} for pattern in patterns])
+    # These clauses declare only their party tokens as public. The intervening
+    # goods, names and places keep their own private bounds and native results.
+    ruler.add_patterns([
+        {"label": "PARTY_PREDICATE", "pattern": [role, {"LOWER": {"IN": ["обязан", "обязана", "обязано", "обязаны", "должен", "должна", "должно", "должны", "вправе"]}}]},
+        {"label": "PARTY_TRANSFER", "pattern": [role, {"LOWER": {"REGEX": r"^(?:переда|направля|предоставля|поставля|возвраща)[а-яё]+$"}}, {"IS_ALPHA": True, "OP": "+"}, role]},
+        {"label": "PARTY_DEFINITION", "pattern": [{"LOWER": {"IN": ["роль", "роли"]}}, {"LOWER": {"IN": ["называется", "называются", "обозначается", "обозначаются", "именуется", "именуются"]}}, role]},
+    ])
     # A type/purpose alone is ambiguous. A title additionally needs its printed
     # document number, date or reporting period and the first source position.
     document = [
@@ -147,15 +154,27 @@ class Field:
     declared: bool = False
 
 
-def _public_business_fields(text, nlp_artifacts):
+def _public_business_fields(text, nlp_artifacts, private_bounds=()):
     doc = getattr(nlp_artifacts, "tokens", None)
     if not hasattr(doc, "spans"):
         return []
-    return [Field(span.label_, span.start_char, span.end_char, span.start_char)
-            for span in doc.spans.get("public_business", ())
-            if span.label_ == "ROLE_CONTEXT" or (
-                span.label_ == "DOCUMENT_HEADER" and not text[:span.start_char].strip()
-                and "\n" not in span.text)]
+    fields = []
+    declared = []
+    for span in doc.spans.get("public_business", ()):
+        if span.label_ == "ROLE_CONTEXT" or (span.label_ == "DOCUMENT_HEADER"
+                and not text[:span.start_char].strip() and "\n" not in span.text):
+            fields.append(Field(span.label_, span.start_char, span.end_char, span.start_char))
+        for index in {"PARTY_PREDICATE": (0,), "PARTY_TRANSFER": (0, -1), "PARTY_DEFINITION": (-1,)}.get(span.label_, ()):
+            token = span[index]
+            end = token.idx + len(token)
+            if span.label_ == "PARTY_DEFINITION":
+                if not any(a < end and token.idx < b for a, b in private_bounds):
+                    fields.append(Field("METADATA", token.idx, end, token.idx))
+                    declared.append((token.text, end))
+            else:
+                fields.append(Field("ROLE_CONTEXT", token.idx, end, token.idx))
+    fields.extend(_declared_role_uses(text, declared))
+    return fields
 
 
 # Immediate decoded keys use the same field owner as signed source values.
@@ -442,11 +461,56 @@ def _starts_field(text, header, sentences, *, line_start=True):
     return sentence is not None and not text[sentence.start:header].strip(" \t-*#")
 
 
+def _instrumental_role_declarations(text, morph):
+    """Native instrumental/copula role grammar; no participant identity mapping."""
+    if morph is None:
+        return []
+    declared = []
+    for sentence in sentenize(text):
+        tokens = list(tokenize(sentence.text))
+        organization_reference = False
+        for index, token in enumerate(tokens[:-2]):
+            if not re.fullmatch(PARTY_ROLE, token.text, re.I):
+                continue
+            relation = tokens[index + 1].text
+            if relation not in {"—", "–", "-"} and not any(
+                    p.normal_form in {"быть", "являться"} for p in morph.parse(relation)):
+                continue
+            if not any(p.tag.case == "ablt" and re.fullmatch(PARTY_ROLE, p.normal_form, re.I)
+                       for p in morph.parse(token.text)):
+                continue
+            target = tokens[index + 2]
+            company = QUOTED_COMPANY.match(sentence.text, target.start)
+            ordinal = any("Anum" in p.tag for p in morph.parse(target.text))
+            noun = tokens[index + 3] if index + 3 < len(tokens) else None
+            explicit = company is not None or (ordinal and noun is not None
+                and _word_role(noun.text, morph)[0] == "ORGANIZATION")
+            # An omitted coordinated noun retains the same sentence's explicit
+            # organization reference, without resolving first/second identities.
+            if explicit or ordinal and organization_reference:
+                start = sentence.start + token.start
+                declared.append((start, sentence.start + token.stop))
+                organization_reference = True
+    return declared
+
+
+def _declared_role_uses(text, declared_roles):
+    fields = []
+    for expression in PARTY_ROLES:
+        starts = [end for role, end in declared_roles if re.fullmatch(expression, role, re.I)]
+        if starts:
+            for use in re.finditer(rf"(?<![\w-]){expression}(?![\w-])", text, re.I):
+                if use.start() >= min(starts):
+                    fields.append(Field("METADATA", use.start(), use.end(), use.start()))
+    return fields
+
+
 def _metadata_fields(text, lines, fields, table_rows, morph=None):
     """Exact local public syntax; never a whole-line/value allow-list."""
     output = []
     declared_roles = []
     typed = [f for f in fields if f.kind in {"PERSON", "ORGANIZATION", "LOCATION", "SENSITIVE"}]
+    quoted = list(QUOTED_COMPANY.finditer(text))
     first = next((line.start() for line in lines if line.group().strip()), None)
     for index, line in enumerate(lines):
         body = line.group().rstrip("\r\n")
@@ -469,7 +533,14 @@ def _metadata_fields(text, lines, fields, table_rows, morph=None):
         for alias in [*PARTY_ALIAS.finditer(body), *PARTY_NAMED.finditer(body)]:
             start, end = line.start() + alias.start("role"), line.start() + alias.end("role")
             output.append(Field("METADATA", start, end, start))
-            if not any(owner.start < end and start < owner.end for owner in typed):
+            if (not any(owner.start < end and start < owner.end for owner in typed)
+                    and not any(owner.start() < end and start < owner.end() for owner in quoted)):
+                declared_roles.append((text[start:end], end))
+        for left, right in _instrumental_role_declarations(body, morph):
+            start, end = line.start() + left, line.start() + right
+            output.append(Field("METADATA", start, end, start))
+            if (not any(owner.start < end and start < owner.end for owner in typed)
+                    and not any(owner.start() < end and start < owner.end() for owner in quoted)):
                 declared_roles.append((text[start:end], end))
         for header in REQUISITES.finditer(body):
             end = line.start() + header.end()
@@ -493,13 +564,7 @@ def _metadata_fields(text, lines, fields, table_rows, morph=None):
             label = text[field.header:field.start].strip(" \t:№—–")
             if re.fullmatch(PARTY_ROLE, label, re.I):
                 declared_roles.append((label, field.end))
-    for expression in PARTY_ROLES:
-        starts = [end for role, end in declared_roles if re.fullmatch(expression, role, re.I)]
-        if starts:
-            for use in re.finditer(rf"(?<![\w-]){expression}(?![\w-])", text, re.I):
-                if use.start() >= min(starts):
-                    output.append(Field("METADATA", use.start(), use.end(), use.start()))
-    quoted = list(QUOTED_COMPANY.finditer(text))
+    output.extend(_declared_role_uses(text, declared_roles))
     return [f for f in output if not any(owner.start < f.end and f.start < owner.end for owner in typed)
             and not any(owner.start() < f.end and f.start < owner.end() for owner in quoted)]
 
@@ -960,15 +1025,29 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
     def enhance_using_context(self, text, raw_results, nlp_artifacts, recognizers, context=None):
         morph = next((r.morph for r in recognizers if r.name == "NatashaAddressRecognizer"), None)
         fields = source_fields(text, morph)
-        public = _public_business_fields(text, nlp_artifacts)
+        neural = {"SpacyRecognizer", "SlovnetRecognizer"}
+        private_bounds = [(f.start, f.end) for f in fields if f.kind in {"PERSON", "ORGANIZATION", "LOCATION", "SENSITIVE"}]
+        private_bounds.extend((m.start(), m.end()) for m in QUOTED_COMPANY.finditer(text))
+        private_bounds.extend((r.start, r.end) for r in raw_results if _known_result(r) or
+            (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY) not in neural)
+        public = _public_business_fields(text, nlp_artifacts, private_bounds)
+        declared_public = {expression for expression in PARTY_ROLES if any(
+            f.kind == "METADATA" and re.fullmatch(expression, text[f.start:f.end], re.I) for f in [*fields, *public])}
         company_bounds = [(r.start, r.end) for r in raw_results if r.entity_type in {"ORGANIZATION", "ORG"}]
-        company_bounds.extend((f.start, f.end) for f in fields if f.kind == "ORGANIZATION")
+        strong_company_bounds = [(f.start, f.end) for f in fields if f.kind == "ORGANIZATION"]
+        strong_company_bounds.extend((m.start(), m.end()) for m in QUOTED_COMPANY.finditer(text))
+        strong_company_bounds.extend((r.start, r.end) for r in raw_results
+            if r.entity_type in {"ORGANIZATION", "ORG"} and (_known_result(r) or
+                (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY) not in neural))
+        company_bounds.extend(strong_company_bounds)
         # A company can itself be named after a party role. Keep all such
         # ambiguous role mentions private, including inflected bare repeats;
         # do not invent a second source-name/identity resolver.
-        role_named_company = any(re.search(rf"(?<![\w-]){PARTY_ROLE}(?![\w-])", text[start:end], re.I)
-                                 for start, end in company_bounds)
-        fields.extend(f for f in public if f.kind != "ROLE_CONTEXT" or not role_named_company)
+        private_roles = {expression: "ORGANIZATION" for expression in PARTY_ROLES if any(
+            re.search(rf"(?<![\w-]){expression}(?![\w-])", text[start:end], re.I)
+            for start, end in (strong_company_bounds if expression in declared_public else company_bounds))}
+        fields.extend(f for f in public if f.kind != "ROLE_CONTEXT" or not any(
+            re.search(rf"(?<![\w-]){expression}(?![\w-])", text[f.start:f.end], re.I) for expression in private_roles))
         metadata = [f for f in fields if f.kind in METADATA_KINDS]
         known = {id(r) for r in raw_results if _known_result(r)}
         affected = [(r.start, r.end) for r in raw_results if id(r) not in known
@@ -1201,4 +1280,35 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                 continue
             if result.end > result.start:
                 results.append(result)
+        # An already accepted private party word remains private in its printed
+        # grammatical forms. Derive this only after public/field decisions, so
+        # a rejected role false positive cannot seed new private candidates.
+        # Preserve its supplied entity; this is no company/person classifier.
+        for result in results:
+            if result.entity_type in {"PERSON", "ORGANIZATION", "LOCATION", "PER", "ORG", "LOC"}:
+                for expression in PARTY_ROLES:
+                    if re.fullmatch(expression, text[result.start:result.end].strip(), re.I):
+                        owner = (result.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY)
+                        if (expression in declared_public and owner in neural and not _known_result(result)
+                                and not any(a <= result.start and result.end <= b for a, b in private_bounds)):
+                            continue
+                        private_roles.setdefault(expression, result.entity_type)
+        occupied = {(r.start, r.end, r.entity_type) for r in results}
+        for expression, entity in private_roles.items():
+            source_values = [m.group() for start, end in company_bounds
+                             for m in re.finditer(rf"(?<![\w-]){expression}(?![\w-])", text[start:end], re.I)]
+            source_values.extend(text[r.start:r.end].strip() for r in results
+                                 if re.fullmatch(expression, text[r.start:r.end].strip(), re.I))
+            # Keep the literal owner's printed capitalization. A private/name
+            # «Клиент» must not seed the generic lowercase word «клиентом».
+            forms = {expression.upper() if value.isupper() else
+                     expression[0].upper() + expression[1:] if value[0].isupper() else expression
+                     for value in source_values}
+            repeated = PatternRecognizer(name="KnownSourceValues", supported_entity=entity, supported_language="ru",
+                patterns=[Pattern("private source party forms", rf"(?<![\w-]){form}(?![\w-])", 1.0) for form in forms],
+                global_regex_flags=0).analyze(text, [entity], nlp_artifacts)
+            for result in repeated:
+                if (result.start, result.end, entity) not in occupied:
+                    result.recognition_metadata = {RecognizerResult.RECOGNIZER_NAME_KEY: "KnownSourceValues"}
+                    results.append(result)
         return results
