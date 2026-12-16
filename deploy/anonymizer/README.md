@@ -25,7 +25,7 @@ Prepare replacements in root-owned versioned directories under
 `/opt/corp-anonymizer/venvs/`, using native venv/pip and an installation report.
 The selector may be a symlink to the chosen environment. Do not update an
 environment while its worker is using it. Stop the service before changing
-source and environment selectors together; retain the previous environment
+either selector; switch both only when both reviewed inputs change. Retain the previous environment
 and both selectors for rollback. An older installation with a real `venv`
 directory must preserve that directory before introducing the symlink.
 
@@ -58,6 +58,25 @@ Install the three checked-in unit files into `/etc/systemd/system/`, run
 and `systemctl enable --now anonymizer.service anonymizer-health.timer`.
 The unit defaults to three sync workers, one thread each, within the unchanged
 4 GiB/2 CPU/96-task limits and Gunicorn timeout 30/grace 5 seconds.
+
+On **2026-12-16**, a separately approved source-only update selected
+`462cbf99` / field `8ee909b2…`, retaining address `e23322ab…`, the DAWG2
+environment, unit `71738d6c…` and the same three workers/2 CPU/4 GiB/96 tasks.
+Only the existing field context and its tests changed. The two saved HTTPS
+POSTs returned exact accepted JSON: first10 **17.582837 s / 519 spans**,
+known90 **8.750692 s / 1111 spans**. Same-worker warmth was not established;
+this is not whole-main, p95 or three-employee acceptance. The prior f582
+three-worker installation is the immediate fallback; neither its environment
+selector nor the unit was rewritten. No daemon reload or model installation
+was needed. The finite controller, task staging and both SSH clients are
+closed; the updated detector remains running. Source/quality and the changed
+large-PDF path were qualified on HOME before this update. The existing native
+field fixes preserve declared ordinary party roles without weakening complete
+company names or externally known values. Portal privacy remains disabled.
+
+The front-end administrator has since confirmed the DNS/HTTPS entry and owns
+its certificate renewal. That does not describe the internal backhop or add
+an additional inferred proxy to the architecture.
 
 On **2026-12-15**, an explicitly approved native NN pilot installed source
 `f5829962` / address `e23322ab…`, the prepared DAWG2 environment and the
@@ -95,8 +114,9 @@ Any later explicitly approved pilot update must verify the current source/
 environment selectors and service UID, reuse the retained prepared DAWG2
 environment and read-only models without installs, and preserve its previous
 source, environment and unit alongside the retained two-worker rollback assets.
-Stop the service before the two atomic selector changes, then reload the
-reviewed unit and check authenticated HTTPS and source/reply pins. A failed
+Stop the service before the reviewed selector changes; preserve unchanged
+selectors and reload only a changed reviewed unit. Check authenticated HTTPS
+and source/reply pins. A failed
 health, pin, reply or service check calls for rollback through the same native
 service. CI remains mandatory; a billing
 lock is not a waiver or permission to merge or activate the portal guardrail.

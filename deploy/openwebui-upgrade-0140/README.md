@@ -4,12 +4,12 @@ Uses the existing scripts/goal584-budget-proof/build_office_profile.py.
 Official source: f8e9e6cef585b4bb83029d717ac4bef47ddb2a28.
 Official runtime and its immutable digest are pinned in runtime.Dockerfile;
 the base uses Python 3.12. Native frontend build uses the existing pinned Node 22.
-The frontend recipe retains native prebuild verification, Pyodide fetch and
-Vite's npm package-version input, then invokes native Vite directly. Its explicit
-5632 MiB heap is one bounded step after the observed 5120 MiB V8 heap exhaustion;
-the 6912 MiB build limit is unchanged. Source maps were already disabled and
-remain disabled. This step does not guarantee resource fit; another failure
-requires a resource decision. The artifact receipt records the actual command.
+The frontend runs native npm run build. The pinned package owns crypto prebuild
+verification, Pyodide fetch, npm version variables and its 12 GiB Vite heap.
+The profile creates no RAM or swap resources; the operator must prepare an
+admitted Linux builder with sufficient memory/swap before running it. The
+artifact receipt records the actual command. Existing disabled source maps and
+all source, dependency and image pins are preserved.
 
 The existing builder requires a clean committed source and an independently
 prepared Linux runner/Buildx owner. Supply its existing --builder/--docker-config,

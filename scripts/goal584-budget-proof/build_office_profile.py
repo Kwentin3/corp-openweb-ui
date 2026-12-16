@@ -14,7 +14,7 @@ import tarfile
 
 UPSTREAM = 'f8e9e6cef585b4bb83029d717ac4bef47ddb2a28'
 NODE = 'node:22-alpine3.20@sha256:2289fb1fba0f4633b08ec47b94a89c7e20b829fc5679f9b7b298eaa2f1ed8b7e'
-NODE_OPTIONS = '--max-old-space-size=5632'
+NODE_OPTIONS = ''  # The pinned npm build script owns its native 12 GiB Vite heap.
 INPUTS = ('deploy/openwebui-upgrade-0140', 'deploy/openwebui-patches/media-upload-v0.14.0',
     'deploy/openwebui-patches/tool-context-v0.14.0', 'deploy/openwebui-patches/provider-context-v0.14.0',
     'services/officecli-openapi-proof', 'deploy/openwebui-patches/status-position-v0.14.0',
@@ -155,7 +155,7 @@ def main(work, receipt, webui_only=False, builder=None, docker_config=None):
     with tarfile.open(artifact, 'w') as bundle:
         bundle.add(frontend / 'build', arcname='build')
     write(frontend / 'frontend-artifact-receipt.json', {'upstream_version': '0.14.0', 'upstream_commit': UPSTREAM,
-        'build_identity': identity, 'native_build_command': 'npm run prebuild && npm run pyodide:fetch && node --max-old-space-size=5632 node_modules/vite/bin/vite.js build', 'source_archive_sha256': sha(upstream_archive),
+        'build_identity': identity, 'native_build_command': 'npm run build', 'source_archive_sha256': sha(upstream_archive),
         'input_receipt_sha256': sha(work / 'build-inputs.json'), 'frontend_sources_sha256': sha(work / 'frontend-sources.json'),
         'status_patch_manifest_sha256': sha(status / 'manifest.json'),
         'artifact_sha256': sha(artifact), 'build_files': len(files), 'build_uncompressed_bytes': sum(v['bytes'] for v in files.values()),
