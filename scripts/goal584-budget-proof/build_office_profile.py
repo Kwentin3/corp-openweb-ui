@@ -155,7 +155,7 @@ def main(work, receipt, webui_only=False, builder=None, docker_config=None):
     with tarfile.open(artifact, 'w') as bundle:
         bundle.add(frontend / 'build', arcname='build')
     write(frontend / 'frontend-artifact-receipt.json', {'upstream_version': '0.14.0', 'upstream_commit': UPSTREAM,
-        'build_identity': identity, 'native_build_command': 'npm run build', 'source_archive_sha256': sha(upstream_archive),
+        'build_identity': identity, 'native_build_command': 'npm run prebuild && npm run pyodide:fetch && node --max-old-space-size=5120 node_modules/vite/bin/vite.js build', 'source_archive_sha256': sha(upstream_archive),
         'input_receipt_sha256': sha(work / 'build-inputs.json'), 'frontend_sources_sha256': sha(work / 'frontend-sources.json'),
         'status_patch_manifest_sha256': sha(status / 'manifest.json'),
         'artifact_sha256': sha(artifact), 'build_files': len(files), 'build_uncompressed_bytes': sum(v['bytes'] for v in files.values()),

@@ -55,7 +55,7 @@ class RuntimeContextPackaging(unittest.TestCase):
             'upstream_version': '0.14.0',
             'upstream_commit': 'f8e9e6cef585b4bb83029d717ac4bef47ddb2a28',
             'build_identity': self.identity,
-            'native_build_command': 'npm run build',
+            'native_build_command': 'npm run prebuild && npm run pyodide:fetch && node --max-old-space-size=5120 node_modules/vite/bin/vite.js build',
             'source_archive_sha256': 'b' * 64,
             'input_receipt_sha256': 'c' * 64,
             'frontend_sources_sha256': 'd' * 64,

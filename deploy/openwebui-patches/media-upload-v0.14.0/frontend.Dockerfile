@@ -13,9 +13,16 @@ RUN node /media-overlay/verify_frontend.mjs /app \
 RUN ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm ci --force
 ENV APP_BUILD_HASH=${BUILD_HASH}
 ENV APP_BUILD_CHANNEL=stable
+# Native Vite reads the package version from the npm lifecycle environment.
+ENV npm_package_version=0.14.0
 ARG NODE_OPTIONS=""
 ENV NODE_OPTIONS=${NODE_OPTIONS}
-RUN node --version && npm --version && npm run build
+# Keep the native prebuild/fetch/Vite pipeline; its npm build script hard-codes
+# a 12288 MiB heap. Use the existing 5120 MiB heap within the 6912 MiB build cap.
+RUN node --version && npm --version \
+    && npm run prebuild \
+    && npm run pyodide:fetch \
+    && node --max-old-space-size=5120 node_modules/vite/bin/vite.js build
 
 FROM scratch AS export
 COPY --from=frontend /app/build /build
