@@ -226,3 +226,232 @@ class NativeOfficeInstructionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NativePreloadTests(unittest.TestCase):
+    """Current native owner -> signed source -> real Session raw barrier."""
+    def fixtures(self, *, readable=True, active=True, native_version="0.14.0", assistant=False,
+                 original=True, content=CONTENT):
+        import json
+        native = ModuleType("open_webui.tools.builtin")
+        skills = ModuleType("open_webui.models.skills")
+        env = ModuleType("open_webui.env")
+        middleware = ModuleType("open_webui.utils.middleware")
+        env.VERSION = native_version
+        row = SimpleNamespace(id="artifact-workflow", name="Private Иван Петров",
+                              description="Private Иван Петров", is_active=active, version_id=VERSION)
+        async def get_skills(**kwargs):
+            self.assertEqual(kwargs, {"user_id": "reader"})
+            return [row] if readable else []
+        skills.Skills = SimpleNamespace(get_skills=get_skills)
+        async def view_skill(id, __request__, __user__, __metadata__):
+            self.assertEqual((id, __user__["id"]), (row.id, "reader"))
+            __metadata__["chat_context"]["skill_versions"][id] = VERSION
+            return json.dumps({"id": id, "name": row.name, "content": content,
+                               "next_offset": None, "files": []}, ensure_ascii=False, separators=(",", ":"))
+        native.view_skill = view_skill
+        def hidden(name, text, arguments="{}"):
+            return [{"type": "function_call", "call_id": "source-" + name,
+                     "name": name, "arguments": arguments},
+                    {"type": "function_call_output", "status": "completed",
+                     "output": [{"type": "input_text", "text": text}]}]
+        async def preload(messages, ids, tool):
+            result = []
+            for id in sorted(ids):
+                result += hidden("view_skill", await tool["callable"](id=id), json.dumps({"id": id}))
+            return result
+        middleware.preload_skills = preload
+        middleware.hidden_tool_result = hidden
+        middleware.get_last_tool_result = lambda messages, name: None
+        package = ModuleType("open_webui.tools")
+        package.builtin = native
+        modules = {"employee_budget_provenance": protocol, "open_webui.env": env,
+            "open_webui.tools": package, "open_webui.tools.builtin": native,
+            "open_webui.models.skills": skills, "open_webui.utils.middleware": middleware}
+        metadata = {"skill_ids": [row.id], "chat_context": {"mentioned_skill_ids": [row.id]}}
+        if assistant:
+            metadata["assistant_message_id"] = VERSION
+        tool = {"type": "builtin", "tool_id": "builtin:view_skill",
+                "callable": view_skill if original else lambda: None}
+        with patch.dict(sys.modules, modules):
+            proofs = asyncio.run(issuer._native_preload_sources({"messages": []}, metadata,
+                SimpleNamespace(), SimpleNamespace(id="reader", role="user"), {"view_skill": tool}))
+        return proofs, json.loads(asyncio.run(view_skill(row.id, None, {"id": "reader"},
+                                  {"chat_context": {"skill_versions": {}}})))
+
+    def gateway(self):
+        import json
+        import copy
+        directory = HERE.parent / "litellm-anonymizer"
+        sys.path.insert(0, str(directory))
+        self.addCleanup(lambda: sys.path.remove(str(directory)))
+        from guardrail import CorporateAnonymizer, _RequestState
+        from anonymizer_context import ContextCache
+        return CorporateAnonymizer, _RequestState, ContextCache
+
+    def state(self, proofs, body, *, historical=None):
+        import json
+        Guard, State, Cache = self.gateway()
+        cache = Cache(b"native-preload-synthetic-secret-at-least32")
+        session, _ = cache.acquire("reader", VERSION)
+        producer = {"call_id": VERSION, "model": "test", "chat_id": VERSION, "message_id": VERSION}
+        for item in body.get("input", []):
+            if item.get("type") == "function_call" and item.get("name") not in {"view_skill", "list_available_skills"}:
+                session.record_call(producer, item["call_id"], item["name"], item["arguments"], item["arguments"])
+        checkpoint = session.checkpoint(producer)
+        fresh = Cache(b"native-preload-synthetic-secret-at-least32")
+        restored, _ = fresh.acquire("reader", VERSION)
+        sources = restored.import_checkpoint(checkpoint, producer)
+        scope = {"schema": 1, "category": "personal", "actor_id": "reader", "context_id": VERSION,
+                 "root_chat_id": VERSION, "chat_id": VERSION, "message_id": VERSION,
+                 "call_id": "new-native-request", "model": "test", "saved_checkpoint": True,
+                 "native_preloads": proofs, "protocol_calls": historical or {}}
+        owner = SimpleNamespace()
+        state = State(restored, scope, fresh, owner,
+            auth_owner=SimpleNamespace(anonymizer_arguments_digest=protocol.execution_arguments_digest))
+        state.api = "responses"
+        state.replay_sources = sources
+        return Guard, state
+
+    def body(self, proofs, value):
+        import json
+        # The private metadata wrapper remains data; only content is static.
+        manifest = '<available_skills>private Иван Петров</available_skills>'
+        result = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        actual = {"list_available_skills": manifest, "view_skill": result}
+        body = {"input": []}
+        for i, piece in enumerate(proofs):
+            args = {} if piece["name"] == "list_available_skills" else {"id": "artifact-workflow"}
+            text = actual[piece["name"]]
+            piece["result_sha256"] = hashlib.sha256(text.encode()).hexdigest()
+            body["input"] += [{"type": "function_call", "name": piece["name"],
+                "call_id": "native-" + str(i), "arguments": json.dumps(args)},
+                {"type": "function_call_output", "call_id": "native-" + str(i), "output": text}]
+        return body
+
+    def test_acl_factory_activation_version_and_same_signed_codec(self):
+        proofs, value = self.fixtures()
+        self.assertEqual([x["name"] for x in proofs], ["list_available_skills", "view_skill"])
+        self.assertEqual(proofs[1]["public_skill"]["content_sha256"], hashlib.sha256(CONTENT.encode()).hexdigest())
+        self.assertEqual(protocol.validate_anonymizer_context({"operations": {}, "url_hashes": [],
+                         "native_preloads": proofs})["native_preloads"], proofs)
+        context = {"operations": {}, "url_hashes": [], "native_preloads": proofs}
+        secret = "synthetic-native-preload-signing-secret-at-least32"
+        token = protocol.encode_call(secret, user_id=VERSION, chat_id=VERSION, answer_id=VERSION,
+            root_chat_id=VERSION, root_answer_id=VERSION, model="test", anonymizer=context)
+        self.assertEqual(protocol.decode_call(token, secret, user_id=VERSION, model="test")["anonymizer"], context)
+        with self.assertRaises(protocol.ProtocolError):
+            protocol.decode_call(token, secret, user_id="62100000-0000-4000-8000-000000000001", model="test")
+        for kwargs in ({"readable": False}, {"active": False}, {"native_version": "0.12.2"},
+                       {"assistant": True}, {"original": False}):
+            with self.subTest(kwargs=kwargs):
+                self.assertEqual(self.fixtures(**kwargs)[0], [])
+
+    def test_exact_native_pair_records_native_origin_and_replays_both_apis(self):
+        import copy
+        proofs, value = self.fixtures()
+        body = self.body(proofs, value)
+        Guard, state = self.state(proofs, body)
+        self.assertEqual(len(Guard._saved_call_slots(body, state)), 2)
+        self.assertTrue(all(x["origin"] == "native_preload" for x in state.protocol_calls.values()))
+        self.assertEqual(len(state.session.raw_calls), 2)
+        # Historical native source uses the signed origin/result, not a new DB proof.
+        replay = {"messages": []}
+        for call, result in zip(body["input"][::2], body["input"][1::2]):
+            replay["messages"] += [{"role": "assistant", "tool_calls": [{"id": call["call_id"],
+                "type": "function", "function": {"name": call["name"], "arguments": call["arguments"]}}]},
+                {"role": "tool", "tool_call_id": call["call_id"], "content": result["output"]}]
+        state.scope["protocol_calls"] = copy.deepcopy(state.protocol_calls)
+        state.scope["native_preloads"] = []
+        self.assertEqual(len(Guard._saved_call_slots(replay, state)), 2)
+
+    def test_unknown_mutated_stale_and_old_id_collision_keep_raw_barrier(self):
+        import copy
+        import json
+        proofs, value = self.fixtures()
+        source = self.body(proofs, value)
+        cases = []
+        changed = copy.deepcopy(source); changed["input"][0]["arguments"] = '{"private":true}'; cases.append((changed, proofs, {}))
+        changed = copy.deepcopy(source); changed["input"][1]["output"] += " changed"; cases.append((changed, proofs, {}))
+        cases.append((source, [], {}))
+        stale = copy.deepcopy(proofs); stale[1]["result_sha256"] = "0" * 64; cases.append((source, stale, {}))
+        for body, signed, old in cases:
+            Guard, state = self.state(signed, body, historical=old)
+            with self.assertRaisesRegex(Exception, "raw"):
+                Guard._saved_call_slots(body, state)
+        # An old Search/Fetch ID cannot become a fresh native Skill call,
+        # even when the attacker copies the exact authorized result.
+        for scoped in (False, True):
+            body = copy.deepcopy(source)
+            body["input"][0]["call_id"] = body["input"][1]["call_id"] = "old-search"
+            old = {"old-search": {"name": "search_web", "arguments_sha256": protocol.execution_arguments_digest({"query": "old"})}} if scoped else {}
+            Guard, state = self.state(proofs, body, historical=old)
+            producer = {"call_id": VERSION, "model": "test", "chat_id": VERSION, "message_id": VERSION}
+            state.session.record_call(producer, "old-search", "search_web", '{"query":"old"}', '{"query":"old"}')
+            with self.assertRaisesRegex(Exception, "raw"):
+                Guard._saved_call_slots(body, state)
+
+    def test_native_translator_keeps_admin_content_but_masks_private_wrapper(self):
+        import copy
+        import json
+        from datetime import datetime
+        content = CONTENT + "\nИван Петров"
+        proofs, value = self.fixtures(content=content)
+        async def run():
+            body = self.body(proofs, value)
+            Guard, state = self.state(proofs, body)
+            from guardrail import ResponsesInputHandler
+            from litellm.litellm_core_utils.litellm_logging import Logging
+            class Detector(Guard):
+                async def detect_many(self, texts, **kwargs):
+                    return [[{"start": match.start(), "end": match.end(),
+                              "entity_type": "PERSON", "score": 1.0}
+                             for match in __import__("re").finditer("Иван Петров", text)] for text in texts]
+            guard = Detector("http://127.0.0.1:1", server_secret="native-preload-synthetic-secret-at-least32",
+                             detector_token="synthetic-detector-token-at-least32", allow_http_loopback=True)
+            owner = Logging(model="test", messages=[], stream=False, call_type="aresponses",
+                            start_time=datetime.now(), litellm_call_id="test", function_id="test")
+            state.owner_id = id(owner)
+            owner._corp_anonymizer_request = state
+            body["litellm_logging_obj"] = owner
+            try:
+                replay = Guard._saved_call_slots(body, state)
+                result = await ResponsesInputHandler().process_input_messages(
+                    data=body, guardrail_to_apply=guard, litellm_logging_obj=owner)
+                guard._finish_input(result, state, replay)
+                decoded = json.loads(result["input"][3]["output"])
+                self.assertEqual(decoded["content"], content)
+                self.assertNotIn("Иван Петров", decoded["name"])
+                self.assertNotIn("Иван Петров", result["input"][1]["output"])
+                self.assertEqual([x["type"] for x in result["input"]], [x["type"] for x in body["input"]])
+            finally:
+                await guard.detector.client.aclose()
+        asyncio.run(run())
+
+    def test_private_actual_normal_preload_pair_without_provider_or_ner(self):
+        import os
+        import copy
+        import json
+        path = os.environ.get("GOAL623_NATIVE_PRELOAD_PAIR")
+        if not path:
+            self.skipTest("Private actual pair is supplied only to the bounded operator run")
+        body = json.loads(Path(path).read_text(encoding="utf-8"))
+        proofs = []
+        for call, result in zip(body["input"][20::2], body["input"][21::2]):
+            value = json.loads(result["output"]) if call["name"] == "view_skill" else None
+            item = {"origin": "native_preload", "name": call["name"],
+                "arguments_sha256": protocol.execution_arguments_digest(json.loads(call["arguments"])),
+                "result_sha256": hashlib.sha256(result["output"].encode()).hexdigest()}
+            if value:
+                self.assertEqual(value["content"], CONTENT)
+                self.assertIsNone(value["next_offset"])
+                item["public_skill"] = {"id": "artifact-workflow", "version_id": VERSION,
+                    "offset": 0, "length": len(CONTENT), "content_sha256": hashlib.sha256(CONTENT.encode()).hexdigest()}
+            proofs.append(item)
+        before = copy.deepcopy(body)
+        Guard, state = self.state(proofs, body)
+        slots = Guard._saved_call_slots(body, state)
+        self.assertEqual(len(slots), 5)
+        self.assertEqual(body, before)
+        self.assertEqual(len(body["tools"]), 40)
+        self.assertEqual(len(state.native_preloads), 2)

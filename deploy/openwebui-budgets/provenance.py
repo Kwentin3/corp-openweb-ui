@@ -256,9 +256,30 @@ def _anonymizer_protocol_calls(calls) -> None:
     for call_id, descriptor in calls.items():
         _check(isinstance(call_id, str) and 0 < len(call_id) <= MAX_PROVENANCE_TOKEN_BYTES
                and all(ord(char) >= 32 for char in call_id))
-        _check(isinstance(descriptor, dict) and set(descriptor) == {"name", "arguments_sha256"})
-        _model(descriptor["name"])
-        _sha256(descriptor["arguments_sha256"])
+        if isinstance(descriptor, dict) and descriptor.get("origin") == "native_preload":
+            _native_preload_descriptor(descriptor)
+        else:
+            _check(isinstance(descriptor, dict) and set(descriptor) == {"name", "arguments_sha256"})
+            _model(descriptor["name"])
+            _sha256(descriptor["arguments_sha256"])
+
+
+def _native_preload_descriptor(value):
+    # Same signed scope/receipt owner; native read-only input, never model output.
+    _check(isinstance(value, dict) and {"origin", "name", "arguments_sha256", "result_sha256"} <= set(value)
+           and set(value) <= {"origin", "name", "arguments_sha256", "result_sha256", "public_skill"}
+           and value["origin"] == "native_preload"
+           and value["name"] in {"list_available_skills", "view_skill"})
+    _sha256(value["arguments_sha256"])
+    _sha256(value["result_sha256"])
+    if "public_skill" in value:
+        piece = value["public_skill"]
+        _check(value["name"] == "view_skill" and isinstance(piece, dict)
+               and set(piece) == {"id", "version_id", "content_sha256", "offset", "length"}
+               and piece["id"] == PUBLIC_SKILL_ID and piece["offset"] == 0
+               and type(piece["length"]) is int and 0 < piece["length"] <= 65536)
+        _uuid(piece["version_id"])
+        _sha256(piece["content_sha256"])
 
 
 def _sha256(value) -> None:
@@ -390,7 +411,7 @@ def tool_schema_digest(schema: dict) -> str:
 def validate_anonymizer_context(value: dict) -> dict:
     """Bound signed operation permissions; this does not establish their origin."""
     _check(isinstance(value, dict) and {"operations", "url_hashes"} <= set(value)
-           and set(value) <= {"operations", "url_hashes", "images", "trusted_inputs", "inventory", "protocol_calls", "continuity", "checkpoint_sha256", "saved_checkpoint", "schema_roles", "public_skill", "office_instruction"})
+           and set(value) <= {"operations", "url_hashes", "images", "trusted_inputs", "inventory", "protocol_calls", "continuity", "checkpoint_sha256", "saved_checkpoint", "schema_roles", "public_skill", "office_instruction", "native_preloads"})
     operations, urls = value["operations"], value["url_hashes"]
     _check(isinstance(operations, dict) and len(operations) <= 32)
     for name, descriptor in operations.items():
@@ -415,6 +436,13 @@ def validate_anonymizer_context(value: dict) -> dict:
     _check(len(set(urls)) == len(urls))
     result = {"operations": {name: {**item, **({"files": item["files"].copy()} if "files" in item else {})}
                              for name, item in operations.items()}, "url_hashes": list(urls)}
+    if "native_preloads" in value:
+        preloads = value["native_preloads"]
+        _check(isinstance(preloads, list) and len(preloads) <= 64)
+        for descriptor in preloads:
+            _native_preload_descriptor(descriptor)
+        _check(len({json.dumps(item, sort_keys=True) for item in preloads}) == len(preloads))
+        result["native_preloads"] = [dict(item) for item in preloads]
     if "public_skill" in value:
         piece = value["public_skill"]
         _check(isinstance(piece, dict) and set(piece) == {

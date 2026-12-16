@@ -1366,6 +1366,70 @@ async def _native_public_skill(body, metadata, user):
     return {**piece, **span} if span else None
 
 
+
+async def _native_preload_sources(body, metadata, request, user, resolved):
+    """Attest only stock 0.14 read preloads from the current ACL/native owner.
+
+    Native request filters run before preload_skills assigns its call IDs.
+    Bind the expected arguments/result, not an ID or caller-provided hash.
+    The consumer matches the exact pair and saves its native origin normally.
+    """
+    from open_webui.env import VERSION
+    if VERSION != "0.14.0" or metadata.get("assistant_message_id") or user is None:
+        return []
+    from open_webui.tools import builtin
+    tool = next((item for item in resolved.values() if isinstance(item, dict)
+                 and item.get("type") == "builtin" and item.get("tool_id") == "builtin:view_skill"
+                 and _executor_original(item.get("callable")) is builtin.view_skill), None)
+    if tool is None:
+        return []
+    from open_webui.models.skills import Skills
+    from open_webui.utils.middleware import preload_skills, hidden_tool_result, get_last_tool_result
+    from employee_budget_provenance import PUBLIC_SKILL_ID, execution_arguments_digest
+
+    context = metadata.get("chat_context") or {}
+    # These are resolved native mentions, including the administrative Office
+    # filter's activation. Do not turn all readable Skills into preloads.
+    activated = set(context.get("mentioned_skill_ids") or []) & set(metadata.get("skill_ids") or [])
+    available = [row for row in await Skills.get_skills(user_id=user.id) if row.is_active]
+    active_ids = {row.id for row in available}
+    manifest = "".join(f'<skill>\n<id>{row.id}</id>\n<name>{row.name}</name>\n'
+                       f'<description>{row.description or ""}</description>\n</skill>\n'
+                       for row in available)
+    output = []
+    if manifest:
+        manifest = "<available_skills>\n" + manifest + "</available_skills>"
+        if get_last_tool_result(body.get("messages", []), "list_available_skills") != manifest:
+            output.extend(hidden_tool_result("list_available_skills", manifest))
+    local_metadata = {"chat_context": {**context,
+                        "skill_versions": dict(context.get("skill_versions") or {})}}
+    async def read(id):
+        return await builtin.view_skill(id=id, __request__=request,
+            __user__={"id": user.id, "role": getattr(user, "role", "user")},
+            __metadata__=local_metadata)
+    output.extend(await preload_skills(body.get("messages", []), activated & active_ids,
+                                      {"callable": read}))
+    result = []
+    for index in range(0, len(output), 2):
+        call, reply = output[index:index + 2]
+        content = reply["output"][0]["text"]
+        if reply.get("status") != "completed":
+            continue
+        descriptor = {"origin": "native_preload", "name": call["name"],
+            "arguments_sha256": execution_arguments_digest(json.loads(call["arguments"])),
+            "result_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest()}
+        if call["name"] == "view_skill":
+            value = json.loads(content)
+            if value.get("id") == PUBLIC_SKILL_ID and isinstance(value.get("content"), str):
+                version = local_metadata["chat_context"]["skill_versions"].get(PUBLIC_SKILL_ID)
+                if version:
+                    descriptor["public_skill"] = {"id": PUBLIC_SKILL_ID, "version_id": version,
+                        "content_sha256": hashlib.sha256(value["content"].encode("utf-8")).hexdigest(),
+                        "offset": 0, "length": len(value["content"])}
+        result.append(descriptor)
+    return result
+
+
 def _native_instruction_span(body, content):
     """Bind only one exact native instruction, never its dynamic wrapper."""
     if not isinstance(content, str) or not content:
@@ -1477,6 +1541,7 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
 
     schema_roles = _native_schema_roles(resolved, advertised, request, user, metadata)
     public_skill = await _native_public_skill(body, metadata, user)
+    native_preloads = await _native_preload_sources(body, metadata, request, user, resolved)
     office_instruction = await _native_office_instruction(body, metadata, request)
     approved = getattr(request.state, "_corp_anonymizer_urls", None)
     if approved is None:
@@ -1553,6 +1618,7 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
     return validate_anonymizer_context({"operations": operations, "url_hashes": sorted(approved),
         **({"schema_roles": schema_roles} if schema_roles else {}),
         **({"public_skill": public_skill} if public_skill else {}),
+        **({"native_preloads": native_preloads} if native_preloads else {}),
         **({"office_instruction": office_instruction} if office_instruction else {}),
         **({"trusted_inputs": trusted_inputs} if trusted_inputs else {}),
         **({"inventory": sorted(history["inventory"]), "protocol_calls": history["protocol_calls"],
