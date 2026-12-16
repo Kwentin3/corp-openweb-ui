@@ -56,27 +56,49 @@ or establish complete recognition-quality or user-workflow acceptance.
 Install the three checked-in unit files into `/etc/systemd/system/`, run
 `systemd-analyze verify` on those exact files, then `systemctl daemon-reload`
 and `systemctl enable --now anonymizer.service anonymizer-health.timer`.
-The deployment candidate defaults to three sync workers, one thread each,
-within the unchanged 4 GiB/2 CPU/96-task limits. This file does not change the
-running two-worker installation. The 2026-12-15 isolated NN check of source
-`f5829962` used three workers/2 CPU and a tighter 3 GiB cap: after three distinct
-workers were warmed, the three parallel known90 requests completed in
-13.163219/13.298667/13.266781 seconds with exact replies. It was one warmed
-detector cohort, not full-main-turn, p95, cold or three-employee acceptance.
-The earlier single cold measurements were about 17 seconds; the 15-second
-first-turn requirement remains open. See the
+The unit defaults to three sync workers, one thread each, within the unchanged
+4 GiB/2 CPU/96-task limits and Gunicorn timeout 30/grace 5 seconds.
+
+On **2026-12-15**, an explicitly approved native NN pilot installed source
+`f5829962` / address `e23322ab…`, the prepared DAWG2 environment and the
+three-worker unit `71738d6c…`.
+Native `systemd-analyze verify` returned 0. Two sequential
+authenticated backend HTTPS POSTs returned HTTP 200 and exact full parsed JSON:
+first10 in **17.412454 s / 519 spans**, known90 in **17.814999 s / 1111 spans**.
+They passed through the three-worker pool; per-request worker assignment and
+same-worker warmth are unknown.
+
+The initial setup failed before either saved POST because health was requested
+before listener readiness. Rollback recovered the previous service, confirmed
+by health 200 and one empty `[] -> []` POST 200. The corrected attempt changed
+only bounded listener/worker readiness before health, not source, unit or models.
+The previous source, real venv and two-worker unit remain preserved for rollback.
+After the accepted pilot, NRestarts and OOM events were 0; task controllers,
+temporary stage and both SSH clients were closed. The detector was intentionally
+left running.
+
+Earlier on the same date, an isolated check of `f5829962` used three workers/
+2 CPU and a tighter 3 GiB cap: after three distinct workers were warmed, the
+three parallel known90 requests completed in 13.163219/13.298667/13.266781 seconds
+with exact replies. It was one warmed detector cohort, not full-main-turn, p95,
+cold or three-employee acceptance. The installed pilot likewise does not accept
+the 15-second full-main-turn target, p95, three real employees or ordinary
+Research -> DOCX/Mini. Frontend/backhop TLS configuration and the renewal owner
+remain unverified; backend HTTPS alone does not establish them. Portal privacy
+was not enabled and no paid call was made. Required `active-ci` remains open. See the
 [CPU report](../../docs/reports/2026-12-15/GOAL623_CPU_PDF_NATIVE.md).
 
 The source retains up to 256 exact fragments and native address parts in each
 worker's RAM, potentially including PII, until eviction or worker exit; there
 is no TTL. Dynamic protection, known values and mapping decisions run again.
-An explicitly approved native pilot must verify the current source/environment
-selectors and service UID, reuse the retained prepared DAWG2 environment and
-read-only models without installs, and preserve the previous source, real
-environment and two-worker unit for rollback. Stop the service before the two
-atomic selector changes, then reload the reviewed unit and check authenticated
-HTTPS and source/reply pins. A failed health, pin, reply or service check calls
-for rollback through the same native service. CI remains mandatory; a billing
+Any later explicitly approved pilot update must verify the current source/
+environment selectors and service UID, reuse the retained prepared DAWG2
+environment and read-only models without installs, and preserve its previous
+source, environment and unit alongside the retained two-worker rollback assets.
+Stop the service before the two atomic selector changes, then reload the
+reviewed unit and check authenticated HTTPS and source/reply pins. A failed
+health, pin, reply or service check calls for rollback through the same native
+service. CI remains mandatory; a billing
 lock is not a waiver or permission to merge or activate the portal guardrail.
 
 Historical evidence: on 2026-12-08, a bounded
