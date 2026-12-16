@@ -50,7 +50,7 @@ from officecli_openapi_proof.openwebui_client import HttpOpenWebUiClient
 from test_guidance_routes import RecordingOfficeCli, office_output
 from test_prepared_text import native_history
 
-NATIVE = ROOT / "local/goal584/cost-display/open-webui/backend/open_webui"
+NATIVE = Path(os.environ.get("GOAL584_NATIVE_SOURCE_ROOT", str(ROOT / "local/goal584/cost-display/open-webui/backend/open_webui")))
 LLM = ROOT / "local/goal584/litellm/upstream"
 LLM_PIN = "d665dc1a6315847fcad6cc2c1264ceb47c06abce"
 

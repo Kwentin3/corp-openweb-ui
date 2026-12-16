@@ -71,7 +71,7 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
         self.model = {"id": MODEL, "owned_by": "openai"}
         self.metadata = {"user_id": USER, "chat_id": CHAT, "message_id": ANSWER,
                          "chat_context": {"messages": [], "params": {}}, "internal": False}
-        self.request = SimpleNamespace(state=SimpleNamespace(internal=False),
+        self.request = SimpleNamespace(state=SimpleNamespace(internal=False, metadata=self.metadata),
             app=SimpleNamespace(state=SimpleNamespace(OPENAI_MODELS={MODEL: {"urlIdx": 0}})))
         self.messages = {(CHAT, ANSWER): {"id": ANSWER, "role": "assistant", "model": MODEL},
                          (CHAT, NEXT_ANSWER): {"id": NEXT_ANSWER, "role": "assistant", "model": MODEL},
@@ -83,6 +83,8 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
                 mid: value for (cid, mid), value in self.messages.items() if cid == chat}))
         self.models = SimpleNamespace(get_model_by_id=AsyncMock(return_value=SimpleNamespace(base_model_id=None)))
         self.connection = AsyncMock(return_value=("http://proxy:4000/v1", SECRET, {}))
+        misc_owner = module()
+        native_functions(native_root / "utils/misc.py", {"get_message_list"}, misc_owner.__dict__)
         modules = {name: module() for name in ("open_webui", "open_webui.models", "open_webui.routers", "open_webui.utils")}
         modules.update({"open_webui.models.users": module(Users=SimpleNamespace(get_user_by_id=AsyncMock(return_value=self.user))),
             "open_webui.env": module(VERSION="0.12.2"),
@@ -90,6 +92,7 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
             "open_webui.models.models": module(Models=self.models),
             "open_webui.models.config": module(Config=SimpleNamespace(get=AsyncMock(return_value=False))),
             "open_webui.routers.openai": module(get_openai_connection=self.connection),
+            "open_webui.utils.misc": misc_owner,
             "open_webui.utils.model_ids": prefix_owner})
         self.patch = patch.dict(sys.modules, modules)
         self.patch.start()
@@ -259,8 +262,9 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
         self.filter.valves.anonymizer_operations = True
         body = self.body()
         body["tools"] = [{"type": "function", "function": spec}]
+        recorder = AsyncMock()
         with patch.dict(sys.modules, {"open_webui.tools": builtin}), \
-                patch.object(peer, "_record_native_execution", AsyncMock()):
+                patch.object(peer, "_record_native_execution", recorder):
             first = await self.sign(body)
             original_token = first["litellm_metadata"]["owui_budget_provenance"]
             before = protocol.decode_call(original_token, SECRET, user_id=USER, model=MODEL)
@@ -286,7 +290,10 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(before["jti"], after["jti"])
         self.assertEqual(before["root_chat_id"], after["root_chat_id"])
         self.assertEqual(before["anonymizer"]["url_hashes"], [])
-        self.assertEqual(after["anonymizer"]["url_hashes"], [__import__("hashlib").sha256(url.encode()).hexdigest()])
+        self.assertEqual(after["anonymizer"]["url_hashes"], [])
+        self.assertEqual(json.loads(result), [{"link": url}])
+        recorder.assert_awaited_once_with(self.request, self.metadata, "search_web",
+            {"query": "example"}, result, "research_search")
         self.assertEqual(signed["messages"], expected_messages)
         private = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]
         self.assertEqual(private["receipt"]["producer"]["call_id"], after["jti"])
