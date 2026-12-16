@@ -5,7 +5,6 @@ These tests qualify the packaged inputs, not a Docker build or a deployed UI.
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -137,14 +136,21 @@ class RuntimeContextPackaging(unittest.TestCase):
             if path.is_file() and path.suffix in {'.py', '.json', '.patch', '.sha256'}:
                 self.assertEqual((self.output / 'web-link-metadata' / path.name).read_bytes(), path.read_bytes())
 
-    def test_committed_export_inputs_supply_the_response_package(self):
-        spec = importlib.util.spec_from_file_location('native_webui_builder',
-            REPO / 'scripts/goal584-budget-proof/build_office_profile.py')
-        builder = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(builder)
+    def test_committed_rollback_inputs_supply_the_response_package(self):
+        # The active builder exports 0.14.0; the retained 0.12.2 rollback
+        # packager must still work from its own committed public inputs.
         archive = self.root / 'git-inputs.tar'
         subprocess.run(['git', '-C', str(REPO), 'archive', '--format=tar', '--output', str(archive),
-                        'HEAD', *builder.INPUTS], check=True, timeout=30)
+                        'HEAD', 'deploy/openwebui-upgrade-0122',
+                        'deploy/openwebui-patches/tool-context-v0.12.2',
+                        'deploy/openwebui-patches/media-upload-v0.12.2',
+                        'deploy/openwebui-patches/provider-context-v0.12.2',
+                        'deploy/openwebui-patches/provider-response-v0.12.2',
+                        'deploy/openwebui-patches/status-position-v0.12.2',
+                        'deploy/openwebui-patches/web-pdf-probe-v0.12.2',
+                        'deploy/openwebui-patches/web-file-handoff-v0.12.2',
+                        'deploy/openwebui-patches/web-link-metadata-v0.12.2',
+                        'deploy/openwebui-patches/brotli-compat-v0.12.2'], check=True, timeout=30)
         exported = self.root / 'committed-source'
         exported.mkdir()
         with tarfile.open(archive) as bundle:
