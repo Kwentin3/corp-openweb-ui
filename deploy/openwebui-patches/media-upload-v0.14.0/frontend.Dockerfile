@@ -17,12 +17,12 @@ ENV APP_BUILD_CHANNEL=stable
 ENV npm_package_version=0.14.0
 ARG NODE_OPTIONS=""
 ENV NODE_OPTIONS=${NODE_OPTIONS}
-# Keep the native prebuild/fetch/Vite pipeline; its npm build script hard-codes
-# a 12288 MiB heap. Use the existing 5120 MiB heap within the 6912 MiB build cap.
+# Native npm build forces 12288 MiB; use the same pipeline within 6912 MiB.
+# One 5632 MiB heap step follows the observed 5120 MiB V8 heap exhaustion.
 RUN node --version && npm --version \
     && npm run prebuild \
     && npm run pyodide:fetch \
-    && node --max-old-space-size=5120 node_modules/vite/bin/vite.js build
+    && node --max-old-space-size=5632 node_modules/vite/bin/vite.js build
 
 FROM scratch AS export
 COPY --from=frontend /app/build /build
