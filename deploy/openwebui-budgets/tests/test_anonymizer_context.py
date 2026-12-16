@@ -523,7 +523,9 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
         address = "https://example.org/user-selected"
         hidden = "https://example.org/hidden-personal-data"
         records = {"user": {"role": "user", "content": address},
-                   "tool": {"role": "assistant", "content": hidden}}
+                   "tool": {"role": "assistant", "content": hidden},
+                   "native_report": {"role": "user", "content": hidden,
+                                     "meta": {"internal": True, "type": "subagent"}}}
         chats = ModuleType("open_webui.models.chats")
         chats.Chats = SimpleNamespace(get_chat_by_id_and_user_id=AsyncMock(
             return_value=SimpleNamespace(chat={"history": {"messages": records}})))
@@ -820,7 +822,9 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
         original = "data:image/png;base64,USER"
         office = "data:image/png;base64,OFFICE"
         records = {"user": {"role": "user", "content": "Inspect", "files": [{"type": "image", "url": original}]},
-                   "tool": {"role": "assistant", "files": [{"type": "image", "url": office}]}}
+                   "tool": {"role": "assistant", "files": [{"type": "image", "url": office}]},
+                   "native_report": {"role": "user", "files": [{"type": "image", "url": office}],
+                                     "meta": {"internal": True, "type": "subagent"}}}
         chats = ModuleType("open_webui.models.chats")
         chats.Chats = SimpleNamespace(get_chat_by_id_and_user_id=AsyncMock(
             return_value=SimpleNamespace(chat={"history": {"messages": records}})))

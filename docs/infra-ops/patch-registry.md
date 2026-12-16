@@ -148,6 +148,54 @@ Research ими не приняты. Альтернативные configured loa
 разрешение на core diff не даёт права на production cutover или новые расходы.
 Новая служба, installer, parser/provider/storage или URL cache не добавляются.
 
+## Подготовка штатного OpenWebUI0.14.0 на HOME — 16.12.2026
+
+По решению владельца готовится изолированное обновление, source
+`f8e9e6cef585b4bb83029d717ac4bef47ddb2a28`. Production и его rollback-assets0.12.2
+сохраняются. Приватный собственный Continue-кандидат не применён: обе нужные части
+уже принадлежат официальному release. Новый installer, сервис или формат состояния
+для этого не добавляется; используется существующая сборка и native migration.
+
+| Часть | В новом upstream | Решение для кандидата |
+|---|---|---|
+| Continue: старая ошибка после успешного продолжения | [PR #34822](https://github.com/open-webui/open-webui/pull/34822), merged23.11; сброс ошибки в UI и сохранённом сообщении | Использовать native0.14.0; отдельного Continue bundle нет. Живой сохранённый чат ещё не принят. |
+| Continue: прежний `done=true` во время нового запуска | [f62d8ef](https://github.com/open-webui/open-webui/commit/f62d8efc7c4344942a88f9e72c1630e6e03acede), запись нового task и `done=false` до выполнения | Использовать тот же native owner. Это отдельное раннее изменение, двухстрочный PR сам его не добавляет. |
+| `web-pdf-probe-v0.12.2` | [#32523](https://github.com/open-webui/open-webui/pull/32523) штатно выпущен с0.12.3 и присутствует в0.14.0 | Исключить из нового профиля; старый production bundle сохраняется до принятого обновления и выполнения его условия снятия. |
+| Дополнительная Brotli-зависимость прежней сборки | В native0.14 requirements есть Brotli1.2.1 и brotlicffi1.2.1.0 | Дополнительный dependency overlay новому профилю не нужен; прежний образ сохранён. |
+| Существующие media/status/Files-user/metadata/provider-response и остальные context seams | Сверяются по точным source; наличие Continue fix не заменяет корпоративные контракты | Поддерживаемые version bundles и build inputs готовятся; полной совместимости или установленного кандидата эта запись не объявляет. |
+
+Изменилось native хранилище чатов; исходный SQLite volume и отдельная PostgreSQL
+база Gateway сохраняются, миграция выполняется на копиях. После миграции нужно
+принимать историю через native ChatTable/API, включая уже существующие message
+rows, output/metadata/Files и последующие записи. Переименование native событий
+Function учитывается в существующем LunaOCR-адаптере; приёмка не требует повторять
+платное OCR сохранённого PDF.
+
+Новый default `TOOL_OUTPUT_MAX_CHARS=100000` ограничивает ранее полный tool result.
+Для сохранения согласованного контекста используется stock настройка0
+(effective native config — disabled/None), без нового core hook. До живого
+продолжения обязательны фактический readback и сравнение модельного входа.
+Результаты source-проверок не заменяют сборку, native migration, UI/Research/DOCX,
+полную приёмку, mandatory CI или отдельное разрешение production enable.
+
+Готовые исходные входы нового профиля содержат семь прежних логических пакетов:
+[media-upload](../../deploy/openwebui-patches/media-upload-v0.14.0/README.md),
+[tool-context](../../deploy/openwebui-patches/tool-context-v0.14.0/README.md),
+[status-position](../../deploy/openwebui-patches/status-position-v0.14.0/README.md),
+[provider-context](../../deploy/openwebui-patches/provider-context-v0.14.0/README.md),
+[provider-response](../../deploy/openwebui-patches/provider-response-v0.14.0/README.md),
+[web-file-handoff](../../deploy/openwebui-patches/web-file-handoff-v0.14.0/README.md) и
+[web-link-metadata](../../deploy/openwebui-patches/web-link-metadata-v0.14.0/README.md).
+Версии и hashes принадлежат этим пакетам и
+[существующему профилю сборки](../../deploy/openwebui-upgrade-0140/README.md).
+В tool-context убраны ставшие штатными encrypted-reasoning replay и допуск reasoning;
+`utils/misc.py` остаётся native. Новый provider-response сохраняет прежние
+receipt/EOF/SQL/cleanup-гарантии поверх native0.14 обработки обрыва; его три файла
+не включают собственного исправления Continue или нового владельца lifecycle.
+Компонентные source-проверки завершены; Linux-образ и пользовательский результат
+ещё не приняты. Старые0.12.2 packages и отдельный manual file-limit workflow
+сохранены для прежней квалификации и отката; Active CI отдельно выбирает0.14.
+
 ## Существующие OpenWebUI 0.12.2 overlays
 
 10.12.2026 пользователь разрешил точный backport upstream

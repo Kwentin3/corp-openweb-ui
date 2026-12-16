@@ -816,7 +816,8 @@ def _image_urls(messages):
 def _user_text_url_hashes(messages):
     values = set()
     for message in messages:
-        if not isinstance(message, dict) or message.get("role") != "user":
+        if (not isinstance(message, dict) or message.get("role") != "user"
+                or (message.get("meta") or {}).get("internal") is True):
             continue
         content = message.get("content")
         texts = [content] if isinstance(content, str) else [
@@ -870,7 +871,8 @@ async def native_user_image_hashes(body, request, user, root_chat_id):
         # Resolve only active-image membership, newest user records first. A
         # long archived image history must not become a second eager image load.
         for message in reversed(list(history.values())):
-            if not isinstance(message, dict) or message.get("role") != "user":
+            if (not isinstance(message, dict) or message.get("role") != "user"
+                    or (message.get("meta") or {}).get("internal") is True):
                 continue
             content = message.get("content")
             parts = [dict(part) for part in (content if isinstance(content, list) else [])

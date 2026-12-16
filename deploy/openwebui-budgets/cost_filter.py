@@ -260,7 +260,7 @@ class Filter:
             return body
         require(not self.valves.anonymizer_response_barrier or not auxiliary,
                 "anonymizer_response_auxiliary_not_qualified")
-        require(VERSION == "0.12.2", "unsupported_webui_version")
+        require(VERSION in {"0.12.2", "0.14.0"}, "unsupported_webui_version")
         require(metadata.get("task") in (None, "", "sub_agent") and not metadata.get("direct")
                 and not getattr(__request__.state, "direct", False), "unsupported_task_or_direct")
         user_id = canonical_uuid(__user__.get("id"), "user_id")

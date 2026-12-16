@@ -50,7 +50,7 @@ async def context(request, actor, metadata):
     require(request is not None and isinstance(actor, dict) and isinstance(metadata, dict), "invalid_context")
     user = await Users.get_user_by_id(canonical_id(actor.get("id")))
     require(user is not None and user.id == actor["id"] and user.role == "admin", "admin_required")
-    require(VERSION == "0.12.2" and not getattr(request.state, "direct", False)
+    require(VERSION in {"0.12.2", "0.14.0"} and not getattr(request.state, "direct", False)
             and not getattr(request.state, "internal", False) and not metadata.get("direct")
             and not metadata.get("internal") and metadata.get("task") in (None, ""), "unsupported_context")
     require(metadata.get("user_id") == user.id, "invalid_context")

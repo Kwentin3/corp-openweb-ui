@@ -12,18 +12,17 @@ import subprocess
 import sys
 import tarfile
 
-UPSTREAM = '6a18585ff4c2e5f6805f682222cfbc46dc669ef8'
+UPSTREAM = 'f8e9e6cef585b4bb83029d717ac4bef47ddb2a28'
 NODE = 'node:22-alpine3.20@sha256:2289fb1fba0f4633b08ec47b94a89c7e20b829fc5679f9b7b298eaa2f1ed8b7e'
 NODE_OPTIONS = '--max-old-space-size=5120'
-INPUTS = ('deploy/openwebui-upgrade-0122', 'deploy/openwebui-patches/media-upload-v0.12.2',
-    'deploy/openwebui-patches/tool-context-v0.12.2', 'deploy/openwebui-patches/provider-context-v0.12.2',
-    'services/officecli-openapi-proof', 'deploy/openwebui-patches/status-position-v0.12.2',
-    'deploy/openwebui-patches/provider-response-v0.12.2',
-    'deploy/openwebui-patches/web-pdf-probe-v0.12.2', 'deploy/openwebui-patches/web-file-handoff-v0.12.2',
-    'deploy/openwebui-patches/web-link-metadata-v0.12.2',
-    'deploy/openwebui-patches/brotli-compat-v0.12.2')
-WEBUI_FILES = ('config.py', 'utils/middleware.py', 'routers/openai.py', 'utils/payload.py',
-    'routers/terminals.py', 'utils/tools.py', 'utils/misc.py', 'routers/files.py', 'storage/provider.py',
+INPUTS = ('deploy/openwebui-upgrade-0140', 'deploy/openwebui-patches/media-upload-v0.14.0',
+    'deploy/openwebui-patches/tool-context-v0.14.0', 'deploy/openwebui-patches/provider-context-v0.14.0',
+    'services/officecli-openapi-proof', 'deploy/openwebui-patches/status-position-v0.14.0',
+    'deploy/openwebui-patches/provider-response-v0.14.0',
+    'deploy/openwebui-patches/web-file-handoff-v0.14.0',
+    'deploy/openwebui-patches/web-link-metadata-v0.14.0')
+WEBUI_FILES = ('main.py', 'config.py', 'utils/middleware.py', 'routers/openai.py', 'utils/payload.py',
+    'routers/machines.py', 'utils/tools.py', 'utils/misc.py', 'routers/files.py', 'storage/provider.py',
     'retrieval/utils.py', 'retrieval/web/utils.py', 'tools/builtin.py')
 OFFICE_FILES = ('app.py', 'openwebui_client.py', 'rendering.py', 'config.py', 'officecli.py')
 
@@ -155,7 +154,7 @@ def main(work, receipt, webui_only=False, builder=None, docker_config=None):
     artifact = frontend / 'frontend.tar'
     with tarfile.open(artifact, 'w') as bundle:
         bundle.add(frontend / 'build', arcname='build')
-    write(frontend / 'frontend-artifact-receipt.json', {'upstream_version': '0.12.2', 'upstream_commit': UPSTREAM,
+    write(frontend / 'frontend-artifact-receipt.json', {'upstream_version': '0.14.0', 'upstream_commit': UPSTREAM,
         'build_identity': identity, 'native_build_command': 'npm run build', 'source_archive_sha256': sha(upstream_archive),
         'input_receipt_sha256': sha(work / 'build-inputs.json'), 'frontend_sources_sha256': sha(work / 'frontend-sources.json'),
         'status_patch_manifest_sha256': sha(status / 'manifest.json'),
@@ -175,15 +174,15 @@ def main(work, receipt, webui_only=False, builder=None, docker_config=None):
         if image['Os'] != 'linux' or image['Architecture'] != 'amd64':
             raise ValueError('Unexpected image platform')
         images[name] = {'id': image['Id'], 'tag': tag, 'repo_digests': image['RepoDigests']}
-    node_version = run('docker', 'run', '--rm', '--network=none', '--read-only', '--entrypoint', 'node', images['frontend']['id'], '--version', capture=True)
+    node_version = run('docker', 'run', '--rm', '--network=none', '--read-only', '--memory=128m', '--pids-limit=64', '--cpus=1', '--cidfile', work / 'node-version.cid', '--entrypoint', 'node', images['frontend']['id'], '--version', capture=True)
     inspect_webui = 'import hashlib,json,os,pathlib; r=pathlib.Path("/app/backend/open_webui"); print(json.dumps({"modules":{n:hashlib.sha256((r/n).read_bytes()).hexdigest() for n in ' + repr(WEBUI_FILES) + '},"build_hash":os.environ["WEBUI_BUILD_HASH"],"version":json.loads(pathlib.Path("/app/build/_app/version.json").read_text())["version"]}))'
-    webui = json.loads(run('docker', 'run', '--rm', '--network=none', '--read-only', '--entrypoint', 'python', images['webui']['id'], '-c', inspect_webui, capture=True))
+    webui = json.loads(run('docker', 'run', '--rm', '--network=none', '--read-only', '--memory=128m', '--pids-limit=64', '--cpus=1', '--cidfile', work / 'webui-inspect.cid', '--entrypoint', 'python', images['webui']['id'], '-c', inspect_webui, capture=True))
     if webui['build_hash'] != identity or webui['version'] != identity:
         raise ValueError('In-image native build identity differs')
     office = None
     if not webui_only:
         inspect_office = 'import hashlib,json,pathlib,subprocess; r=pathlib.Path("/app/officecli_openapi_proof"); print(json.dumps({"modules":{n:hashlib.sha256((r/n).read_bytes()).hexdigest() for n in ' + repr(OFFICE_FILES) + '},"binary_sha256":hashlib.sha256(pathlib.Path("/usr/local/bin/officecli").read_bytes()).hexdigest(),"version":subprocess.check_output(["/usr/local/bin/officecli","--version"],text=True).strip()}))'
-        office = json.loads(run('docker', 'run', '--rm', '--network=none', '--read-only', '--tmpfs', '/tmp', '--entrypoint', 'python', images['office']['id'], '-c', inspect_office, capture=True))
+        office = json.loads(run('docker', 'run', '--rm', '--network=none', '--read-only', '--memory=128m', '--pids-limit=64', '--cpus=1', '--cidfile', work / 'office-inspect.cid', '--tmpfs', '/tmp', '--entrypoint', 'python', images['office']['id'], '-c', inspect_office, capture=True))
         if office['modules'] != {n: sha(source / INPUTS[4] / 'officecli_openapi_proof' / n) for n in OFFICE_FILES}:
             raise ValueError('In-image Office source differs from committed inputs')
     if {name: sha(upstream / name) for name in tracked} != frontend_sources or run('git', '-C', upstream, 'status', '--porcelain', '--untracked-files=all', capture=True) != upstream_status:

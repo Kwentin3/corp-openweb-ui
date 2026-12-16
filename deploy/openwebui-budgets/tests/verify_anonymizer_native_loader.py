@@ -39,12 +39,14 @@ def selected(path, names, namespace):
 async def main():
     root, candidate_path = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
     web_path, retrieval_path = root / "backend/open_webui/retrieval/web/utils.py", root / "backend/open_webui/retrieval/utils.py"
+    version = json.loads((root / "package.json").read_text(encoding="utf-8"))["version"]
+    assert version in {"0.12.2", "0.14.0"}, "Unqualified native OpenWebUI version"
     # Require the exact reviewed proposal and existing actor/File overlay.
-    manifest = json.loads((candidate_path.parents[1] / "openwebui-patches/web-link-metadata-v0.12.2/manifest.json").read_text())
-    proposal = candidate_path.parents[1] / "openwebui-patches/web-link-metadata-v0.12.2"
+    proposal = candidate_path.parents[1] / f"openwebui-patches/web-link-metadata-v{version}"
+    manifest = json.loads((proposal / "manifest.json").read_text())
     assert sha256((proposal / manifest["patch"]).read_bytes()).hexdigest() == manifest["patch_sha256"]
     assert sha256(web_path.read_bytes()).hexdigest() == manifest["candidate_sha256"]
-    handoff = json.loads((candidate_path.parents[1] / "openwebui-patches/web-file-handoff-v0.12.2/manifest.json").read_text())
+    handoff = json.loads((candidate_path.parents[1] / f"openwebui-patches/web-file-handoff-v{version}/manifest.json").read_text())
     assert sha256(retrieval_path.read_bytes()).hexdigest() == handoff["files"]["backend/open_webui/retrieval/utils.py"]["candidate_sha256"]
     source, final, pdf = "https://example.org/start", "https://example.org/final/page", "https://example.org/dept/report.pdf"
     html = '<html lang="ru"><head><title>Native title</title><base href="../dept/"></head><body>Native text <a href="report.pdf">PDF</a><a href="javascript:alert(1)">bad</a> https://unlinked.example/prose</body></html>'
@@ -137,7 +139,7 @@ async def main():
         assert [item[0] for item in seen] == [pdf]
         assert uploaded_bytes == [b"%PDF-1.7\nsource bytes\x00\xff"]
         files.get_file_by_id_and_user_id.assert_awaited_once_with("native-file-1", actor.id)
-    print(json.dumps({"native_web_sha256": sha256(web_path.read_bytes()).hexdigest(),
+    print(json.dumps({"native_webui_version": version, "native_web_sha256": sha256(web_path.read_bytes()).hexdigest(),
         "native_retrieval_sha256": sha256(retrieval_path.read_bytes()).hexdigest(),
         "same_response_dom_final_base_links": "PASS", "native_html_two_requests_no_metadata_refetch": "PASS",
         "native_1627_links_keep_complete_text_and_unknown_late_pdf": "PASS",

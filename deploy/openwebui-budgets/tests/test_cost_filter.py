@@ -118,6 +118,19 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
         return await self.filter.request(body,
             __user__=self.actor, __metadata__=self.metadata, __request__=request, __model__=self.model)
 
+    async def test_qualified_webui_versions_preserve_context_and_reject_other_versions(self):
+        for version in ("0.12.2", "0.14.0"):
+            with self.subTest(version=version):
+                sys.modules["open_webui.env"].VERSION = version
+                body = self.body()
+                before = copy.deepcopy(body)
+                result = await self.sign(body)
+                self.assertEqual({key: result[key] for key in before}, before)
+        for version in ("0.12.3", "0.13.5", "0.14.1"):
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, "unsupported_webui_version"):
+                sys.modules["open_webui.env"].VERSION = version
+                await self.sign()
+
     async def test_response_barrier_flag_is_separate_and_binds_each_signed_round(self):
         load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")
         self.filter.valves.anonymizer_response_barrier = True

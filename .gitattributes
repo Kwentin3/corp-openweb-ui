@@ -76,3 +76,8 @@ deploy/openwebui-patches/brotli-compat-v0.12.2/* text eol=lf
 deploy/openwebui-patches/brotli-compat-v0.12.2/*.whl binary
 deploy/openwebui-patches/web-link-metadata-v0.12.2/* text eol=lf
 deploy/openwebui-patches/web-link-metadata-v0.12.2/metadata.patch whitespace=-trailing-space,-space-before-tab
+
+# Versioned Linux candidate bytes; unified diff context preserves upstream whitespace.
+deploy/openwebui-patches/*-v0.14.0/* text eol=lf
+deploy/openwebui-patches/*-v0.14.0/*.patch whitespace=-trailing-space,-space-before-tab
+deploy/openwebui-upgrade-0140/* text eol=lf

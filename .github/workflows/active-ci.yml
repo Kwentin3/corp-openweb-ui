@@ -60,6 +60,7 @@ jobs:
           staging=false
           recorder=false
           upgrade0122=false
+          upgrade0140=false
           anonymizer=false
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             officecli=true
@@ -67,6 +68,7 @@ jobs:
             staging=true
             recorder=true
             upgrade0122=true
+            upgrade0140=true
             anonymizer=true
           else
             mapfile -t changed < <(git diff --name-only "$BASE_SHA...$HEAD_SHA")
@@ -85,10 +87,13 @@ jobs:
                 deploy/openwebui-flight-recorder/*)
                   recorder=true ;;
                 compose/openwebui.release-0122*.yml|deploy/openwebui-upgrade-0122/*|deploy/openwebui-patches/media-upload-v0.12.2/*|deploy/openwebui-patches/tool-context-v0.12.2/*|deploy/openwebui-patches/provider-context-v0.12.2/*|deploy/openwebui-patches/provider-response-v0.12.2/*|deploy/openwebui-patches/status-position-v0.12.2/*|deploy/openwebui-patches/web-pdf-probe-v0.12.2/*|deploy/openwebui-patches/web-file-handoff-v0.12.2/*|deploy/openwebui-patches/web-link-metadata-v0.12.2/*|deploy/openwebui-patches/brotli-compat-v0.12.2/*|scripts/goal584-budget-proof/build_office_profile.py)
-                  upgrade0122=true ;;
-                deploy/litellm-anonymizer/*|services/anonymizer/*|deploy/anonymizer/*|compose/openwebui.anonymizer*.yml|deploy/openwebui-budgets/*)
+                  upgrade0122=true
+                  if [[ "$path" == scripts/goal584-budget-proof/build_office_profile.py ]]; then upgrade0140=true; fi ;;
+                deploy/openwebui-upgrade-0140/*|deploy/openwebui-patches/*-v0.14.0/*|compose/openwebui.release-0140*.yml)
+                  upgrade0140=true ;;
+                deploy/litellm-anonymizer/*|services/anonymizer/*|deploy/anonymizer/*|compose/openwebui.anonymizer*.yml|deploy/openwebui-budgets/*|deploy/openwebui-functions/luna_pdf_ocr.py|deploy/openwebui-functions/tests/test_luna_pdf_ocr.py)
                   anonymizer=true ;;
-                deploy/openwebui-functions/stage2_media_intake.py|deploy/openwebui-patches/media-upload-v0.11.4/*)
+                deploy/openwebui-functions/stage2_media_intake.py|deploy/openwebui-functions/tests/test_stage2_media_intake.py|deploy/openwebui-patches/media-upload-v0.11.4/*)
                   stt=true
                   staging=true ;;
                 .github/workflows/active-ci.yml)
@@ -97,6 +102,7 @@ jobs:
                   staging=true
                   recorder=true
                   upgrade0122=true
+                  upgrade0140=true
                   anonymizer=true ;;
               esac
             done
@@ -106,11 +112,12 @@ jobs:
           echo "staging=$staging" >> "$GITHUB_OUTPUT"
           echo "recorder=$recorder" >> "$GITHUB_OUTPUT"
           echo "upgrade0122=$upgrade0122" >> "$GITHUB_OUTPUT"
+          echo "upgrade0140=$upgrade0140" >> "$GITHUB_OUTPUT"
           echo "anonymizer=$anonymizer" >> "$GITHUB_OUTPUT"
-          echo "Selected checks: OfficeCLI=$officecli STT=$stt staging=$staging recorder=$recorder upgrade0122=$upgrade0122 anonymizer=$anonymizer"
+          echo "Selected checks: OfficeCLI=$officecli STT=$stt staging=$staging recorder=$recorder upgrade0122=$upgrade0122 upgrade0140=$upgrade0140 anonymizer=$anonymizer"
 
       - name: Set up Python
-        if: steps.scope.outputs.officecli == 'true' || steps.scope.outputs.stt == 'true' || steps.scope.outputs.staging == 'true' || steps.scope.outputs.recorder == 'true' || steps.scope.outputs.upgrade0122 == 'true'
+        if: steps.scope.outputs.officecli == 'true' || steps.scope.outputs.stt == 'true' || steps.scope.outputs.staging == 'true' || steps.scope.outputs.recorder == 'true' || steps.scope.outputs.upgrade0122 == 'true' || steps.scope.outputs.upgrade0140 == 'true'
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.11'
@@ -139,6 +146,27 @@ jobs:
           docker run --rm --init --network none --read-only --memory 512m --pids-limit 64 \
             --tmpfs /tmp:rw,noexec,nosuid,size=64m -v "$PWD/deploy:/candidate/deploy:ro" \
             openwebui-0122-component-check python \
+            /candidate/deploy/openwebui-budgets/tests/verify_anonymizer_native_loader.py \
+            /app /candidate/deploy/openwebui-budgets/anonymizer_native.py
+
+      - name: Check OpenWebUI 0.14.0 backend components in the pinned runtime
+        if: steps.scope.outputs.upgrade0140 == 'true'
+        run: |
+          python -m unittest discover -s deploy/openwebui-upgrade-0140 -p 'test_*.py' -v
+          component_context="$(mktemp -d "$RUNNER_TEMP/openwebui-0140-components.XXXXXX")"
+          cp -a deploy/openwebui-patches/tool-context-v0.14.0 "$component_context/tool-context"
+          cp -a deploy/openwebui-patches/media-upload-v0.14.0 "$component_context/media-upload"
+          cp -a deploy/openwebui-patches/provider-context-v0.14.0 "$component_context/provider-context"
+          cp -a deploy/openwebui-patches/provider-response-v0.14.0 "$component_context/provider-response"
+          cp -a deploy/openwebui-patches/web-file-handoff-v0.14.0 "$component_context/web-file-handoff"
+          cp -a deploy/openwebui-patches/web-link-metadata-v0.14.0 "$component_context/web-link-metadata"
+          docker build --network none --target backend \
+            --build-arg BUILD_HASH=0000000000000000000000000000000000000000000000000000000000000000 \
+            -f deploy/openwebui-upgrade-0140/runtime.Dockerfile \
+            -t openwebui-0140-component-check "$component_context"
+          docker run --rm --init --network none --read-only --memory 512m --pids-limit 64 \
+            --tmpfs /tmp:rw,noexec,nosuid,size=64m -v "$PWD/deploy:/candidate/deploy:ro" \
+            openwebui-0140-component-check python \
             /candidate/deploy/openwebui-budgets/tests/verify_anonymizer_native_loader.py \
             /app /candidate/deploy/openwebui-budgets/anonymizer_native.py
 
@@ -250,7 +278,7 @@ jobs:
 
       - name: Run STT tests
         if: steps.scope.outputs.stt == 'true'
-        run: python -m pytest -q services/stage2-stt/tests
+        run: python -m pytest -q services/stage2-stt/tests deploy/openwebui-functions/tests/test_stage2_media_intake.py
 
       - name: Build and qualify the installed STT artifact without providers
         if: steps.scope.outputs.stt == 'true'
@@ -295,6 +323,7 @@ jobs:
       - name: Verify native provenance and operation issuer contracts
         if: steps.scope.outputs.anonymizer == 'true'
         run: |
+          python -m pip install --only-binary=:all: 'pypdf==6.21.2' 'PyJWT==2.13.0'
           native_source="$(mktemp -d "$RUNNER_TEMP/anonymizer-webui-source.XXXXXX")"
           git clone --filter=blob:none --no-checkout --depth 1 --branch v0.12.2 \
             https://github.com/open-webui/open-webui.git "$native_source"
@@ -320,7 +349,9 @@ jobs:
           python -m unittest discover -s deploy/openwebui-budgets/tests -p test_anonymizer_history.py -v
           python -m unittest discover -s deploy/openwebui-budgets/tests -p test_anonymizer_response.py -v
           python -m unittest discover -s deploy/openwebui-budgets/tests -p test_service_pipe.py -v
+          python -m unittest discover -s deploy/openwebui-budgets/tests -p test_monthly_view.py -v
           PYTHONPATH="$PWD/deploy/openwebui-budgets/tests" python -m unittest \
+            test_cost_filter.CostFilterTests.test_qualified_webui_versions_preserve_context_and_reject_other_versions \
             test_cost_filter.CostFilterTests.test_response_barrier_flag_is_separate_and_binds_each_signed_round \
             test_cost_filter.CostFilterTests.test_response_barrier_on_unsaved_api_binds_native_operation_and_preserves_input \
             test_cost_filter.CostFilterTests.test_response_barrier_api_refuses_missing_receipt_and_resolved_executor \
@@ -329,6 +360,7 @@ jobs:
             test_cost_filter.CostFilterTests.test_response_barrier_on_other_native_connection_refuses_instead_of_exempting \
             test_cost_filter.CostFilterTests.test_native_followup_replaces_body_proof_and_verified_private_producer -v
           python -m unittest discover -s deploy/openwebui-budgets/tests -p test_anonymizer_native_web.py -v
+          python -m pytest -q deploy/openwebui-functions/tests/test_luna_pdf_ocr.py
 
       - name: Build and qualify the declared gateway dependency layer
         if: steps.scope.outputs.anonymizer == 'true'

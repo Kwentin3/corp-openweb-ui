@@ -17,6 +17,7 @@ import re
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
+from build_office_profile import INPUTS, UPSTREAM, WEBUI_FILES
 from capture_webui_auth import responses_projection
 from prove_native_budgets import ProofError, close_amount, protected_r, require
 
@@ -105,7 +106,22 @@ def built_images(receipt, expected_revision, running):
                 and live.get("os") == "linux" and live.get("architecture") == "amd64"
                 and isinstance(built.get("modules"), dict) and live.get("modules") == built["modules"], "office_build_live_image")
     webui, office = running["webui"], running["office"]
-    require(set(webui["modules"]) == set(WEBUI_MODULES) | {"utils/misc.py", "routers/files.py", "storage/provider.py"}
+    # The existing package manifests own final patched bytes. Preserve those
+    # source pins alongside the independent image/readback join.
+    for index in (1, 6, 7, 8):
+        package = json.loads((Path(__file__).resolve().parents[2] / INPUTS[index] / "manifest.json").read_bytes())
+        require(package.get("upstream_commit") == UPSTREAM, "office_build_package_source")
+        files = package.get("files")
+        if isinstance(files, dict):
+            files = [{"path": path, **value} for path, value in files.items()]
+        elif files is None:
+            files = [package]
+        for item in files:
+            path = item["path"]
+            if path.startswith("backend/open_webui/"):
+                require(webui["modules"].get(path.removeprefix("backend/open_webui/"))
+                        == item["candidate_sha256"], "office_build_package_source")
+    require(set(webui["modules"]) == set(WEBUI_FILES)
             and all(isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v) for v in webui["modules"].values())
             and isinstance(office.get("binary_sha256"), str) and re.fullmatch("[0-9a-f]{64}", office["binary_sha256"])
             and office.get("binary_sha256") == receipt["office"].get("binary_sha256")
@@ -114,7 +130,7 @@ def built_images(receipt, expected_revision, running):
             == receipt["webui"].get("version") == identity, "office_build_frontend_identity")
     frontend = webui.get("frontend_receipt")
     require(isinstance(frontend, dict) and frontend.get("build_identity") == frontend.get("input_receipt_sha256") == identity
-            and frontend.get("upstream_commit") == inputs.get("upstream_commit") == "6a18585ff4c2e5f6805f682222cfbc46dc669ef8"
+            and frontend.get("upstream_commit") == inputs.get("upstream_commit") == UPSTREAM
             and frontend.get("source_archive_sha256") == inputs.get("source_archive_sha256")
             and frontend.get("frontend_sources_sha256") == inputs.get("frontend_sources_sha256")
             and isinstance(receipt.get("frontend_manifest_sha256"), str)
@@ -183,13 +199,15 @@ def verify_profile(profile, *, build_receipt=None, expected_revision=None, runni
                    service_tasks=None, service_baseline=None, service_source=None):
     """Retained default; service selectors require all independent opt-in inputs."""
     images = (WEBUI_IMAGE, OFFICE_IMAGE)
+    webui_modules, office_modules = WEBUI_MODULES, OFFICE_MODULES
     if any(value is not None for value in (build_receipt, expected_revision, running)):
         images = built_images(build_receipt, expected_revision, running)
-        require(profile["webui_modules"] == {k: running["webui"]["modules"][k] for k in WEBUI_MODULES}
+        webui_modules = running["webui"]["modules"]
+        require(profile["webui_modules"] == running["webui"]["modules"]
                 and profile["office_modules"] == running["office"]["modules"]
                 and profile["office_binary_sha256"] == running["office"]["binary_sha256"], "office_build_profile_readback")
     require(profile["webui_image"] == images[0] and profile["office_image"] == images[1]
-            and profile["webui_modules"] == WEBUI_MODULES and profile["office_modules"] == OFFICE_MODULES
+            and profile["webui_modules"] == webui_modules and profile["office_modules"] == office_modules
             and profile["office_binary_sha256"] == OFFICE_BINARY_SHA256, "office_profile_sources")
     require(profile["office_valves"] == VALVES and profile["model"] == MODEL
             and profile["active"] is True and profile["function_calling"] == "native"

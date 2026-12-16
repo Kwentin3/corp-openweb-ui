@@ -2,7 +2,7 @@
 title: Native Terminal File Transfer
 author: Alpha Soft
 version: 0.1.0-candidate
-required_open_webui_version: 0.9.6
+required_open_webui_version: 0.12.2
 description: Copy authorized Files into the selected Terminal and publish results as native chat attachments.
 """
 
@@ -24,6 +24,15 @@ from pydantic import BaseModel, Field
 
 TRANSIENT_READ_STATUS = {429, 502, 503, 504}
 TRANSIENT_READ_ERRORS = (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError, asyncio.TimeoutError)
+
+
+def _native_api():
+    from open_webui.env import VERSION
+    if VERSION == "0.14.0":
+        return "machine_id", "/api/v1/machines/"
+    if VERSION == "0.12.2":
+        return "terminal_id", "/api/v1/terminals/"
+    raise ValueError("Native file transfer requires qualification on this OpenWebUI version")
 
 
 def _identifier(value: Any) -> str:
@@ -56,15 +65,22 @@ class Tools:
             raise ValueError("File transfer requires a primary saved chat turn")
         chat_id = _identifier(metadata.get("chat_id"))
         _identifier(metadata.get("message_id"))
-        terminal_id = metadata.get("terminal_id")
-        if terminal_id is None:
+        selection_key, _ = _native_api()
+        if selection_key == "machine_id":
+            from open_webui.utils.machines import machine_id_of
+            terminal_id = machine_id_of(metadata)
+            missing_selection = not any(key in metadata for key in ("machine_id", "terminal_id"))
+        else:
+            terminal_id = metadata.get("terminal_id")
+            missing_selection = terminal_id is None
+        if missing_selection:
             # 0.9.6 captures Tool extra_params before adding terminal_id to a
             # replacement metadata dict. Read the same native selection from
             # the original HTTP body; never infer it from UI or a default server.
             body = json.loads(await request.body())
             if body.get("chat_id") != chat_id:
                 raise ValueError("Native request and Tool chat identities differ")
-            terminal_id = body.get("terminal_id")
+            terminal_id = machine_id_of(body) if selection_key == "machine_id" else body.get("terminal_id")
         if not terminal_id:
             raise ValueError("No Terminal was selected in this native chat request")
         terminal_id = _identifier(terminal_id)
@@ -98,10 +114,11 @@ class Tools:
                 await asyncio.sleep(0.25)
 
     async def _terminal(self, session, terminal_id):
-        allowed = await self._json(session, "GET", "/api/v1/terminals/")
+        _, prefix = _native_api()
+        allowed = await self._json(session, "GET", prefix)
         if not any(item.get("id") == terminal_id for item in allowed):
             raise ValueError("The selected Terminal is disabled, missing or not accessible")
-        return f"/api/v1/terminals/{quote(terminal_id, safe='')}/"
+        return f"{prefix}{quote(terminal_id, safe='')}/"
 
     @asynccontextmanager
     async def _download(self, session, path, **kwargs):
@@ -168,7 +185,8 @@ class Tools:
             async with self._download(session, terminal + "files/view", params={"path": path}) as (_, actual_size, actual_hash):
                 if (actual_size, actual_hash) != (size, digest):
                     raise ValueError("Transferred file differs from the native source; do not use it")
-            return {"source_file_id": file_id, "terminal_id": terminal_id,
+            selection_key, _ = _native_api()
+            return {"source_file_id": file_id, selection_key: terminal_id,
                     "path": path, "size": size, "sha256": digest, "source_modified": False}
 
     async def publish_terminal_file(
