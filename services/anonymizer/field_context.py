@@ -85,7 +85,7 @@ PARTY_ROLE = r"(?:" + "|".join(PARTY_ROLES) + r")"
 # Reuse the existing field-role semantics for a colon-qualified address head.
 # An unknown owner, quoted name or lowercase place stays part of the value.
 ADDRESS_SLOT = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS_INTRODUCER})(?:[ \t]+{PARTY_ROLE}[ \t]*:[ \t]*|[ \t]*:[ \t]*|[ \t]+)")
-PARTY_ALIAS = re.compile(rf"(?i){QUOTED_COMPANY.pattern}[ \t]*\([ \t]*далее[ \t]*[—–-][ \t]*(?P<role>{PARTY_ROLE})[ \t]*\)")
+PARTY_ALIAS = re.compile(rf"(?i){QUOTED_COMPANY.pattern}[ \t]*\([ \t]*(?:далее[ \t]*[—–-][ \t]*)?(?P<role>{PARTY_ROLE})[ \t]*\)")
 PARTY_NAMED = re.compile(rf"(?i){QUOTED_COMPANY.pattern}(?:[ \t]*\([^()\r\n]*\))?[ \t]*,[ \t]*(?:именуем(?:ый|ая|ое|ые)[ \t]+(?:(?:далее|в[ \t]+дальнейшем)[ \t]+)?|(?:далее|в[ \t]+дальнейшем)[ \t]+)(?P<role>{PARTY_ROLE})(?=[ \t]*(?:[,.;)]|$))")
 REQUISITES = re.compile(rf"(?i)(?<!\w)реквизиты[ \t]+{PARTY_ROLE}[ \t]*:")
 IDENTIFIER = r"[^\W_]+(?:[-/.][^\W_]+)*"
@@ -141,6 +141,10 @@ def configure_public_business_spans(nlp):
     ruler.add_patterns([{"label": "DOCUMENT_HEADER", "pattern": prefix + suffix}
                         for prefix in (document, document + [purposes], document + department)
                         for suffix in suffixes])
+    # A sentence can refer to preparing/signing a typed document without an ID.
+    # Only its type/purpose is public; the predicate is not part of that field.
+    ruler.add_patterns([{"label": "DOCUMENT_REFERENCE", "pattern": document + [purposes,
+        {"LOWER": {"REGEX": r"^(?:оформля|составля|подписыва)(?:ется|ются)$"}}]}])
 
 
 @dataclass(frozen=True)
@@ -164,6 +168,10 @@ def _public_business_fields(text, nlp_artifacts, private_bounds=()):
         if span.label_ == "ROLE_CONTEXT" or (span.label_ == "DOCUMENT_HEADER"
                 and not text[:span.start_char].strip() and "\n" not in span.text):
             fields.append(Field(span.label_, span.start_char, span.end_char, span.start_char))
+        if (span.label_ == "DOCUMENT_REFERENCE" and "\n" not in span.text
+                and _starts_field(text, span.start_char, sentenize(text), line_start=False)):
+            fields.append(Field("DOCUMENT_HEADER", span.start_char,
+                                span[-2].idx + len(span[-2]), span.start_char))
         for index in {"PARTY_PREDICATE": (0,), "PARTY_TRANSFER": (0, -1), "PARTY_DEFINITION": (-1,)}.get(span.label_, ()):
             token = span[index]
             end = token.idx + len(token)
@@ -472,17 +480,24 @@ def _instrumental_role_declarations(text, morph):
         for index, token in enumerate(tokens[:-2]):
             if not re.fullmatch(PARTY_ROLE, token.text, re.I):
                 continue
-            relation = tokens[index + 1].text
+            relation_index = index + 1
+            # A prepositional document qualifier does not change the role's
+            # instrumental/copula grammar. Arbitrary intervening prose cannot.
+            if (index + 4 < len(tokens)
+                    and any(p.tag.POS == "PREP" for p in morph.parse(tokens[index + 1].text))
+                    and _word_role(tokens[index + 2].text, morph)[0] == "DOCUMENT"):
+                relation_index += 2
+            relation = tokens[relation_index].text
             if relation not in {"—", "–", "-"} and not any(
                     p.normal_form in {"быть", "являться"} for p in morph.parse(relation)):
                 continue
             if not any(p.tag.case == "ablt" and re.fullmatch(PARTY_ROLE, p.normal_form, re.I)
                        for p in morph.parse(token.text)):
                 continue
-            target = tokens[index + 2]
+            target = tokens[relation_index + 1]
             company = QUOTED_COMPANY.match(sentence.text, target.start)
             ordinal = any("Anum" in p.tag for p in morph.parse(target.text))
-            noun = tokens[index + 3] if index + 3 < len(tokens) else None
+            noun = tokens[relation_index + 2] if relation_index + 2 < len(tokens) else None
             explicit = company is not None or (ordinal and noun is not None
                 and _word_role(noun.text, morph)[0] == "ORGANIZATION")
             # An omitted coordinated noun retains the same sentence's explicit
@@ -853,8 +868,13 @@ def _document_org_repeats(text, native_orgs, raw_results, nlp_artifacts, fields,
             # Potential-name masking, not a POS/role/identity decision. A native
             # NOUN can be a company mention; exact uppercase ordinary uses may
             # also be masked and must count toward the ordinary-text budget.
-            # Ambiguous source-known names still outrank a proposed public
-            # metadata word. Keeping the mask does not resolve their identity.
+            # A new strict compound-name fragment is not an independent name
+            # for an already declared whole party-role use. Full company cores
+            # and supplied known literals retain their existing authority.
+            if (value not in full_cores and re.fullmatch(PARTY_ROLE, value, re.I)
+                    and any(f.kind == "METADATA" and f.start <= result.start and result.end <= f.end
+                            for f in fields)):
+                continue
             if len({anchor for _, anchor, _ in sources}) != 1 and not any(
                     f.kind == "METADATA" and f.start <= result.start and result.end <= f.end for f in fields):
                 continue
@@ -1074,11 +1094,22 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
         fields.extend(f for f in public if f.kind != "ROLE_CONTEXT" or not any(
             re.search(rf"(?<![\w-]){expression}(?![\w-])", text[f.start:f.end], re.I) for expression in private_roles))
         metadata = [f for f in fields if f.kind in METADATA_KINDS]
+
+        def public_span(result):
+            eligible = [f for f in metadata
+                        if not (f.kind == "DOCUMENT_HEADER" and result.entity_type == "PERSON")
+                        and not (f.kind == "ROLE_CONTEXT" and result.entity_type == "ORGANIZATION")]
+            # Neural spans may fuse adjacent declared roles. Suppress only a
+            # whole span whose non-whitespace characters are already public.
+            return bool(eligible) and all(c.isspace() or any(f.start <= index < f.end for f in eligible)
+                for index, c in enumerate(text[result.start:result.end], result.start))
+
         known = {id(r) for r in raw_results if _known_result(r)}
         affected = [(r.start, r.end) for r in raw_results if id(r) not in known
                     and (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY) in {"SpacyRecognizer", "SlovnetRecognizer"}
                     and ((r.entity_type == "PERSON" and "\n" in text[r.start:r.end])
                          or any(f.start <= r.start and r.end <= f.end for f in metadata)
+                         or public_span(r)
                          or (r.entity_type == "PERSON" and any(
                              f.kind == "ROLE_CONTEXT" and f.start <= r.start < f.end < r.end for f in metadata)))]
         names = _complete_name_spans(text, recognizers, affected) if affected else []
@@ -1231,11 +1262,7 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
             owner = (result.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY)
             if any(f.kind == "HEADER" and f.start <= result.start and result.end <= f.end for f in fields):
                 continue
-            if result.entity_type in {"PERSON", "ORGANIZATION", "LOCATION"} and owner in {"SpacyRecognizer", "SlovnetRecognizer"} and any(
-                    f.start <= result.start and result.start + len(text[result.start:result.end].rstrip()) <= f.end
-                    and not (f.kind == "DOCUMENT_HEADER" and result.entity_type == "PERSON")
-                    and not (f.kind == "ROLE_CONTEXT" and result.entity_type == "ORGANIZATION")
-                    for f in metadata) and not any(start < result.end and result.start < end for start, end in protected):
+            if result.entity_type in {"PERSON", "ORGANIZATION", "LOCATION"} and owner in {"SpacyRecognizer", "SlovnetRecognizer"} and public_span(result) and not any(start < result.end and result.start < end for start, end in protected):
                 continue
             # A ready email owns its exact interval. A containing statistical
             # ORG can additionally consist only of the bounded email caption;
@@ -1314,6 +1341,15 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                 for expression in PARTY_ROLES:
                     if re.fullmatch(expression, text[result.start:result.end].strip(), re.I):
                         owner = (result.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY)
+                        # A neural component of a compound quoted company stays
+                        # private there, without owning that role word elsewhere.
+                        # A complete roleword company core is still authoritative.
+                        if (owner in neural and not _known_result(result) and any(
+                                a <= result.start and result.end <= b
+                                and QUOTED_COMPANY.fullmatch(text[a:b])
+                                and not re.fullmatch(expression, complete_name(a, b), re.I)
+                                for a, b in private_bounds)):
+                            continue
                         if (expression in declared_public and owner in neural and not _known_result(result)
                                 and not any(a <= result.start and result.end <= b for a, b in private_bounds)):
                             continue
