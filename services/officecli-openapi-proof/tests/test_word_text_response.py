@@ -9,6 +9,7 @@ from zipfile import ZipFile
 from pydantic import BaseModel, ValidationError
 from officecli_openapi_proof.word_text_response import (
     OfficeCliDocumentResult, OfficeCliWordTextEnvelope, validate_word_text_result,
+    OfficeCliWordOutlineEnvelope, validate_word_outline_result,
 )
 from officecli_openapi_proof.officecli import OfficeCliFailure
 
@@ -149,6 +150,61 @@ class WordTextResponseTests(unittest.TestCase):
             '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>')
         empty = {"success": True, "data": {"elements": []}}
         self.assertIs(validate_word_text_result(empty, version="1.0.152", command="view", mode="text", source=self.source), empty)
+
+
+class WordOutlineResponseTests(unittest.TestCase):
+    def setUp(self):
+        self.base = WordTextResponseTests()
+        self.base.setUp()
+        self.addCleanup(self.base.doCleanups)
+        self.source = self.base.source
+        self.native = {"success": True, "data": {
+            "fileName": "Иванов.docx", "paragraphs": 51, "tables": 4,
+            "images": 0, "equations": 0, "formfields": 71,
+            "headers": ["ООО Пример"], "footers": ["Иванов"],
+            "headings": [{"line": 1, "text": "ООО Пример", "style": "Личный стиль Иванов", "level": 3}]}}
+
+    def test_outline_preserves_native_data_unknown_members_and_absence(self):
+        self.native["data"]["Иванов"] = {"ООО Пример": "Иванов"}
+        before = deepcopy(self.native)
+        result = validate_word_outline_result(self.native, version="1.0.152", command="view", mode="outline", source=self.source)
+        self.assertIs(result, self.native)
+        self.assertEqual(PublicDocumentResult(officecli_result=result).model_dump(mode="json", exclude_unset=True)["officecli_result"], before)
+        empty = {"success": True, "data": {}}
+        self.assertIs(validate_word_outline_result(empty, version="1.0.152", command="view", mode="outline", source=self.source), empty)
+        self.assertEqual(OfficeCliWordOutlineEnvelope.model_validate(empty, strict=True).model_dump(exclude_unset=True), empty)
+        self.assertNotIn("watermark", result["data"])
+
+    def test_outline_rejects_malformed_native_known_members(self):
+        for path, value in ((("success",), 1), (("data", "tables"), "4"),
+                (("data", "images"), True), (("data", "fileName"), None),
+                (("data", "footers"), [3]), (("data", "headings", 0, "text"), False),
+                (("data", "headings", 0, "line"), "1")):
+            body = deepcopy(self.native); target = body
+            for key in path[:-1]: target = target[key]
+            target[path[-1]] = value
+            with self.subTest(path=path), self.assertRaises(ValidationError):
+                validate_word_outline_result(body, version="1.0.152", command="view", mode="outline", source=self.source)
+        del self.native["data"]["tables"]
+        with self.assertRaises(ValidationError):
+            validate_word_outline_result(self.native, version="1.0.152", command="view", mode="outline", source=self.source)
+
+    def test_outline_qualifier_requires_actual_native_command_version_and_docx(self):
+        foreign = {"success": False, "data": "opaque"}
+        for version, command, mode in (("1.0.153", "view", "outline"), ("1.0.152", "get", "outline"), ("1.0.152", "view", "text")):
+            self.assertIs(validate_word_outline_result(foreign, version=version, command=command, mode=mode, source=self.source), foreign)
+        self.base.write_package("xl/workbook.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml", "<foreign/>")
+        with self.assertRaises(OfficeCliFailure):
+            validate_word_outline_result(self.native, version="1.0.152", command="view", mode="outline", source=self.source)
+
+    def test_outline_public_schema_declares_structure_without_document_values(self):
+        schema = PublicDocumentResult.model_json_schema()
+        model = schema[chr(36) + "defs"]["OfficeCliWordOutlineData"]
+        self.assertTrue({"fileName", "tables", "footers", "headings"} <= model["properties"].keys())
+        self.assertTrue(model["additionalProperties"])
+        heading = schema[chr(36) + "defs"]["OfficeCliWordOutlineHeading"]
+        self.assertEqual(set(heading["properties"]), {"line", "text", "style", "level"})
+        self.assertNotIn("Иванов", json.dumps(schema, ensure_ascii=False))
 
 
 if __name__ == "__main__":

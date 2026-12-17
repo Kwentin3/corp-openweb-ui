@@ -26,7 +26,7 @@ HERE = Path(__file__).parents[1]
 ROOT = HERE.parents[1]
 OFFICE = ROOT / "services/officecli-openapi-proof"
 sys.path.insert(0, str(OFFICE))
-from officecli_openapi_proof.word_text_response import OfficeCliDocumentResult
+from officecli_openapi_proof.word_text_response import OfficeCliDocumentResult, OfficeCliWordOutlineEnvelope
 
 
 def public_schema(model_name="DocumentInspectionResponse"):
@@ -48,7 +48,10 @@ def native_resolver():
     if not source.is_file():
         raise unittest.SkipTest("Qualified native utils/tools.py source required")
     raw = source.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != "7f1ab18422adbd1443bbb47bcc9f25433503cd0e91d7f0ee7d212bf1e4022f1b":
+    if hashlib.sha256(raw).hexdigest() not in {
+        "7f1ab18422adbd1443bbb47bcc9f25433503cd0e91d7f0ee7d212bf1e4022f1b",  # accepted 0.12.2
+        "751081fc53fb4de839e4a9cde09eec9c8b1846469f0a7747facde8eedf88b095",  # official 0.14.0
+    }:
         raise AssertionError("Native schema resolver artifact drift")
     node = next(node for node in ast.parse(raw).body if isinstance(node, ast.FunctionDef)
                 and node.name == "resolve_schema")
@@ -86,6 +89,10 @@ class OfficeResponseRoleTests(unittest.TestCase):
         self.base.setUp()
         self.addCleanup(self.base.doCleanups)
         c = self.base
+        # The native Responses handler lazily uses this Pydantic type. Import
+        # it before the temporary module fixture, so fixture cleanup cannot
+        # remove its module while Pydantic still holds the cached RootModel.
+        __import__("pydantic.root_model")
         # The reused native seam fixture installs its owner modules only inside
         # roles(). This test calls the result-contract owner directly instead.
         modules = patch.dict(sys.modules, c.modules)
@@ -270,6 +277,161 @@ class OfficeResponseRoleTests(unittest.TestCase):
                     content=[{"type": "input_text", "text": result["output"]}])
         with self.assertRaises(module.ContextUnavailable):
             selected(foreign)
+
+
+    def outline_contract(self):
+        c = self.base
+        result = source_owner.issuer._office_response_contract(c.tool, "inspect_office_document", c.advertised,
+            c.request, c.user, c.metadata, mode="outline")
+        self.assertIsNotNone(result)
+        self.assertNotEqual(result["schema_sha256"], self.contract["schema_sha256"])
+        return result
+
+    def outline_body(self):
+        body = result_body()
+        body["officecli_result"]["data"] = {"fileName": "Иванов.docx", "paragraphs": 51, "tables": 4,
+            "images": 0, "equations": 0, "formfields": 71, "headers": ["ООО Пример"], "footers": ["Иванов"],
+            "watermark": "ООО Пример", "headings": [
+                {"line": 1, "text": "ООО Пример", "style": "Личный стиль Иванов", "level": 3}]}
+        return body
+
+    def test_native_outline_uses_same_file_snapshot_and_execution_receipt_owner(self):
+        c, body = self.base, self.outline_body()
+        expected = self.outline_contract()
+        applicable = source_owner.issuer._office_response_applicable
+        self.assertTrue(applicable(expected, body, {"command": "view", "mode": "outline"}))
+        self.assertFalse(applicable(expected, body, {"command": "view", "mode": "text"}))
+        self.assertFalse(applicable(expected, body, {"command": "get", "mode": "outline"}))
+        async def inspect_office_document(file_id, command_payload):
+            return body, {}
+        c.tool["callable"] = inspect_office_document
+        file = AsyncMock(return_value=(None, body["source_sha256"], {"stage": "approved_baseline"}))
+        record = AsyncMock()
+        params = {"file_id": body["file_id"], "command_payload": {"command": "view", "mode": "outline"}}
+        async def run():
+            with patch.object(source_owner.issuer, "_office_file", file), \
+                    patch.object(source_owner.issuer, "_record_native_execution", record):
+                await source_owner.issuer._office_permissions({}, c.metadata, c.request, c.user, CHAT, SECRET, c.advertised)
+                await c.tool["callable"](**params)
+                self.assertEqual(record.await_count, 1)
+                self.assertEqual(record.await_args.args[2:4], ("inspect_office_document", params))
+                self.assertEqual(record.await_args.args[5], "office_response")
+                self.assertEqual(record.await_args.kwargs, {"file_id": body["file_id"],
+                    "source_sha256": body["source_sha256"],
+                    "response_roles": source_owner.issuer._office_response_roles(expected)})
+                record.reset_mock()
+                body["source_sha256"] = "c" * 64
+                with self.assertRaisesRegex(ValueError, "anonymizer_office_read_snapshot"):
+                    await c.tool["callable"](**params)
+                record.assert_not_awaited()
+        asyncio.run(run())
+
+    def test_native_outline_structural_positions_do_not_exempt_values_or_unknown_keys(self):
+        body, contract = self.outline_body(), self.outline_contract()
+        body["officecli_result"]["data"]["Иванов"] = {"tables": "ООО Пример"}
+        OfficeCliWordOutlineEnvelope.model_validate(body["officecli_result"], strict=True)
+        roles = source_owner.issuer._office_response_roles(contract)
+        protocol._anonymizer_response_roles(roles)
+        guard, slots = consumer(), []
+        guard._strings([body], 0, slots, json_context=True, schema_roles=guard._response_key_roles(body, roles))
+        machine = [slot[2] for slot in slots if slot[5] == "json_key"]
+        values = [slot[2] for slot in slots if slot[5] == "text"]
+        self.assertEqual(machine.count("tables"), 1)  # unknown nested data stays protected
+        self.assertNotIn("footers", machine)
+        self.assertNotIn("headings", machine)
+        self.assertIn("Иванов", machine)
+        for value in ("Иванов.docx", "Иванов", "ООО Пример", "Личный стиль Иванов"):
+            self.assertIn(value, values)
+        self.assertNotIn("Иванов", json.dumps(roles, ensure_ascii=False))
+
+    async def mask_outline(self, value, roles=None, *, change_after_proof=False):
+        # The real pinned native extraction/masking owner runs with fixed spans.
+        # This is a structural contract test, not an NN/backend quality claim.
+        from datetime import datetime
+        import re
+        directory = str(HERE.parent / "litellm-anonymizer")
+        sys.path.insert(0, directory)
+        try:
+            from guardrail import CorporateAnonymizer, _RequestState, ResponsesInputHandler
+            from anonymizer_context import ContextCache
+            from litellm.litellm_core_utils.litellm_logging import Logging
+        finally:
+            sys.path.remove(directory)
+        class Detector(CorporateAnonymizer):
+            async def detect_many(self, texts, **kwargs):
+                terms = [(term, row["supported_entity"]) for row in kwargs.get("ad_hoc_recognizers", [])
+                         for term in row.get("deny_list", [])]
+                terms.extend((("Иванов", "PERSON"), ("ООО Пример", "ORG")))
+                return [[{"start": m.start(), "end": m.end(), "entity_type": kind, "score": 1.0}
+                    for term, kind in terms for m in re.finditer(re.escape(term), text)] for text in texts]
+        secret = b"outline-synthetic-mapping-secret-at-least32"
+        cache = ContextCache(secret)
+        session, _ = cache.acquire(USER, CHAT)
+        session.token("tables", "ORG"); session.token("footers", "ORG")
+        encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        scope = {"protocol_calls": {"outline-call": {"name": "inspect_office_document"}},
+            "schema_roles": {"inspect_office_document": {"public_schema": True}}}
+        if roles is not None:
+            scope["trusted_inputs"] = {"outline-call": {"kind": "office_response",
+                "file_id": value["file_id"], "source_sha256": value["source_sha256"],
+                "text_sha256": hashlib.sha256(encoded.encode()).hexdigest(), "response_roles": roles}}
+        owner = Logging(model="test", messages=[], stream=False, call_type="aresponses",
+                        start_time=datetime.now(), litellm_call_id="outline-test", function_id="outline-test")
+        state = _RequestState(session, scope, cache, owner)
+        state.api = "responses"
+        owner._corp_anonymizer_request = state
+        request = {"model": "test", "input": [{"type": "function_call_output", "call_id": "outline-call",
+                    "output": encoded + (" " if change_after_proof else "")}], "litellm_logging_obj": owner}
+        guard = Detector("http://127.0.0.1:1", server_secret=secret.decode(),
+            detector_token="synthetic-detector-token-at-least32", allow_http_loopback=True)
+        try:
+            result = await ResponsesInputHandler().process_input_messages(
+                data=request, guardrail_to_apply=guard, litellm_logging_obj=owner)
+            emitted = result["input"][0]["output"]
+            self.assertEqual(json.loads(guard._restore_text(emitted, state)), value)
+            return json.loads(emitted)
+        finally:
+            await guard.detector.client.aclose()
+
+    def test_native_outline_responses_owner_masks_values_and_retains_machine_barrier(self):
+        body = self.outline_body()
+        roles = source_owner.issuer._office_response_roles(self.outline_contract())
+        async def run():
+            with self.assertRaisesRegex(Exception, "машинном ключе"):
+                await self.mask_outline(body)  # accepted old untyped public_command path
+            emitted = await self.mask_outline(body, roles)
+            data = emitted["officecli_result"]["data"]
+            self.assertEqual((data["tables"], data["formfields"]), (4, 71))
+            for original in ("Иванов", "ООО Пример"):
+                self.assertNotIn(original, json.dumps(emitted, ensure_ascii=False))
+            for path in (("Иванов",), ("custom", "tables")):
+                changed = deepcopy(body)
+                target = changed["officecli_result"]["data"]
+                for key in path[:-1]: target[key] = {}; target = target[key]
+                target[path[-1]] = "Иванов"
+                with self.assertRaisesRegex(Exception, "машинном ключе"):
+                    await self.mask_outline(changed, roles)
+            with self.assertRaisesRegex(Exception, "результат чтения файла изменён"):
+                await self.mask_outline(body, roles, change_after_proof=True)
+        asyncio.run(run())
+
+    def test_retained_actual_outline_before_after_native_responses_owner(self):
+        path = Path(os.environ.get("GOAL623_RETAINED_OUTLINE_RESULT", ""))
+        if not path.is_file():
+            self.skipTest("Actual failed outline supplied only to the bounded operator run")
+        body = json.loads(path.read_text(encoding="utf-8"))
+        OfficeCliWordOutlineEnvelope.model_validate(body["officecli_result"], strict=True)
+        self.assertEqual(body["officecli_result"]["data"]["formfields"], 71)
+        roles = source_owner.issuer._office_response_roles(self.outline_contract())
+        async def run():
+            with self.assertRaisesRegex(Exception, "машинном ключе"):
+                await self.mask_outline(body)
+            emitted = await self.mask_outline(body, roles)
+            # Actual outline has no fixture PII; its keys, complete values,
+            # counts, source file/digest and shape survive byte semantics.
+            self.assertEqual(emitted, body)
+        asyncio.run(run())
+
 
 
 class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):

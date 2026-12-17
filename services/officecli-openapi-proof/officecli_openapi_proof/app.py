@@ -22,7 +22,9 @@ from .officecli import (
     SubprocessOfficeCliExecutor,
 )
 from .rendering import RenderOfficeRequest, checked_png
-from .word_text_response import OfficeCliDocumentResult, validate_word_text_result
+from .word_text_response import (
+    OfficeCliDocumentResult, validate_word_text_result, validate_word_outline_result,
+)
 from .docx_text import (FORMTEXT_LOCK_COMMAND, body_paragraphs, require_locked_formtext,
                         require_preserved_text, synchronize_formtext_defaults,
                         is_cached_text_replacement, require_cached_text_replacements)
@@ -1012,9 +1014,13 @@ def create_app(
                         result, version=active_settings.expected_version,
                         command=payload.command, mode=payload.mode, source=source,
                     )
+                    validate_word_outline_result(
+                        result, version=active_settings.expected_version,
+                        command=payload.command, mode=payload.mode, source=source,
+                    )
                 except ValidationError as error:
                     raise OfficeCliFailure(
-                        "native Word text output does not match its pinned response contract"
+                        "native Word view output does not match its pinned response contract"
                     ) from error
                 auto_resident_disabled = annotated_output.auto_resident_disabled
                 result = bounded_result(result, payload)
