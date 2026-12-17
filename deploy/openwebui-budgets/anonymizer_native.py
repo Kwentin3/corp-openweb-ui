@@ -463,7 +463,12 @@ async def _record_native_execution(request, metadata, name, arguments, result, k
         # mutating the result that the actual tool framework still owns.
         # External Office results do not enter its MCP file-persistence path.
         tool = (metadata.get("tools") or {}).get(name) or {}
-        text, _, _ = await process_tool_result(request, name, copy.deepcopy(result),
+        # Native HTTP headers are an opaque CIMultiDictProxy, which cannot
+        # be deep-copied. The stock formatter owns their read/conversion;
+        # isolate only the mutable JSON data it may normalize.
+        prepared = ((copy.deepcopy(result[0]), result[1])
+                    if isinstance(result, tuple) and len(result) == 2 else copy.deepcopy(result))
+        text, _, _ = await process_tool_result(request, name, prepared,
             tool.get("type", "external"), metadata=metadata,
             **({"truncate": False} if VERSION == "0.14.0" else {}))
         require(isinstance(text, str), "anonymizer_native_tool_result_text")

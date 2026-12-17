@@ -499,6 +499,11 @@ class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):
     async def saved_inspection(self, formatter=None, *, native_call=False):
         # Reuse the one existing Session checkpoint/receipt transaction.
         formatter = formatter or native_formatter("0.12.2")
+        # Exact aiohttp ClientResponse.headers representation returned by the
+        # actual native execute_tool_server, not a plain-dict substitute.
+        from multidict import CIMultiDict, CIMultiDictProxy
+        headers = CIMultiDictProxy(CIMultiDict({"Content-Type": "application/json"}))
+        original, original_headers = deepcopy(self.body), list(headers.items())
         mapping_secret = b"synthetic-mapping-secret-at-least-32-bytes"
         source = storage_owner.grammar_owner().Session(mapping_secret, USER, CHAT)
         self.marker = source.token("ООО Пример", "ORG")
@@ -518,13 +523,16 @@ class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):
             self.metadata, self.request, required=True)
         self.metadata["tools"] = self.role_fixture.base.metadata["tools"]
         await source_owner.issuer._record_native_execution(self.request, self.metadata, "inspect_office_document", self.params,
-            (self.body, {}), "office_response", file_id=self.body["file_id"],
+            (self.body, headers), "office_response", file_id=self.body["file_id"],
             source_sha256=self.body["source_sha256"], response_roles=self.roles)
         # The framework formats AFTER the actual executor returned and recorded
         # its receipt. Persist those STOCK bytes, never producer-made test text.
         self.text, files, embeds = await formatter.process_tool_result(
-            self.request, "inspect_office_document", (deepcopy(self.body), {}), "external", metadata=self.metadata)
+            self.request, "inspect_office_document", (deepcopy(self.body), headers), "external", metadata=self.metadata)
         self.assertEqual((files, embeds), ([], []))
+        self.assertEqual(self.body, original)
+        self.assertEqual(list(headers.items()), original_headers)
+        self.assertFalse(getattr(self.request.state, "_corp_anonymizer_source_error", False))
         self.normalized[(CHAT, ANSWER)]["output"] = [
             {"type": "function_call", "call_id": "inspect-call", "name": "inspect_office_document", "arguments": json.dumps(self.params)},
             {"type": "function_call_output", "call_id": "inspect-call", "status": "completed", "output": self.text}]
