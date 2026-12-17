@@ -334,6 +334,8 @@ jobs:
           git -C "$native_source" checkout --detach
           test "$(git -C "$native_source" rev-parse HEAD)" = 6a18585ff4c2e5f6805f682222cfbc46dc669ef8
           export GOAL584_NATIVE_SOURCE_ROOT="$native_source/backend/open_webui"
+          export GOAL623_NATIVE_FORMATTER_0122_SOURCE="$native_source/stock-tool-formatter-0122.py"
+          cp "$GOAL584_NATIVE_SOURCE_ROOT/utils/middleware.py" "$GOAL623_NATIVE_FORMATTER_0122_SOURCE"
           python deploy/openwebui-patches/tool-context-v0.12.2/apply_context.py --root "$GOAL584_NATIVE_SOURCE_ROOT" --check
           python deploy/openwebui-patches/tool-context-v0.12.2/apply_context.py --root "$GOAL584_NATIVE_SOURCE_ROOT"
           (cd "$GOAL584_NATIVE_SOURCE_ROOT" && printf '%s\n' \

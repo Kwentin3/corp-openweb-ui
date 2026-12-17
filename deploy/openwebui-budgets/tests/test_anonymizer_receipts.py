@@ -511,6 +511,10 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
         sys.modules["open_webui.utils.misc"] = misc
         self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(),
             "b784d932eb521cc0d20f1ce753285d4f7951e32232578feccbb07d4e86305faa")
+        # Recording and model history must share the actual stock formatter.
+        # Import here to reuse its qualified owner without a module import cycle.
+        from test_office_response_roles import native_formatter
+        native_formatter("0.12.2")
         table = next(node for node in ast.parse(source.read_text(encoding="utf-8")).body
                      if isinstance(node, ast.ClassDef) and node.name == "ChatTable")
         native = next(node for node in table.body if isinstance(node, ast.AsyncFunctionDef) and node.name == "edit_message_output")
