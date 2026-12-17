@@ -842,6 +842,82 @@ class SourceFieldTest(unittest.TestCase):
                 output = SourceFieldContextEnhancer().enhance_using_context(company, [raw], None, [])
                 self.assertEqual([(r.start, r.end) for r in output], [(0, len(company))])
 
+    def test_numbered_document_reference_keeps_its_type_public_and_adjacent_identities_private(self):
+        text = ("Сроки указаны в Приложении 1 к документу. Дополнение к Договору № К-2028. "
+                "Громов Виктор Леонидович сообщил из Казани 08.03.2028. ИНН: 7707083893")
+        public = [self.native_result(text, word, "LOCATION", "SpacyRecognizer")
+                  for word in ("Приложении", "Договору")]
+        private = [self.native_result(text, value, entity, owner) for value, entity, owner in (
+            ("Громов Виктор Леонидович", "PERSON", "SpacyRecognizer"),
+            ("Казани", "LOCATION", "SpacyRecognizer"),
+            ("08.03.2028", "DATE_TIME", "DateRecognizer"),
+            ("7707083893", "INN_RU", "InnRecognizer"),
+        )]
+        before = [(r.start, r.end, r.entity_type, r.score) for r in private]
+        output = SourceFieldContextEnhancer().enhance_using_context(
+            text, public + private, None, self.analyzer.registry.recognizers)
+        self.assertFalse(any(r in output for r in public))
+        self.assertTrue(all(r in output for r in private))
+        self.assertEqual([(r.start, r.end, r.entity_type, r.score) for r in private], before)
+
+    def test_document_type_without_number_and_common_word_company_or_known_literal_stay_private(self):
+        for text, value in (("В Приложении описаны сроки.", "Приложении"),
+                            ('ООО «Приложение 1» подтвердило условия.', "Приложение"),
+                            ("Организация: Приложение 1", "Приложение")):
+            with self.subTest(text=text):
+                raw = self.native_result(text, value, "ORGANIZATION", "SpacyRecognizer")
+                self.assertIn(raw, SourceFieldContextEnhancer().enhance_using_context(
+                    text, [raw], None, self.analyzer.registry.recognizers))
+        text = "Сроки указаны в Приложении 1."
+        for entity in ("PERSON", "LOCATION", "LITERAL"):
+            with self.subTest(known_entity=entity):
+                known = self.native_result(text, "Приложении", entity, "KnownSession0")
+                output = SourceFieldContextEnhancer().enhance_using_context(
+                    text, [known], None, self.analyzer.registry.recognizers)
+                self.assertEqual(output, [known])
+
+    def test_declared_role_location_prefix_needs_an_observed_person_and_keeps_private_owners(self):
+        original = ('ПАО «Учебный контур» (далее – Общество). '
+                    'Общество обязано хранить документы.\n'
+                    '3. Принципы обработки персональных данных в Обществе\n'
+                    'Громов Виктор Леонидович направил документы в Казань.')
+        name = "Громов Виктор Леонидович"
+        prefix = "Обществе\nГромов"
+        recognizers = [*self.analyzer.registry.recognizers, self.native_name_grammar()]
+        enhancer = SourceFieldContextEnhancer()
+        for company in ('ПАО «Учебный контур»', 'ПАО «Общество»'):
+            text = original.replace('ПАО «Учебный контур»', company)
+            # Actual SM output fused this declared role with the surname as a
+            # LOCATION; Slovnet independently witnessed the complete PERSON.
+            location = self.native_result(text, prefix, "LOCATION", "SpacyRecognizer", .85)
+            person = self.native_result(text, name, "PERSON", "SlovnetRecognizer", .85)
+            organization = self.native_result(text, company, "ORGANIZATION", "SpacyRecognizer", .85)
+            before = (location.start, location.end)
+            with self.subTest(company=company):
+                output = enhancer.enhance_using_context(text, [organization, location, person], None, recognizers)
+                expected = before if company == 'ПАО «Общество»' else (text.index(name), before[1])
+                self.assertEqual((location.start, location.end), expected)
+                self.assertIn(person, output)
+                self.assertEqual((person.start, person.end), (text.index(name), text.index(name) + len(name)))
+                masked = self.actual_mask(text, output)
+                self.assertNotIn(name, masked)
+                self.assertNotIn(company, masked)
+                if company == 'ПАО «Общество»':
+                    self.assertNotIn("Обществе", masked)
+                else:
+                    self.assertIn("в Обществе\n", masked)
+        # Grammar alone is not an independent NER witness for clipping.
+        location = self.native_result(original, prefix, "LOCATION", "SpacyRecognizer", .85)
+        before = (location.start, location.end)
+        self.assertIn(location, enhancer.enhance_using_context(original, [location], None, recognizers))
+        self.assertEqual((location.start, location.end), before)
+        # An accepted literal retains its exact bounds even with the witness.
+        known = self.native_result(original, prefix, "LOCATION", "KnownSession0", 1.0)
+        person = self.native_result(original, name, "PERSON", "SlovnetRecognizer", .85)
+        before = (known.start, known.end)
+        self.assertIn(known, enhancer.enhance_using_context(original, [known, person], None, recognizers))
+        self.assertEqual((known.start, known.end), before)
+
     def test_typed_multiline_values_dominate_nested_document_id_candidates(self):
         value = "Запрос 12345"
         for heading, entity in (("Компания", "ORGANIZATION"), ("ИНН", "INN_RU"), ("Банковский счёт", "BANK_ACCOUNT_RF")):
@@ -2377,6 +2453,36 @@ class PublicBusinessSpansTest(unittest.TestCase):
             private = self.native(text, "Заказчика", entity, owner)
             with self.subTest(entity=entity, owner=owner):
                 self.assertIn(private, self.enhance(text, [private]))
+
+    def test_declared_society_role_is_public_in_legal_prose_and_heading(self):
+        text = ('ПАО «Учебный контур» (далее – Общество). '
+                'Общество обязано хранить документы.\n'
+                '3. Принципы обработки персональных данных в Обществе\n'
+                'Громов Виктор Леонидович направил документы в Казань.')
+        company = self.native(text, 'ПАО «Учебный контур»', "ORGANIZATION")
+        role = self.native(text, "Обществе", "LOCATION")
+        person = self.native(text, "Громов Виктор Леонидович")
+        place = self.native(text, "Казань", "LOCATION")
+        before = [(r.start, r.end, r.entity_type, r.score) for r in (company, person, place)]
+        output = self.enhance(text, [company, role, person, place])
+        self.assertNotIn(role, output)
+        self.assertTrue(all(r in output for r in (company, person, place)))
+        self.assertEqual([(r.start, r.end, r.entity_type, r.score) for r in (company, person, place)], before)
+
+    def test_society_role_keeps_common_word_company_and_supplied_known_literal(self):
+        text = ('ПАО «Учебный контур» (далее – Общество). '
+                'ООО «Общество» подтвердило условия. Общество обязано хранить документы. '
+                'Документы находятся в Обществе.')
+        company = self.native(text, 'ООО «Общество»', "ORGANIZATION")
+        mention = self.native(text, "Обществе", "LOCATION")
+        output = self.enhance(text, [company, mention])
+        self.assertIn(company, output)
+        self.assertTrue(any(r.start == mention.start and r.end == mention.end for r in output))
+        text = 'ПАО «Учебный контур» (далее – Общество). Документы находятся в Обществе.'
+        for entity, owner in (("LOC", "KnownSession0"), ("PERSON", "KnownSourceValues")):
+            with self.subTest(entity=entity, owner=owner):
+                known = self.native(text, "Обществе", entity, owner)
+                self.assertIn(known, self.enhance(text, [known]))
 
     def test_role_definition_and_obligation_are_native_public_context(self):
         text = "Договорная роль обозначается Получатель. Получатель обязан принять комплект. Громов Виктор Леонидович подтвердил получение."

@@ -80,7 +80,7 @@ ORDER_SLOT = re.compile(rf"(?i)(?<!\w){ORDER}(?!\w)[ \t]+(?:№[ \t]*)?")
 PARTY_ROLES = tuple(rf"{stem}(?:а|у|ом|е)?" for stem in
                     ("поставщик", "заказчик", "подрядчик", "клиент", "плательщик", "перевозчик")) + tuple(
     rf"{stem}(?:ь|я|ю|ем|е)" for stem in ("покупател", "исполнител", "отправител", "получател")) + (
-    r"продав(?:ец|ца|цу|цом|це)",)
+    r"продав(?:ец|ца|цу|цом|це)", r"обществ(?:о|а|у|ом|е)")
 PARTY_ROLE = r"(?:" + "|".join(PARTY_ROLES) + r")"
 # Reuse the existing field-role semantics for a colon-qualified address head.
 # An unknown owner, quoted name or lowercase place stays part of the value.
@@ -207,7 +207,7 @@ _CONCEPTS = {
     "account": ("BANK_CONTEXT", "BANK_ACCOUNT_RF"),
     **{word: ("IDENTIFIER", None) for word in ("код", "номер", "марка", "маркировка", "серия", "артикул", "code", "number")},
     **{word: ("PRODUCT", None) for word in ("товарный", "инвентарный", "каталожный", "товар", "изделие", "product")},
-    **{word: ("DOCUMENT", None) for word in ("форма", "документ", "акт", "договор", "накладная", "запрос", "отчёт")},
+    **{word: ("DOCUMENT", None) for word in ("форма", "документ", "акт", "договор", "накладная", "запрос", "отчёт", "приложение")},
     **{word: ("DOCUMENT_ACTION", None) for word in ("допуск", "регистрация", "приёмка")},
 }
 
@@ -305,6 +305,10 @@ def _identifier_fields(text, lines, fields, morph):
                     if (not any(a <= start < stop <= b for a, b in companies)
                             and not any(f.start == start and f.end == stop for f in fields)):
                         output.append(Field("BUSINESS_ID", start, stop, start))
+                        # The same printed ID proves a document reference, not
+                        # a private person/place named like its inflected type.
+                        header = line.start() + word.start()
+                        output.append(Field("METADATA", header, line.start() + word.end(), header))
                 continue
             if role != "IDENTIFIER":
                 continue
@@ -1095,6 +1099,12 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
             re.search(rf"(?<![\w-]){expression}(?![\w-])", text[f.start:f.end], re.I) for expression in private_roles))
         metadata = [f for f in fields if f.kind in METADATA_KINDS]
 
+        def role_field(field):
+            return field.kind == "ROLE_CONTEXT" or (field.kind == "METADATA" and
+                re.fullmatch(PARTY_ROLE, text[field.start:field.end], re.I) and not any(
+                    re.fullmatch(expression, text[field.start:field.end], re.I)
+                    for expression in private_roles))
+
         def public_span(result):
             eligible = [f for f in metadata
                         if not (f.kind == "DOCUMENT_HEADER" and result.entity_type == "PERSON")
@@ -1110,8 +1120,8 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                     and ((r.entity_type == "PERSON" and "\n" in text[r.start:r.end])
                          or any(f.start <= r.start and r.end <= f.end for f in metadata)
                          or public_span(r)
-                         or (r.entity_type == "PERSON" and any(
-                             f.kind == "ROLE_CONTEXT" and f.start <= r.start < f.end < r.end for f in metadata)))]
+                         or (r.entity_type in {"PERSON", "LOCATION"} and any(
+                             role_field(f) and f.start <= r.start < f.end < r.end for f in metadata)))]
         names = _complete_name_spans(text, recognizers, affected) if affected else []
         observed_people = {(r.start, r.end) for r in raw_results if r.entity_type == "PERSON" and id(r) not in known
                            and (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY) in {"SpacyRecognizer", "SlovnetRecognizer"}}
@@ -1148,9 +1158,9 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                     result.end = len(text[:field.header].rstrip())
                     break
             if result.end > result.start:
-                if result.entity_type == "PERSON" and id(result) not in known and owner in {"SpacyRecognizer", "SlovnetRecognizer"}:
+                if result.entity_type in {"PERSON", "LOCATION"} and id(result) not in known and owner in {"SpacyRecognizer", "SlovnetRecognizer"}:
                     for field in metadata:
-                        if not (field.kind == "ROLE_CONTEXT" and field.start <= result.start < field.end < result.end):
+                        if not (role_field(field) and field.start <= result.start < field.end < result.end):
                             continue
                         # The role can be fused with the following surname.
                         # Clip only to an independently observed complete native
