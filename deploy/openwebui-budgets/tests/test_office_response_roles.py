@@ -67,10 +67,13 @@ def native_formatter(version):
     source = Path(os.environ.get(variable, ""))
     if not source.is_file():
         raise unittest.SkipTest("Qualified stock tool formatter source required: " + variable)
-    expected = {"0.14.0": "fc16257360ff5216836c3bfe804f03316a6fa84a54730305a2776ddc1d9be1c1",
-                "0.12.2": "4e5586d7218a85e59dff94c779bea07c33a3f6a3202275abd838f91c9181eee5"}
+    expected = {"0.14.0": {"fc16257360ff5216836c3bfe804f03316a6fa84a54730305a2776ddc1d9be1c1"},
+                "0.12.2": {
+                    "4e5586d7218a85e59dff94c779bea07c33a3f6a3202275abd838f91c9181eee5",  # retained installation
+                    "a4139811ba7e75b12dc4590be69623332293a3eb724bb8b536718887d23ee52e",  # pinned official v0.12.2
+                }}
     raw = source.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != expected[version]:
+    if hashlib.sha256(raw).hexdigest() not in expected[version]:
         raise AssertionError("Native formatter source artifact drift")
     tree = ast.parse(raw)
     nodes = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
