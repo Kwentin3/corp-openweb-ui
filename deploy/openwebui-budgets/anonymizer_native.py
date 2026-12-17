@@ -1374,14 +1374,17 @@ async def _native_preload_sources(body, metadata, request, user, resolved):
     Bind the expected arguments/result, not an ID or caller-provided hash.
     The consumer matches the exact pair and saves its native origin normally.
     """
+    if metadata.get("assistant_message_id") or user is None:
+        return []
+    candidates = [item for item in resolved.values() if isinstance(item, dict)
+                  and item.get("type") == "builtin" and item.get("tool_id") == "builtin:view_skill"]
+    if not candidates:
+        return []
     from open_webui.env import VERSION
-    if VERSION != "0.14.0" or metadata.get("assistant_message_id") or user is None:
+    if VERSION != "0.14.0":
         return []
     from open_webui.tools import builtin
-    tool = next((item for item in resolved.values() if isinstance(item, dict)
-                 and item.get("type") == "builtin" and item.get("tool_id") == "builtin:view_skill"
-                 and _executor_original(item.get("callable")) is builtin.view_skill), None)
-    if tool is None:
+    if not any(_executor_original(item.get("callable")) is builtin.view_skill for item in candidates):
         return []
     from open_webui.models.skills import Skills
     from open_webui.utils.middleware import preload_skills, hidden_tool_result, get_last_tool_result
