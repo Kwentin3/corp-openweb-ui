@@ -454,17 +454,29 @@ async def _record_native_execution(request, metadata, name, arguments, result, k
     context = getattr(request.state, "_corp_anonymizer_native_producers", {}).get(id(metadata))
     if context is None:
         return  # Low-level component use has no native producer; it cannot persist authority.
-    arguments = {key: value for key, value in arguments.items() if not key.startswith("__")}
-    descriptor = {"name": name, "arguments_sha256": execution_arguments_digest(arguments),
-        "text_sha256": hashlib.sha256(_native_tool_text(result).encode()).hexdigest(), "kind": kind}
-    if kind in {"masked_office", "office_response"}:
-        descriptor.update(file_id=file_id, source_sha256=source_sha256)
-        if response_roles:
-            descriptor["response_roles"] = response_roles
-    else:
-        descriptor["url_hashes"] = sorted(set(urls or []))
-    value = {**context["receipt"], "url_hashes": sorted(set(urls or [])), "executions": {str(uuid4()): descriptor}}
     try:
+        from open_webui.env import VERSION
+        from open_webui.utils.middleware import process_tool_result
+
+        require(VERSION in {"0.12.2", "0.14.0"}, "anonymizer_native_tool_result_version")
+        # Reuse the SAME native model-context formatter, without truncation or
+        # mutating the result that the actual tool framework still owns.
+        # External Office results do not enter its MCP file-persistence path.
+        tool = (metadata.get("tools") or {}).get(name) or {}
+        text, _, _ = await process_tool_result(request, name, copy.deepcopy(result),
+            tool.get("type", "external"), metadata=metadata,
+            **({"truncate": False} if VERSION == "0.14.0" else {}))
+        require(isinstance(text, str), "anonymizer_native_tool_result_text")
+        arguments = {key: value for key, value in arguments.items() if not key.startswith("__")}
+        descriptor = {"name": name, "arguments_sha256": execution_arguments_digest(arguments),
+            "text_sha256": hashlib.sha256(text.encode()).hexdigest(), "kind": kind}
+        if kind in {"masked_office", "office_response"}:
+            descriptor.update(file_id=file_id, source_sha256=source_sha256)
+            if response_roles:
+                descriptor["response_roles"] = response_roles
+        else:
+            descriptor["url_hashes"] = sorted(set(urls or []))
+        value = {**context["receipt"], "url_hashes": sorted(set(urls or [])), "executions": {str(uuid4()): descriptor}}
         receipt = sign_anonymizer_receipt(context["secret"], value)
         await persist_native_anonymizer_receipt(request, metadata, receipt)
     except Exception:

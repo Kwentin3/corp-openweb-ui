@@ -12,7 +12,7 @@ import json
 import os
 from pathlib import Path
 import sys
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 from typing import Any
@@ -58,6 +58,46 @@ def native_resolver():
     namespace = {"copy": __import__("copy")}
     exec(compile(ast.Module(body=[node], type_ignores=[]), str(source), "exec"), namespace)
     return namespace["resolve_schema"]
+
+
+def native_formatter(version):
+    # Execute the qualified stock owner, including its actual image extractor;
+    # external JSON results must never take MCP/storage/download branches.
+    variable = "GOAL623_NATIVE_FORMATTER_SOURCE" if version == "0.14.0" else "GOAL623_NATIVE_FORMATTER_0122_SOURCE"
+    source = Path(os.environ.get(variable, ""))
+    if not source.is_file():
+        raise unittest.SkipTest("Qualified stock tool formatter source required: " + variable)
+    expected = {"0.14.0": "fc16257360ff5216836c3bfe804f03316a6fa84a54730305a2776ddc1d9be1c1",
+                "0.12.2": "4e5586d7218a85e59dff94c779bea07c33a3f6a3202275abd838f91c9181eee5"}
+    raw = source.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != expected[version]:
+        raise AssertionError("Native formatter source artifact drift")
+    tree = ast.parse(raw)
+    nodes = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and n.name in {"process_tool_result", "extract_base64_images"}
+        or isinstance(n, ast.Assign) and any(getattr(t, "id", None) == "BASE64_IMAGE_DATA_URI_RE" for t in n.targets)]
+    if len(nodes) != 3:
+        raise AssertionError("Native formatter owner shape changed")
+    from starlette.responses import HTMLResponse
+    module = ModuleType("open_webui.utils.middleware")
+    module.__file__ = str(source)
+    module.__dict__.update(json=json, re=__import__("re"), Any=Any, HTMLResponse=HTMLResponse,
+        Config=SimpleNamespace(get=AsyncMock(return_value=None)),
+        get_file_url_from_base64=AsyncMock(side_effect=AssertionError("Unexpected native file IO")),
+        save_tool_result_to_machine=AsyncMock(side_effect=AssertionError("Unexpected truncation IO")))
+    sys.modules[module.__name__] = module
+    if version == "0.14.0":
+        mcp = Path(os.environ.get("GOAL623_NATIVE_MCP_APPS_SOURCE", str(source.parent / "mcp/apps.py")))
+        raw_mcp = mcp.read_bytes()
+        if hashlib.sha256(raw_mcp).hexdigest() != "ccd1bd79ff3577db0ab16126ffda37fd8e0038f1bb2c46d3cfa48e52f4cdbdb5":
+            raise AssertionError("Native MCP result marker source drift")
+        node = next(n for n in ast.parse(raw_mcp).body if isinstance(n, ast.ClassDef) and n.name == "MCPAppResult")
+        module.__dict__["dataclass"] = __import__("dataclasses").dataclass
+        exec(compile(ast.Module(body=[node], type_ignores=[]), str(mcp), "exec"), module.__dict__)
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), module.__dict__)
+    env = ModuleType("open_webui.env"); env.VERSION = version
+    sys.modules["open_webui.env"] = env
+    return module
 
 
 def consumer():
@@ -436,6 +476,7 @@ class OfficeResponseRoleTests(unittest.TestCase):
 
 class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        __import__("pydantic.root_model")
         try:
             from open_webui.utils import tools as installed_tools
             self.installed_tools = installed_tools
@@ -452,20 +493,35 @@ class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.text = source_owner.issuer._native_tool_text(self.body)
         self.roles = source_owner.issuer._office_response_roles(self.contract)
 
-    async def saved_inspection(self):
+    async def saved_inspection(self, formatter=None, *, native_call=False):
         # Reuse the one existing Session checkpoint/receipt transaction.
+        formatter = formatter or native_formatter("0.12.2")
         mapping_secret = b"synthetic-mapping-secret-at-least-32-bytes"
         source = storage_owner.grammar_owner().Session(mapping_secret, USER, CHAT)
         self.marker = source.token("ООО Пример", "ORG")
         own = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]["receipt"]
+        inventory = [self.marker]
+        if native_call:
+            inventory.extend((source.token("tables", "ORG"), source.token("footers", "ORG")))
+            raw = json.dumps(self.params)
+            source.record_call(own["producer"], "inspect-call", "inspect_office_document", raw, raw)
         self.checkpoint = source.checkpoint(own["producer"])
-        signed = protocol.sign_anonymizer_receipt(SECRET, {**own, "inventory": [self.marker],
+        signed = protocol.sign_anonymizer_receipt(SECRET, {**own, "inventory": inventory,
+            **({"protocol_calls": {"inspect-call": {"name": "inspect_office_document",
+                "arguments_sha256": protocol.execution_arguments_digest(self.params)}}} if native_call else {}),
             "checkpoint_sha256": protocol.anonymizer_checkpoint_digest(self.checkpoint)})
         await source_owner.issuer.accept_native_anonymizer_receipt({"choices": [], "provider_specific_fields": {
             "corporate_anonymizer_receipt": signed, protocol.ANONYMIZER_CHECKPOINT_FIELD: self.checkpoint}},
             self.metadata, self.request, required=True)
+        self.metadata["tools"] = self.role_fixture.base.metadata["tools"]
         await source_owner.issuer._record_native_execution(self.request, self.metadata, "inspect_office_document", self.params,
-            self.body, "office_response", file_id=ROOT_CHAT, source_sha256="a" * 64, response_roles=self.roles)
+            (self.body, {}), "office_response", file_id=self.body["file_id"],
+            source_sha256=self.body["source_sha256"], response_roles=self.roles)
+        # The framework formats AFTER the actual executor returned and recorded
+        # its receipt. Persist those STOCK bytes, never producer-made test text.
+        self.text, files, embeds = await formatter.process_tool_result(
+            self.request, "inspect_office_document", (deepcopy(self.body), {}), "external", metadata=self.metadata)
+        self.assertEqual((files, embeds), ([], []))
         self.normalized[(CHAT, ANSWER)]["output"] = [
             {"type": "function_call", "call_id": "inspect-call", "name": "inspect_office_document", "arguments": json.dumps(self.params)},
             {"type": "function_call_output", "call_id": "inspect-call", "status": "completed", "output": self.text}]
@@ -587,6 +643,105 @@ class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):
                     check_reader=False, neutralize_tool_choice=False)
         self.assertFalse(hasattr(self.request.state, "_corp_anonymizer_delegate_consumer"))
         return captured["history"]
+
+
+    async def test_native014_record_stock_formatter_history_and_consumer_joint(self):
+        formatter = native_formatter("0.14.0")
+        fixture = Path(os.environ.get("GOAL623_RETAINED_OUTLINE_RESULT", ""))
+        self.body = (json.loads(fixture.read_text(encoding="utf-8")) if fixture.is_file()
+                     else self.role_fixture.outline_body())
+        OfficeCliWordOutlineEnvelope.model_validate(self.body["officecli_result"], strict=True)
+        self.params = {"file_id": self.body["file_id"], "command_payload": {"command": "view", "mode": "outline"}}
+        self.roles = source_owner.issuer._office_response_roles(self.role_fixture.outline_contract())
+        original = deepcopy(self.body)
+        body = await self.saved_inspection(formatter, native_call=True)
+        self.assertEqual(self.body, original)
+        if fixture.is_file():
+            self.assertEqual(self.text, fixture.read_text(encoding="utf-8"))
+            self.assertEqual((len(self.text), len(self.text.encode())), (1249, 1495))
+        self.assertNotEqual(self.text, source_owner.issuer._native_tool_text(self.body))
+        # Only the actual framework call reads its effective native cap None;
+        # receipt formatting uses truncate=False and cannot persist a file.
+        formatter.Config.get.assert_awaited_once_with("tools.output_max_chars")
+        formatter.save_tool_result_to_machine.assert_not_awaited()
+        formatter.get_file_url_from_base64.assert_not_awaited()
+        fresh = SimpleNamespace(state=SimpleNamespace())
+        with patch.object(source_owner.issuer, "_office_file",
+                AsyncMock(return_value=(None, self.body["source_sha256"], None))):
+            history = await source_owner.issuer.native_history_context(body, fresh, self.user, CHAT, SECRET)
+        permission = history["trusted_inputs"]["inspect-call"]
+        self.assertEqual(permission["response_roles"], self.roles)
+        self.assertEqual(permission["text_sha256"], hashlib.sha256(self.text.encode()).hexdigest())
+        # Actual stored HMAC lineage, not a fresh manually trusted scope.
+        for value in self.normalized[(CHAT, ANSWER)]["meta"][source_owner.issuer.RECEIPT_META_KEY]:
+            protocol.verify_anonymizer_receipt(SECRET, value, actor_id=USER, root_chat_id=CHAT)
+        # Mirror the production wire builder: history keeps both as sets,
+        # while the signed DTO requires ordered JSON arrays.
+        token = protocol.encode_call(SECRET, user_id=USER, chat_id=CHAT, answer_id=ANSWER,
+            root_chat_id=CHAT, root_answer_id=ANSWER, model="test", anonymizer={**history,
+                "operations": {}, "url_hashes": sorted(history.get("url_hashes") or []),
+                "inventory": sorted(history["inventory"]), "saved_checkpoint": True})
+        claims = protocol.decode_call(token, SECRET, user_id=USER, model="test")
+        # The existing cost filter selects saved_checkpoint before signing;
+        # use the actual auth owner to build the Guard scope from those claims.
+        scope = source_owner.auth._anonymizer_context(claims, {},
+            validate=protocol.validate_anonymizer_context, digest=protocol.tool_schema_digest)
+        sys.path.insert(0, str(HERE.parent / "litellm-anonymizer"))
+        from guardrail import CorporateAnonymizer, _RequestState, ResponsesInputHandler, ContextUnavailable
+        from anonymizer_context import ContextCache
+        from litellm.litellm_core_utils.litellm_logging import Logging
+        from datetime import datetime
+        class KnownDetector(CorporateAnonymizer):
+            async def detect_many(self, texts, **kwargs):
+                return [[{"start": m.start(), "end": m.end(), "entity_type": row["supported_entity"], "score": 1.0}
+                    for row in kwargs.get("ad_hoc_recognizers", []) for term in row.get("deny_list", [])
+                    for m in __import__("re").finditer(__import__("re").escape(term), text)] for text in texts]
+        cache = ContextCache(b"synthetic-mapping-secret-at-least-32-bytes")
+        session, _ = cache.acquire(USER, CHAT)
+        checkpoint = body["litellm_metadata"][protocol.ANONYMIZER_CHECKPOINT_INPUT][0]
+        sources = session.import_checkpoint(checkpoint["checkpoint"], checkpoint["receipt"]["producer"])
+        owner = Logging(model="test", messages=[], stream=False, call_type="aresponses", start_time=datetime.now(),
+                        litellm_call_id="joint-formatter", function_id="joint-formatter")
+        auth_owner = SimpleNamespace(anonymizer_arguments_digest=protocol.execution_arguments_digest)
+        state = _RequestState(session, scope, cache, owner, auth_owner=auth_owner)
+        state.api = "responses"; state.replay_sources = sources
+        owner._corp_anonymizer_request = state
+        request = {"model": "test", "input": [
+            {"type": "function_call", "call_id": "inspect-call", "name": "inspect_office_document", "arguments": json.dumps(self.params)},
+            {"type": "function_call_output", "call_id": "inspect-call", "output": self.text}], "litellm_logging_obj": owner}
+        guard = KnownDetector("http://127.0.0.1:1", server_secret="synthetic-mapping-secret-at-least-32-bytes",
+            detector_token="synthetic-detector-token-at-least32", allow_http_loopback=True)
+        try:
+            replay = guard._saved_call_slots(request, state)
+            emitted = await ResponsesInputHandler().process_input_messages(data=request, guardrail_to_apply=guard, litellm_logging_obj=owner)
+            guard._finish_input(emitted, state, replay)
+            self.assertEqual(json.loads(emitted["input"][1]["output"]), self.body)
+            # Exact-role authority does not bypass the old missing-raw barrier.
+            empty_cache = ContextCache(b"synthetic-mapping-secret-at-least-32-bytes")
+            empty, _ = empty_cache.acquire(USER, CHAT)
+            cold = _RequestState(empty, scope, empty_cache, owner, auth_owner=auth_owner)
+            cold.api = "responses"
+            with self.assertRaisesRegex(ContextUnavailable, "raw"):
+                guard._saved_call_slots(request, cold)
+        finally:
+            await guard.detector.client.aclose()
+        altered = deepcopy(body); altered["messages"][1]["content"] += " "
+        with patch.object(source_owner.issuer, "_office_file", AsyncMock(return_value=(None, self.body["source_sha256"], None))):
+            self.assertEqual((await source_owner.issuer.native_history_context(altered, fresh, self.user, CHAT, SECRET))["trusted_inputs"], {})
+        with patch.object(source_owner.issuer, "_office_file", AsyncMock(return_value=(None, "f" * 64, None))):
+            self.assertEqual((await source_owner.issuer.native_history_context(body, fresh, self.user, CHAT, SECRET))["trusted_inputs"], {})
+
+    async def test_native0122_record_matches_stock_legacy_formatter(self):
+        formatter = native_formatter("0.12.2")
+        body = await self.saved_inspection(formatter)
+        self.assertEqual(self.text, source_owner.issuer._native_tool_text(self.body))
+        fresh = SimpleNamespace(state=SimpleNamespace())
+        with patch.object(source_owner.issuer, "_office_file", AsyncMock(return_value=(None, "a" * 64, None))):
+            history = await source_owner.issuer.native_history_context(body, fresh, self.user, CHAT, SECRET)
+        self.assertEqual(history["trusted_inputs"]["inspect-call"]["text_sha256"], hashlib.sha256(self.text.encode()).hexdigest())
+        self.assertEqual(history["trusted_inputs"]["inspect-call"]["response_roles"], self.roles)
+        formatter.get_file_url_from_base64.assert_not_awaited()
+
 
     async def test_stock_live_typed_result_requires_real_record_and_active_consumer(self):
         body = await self.recorded_live_inspection()
