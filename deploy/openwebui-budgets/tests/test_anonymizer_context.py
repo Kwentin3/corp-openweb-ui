@@ -424,6 +424,72 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
             context = await issuer.native_anonymizer_permissions(body, metadata, request, None, CHAT)
             self.assertEqual(set(context["url_hashes"]), original)
 
+
+    async def test_direct_docx_rebind_keeps_one_observer_current_guard_and_native_context(self):
+        import inspect
+        from functools import update_wrapper
+        office = load("direct_docx_rebind_filter", Path(__file__).parents[2] /
+            "openwebui-functions/officecli_auto_attach_filter.py")
+        actor, context, attachments = {"id": USER}, object(), [{"id": OTHER}]
+        extra = {"__user__": actor, "__request__": context, "__files__": attachments}
+        calls, frames = [], []
+        async def authorization_barrier(file_id, commands, expected_source_sha256=None,
+                                        __user__=None, __request__=None, __files__=None):
+            self.assertIs(__user__, actor)
+            self.assertIs(__request__, context)
+            self.assertIs(__files__, attachments)
+            calls.append(file_id)
+            return {"result_file_id": ANSWER, "result_sha256": "b" * 64,
+                    "source_sha256": "a" * 64, "cached_text_only": True}
+        async def bind(function, params):
+            bound = {k: v for k, v in params.items() if k in inspect.signature(function).parameters}
+            async def invoke(**kwargs):
+                return await function(**{**bound, **kwargs})
+            update_wrapper(invoke, function)
+            invoke.__function__, invoke.__extra_params__ = function, bound
+            invoke.__signature__ = inspect.signature(function)
+            return invoke
+        tools, chat_id = ModuleType("open_webui.utils.tools"), ModuleType("open_webui.utils.chat_id")
+        tools.get_async_tool_function_and_apply_extra_params = bind
+        chat_id.is_saved_chat_id = lambda value: value == CHAT
+        spec = {"name": "apply_office_batch", "parameters": {"type": "object"}}
+        tool = {"tool_id": "server:officecli", "type": "external", "spec": spec,
+                "callable": await bind(authorization_barrier, extra)}
+        metadata = {office.WORKFLOW_REQUEST_MARKER: True, "session_id": "ui",
+                    "chat_id": CHAT, "tools": {"apply_office_batch": tool}}
+        source = AsyncMock(return_value=(None, "a" * 64,
+            {"file_id": CHAT, "stage": "masked", "format": "docx", "sha256": "a" * 64}))
+        recorded, classified, tasks, template, seen = (AsyncMock() for _ in range(5))
+        instance = office.Filter()
+        instance.valves.target_model_ids = "gpt-6-luna"
+        with patch.dict(sys.modules, {"employee_budget_provenance": protocol, tools.__name__: tools, chat_id.__name__: chat_id}), \
+                patch.object(office, "_require_active_native_tasks", tasks), \
+                patch.object(office, "_require_corporate_template_route", template), \
+                patch.object(office, "_require_seen_docx_preview", seen), \
+                patch.object(issuer, "_office_file", source), \
+                patch.object(issuer, "_classify_office_file", classified), \
+                patch.object(issuer, "_record_native_execution", recorded), \
+                patch.object(issuer, "_office_response_contract", return_value={"type": "object"}), \
+                patch.object(issuer, "_office_response_roles", return_value={"schema_id": "unchanged-fixture"}):
+            for index in range(8):
+                frame = {"model": "gpt-6-luna", "messages": [{"role": "user", "content": str(index)}]}
+                frames.append(frame)
+                await instance.request(frame, __metadata__=metadata, __user__=actor)
+                await issuer._office_permissions({}, metadata, SimpleNamespace(state=SimpleNamespace()),
+                    SimpleNamespace(id=USER), ROOT_CHAT, SECRET, {"apply_office_batch": spec})
+            result = await tool["callable"](file_id=CHAT, expected_source_sha256="a" * 64,
+                commands=[{"command": "set", "path": "/body", "props": {"text": "new"}}] * 2)
+            self.assertEqual(result["result_file_id"], ANSWER)
+            self.assertEqual(calls, [CHAT])
+            self.assertEqual(recorded.await_count, 1)
+            self.assertEqual(classified.await_count, 1)
+            tasks.assert_awaited_once_with(CHAT, USER)
+            template.assert_awaited_once()
+            self.assertEqual(seen.await_count, 1)
+            self.assertIs(seen.await_args.args[1], frames[-1])
+            self.assertEqual(recorded.await_args.kwargs["file_id"], ANSWER)
+            self.assertEqual(recorded.await_args.kwargs["source_sha256"], "b" * 64)
+
     async def test_raw_apply_cannot_inherit_masked_preview_classification(self):
         spec = {"name": "apply_office_batch", "parameters": {"type": "object"}}
         async def native_apply(**kwargs):

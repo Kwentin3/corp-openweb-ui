@@ -22,6 +22,9 @@ def owners():
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name in functions:
             nodes.append(node)
+        elif isinstance(node, ast.Assign) and any(getattr(target, "id", None) == "_DOCX_FORMTEXT_LOCK_COMMAND"
+                                                for target in node.targets):
+            nodes.append(node)
         elif isinstance(node, ast.ClassDef) and node.name == "CorporateAnonymizer":
             node.body = [item for item in node.body if getattr(item, "name", None) in methods]
             nodes.append(node)
@@ -169,3 +172,64 @@ def test_existing_typed_word_find_replace_survives_union_without_granting_its_te
         with pytest.raises(ContextUnavailable, match="исходное"):
             guard._record_protocol(state, "private", "apply_office_batch", json.dumps(private))
     assert set(state.protocol_calls) == {"typed", "typed-final"}
+
+
+def test_typed_docx_body_qname_only_preserves_data_and_saved_replay():
+    guard, protocol = owners()
+    state = bound_state(protocol)
+    parameters = state.tool_schemas["apply_office_batch"]["parameters"]
+    parameters["properties"].update({name: {} for name in (
+        "file_id", "output_name", "expected_source_sha256", "anonymizer_finalize")})
+    parameters["properties"]["commands"]["items"]["properties"].update({
+        "part": {"enum": ["/document"]}, "action": {"enum": ["replace"]}, "xpath": {}, "xml": {}})
+    role = state.scope["schema_roles"]["apply_office_batch"]
+    role["schema_digest"] = protocol.tool_schema_digest(state.tool_schemas["apply_office_batch"])
+    body = state.session.token("body", "ORG")
+    person = state.session.token("Иванов", "PER")
+    xml = '<w:t xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xml:space="preserve">' + person + body + '</w:t>'
+    command = {"command": "raw-set", "part": "/document", "action": "replace",
+               "xpath": "/w:document/w:" + body + "/w:p[1]/w:r[7]/w:t", "xml": xml}
+    arguments = {"commands": [command]}
+    raw = json.dumps(arguments, ensure_ascii=False)
+    served = guard._arguments(raw, state, name="apply_office_batch")
+    expected = copy.deepcopy(arguments)
+    expected["commands"][0]["xpath"] = "/w:document/w:body/w:p[1]/w:r[7]/w:t"
+    assert json.loads(served) == expected
+    assert json.loads(served)["commands"][0]["xml"] == xml
+    guard._record_protocol(state, "body-call", "apply_office_batch", raw)
+    assert state.session.replay_arguments("body-call", "apply_office_batch", served) == raw
+    cold = Session(b"synthetic-public-command-secret-at-least32", "actor", "root")
+    sources = cold.import_checkpoint(state.session.checkpoint(state.checkpoint_producer), state.checkpoint_producer)
+    assert cold.replay_arguments("body-call", "apply_office_batch", served, sources=sources) == raw
+    changed = copy.deepcopy(expected); changed["commands"][0]["xpath"] = changed["commands"][0]["xpath"].replace("p[1]", "p[2]")
+    with pytest.raises(ContextUnavailable, match="изменены"):
+        state.session.replay_arguments("body-call", "apply_office_batch", json.dumps(changed))
+    # Already public spelling stays public; old raw-source admission is not widened.
+    assert json.loads(guard._arguments(json.dumps(expected), state, name="apply_office_batch")) == expected
+    with pytest.raises(ContextUnavailable, match="исходное"):
+        guard._record_protocol(state, "unqualified-raw", "apply_office_batch", json.dumps(expected))
+    for label in ("extra-command", "extra-root", "other-qname", "other-position", "marked-index"):
+        bad = copy.deepcopy(arguments); item = bad["commands"][0]
+        if label == "extra-command": item["extra"] = body
+        elif label == "extra-root": bad["extra"] = body
+        elif label == "other-qname": item["xpath"] = item["xpath"].replace(body, person)
+        elif label == "other-position": item["xpath"] = "/w:" + body + "/w:body/w:p[1]/w:r[7]/w:t"
+        else: item["xpath"] = item["xpath"].replace("p[1]", "p[" + body + "]")
+        masked = json.loads(guard._arguments(json.dumps(bad), state, name="apply_office_batch"))
+        assert body in json.dumps(masked), label
+        assert masked["commands"][0]["xpath"] != expected["commands"][0]["xpath"], label
+    role["public_schema"] = False
+    assert body in json.loads(guard._arguments(raw, state, name="apply_office_batch"))["commands"][0]["xpath"]
+    role["public_schema"] = True
+    producer = state.checkpoint_producer; state.checkpoint_producer = None
+    assert body in json.loads(guard._arguments(raw, state, name="apply_office_batch"))["commands"][0]["xpath"]
+    state.checkpoint_producer = producer
+    lock = copy.deepcopy(guard._office_arguments.__globals__["_DOCX_FORMTEXT_LOCK_COMMAND"])
+    masked_lock = {**lock, "xpath": lock["xpath"].replace("w:body/", "w:" + body + "/", 1)}
+    state.scope["operations"]["apply_office_batch"]["files"] = {"masked-file": "a" * 64}
+    final = {"file_id": "masked-file", "expected_source_sha256": "a" * 64,
+             "anonymizer_finalize": True, "output_name": "final.docx", "commands": [masked_lock]}
+    assert json.loads(guard._arguments(json.dumps(final), state, name="apply_office_batch"))["commands"] == [lock]
+    for commands in ([masked_lock, command], [{**masked_lock, "xml": person}]):
+        with pytest.raises(ContextUnavailable):
+            guard._arguments(json.dumps({**final, "commands": commands}), state, name="apply_office_batch")

@@ -29,7 +29,7 @@ sys.path.insert(0, str(OFFICE))
 from officecli_openapi_proof.word_text_response import OfficeCliDocumentResult, OfficeCliWordOutlineEnvelope
 
 
-def public_schema(model_name="DocumentInspectionResponse"):
+def public_schema(model_name="DocumentInspectionResponse", *, mode="validation"):
     # Execute the actual HTTP models, not a second field/type definition.
     module = ast.parse((OFFICE / "officecli_openapi_proof/app.py").read_text(encoding="utf-8"))
     nodes = [node for node in module.body if isinstance(node, ast.ClassDef)
@@ -37,7 +37,7 @@ def public_schema(model_name="DocumentInspectionResponse"):
     namespace = {"BaseModel": BaseModel, "Any": Any, "Field": Field, "computed_field": computed_field,
         "OfficeCliDocumentResult": OfficeCliDocumentResult}
     exec(compile(ast.Module(body=nodes, type_ignores=[]), "<actual HTTP owner models>", "exec"), namespace)
-    schema = namespace[model_name].model_json_schema(ref_template="#/components/schemas/{model}")
+    schema = namespace[model_name].model_json_schema(mode=mode, ref_template="#/components/schemas/{model}")
     definitions = schema.pop("$defs", {})
     return {"$ref": "#/components/schemas/" + model_name}, {
         "schemas": {**definitions, model_name: schema}}
@@ -161,7 +161,7 @@ class OfficeResponseRoleTests(unittest.TestCase):
     def test_native_apply_response_schema_binds_ids_but_keeps_result_values_dynamic(self):
         c = self.base
         name = "apply_office_batch"
-        schema, components = public_schema("ApplyResponse")
+        schema, components = public_schema("ApplyResponse", mode="serialization")
         operation = c.openapi["paths"]["/run"]["post"]
         operation["operationId"] = name
         operation["responses"] = {"200": {"content": {"application/json": {"schema": schema}}}}
@@ -174,14 +174,20 @@ class OfficeResponseRoleTests(unittest.TestCase):
         self.assertIsNotNone(contract)
         roles = source_owner.issuer._office_response_roles(contract)
         protocol._anonymizer_response_roles(roles)
-        self.assertTrue({"source_file_id", "source_sha256", "result_file_id", "result_sha256"}
+        self.assertTrue({"source_file_id", "source_sha256", "result_file_id", "result_sha256", "download_url"}
             <= roles["projection"]["properties"].keys())
         body = {"source_file_id": ROOT_CHAT, "source_sha256": "a" * 64, "result_file_id": ANSWER,
-            "result_sha256": "b" * 64, "result_file": {"filename": "ООО Пример"}}
+            "result_sha256": "b" * 64, "result_file": {"filename": "ООО Пример", "output": "other"},
+            "batch_result": {"success": True, "data": {"results": [
+                {"index": 0, "success": True, "output": "Иван Иванов", "custom": "field"}]}}}
         guard, slots = consumer(), []
         guard._strings([body], 0, slots, json_context=True,
             schema_roles=guard._response_key_roles(body, roles))
-        self.assertNotIn("source_file_id", [slot[2] for slot in slots if slot[5] == "json_key"])
+        keys = [slot[2] for slot in slots if slot[5] == "json_key"]
+        self.assertNotIn("source_file_id", keys)
+        self.assertEqual(keys.count("output"), 1)  # Only the unrelated result_file key.
+        self.assertIn("custom", keys)
+        self.assertIn("Иван Иванов", [slot[2] for slot in slots if slot[5] == "text"])
         self.assertIn("ООО Пример", [slot[2] for slot in slots if slot[5] == "text"])
 
     def test_office_response_actual_source_not_caller_schema_picture(self):

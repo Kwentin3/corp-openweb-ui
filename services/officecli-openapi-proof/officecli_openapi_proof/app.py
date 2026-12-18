@@ -357,13 +357,13 @@ NativeWordBatchItem = SerializeAsAny[Annotated[
 class ApplyOfficeBatchRequest(NativeDocxReference):
     anonymizer_finalize: bool = Field(default=False, description="Final local restoration after inspecting the masked layout. The prescribed final FORMTEXT lock operation preserves original defaults; otherwise completed legacy FORMTEXT values also become their defaults for Word open/F9. Never send the restored preview to an external model.")
     expected_source_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$",
-        description="SHA256 of the exact selected masked source; mandatory for final restoration.")
+        description="For every masked FORMTEXT draft batch and final restoration, pass the current file_id and its SHA256. Start with the inspected source_sha256. For each next batch use the preceding result_file_id and result_sha256.")
     output_name: str = Field(min_length=6, max_length=120)
     commands: list[NativeWordBatchItem] = Field(
         min_length=1,
         max_length=64,
         description=(
-            "Official OfficeCLI batch items. Each item has a bare verb in command and its "
+            "Split longer edits at maxItems. Each OfficeCLI item has a bare verb in command and its "
             "arguments as sibling fields, for example command=set with path and props. The official "
             "CLI help writes the corresponding flag as --prop; that singular JSON spelling is accepted "
             "and translated to props. "
@@ -631,7 +631,15 @@ class ApplyResponse(BaseModel):
     source_file_id: str
     result_file_id: str
     result_file: dict[str, Any]
-    batch_result: Any
+    # OfficeCLI 1.0.152 CommandBuilder.Batch.cs emits data.results[].output.
+    # Keep the complete native JSON. Only these member positions are fixed.
+    batch_result: dict[str, Any] = Field(json_schema_extra={"properties": {
+        "data": {"type": "object", "properties": {
+            "results": {"type": "array", "items": {"type": "object", "properties": {
+                "index": {"type": "integer"}, "success": {"type": "boolean"}, "output": {},
+            }}},
+        }},
+    }})
     validation_result: Any
     source_sha256: str
     result_sha256: str

@@ -1305,6 +1305,11 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
             return result
         office.__signature__ = inspect.signature(function)
         office._anonymizer_office_original = original
+        if operation == "apply_office_batch" and getattr(function, "_office_tasks_guard", False):
+            # Next round rebinds our Tasks guard, not this prior observer.
+            # Keep its immediate source/context; never expose __function__.
+            office._office_guard_original = function._office_guard_original
+            office.__extra_params__ = getattr(function, "__extra_params__", {})
         tool["callable"] = office
     return operations
 

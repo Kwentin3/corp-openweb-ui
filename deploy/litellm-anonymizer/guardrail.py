@@ -24,6 +24,12 @@ from anonymizer_detector import DetectorClient, DetectorInputLimitError
 
 _URL = re.compile(r"https?://[^\s<>\"']+")
 
+_DOCX_FORMTEXT_LOCK_COMMAND = {
+    "command": "raw-set", "part": "/document",
+    "xpath": "/w:document/w:body//w:fldChar[w:ffData]",
+    "action": "setattr", "xml": "w:fldLock=true",
+}
+
 MODEL_HINT = (
     "Чувствительные значения представлены служебными метками в двойных квадратных скобках. "
     "Копируйте метку целиком вместе с обеими парами скобок, в том числе в аргументах инструментов. "
@@ -1442,8 +1448,35 @@ class CorporateAnonymizer(CustomGuardrail):
             parsed = returned(parsed)
             field = None
         elif operation in ("office_finalize_docx", "office_finalize_xlsx", "office_finalize_pptx"):
+            if operation == "office_finalize_docx":
+                schema = state.tool_schemas.get(name)
+                properties = _get(_get(_get(schema, "function", schema), "parameters"), "properties", {})
+                commands = parsed.get("commands")
+                if isinstance(properties, dict) and set(parsed) <= properties.keys() and isinstance(commands, list):
+                    prefix = _DOCX_FORMTEXT_LOCK_COMMAND["xpath"].split("body", 1)[0]
+                    for index, command in enumerate(commands):
+                        if (not isinstance(command, dict) or set(command) != set(_DOCX_FORMTEXT_LOCK_COMMAND)
+                                or not all(literals.get(("commands", index, key)) == value
+                                           for key, value in (("command", "raw-set"), ("part", "/document")))):
+                            continue
+                        xpath = command.get("xpath")
+                        if not isinstance(xpath, str) or not xpath.startswith(prefix):
+                            continue
+                        marker, slash, suffix = xpath[len(prefix):].partition("/")
+                        if (not slash or MARKER.fullmatch(marker) is None
+                                or state.session.values.get(marker) != "body" or MARKER_LIKE.search(suffix)):
+                            continue
+                        candidate = {**command, "xpath": prefix + "body/" + suffix}
+                        replacement = (command.get("action") == "replace" and isinstance(command.get("xml"), str)
+                                       and literals.get(("commands", index, "action")) == "replace")
+                        lock = (parsed.get("anonymizer_finalize") is True and index == len(commands) - 1
+                                and candidate == _DOCX_FORMTEXT_LOCK_COMMAND)
+                        if replacement or lock:
+                            # One public QName only. XML/text/indices/other paths
+                            # remain masked; the Office owner validates XPath.
+                            command["xpath"] = candidate["xpath"]
             if parsed.get("anonymizer_finalize") is not True:
-                return encoded
+                return json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
             self._office_arguments(parsed, capability, operation, state)
             field = None
         else:
@@ -1475,9 +1508,7 @@ class CorporateAnonymizer(CustomGuardrail):
             raise ContextUnavailable("Нет команд окончательной подстановки.")
         for index, command in enumerate(commands):
             if (operation == "office_finalize_docx" and index == len(commands) - 1
-                    and command == {"command": "raw-set", "part": "/document",
-                        "xpath": "/w:document/w:body//w:fldChar[w:ffData]",
-                        "action": "setattr", "xml": "w:fldLock=true"}):
+                    and command == _DOCX_FORMTEXT_LOCK_COMMAND):
                 continue  # Literal metadata only: never restore text inside this operation.
             keys = {"command", "path", "props"}
             if operation != "office_finalize_docx":
