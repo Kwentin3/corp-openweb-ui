@@ -274,6 +274,10 @@ def require_docx_package(path: Path) -> None:
                 raise ValueError('not a DOCX main document relationship')
             types = ElementTree.fromstring(package.read('[Content_Types].xml'))
             main = [part for part in types if part.get('PartName') == '/word/document.xml']
+            if not main:  # OPC Override takes precedence, even when it is invalid.
+                main = [part for part in types if part.tag == (
+                    '{http://schemas.openxmlformats.org/package/2006/content-types}Default'
+                ) and part.get('Extension', '').lower() == 'xml']
             if len(main) != 1 or main[0].get('ContentType') != (
                 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml'
             ):
