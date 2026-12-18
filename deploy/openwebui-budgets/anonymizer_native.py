@@ -448,7 +448,7 @@ def _native_tool_text(result):
     return json.dumps(data, indent=2, ensure_ascii=False) if isinstance(data, dict) else str(data or "")
 
 
-async def _record_native_execution(request, metadata, name, arguments, result, kind, *, urls=None, file_id=None, source_sha256=None, response_roles=None):
+async def _record_native_execution(request, metadata, name, arguments, result, kind, *, urls=None, file_id=None, source_sha256=None, response_roles=None, image_sha256=None):
     from employee_budget_provenance import sign_anonymizer_receipt, execution_arguments_digest
 
     context = getattr(request.state, "_corp_anonymizer_native_producers", {}).get(id(metadata))
@@ -479,6 +479,8 @@ async def _record_native_execution(request, metadata, name, arguments, result, k
             descriptor.update(file_id=file_id, source_sha256=source_sha256)
             if response_roles:
                 descriptor["response_roles"] = response_roles
+            if image_sha256 is not None:
+                descriptor["image_sha256"] = image_sha256
         else:
             descriptor["url_hashes"] = sorted(set(urls or []))
         value = {**context["receipt"], "url_hashes": sorted(set(urls or [])), "executions": {str(uuid4()): descriptor}}
@@ -664,15 +666,24 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
                     continue
                 try:
                     _, actual, binding = await _office_file(execution["file_id"], user, root_chat_id, secret,
-                        require_classified=execution["kind"] == "masked_office")
+                        require_classified=execution["kind"] == "masked_office" or "image_sha256" in execution)
                 except (ValueError, OSError):
                     continue
                 if (actual != execution["source_sha256"] or execution["kind"] == "masked_office"
-                        and binding["stage"] != "masked"):
+                        and binding["stage"] != "masked" or "image_sha256" in execution
+                        and binding["stage"] not in {"masked", "approved_baseline"}):
                     continue
                 for call_id in matches:
                     if (prepared.get(call_id) == (execution["name"], execution["arguments_sha256"])
                             and texts.get(call_id) == execution["text_sha256"]):
+                        if "image_sha256" in execution:
+                            if (call_ids.count(call_id) != 1 or result_ids.count(call_id) != 1
+                                    or receipt["protocol_calls"].get(call_id) != {
+                                        "name": execution["name"], "arguments_sha256": execution["arguments_sha256"]}):
+                                continue
+                            request.state._corp_anonymizer_masked_office_images = getattr(
+                                request.state, "_corp_anonymizer_masked_office_images", set()) | {execution["image_sha256"]}
+                            continue
                         result["trusted_inputs"][call_id] = {key: execution[key]
                             for key in ("kind", "text_sha256", "file_id", "source_sha256")}
                         if execution.get("response_roles"):
@@ -1302,8 +1313,11 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
             elif _operation == "render_office_file":
                 require(isinstance(data, str) and data.startswith("data:image/png;base64,")
                         and headers.get("X-OfficeCLI-Source-SHA256") == source["sha256"], "anonymizer_office_preview_snapshot")
+                image_sha256 = hashlib.sha256(data.encode()).hexdigest()
                 request.state._corp_anonymizer_masked_office_images = getattr(
-                    request.state, "_corp_anonymizer_masked_office_images", set()) | {hashlib.sha256(data.encode()).hexdigest()}
+                    request.state, "_corp_anonymizer_masked_office_images", set()) | {image_sha256}
+                await _record_native_execution(request, metadata, _name, kwargs, result,
+                    "office_response", file_id=source["file_id"], source_sha256=source["sha256"], image_sha256=image_sha256)
             elif isinstance(data, dict) and data.get("result_file_id") and data.get("result_sha256"):
                 cached = (_operation == "apply_office_batch" and source is not None
                           and kwargs.get("expected_source_sha256") == source["sha256"]

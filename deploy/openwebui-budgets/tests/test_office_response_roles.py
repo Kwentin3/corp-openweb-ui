@@ -109,7 +109,7 @@ def consumer():
     get = next(node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == "_get")
     owner = next(node for node in module.body if isinstance(node, ast.ClassDef) and node.name == "CorporateAnonymizer")
     methods = [node for node in owner.body if isinstance(node, ast.FunctionDef)
-               and node.name in {"_strings", "_response_key_roles"}]
+               and node.name in {"_strings", "_response_key_roles", "_images"}]
     owner.body = methods
     owner.bases = []
     namespace = {"ContextUnavailable": storage_owner.grammar_owner().ContextUnavailable}
@@ -794,6 +794,62 @@ class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(hasattr(self.request.state, "_corp_anonymizer_delegate_consumer"))
         return captured["history"]
 
+
+    render_case = {"image": "data:image/png;base64,bmF0aXZl", "params": {"file_id": ROOT_CHAT, "format": "docx", "grid": 2},
+                   "source_sha256": "a" * 64, "call_id": "render-call"}
+
+    async def test_native_render_receipt_restores_only_exact_cold_image(self):
+        formatter = native_formatter("0.14.0")
+        case = self.render_case
+        image, params, snapshot, call_id = case["image"], case["params"], case["source_sha256"], case["call_id"]
+        digest = hashlib.sha256(image.encode()).hexdigest()
+        own = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]["receipt"]
+        signed = protocol.sign_anonymizer_receipt(SECRET, {**own, "protocol_calls": {call_id: {
+            "name": "render_office_file", "arguments_sha256": protocol.execution_arguments_digest(params)}}})
+        await source_owner.issuer.persist_native_anonymizer_receipt(self.request, self.metadata, signed)
+        spec = {"name": "render_office_file", "parameters": {"type": "object"}}
+        async def render_office_file(**kwargs):
+            return image, {"X-OfficeCLI-Source-SHA256": snapshot}
+        self.metadata["tools"] = {"render_office_file": {"tool_id": "server:officecli", "type": "external",
+            "callable": render_office_file, "spec": spec}}
+        source = AsyncMock(return_value=(None, snapshot, {"stage": "approved_baseline", "format": "docx",
+            "file_id": params["file_id"], "sha256": snapshot}))
+        with patch.object(source_owner.issuer, "_office_file", source):
+            await source_owner.issuer._office_permissions({}, self.metadata, self.request, self.user, CHAT, SECRET,
+                {"render_office_file": spec})
+            result = await self.metadata["tools"]["render_office_file"]["callable"](**params)
+        self.assertIn(digest, self.request.state._corp_anonymizer_masked_office_images)
+        self.assertFalse(getattr(self.request.state, "_corp_anonymizer_source_error", False))
+        text, files, embeds = await formatter.process_tool_result(self.request, "render_office_file", result,
+            "external", metadata=self.metadata)
+        self.assertEqual(files, [{"type": "image", "url": image}])
+        self.assertEqual(embeds, [])
+        formatter.get_file_url_from_base64.assert_not_awaited()  # Recording cannot persist a second image.
+        self.normalized[(CHAT, ANSWER)]["output"] = [
+            {"type": "function_call", "call_id": call_id, "name": "render_office_file", "arguments": json.dumps(params)},
+            {"type": "function_call_output", "call_id": call_id, "output": [
+                {"type": "input_text", "text": text}, {"type": "input_image", "image_url": "/api/v1/files/saved/content"}]}]
+        body = {"messages": [{"role": "assistant", "tool_calls": [{"id": call_id, "function": {
+            "name": "render_office_file", "arguments": json.dumps(params)}}]},
+            {"role": "tool", "tool_call_id": call_id, "content": text}]}
+        fresh = SimpleNamespace(state=SimpleNamespace())
+        with patch.object(source_owner.issuer, "_office_file", source):
+            history = await source_owner.issuer.native_history_context(body, fresh, self.user, CHAT, SECRET)
+        self.assertNotIn(call_id, history["trusted_inputs"])  # An image is never raw-text authority.
+        allowed = fresh.state._corp_anonymizer_masked_office_images
+        self.assertEqual(allowed, {digest})
+        frame = {"input": [{"type": "function_call_output", "call_id": call_id, "output": [
+            {"type": "input_text", "text": text}, {"type": "input_image", "image_url": image}]}]}
+        hashes = {hashlib.sha256(url.encode()).hexdigest() for url in consumer()._images(frame)}
+        self.assertTrue(hashes <= allowed)
+        frame["input"][0]["output"][1]["image_url"] = "data:image/png;base64,Zm9yZWlnbg=="
+        self.assertFalse({hashlib.sha256(url.encode()).hexdigest() for url in consumer()._images(frame)} <= allowed)
+        source.return_value = (None, "b" * 64, {"stage": "approved_baseline"})
+        denied = SimpleNamespace(state=SimpleNamespace())
+        with patch.object(source_owner.issuer, "_office_file", source):
+            await source_owner.issuer.native_history_context(body, denied, self.user, CHAT, SECRET)
+        self.assertFalse(getattr(denied.state, "_corp_anonymizer_masked_office_images", set()))
+        self.recovered_images = allowed
 
     async def test_native014_record_stock_formatter_history_and_consumer_joint(self):
         formatter = native_formatter("0.14.0")

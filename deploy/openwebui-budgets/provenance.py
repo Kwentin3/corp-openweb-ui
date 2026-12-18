@@ -226,7 +226,11 @@ def _anonymizer_receipt_payload(value: dict) -> dict:
             _check(kind in {"masked_office", "office_response"})
             fields.add("response_roles")
             _anonymizer_response_roles(descriptor["response_roles"])
-        _check(kind != "office_response" or "response_roles" in descriptor)
+        if "image_sha256" in descriptor:
+            _check(kind == "office_response")
+            fields.add("image_sha256")
+            _sha256(descriptor["image_sha256"])
+        _check(kind != "office_response" or "response_roles" in descriptor or "image_sha256" in descriptor)
         _check(set(descriptor) == fields)
         _model(descriptor["name"])
         for key in ("arguments_sha256", "text_sha256"):
