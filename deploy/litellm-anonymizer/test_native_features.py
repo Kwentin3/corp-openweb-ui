@@ -894,6 +894,33 @@ def test_office_finalization_is_bound_to_file_sha_and_literal_field(operation, p
     asyncio.run(run())
 
 
+def test_gateway_final_lock_is_literal_last_and_snapshot_bound():
+    gate = FixedDetector._office_arguments
+    marker = "[[PER:J:AAAAAAAAAAAAA]]"
+    lock = {"command": "raw-set", "part": "/document",
+            "xpath": "/w:document/w:body//w:fldChar[w:ffData]",
+            "action": "setattr", "xml": "w:fldLock=true"}
+    calls = []
+    state = SimpleNamespace(restore=lambda marker: calls.append(marker) or 'Person A')
+    restore = {'command': 'set', 'path': '/body', 'props': {'find': marker, 'replace': marker}}
+    request = {'file_id': 'owned-source', 'expected_source_sha256': 'a' * 64,
+               'anonymizer_finalize': True, 'commands': [restore, lock]}
+    capability = {'files': {'owned-source': 'a' * 64}}
+    actual = copy.deepcopy(request)
+    gate(actual, capability, 'office_finalize_docx', state)
+    assert actual['commands'][0]['props']['replace'] == 'Person A'
+    assert actual['commands'][-1] == lock and calls == [marker]
+    for commands in ([lock, restore], [restore, lock, lock],
+                     [restore, lock | {'xml': 'w:dirty=true'}],
+                     [restore, lock | {'part': '/header1'}]):
+        with pytest.raises(ContextUnavailable):
+            gate(request | {'commands': copy.deepcopy(commands)}, capability, 'office_finalize_docx', state)
+    with pytest.raises(ContextUnavailable):
+        gate(copy.deepcopy(request), {'files': {'owned-source': 'b' * 64}}, 'office_finalize_docx', state)
+    with pytest.raises(ContextUnavailable):
+        gate(copy.deepcopy(request), capability, 'office_finalize_xlsx', state)
+
+
 @pytest.mark.parametrize("path,original,accepted", [
     ('/slide[1]/shape[@id=100000]', 'ООО "Маяк"\nфилиал "Восток"', True),
     ('/slide[2]/shape[3]', 'ООО "Маяк"', True),
