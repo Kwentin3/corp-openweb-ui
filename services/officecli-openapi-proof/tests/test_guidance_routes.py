@@ -190,6 +190,28 @@ def test_openapi_exposes_only_the_proof_operations() -> None:
     assert "bare verb" in schema["components"]["schemas"]["ApplyOfficeBatchRequest"]["properties"][
         "commands"
     ]["description"]
+    from officecli_openapi_proof.app import ApplyOfficeBatchRequest, _native_batch_commands
+
+    definitions = schema["components"]["schemas"]
+    command_shape = definitions["WordFormFieldTextCommand"]["properties"]
+    assert command_shape["command"]["const"] == "set"
+    assert command_shape["path"]["examples"] == ["/formfield[1]"]
+    props_shape = definitions["WordFormFieldTextProps"]
+    assert props_shape["required"] == ["text"]
+    assert props_shape["properties"]["text"]["type"] == "string"
+    assert {"$ref": "#/components/schemas/WordFormFieldTextCommand"} in definitions[
+        "ApplyOfficeBatchRequest"]["properties"]["commands"]["items"]["anyOf"]
+    # Same 71 synthetic field values as the one qualified native batch, split at API maxItems.
+    commands = [{"command": "set", "path": f"/formfield[{i}]",
+                 "props": {"text": "" if i in (40, 46) else f"SYNTH_FIELD_{i:03d}"}}
+                for i in range(1, 72)]
+    for chunk in (commands[:36], commands[36:]):
+        request = ApplyOfficeBatchRequest(file_id="source-71", expected_source_sha256="a" * 64,
+                                         output_name="filled.docx", commands=chunk)
+        assert request.model_dump()["commands"] == chunk
+        assert _native_batch_commands(request) == chunk
+    legacy = [{"command": "set", "path": "/body/p[1]", "props": {"text": "VALUE", "bold": True}}]
+    assert _native_batch_commands(ApplyOfficeBatchRequest(output_name="legacy.docx", commands=legacy)) == legacy
     skill_description = schema["paths"]["/v1/officecli/skills/load"]["post"]["description"]
     help_description = schema["paths"]["/v1/officecli/help"]["post"]["description"]
     assert "Word, Excel, or PowerPoint" in skill_description

@@ -332,6 +332,22 @@ class WordBodyFindReplaceCommand(BaseModel):
     props: WordBodyFindReplaceProps
 
 
+class WordFormFieldTextProps(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    text: StrictStr = Field(description="The complete field value; preserve any supplied anonymizer marker and suffix.")
+
+
+class WordFormFieldTextCommand(BaseModel):
+    """Existing native legacy form-field draft set, without an XML selector."""
+    model_config = ConfigDict(strict=True, extra="forbid")
+    command: Literal["set"] = Field(json_schema_extra={"enum": ["set"]})
+    path: StrictStr = Field(
+        description="Exact one-based /formfield[N] path from native query formfield or the qualified template map. Empty/repeated field names are not selectors.",
+        examples=["/formfield[1]"],
+    )
+    props: WordFormFieldTextProps
+
+
 class WordCachedTextReplaceCommand(BaseModel):
     """The existing cache-only draft operation; docx_text validates real nodes."""
     model_config = ConfigDict(strict=True, extra="forbid")
@@ -350,7 +366,8 @@ def _retain_batch_item_json(value, handler):
 
 
 NativeWordBatchItem = SerializeAsAny[Annotated[
-    WordBodyFindReplaceCommand | WordCachedTextReplaceCommand | dict[str, Any], WrapValidator(_retain_batch_item_json)
+    WordFormFieldTextCommand | WordBodyFindReplaceCommand | WordCachedTextReplaceCommand | dict[str, Any],
+    WrapValidator(_retain_batch_item_json)
 ]]
 
 
@@ -367,7 +384,10 @@ class ApplyOfficeBatchRequest(NativeDocxReference):
             "arguments as sibling fields, for example command=set with path and props. The official "
             "CLI help writes the corresponding flag as --prop; that singular JSON spelling is accepted "
             "and translated to props. "
-            "Obtain the exact command details from OfficeCLI help before calling. "
+            "For draft legacy form fields, use native set with the exact /formfield[N] path and props.text. "
+            "Obtain complete one-based paths from native query formfield (follow pagination) or a qualified "
+            "template map bound to the verified source; preserve supplied markers. This changes the displayed "
+            "field result and keeps the existing final restoration. Use installed help for other command shapes. "
             "DOCX draft batches made entirely of exact raw-set /document action=replace items, with "
             "command/part/xpath/action/xml only, absolute body paragraph or table-cell paragraph/run/w:t "
             "selectors and one plain w:t with xmlns:w and xml:space=preserve, are cache-only: every target "
