@@ -626,6 +626,29 @@ class CorporateAnonymizer(CustomGuardrail):
     async def async_post_call_failure_hook(self, request_data, original_exception, user_api_key_dict, traceback_str=None):
         _release(request_data)
 
+    @staticmethod
+    def _record_rejected_response_usage(data, usage):
+        from litellm.litellm_core_utils.litellm_logging import Logging
+        from litellm.responses.utils import ResponseAPILoggingUtils
+        from litellm.types.llms.openai import ResponseAPIUsage
+
+        owner = data.get("litellm_logging_obj")
+        cost = _get(usage, "cost")
+        counts = tuple(_get(usage, key) for key in ("input_tokens", "output_tokens", "total_tokens"))
+        if (not isinstance(owner, Logging) or owner.call_type != "aresponses"
+                or owner.litellm_call_id != data.get("litellm_call_id")
+                or not isinstance(usage, ResponseAPIUsage)
+                or type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0
+                or any(type(value) is not int or value < 0 for value in counts)
+                or counts[2] != counts[0] + counts[1]):
+            return
+        try:
+            owner.record_partial_usage_for_failure(
+                ResponseAPILoggingUtils._transform_response_api_usage_to_chat_usage(usage), cost)
+        except (TypeError, ValueError):
+            # Accounting cannot replace the original fail-closed denial.
+            return
+
     def _visible_response(self, response, state):
         for choice in _get(response, "choices", []) or []:
             message = _get(choice, "message")
@@ -1791,6 +1814,8 @@ class CorporateAnonymizer(CustomGuardrail):
         tool_buffers, tool_names, tool_events, tool_ids = {}, {}, {}, {}
         sequence_offset = 0
         created_id = advertised_id = None
+        native_usage = None
+        kind = None
 
         def delta(key, text, *, json_fragment=False, final=False):
             if key not in channels and len(channels) >= 256:
@@ -1813,6 +1838,10 @@ class CorporateAnonymizer(CustomGuardrail):
                 event = copy.deepcopy(event)
                 kind = _get(event, "type")
                 envelope = _get(event, "response")
+                if kind == "response.created":
+                    # The buffered native iterator already has provider Usage
+                    # and its own stamped cost before it emits tool items.
+                    native_usage = _get(envelope, "usage")
                 native_error = _get(envelope, "error") if kind == "response.failed" else _get(event, "error")
                 output_free_error = (native_error is not None
                     and not _get(envelope, "output") and not _get(event, "choices"))
@@ -1980,6 +2009,13 @@ class CorporateAnonymizer(CustomGuardrail):
                 raise ValueError("Incomplete anonymizer marker at stream end")
             if tool_buffers:
                 raise ContextUnavailable("Поток аргументов инструмента не завершён; выполнение остановлено.")
+        except ContextUnavailable:
+            # A native terminal already owns completion logging. Recover only
+            # an early tool rejection, before this guard has admitted one.
+            if not state.native_end_seen and kind in ("response.output_item.added", "response.output_item.done",
+                                                     "response.function_call_arguments.done"):
+                self._record_rejected_response_usage(request_data, native_usage)
+            raise
         finally:
             _release(request_data)
 
