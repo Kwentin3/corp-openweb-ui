@@ -1,37 +1,16 @@
-"""Public native Word body batch contract; no app, CLI, Files, or NER."""
-import ast
+"""Public native Word body batch contract using the actual HTTP request models."""
 from copy import deepcopy
 import json
-from pathlib import Path
-import re
-from typing import Annotated, Any, Literal
 import unittest
 
-from pydantic import (
-    BaseModel, ConfigDict, Field, SerializeAsAny, StrictStr, ValidationError,
-    WrapValidator, field_validator, model_validator,
-)
+from pydantic import ValidationError
 
-
-def http_models():
-    source = Path(__file__).parents[1] / "officecli_openapi_proof/app.py"
-    names = {"NativeDocxReference", "WordBodyFindReplaceProps",
-             "WordBodyFindReplaceCommand", "WordCachedTextReplaceCommand", "ApplyOfficeBatchRequest",
-             "_retain_batch_item_json", "_translate_official_prop_alias"}
-    nodes = [node for node in ast.parse(source.read_text(encoding="utf-8")).body
-             if isinstance(node, (ast.ClassDef, ast.FunctionDef)) and node.name in names
-             or isinstance(node, ast.Assign) and any(
-                 isinstance(target, ast.Name) and target.id == "NativeWordBatchItem"
-                 for target in node.targets)]
-    namespace = dict(globals())
-    exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), namespace)
-    return namespace["ApplyOfficeBatchRequest"], namespace["WordBodyFindReplaceCommand"]
+from officecli_openapi_proof.app import ApplyOfficeBatchRequest, WordBodyFindReplaceCommand
 
 
 class WordBodyBatchTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.request, cls.typed = http_models()
+    request = ApplyOfficeBatchRequest
+    typed = WordBodyFindReplaceCommand
 
     def test_actual_masked_batch_shape_keeps_exact_json(self):
         payload = {"file_id": "62100000-0000-4000-8000-000000000001",
