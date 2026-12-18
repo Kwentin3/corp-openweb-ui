@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 
 from pydantic import (
     BaseModel, ConfigDict, Field, JsonValue, SerializeAsAny, WrapValidator,
-    StrictInt, StrictStr, field_validator, model_validator,
+    StrictBool, StrictInt, StrictStr, field_validator, model_validator,
 )
 
 from .docx_text import require_docx_package
@@ -127,6 +127,75 @@ class OfficeCliDocumentNode(_NativeObject):
     children: list[JsonValue]
 
 
+class OfficeCliDocumentChildren(OfficeCliDocumentNode):
+    children: list[OfficeCliDocumentNode]
+
+
+class OfficeCliDocumentTree(OfficeCliDocumentNode):
+    # Native inspect depth is already bounded to two; no recursive schema ref.
+    children: list[OfficeCliDocumentChildren]
+
+
+class OfficeCliFormFieldFormat(_NativeObject):
+    # Pinned FormFieldToNode emits this optional boolean; other keys stay data.
+    calcOnExit: StrictBool = Field(default=None)
+
+
+class OfficeCliFormFieldNode(OfficeCliDocumentNode):
+    type: Literal["formfield"]
+    childCount: StrictInt = Field(ge=0, le=0)
+    format: OfficeCliFormFieldFormat
+    children: list[JsonValue] = Field(max_length=0)
+
+
+class OfficeCliTableFormat(_NativeObject):
+    tblLook: StrictStr = Field(default=None)
+    firstRow: StrictBool = Field(default=None)
+    firstCol: StrictBool = Field(default=None)
+    bandedRows: StrictBool = Field(default=None)
+    colWidths: StrictStr = Field(default=None)
+
+
+class OfficeCliCellFormat(_NativeObject):
+    hideMark: StrictBool = Field(default=None)
+
+
+class OfficeCliTableCell(OfficeCliDocumentNode):
+    type: Literal["cell"]
+    format: OfficeCliCellFormat
+
+
+class OfficeCliTableRow(OfficeCliDocumentChildren):
+    type: Literal["row"]
+    children: list[OfficeCliTableCell]
+
+
+class OfficeCliTableNode(OfficeCliDocumentTree):
+    type: Literal["table"]
+    format: OfficeCliTableFormat
+    children: list[OfficeCliTableRow]
+
+
+class OfficeCliWordNodesData(_NativeObject):
+    matches: StrictInt = Field(ge=0)
+    results: list[OfficeCliFormFieldNode] | list[OfficeCliTableNode] | list[OfficeCliDocumentTree]
+
+
+class OfficeCliNodePagination(_NativeObject):
+    # Existing HTTP bounded_result fields; native matches remains untouched.
+    offset: StrictInt
+    returned: StrictInt
+    total: StrictInt
+    complete: StrictBool
+    next_offset: StrictInt | None
+
+
+class OfficeCliWordNodesEnvelope(OfficeCliWordTextEnvelope):
+    # Native query and non-root get share OutputFormatter.NodesResult.
+    data: OfficeCliWordNodesData
+    pagination: OfficeCliNodePagination = Field(default=None)
+
+
 class OfficeCliWordRootFormat(_NativeObject):
     # app.openapi() supplies property positions from installed CLI help.
     # No property value acquires a public role.
@@ -137,8 +206,6 @@ class OfficeCliWordRootNode(OfficeCliDocumentNode):
     path: Literal["/"]
     type: Literal["document"]
     format: OfficeCliWordRootFormat
-    # GetRootNode emits the top-level children. The existing get depth <= 2
-    # does not need recursive schema references or trust for child format keys.
     children: list[OfficeCliDocumentNode]
 
 
@@ -153,12 +220,13 @@ class OfficeCliWordGetEnvelope(OfficeCliWordTextEnvelope):
 
 # Public schema retains the typed branch, serialization retains actual JSON.
 # Applicability ALSO requires the actual native inspect_office_document call,
-# view text/outline or get /, version=1.0.152. Other outputs remain opaque JsonValue.
+# view text/outline or native NodesResult from get/query, version=1.0.152.
+# Other shapes remain opaque JsonValue, including unselected JSON fragments.
 def _unchanged_json(value, handler):
     return value
 
 OfficeCliDocumentResult = SerializeAsAny[
-    Annotated[OfficeCliWordTextEnvelope | OfficeCliWordOutlineEnvelope | OfficeCliWordGetEnvelope | JsonValue,
+    Annotated[OfficeCliWordTextEnvelope | OfficeCliWordOutlineEnvelope | OfficeCliWordGetEnvelope | OfficeCliWordNodesEnvelope | JsonValue,
               WrapValidator(_unchanged_json)]
 ]
 
@@ -168,8 +236,12 @@ def validate_word_result(result, *, version: str, command: str, mode: str = "ann
     """Validate the actual pinned Word producer; retain its original JSON."""
     if version != "1.0.152":
         return result
+    nodes = command == "query" or command == "get" and isinstance(path, str) and path.startswith("/") and path != "/"
+    if nodes and (not isinstance(result, dict) or result.get("success") is not True):
+        return result  # Other native outcomes keep the existing opaque JSON path.
     model = ({"text": OfficeCliWordTextEnvelope, "outline": OfficeCliWordOutlineEnvelope}.get(mode)
-             if command == "view" else OfficeCliWordGetEnvelope if command == "get" and path == "/" else None)
+             if command == "view" else OfficeCliWordGetEnvelope if command == "get" and path == "/"
+             else OfficeCliWordNodesEnvelope if nodes else None)
     if model is not None:
         require_docx_package(source)
         model.model_validate(result, strict=True)

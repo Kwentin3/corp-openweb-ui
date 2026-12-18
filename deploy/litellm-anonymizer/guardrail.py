@@ -1413,6 +1413,50 @@ class CorporateAnonymizer(CustomGuardrail):
         state.session.validate_markers(encoded)
         if not isinstance(parsed, dict):
             raise ContextUnavailable("Неизвестный формат аргументов проверенной операции.")
+        native_get = name == "inspect_office_document" and not capability
+        native_apply = name == "apply_office_batch" and operation == "office_finalize_docx"
+        if native_get or native_apply:
+            def public_body(value, prefix):
+                if not isinstance(value, str) or not value.startswith(prefix):
+                    return value
+                marker, slash, suffix = value[len(prefix):].partition("/")
+                if (MARKER.fullmatch(marker) is not None and state.session.values.get(marker) == "body"
+                        and not MARKER_LIKE.search(suffix)):
+                    return prefix + "body" + slash + suffix
+                return value
+            schema = getattr(state, "tool_schemas", {}).get(name)
+            properties = _get(_get(_get(schema, "function", schema), "parameters"), "properties", {})
+            if isinstance(properties, dict) and set(parsed) <= properties.keys():
+                if native_get:
+                    payload = parsed.get("command_payload")
+                    fields = _get(properties.get("command_payload"), "properties", {})
+                    if (isinstance(payload, dict) and isinstance(fields, dict) and "path" in fields
+                            and set(payload) <= fields.keys()
+                            and literals.get(("command_payload", "command")) == "get"
+                            and isinstance(payload.get("path"), str)):
+                        # Word's public root only; native CLI owns child navigation.
+                        payload["path"] = public_body(payload["path"], "/")
+                        return json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
+                else:
+                    commands = parsed.get("commands")
+                    if isinstance(commands, list):
+                        prefix = _DOCX_FORMTEXT_LOCK_COMMAND["xpath"].split("body", 1)[0]
+                        for index, command in enumerate(commands):
+                            if (not isinstance(command, dict) or set(command) != set(_DOCX_FORMTEXT_LOCK_COMMAND)
+                                    or not all(literals.get(("commands", index, key)) == value
+                                               for key, value in (("command", "raw-set"), ("part", "/document")))):
+                                continue
+                            xpath = command.get("xpath")
+                            if (not isinstance(xpath, str) or not xpath.startswith(prefix)
+                                    or "/" not in xpath[len(prefix):]):
+                                continue
+                            candidate = {**command, "xpath": public_body(xpath, prefix)}
+                            replacement = (command.get("action") == "replace" and isinstance(command.get("xml"), str)
+                                           and literals.get(("commands", index, "action")) == "replace")
+                            lock = (parsed.get("anonymizer_finalize") is True and index == len(commands) - 1
+                                    and candidate == _DOCX_FORMTEXT_LOCK_COMMAND)
+                            if replacement or lock:
+                                command["xpath"] = candidate["xpath"]
         if operation == "research_search":
             field = "query"
             if not isinstance(parsed.get(field), str):
@@ -1448,33 +1492,6 @@ class CorporateAnonymizer(CustomGuardrail):
             parsed = returned(parsed)
             field = None
         elif operation in ("office_finalize_docx", "office_finalize_xlsx", "office_finalize_pptx"):
-            if operation == "office_finalize_docx":
-                schema = state.tool_schemas.get(name)
-                properties = _get(_get(_get(schema, "function", schema), "parameters"), "properties", {})
-                commands = parsed.get("commands")
-                if isinstance(properties, dict) and set(parsed) <= properties.keys() and isinstance(commands, list):
-                    prefix = _DOCX_FORMTEXT_LOCK_COMMAND["xpath"].split("body", 1)[0]
-                    for index, command in enumerate(commands):
-                        if (not isinstance(command, dict) or set(command) != set(_DOCX_FORMTEXT_LOCK_COMMAND)
-                                or not all(literals.get(("commands", index, key)) == value
-                                           for key, value in (("command", "raw-set"), ("part", "/document")))):
-                            continue
-                        xpath = command.get("xpath")
-                        if not isinstance(xpath, str) or not xpath.startswith(prefix):
-                            continue
-                        marker, slash, suffix = xpath[len(prefix):].partition("/")
-                        if (not slash or MARKER.fullmatch(marker) is None
-                                or state.session.values.get(marker) != "body" or MARKER_LIKE.search(suffix)):
-                            continue
-                        candidate = {**command, "xpath": prefix + "body/" + suffix}
-                        replacement = (command.get("action") == "replace" and isinstance(command.get("xml"), str)
-                                       and literals.get(("commands", index, "action")) == "replace")
-                        lock = (parsed.get("anonymizer_finalize") is True and index == len(commands) - 1
-                                and candidate == _DOCX_FORMTEXT_LOCK_COMMAND)
-                        if replacement or lock:
-                            # One public QName only. XML/text/indices/other paths
-                            # remain masked; the Office owner validates XPath.
-                            command["xpath"] = candidate["xpath"]
             if parsed.get("anonymizer_finalize") is not True:
                 return json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
             self._office_arguments(parsed, capability, operation, state)

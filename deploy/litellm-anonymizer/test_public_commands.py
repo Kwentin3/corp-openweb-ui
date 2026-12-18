@@ -224,6 +224,50 @@ def test_typed_docx_body_qname_only_preserves_data_and_saved_replay():
     producer = state.checkpoint_producer; state.checkpoint_producer = None
     assert body in json.loads(guard._arguments(raw, state, name="apply_office_batch"))["commands"][0]["xpath"]
     state.checkpoint_producer = producer
+    # The actual failing Word get has the same public root, not a raw XPath.
+    read_name = "inspect_office_document"
+    read_schema = {"name": read_name, "parameters": {"properties": {"file_id": {},
+        "command_payload": {"properties": {"command": {"enum": ["get", "query"]}, "path": {}, "depth": {}}}}}}
+    state.tool_schemas[read_name] = read_schema
+    read_role = {"name": True, "public_schema": True, "schema_digest": protocol.tool_schema_digest(read_schema)}
+    state.scope["schema_roles"][read_name] = read_role
+    assert read_name not in state.scope["operations"]
+    read = {"file_id": "masked-file", "command_payload": {"command": "get", "path": "/" + body + "/tbl[1]", "depth": 2}}
+    expected_read = copy.deepcopy(read); expected_read["command_payload"]["path"] = "/body/tbl[1]"
+    served_read = guard._arguments(json.dumps(read), state, name=read_name)
+    assert json.loads(served_read) == expected_read
+    guard._record_protocol(state, "read-call", read_name, json.dumps(read))
+    assert state.session.replay_arguments("read-call", read_name, served_read) == json.dumps(read)
+    for path in ("/" + body, "/" + body + "/p[3]/r[2]"):
+        value = copy.deepcopy(read); value["command_payload"]["path"] = path
+        assert json.loads(guard._arguments(json.dumps(value), state, name=read_name))["command_payload"]["path"] == path.replace(body, "body", 1)
+    for path in ("/" + person + "/tbl[1]", "/" + body + "/tbl[" + person + "]", "/tbl[1]/" + body):
+        value = copy.deepcopy(read); value["command_payload"]["path"] = path
+        assert json.loads(guard._arguments(json.dumps(value), state, name=read_name)) == value
+    for extra in ("root", "payload"):
+        value = copy.deepcopy(read)
+        (value if extra == "root" else value["command_payload"])["extra"] = body
+        assert json.loads(guard._arguments(json.dumps(value), state, name=read_name)) == value
+    for field in ("name", "public_schema"):
+        read_role[field] = False
+        assert json.loads(guard._arguments(json.dumps(read), state, name=read_name)) == read
+        read_role[field] = True
+    state.checkpoint_producer = None
+    assert json.loads(guard._arguments(json.dumps(read), state, name=read_name)) == read
+    state.checkpoint_producer = producer
+    state.scope["operations"][read_name] = {"operation": "office_finalize_docx"}
+    assert json.loads(guard._arguments(json.dumps(read), state, name=read_name)) == read
+    del state.scope["operations"][read_name]
+    path_field = read_schema["parameters"]["properties"]["command_payload"]["properties"].pop("path")
+    read_role["schema_digest"] = protocol.tool_schema_digest(read_schema)
+    assert json.loads(guard._arguments(json.dumps(read), state, name=read_name)) == read
+    read_schema["parameters"]["properties"]["command_payload"]["properties"]["path"] = path_field
+    read_role["schema_digest"] = protocol.tool_schema_digest(read_schema)
+    bare = SimpleNamespace(scope={}, session=state.session)
+    assert json.loads(guard._arguments(json.dumps({"text": person}), bare, name="other_tool")) == {"text": person}
+    state.tool_schemas["other_tool"] = read_schema
+    state.scope["schema_roles"]["other_tool"] = read_role
+    assert json.loads(guard._arguments(json.dumps(read), state, name="other_tool")) == read
     lock = copy.deepcopy(guard._office_arguments.__globals__["_DOCX_FORMTEXT_LOCK_COMMAND"])
     masked_lock = {**lock, "xpath": lock["xpath"].replace("w:body/", "w:" + body + "/", 1)}
     state.scope["operations"]["apply_office_batch"]["files"] = {"masked-file": "a" * 64}

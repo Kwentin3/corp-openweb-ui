@@ -209,6 +209,74 @@ class OfficeResponseRoleTests(unittest.TestCase):
         for source in ("officecli v1.0.153", "xlsx caller picture", "pptx caller picture"):
             self.assertTrue(applicable(self.contract, {**native, "source": source}, {"command": "view", "mode": "text"}))
 
+    def test_native_query_and_nonroot_get_share_bounded_node_positions_without_value_trust(self):
+        from officecli_openapi_proof.word_text_response import OfficeCliWordNodesEnvelope
+        c, guard = self.base, consumer()
+        def node(kind, format, children=()):
+            return {"path": "/body", "type": kind, "childCount": len(children),
+                    "format": format, "children": list(children), "Иванов": "ООО Пример"}
+        def result(*nodes):
+            body = result_body()
+            body["officecli_result"] = {"success": True, "data": {"matches": len(nodes), "results": list(nodes)},
+                "pagination": {"offset": 0, "returned": len(nodes), "total": len(nodes), "complete": True, "next_offset": None}}
+            return body
+        def contract_for(body):
+            return source_owner.issuer._office_response_contract(c.tool, "inspect_office_document", c.advertised,
+                c.request, c.user, c.metadata, mode="nodes", data=body)
+        def strings(body):
+            roles = source_owner.issuer._office_response_roles(contract_for(body))
+            protocol._anonymizer_response_roles(roles)
+            slots = []
+            guard._strings([body], 0, slots, json_context=True, schema_roles=guard._response_key_roles(body, roles))
+            return roles, [s[2] for s in slots if s[5] == "json_key"], [s[2] for s in slots if s[5] == "text"]
+        field = node("formfield", {"name": "ООО Пример", "enabled": True, "calcOnExit": True, "lastModifiedBy": "Иванов"})
+        form = result(field)
+        table = result(node("table", {"tblLook": "Иванов", "firstRow": True, "firstCol": True,
+            "bandedRows": True, "colWidths": "10dxa", "lastModifiedBy": "Иванов"},
+            [node("row", {}, [node("cell", {"hideMark": True})])]))
+        for body, public in ((form, {"calcOnExit"}), (table, {"tblLook", "firstRow", "firstCol", "bandedRows", "colWidths", "hideMark"})):
+            before = deepcopy(body)
+            validated = OfficeCliWordNodesEnvelope.model_validate(body["officecli_result"], strict=True)
+            self.assertEqual(validated.model_dump(mode="json", exclude_unset=True), before["officecli_result"])
+            self.assertEqual(body, before)
+            _, keys, values = strings(body)
+            self.assertTrue(public.isdisjoint(keys))
+            self.assertNotIn("childCount", keys)
+            self.assertNotIn("next_offset", keys)
+            self.assertIn("lastModifiedBy", keys)
+            self.assertIn("Иванов", keys)
+            self.assertIn("Иванов", values)  # Even a described string property is document data.
+        self.assertIn("enabled", strings(form)[1])
+        foreign = node("unseen-native-node", {"calcOnExit": "Иванов"}, [node("unseen-child", {"hideMark": "Иванов"})])
+        foreign_table = deepcopy(table)
+        foreign_table["officecli_result"]["data"]["results"][0]["children"][0]["type"] = "unseen-row"
+        for body, private_key in ((result(foreign), "calcOnExit"), (result(field, foreign), "calcOnExit"),
+                (result(node("formfield", {"calcOnExit": "Иванов"})), "calcOnExit"), (foreign_table, "hideMark")):
+            before = deepcopy(body)
+            OfficeCliWordNodesEnvelope.model_validate(body["officecli_result"], strict=True)
+            self.assertEqual(body, before)
+            _, keys, values = strings(body)
+            self.assertIn(private_key, keys)
+            self.assertIn("Иванов", values)
+        malformed = {**form, "officecli_result": {"success": True, "data": {"results": "opaque"}}}
+        self.assertIsNone(contract_for(malformed))
+        contract = contract_for(form)
+        self.assertTrue(source_owner.issuer._office_response_applicable(contract, form,
+            {"command": "get", "path": "/formfield[1]", "depth": 2}))
+        async def inspect_office_document(file_id, command_payload):
+            return deepcopy(form), {}
+        c.tool["callable"] = inspect_office_document
+        record = AsyncMock()
+        with patch.object(source_owner.issuer, "_office_file", AsyncMock(return_value=(
+                None, form["source_sha256"], {"stage": "approved_baseline"}))), \
+                patch.object(source_owner.issuer, "_record_native_execution", record):
+            async def run():
+                await source_owner.issuer._office_permissions({}, c.metadata, c.request, c.user, CHAT, SECRET, c.advertised)
+                await c.tool["callable"](file_id=form["file_id"], command_payload={"command": "query", "selector": "formfield"})
+            asyncio.run(run())
+        record.assert_awaited_once()
+        self.assertEqual(record.await_args.kwargs["response_roles"], source_owner.issuer._office_response_roles(contract))
+
     def test_office_response_unknown_keys_and_all_human_values_still_enter_ner(self):
         body = result_body()
         body["officecli_result"]["data"]["Иванов"] = {"ООО Пример": "Иванов"}
