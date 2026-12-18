@@ -265,10 +265,13 @@ def test_changed_marker_never_selects_a_nearby_person_and_source_marker_is_liter
     first = session.token("Иван Петров", "PERSON")
     second = session.token("Иван Сидоров", "PERSON")
     assert first != second and len(first) == 23
-    with pytest.raises(ContextUnavailable):
-        session.restore(first.lower())
-    with pytest.raises(ContextUnavailable):
-        session.restore(first.replace(":", "_"))
+    for malformed in (first.lower(), first.replace(":", "_"), first[:-1]):
+        with pytest.raises(ContextUnavailable, match="Повреждена служебная метка данных. Последний вызов остановлен."):
+            session.restore(malformed)
+    foreign = Session(SECRET, "other", "root").token("Иван Петров", "PERSON")
+    with pytest.raises(ContextUnavailable, match="Метка изменена или её контекст утрачен"):
+        session.restore(foreign)
+    assert session.restore(first) == "Иван Петров"
     quoted_source = session.prepare(first)
     assert quoted_source != first and MARKER.fullmatch(quoted_source)
     assert session.restore(quoted_source) == first

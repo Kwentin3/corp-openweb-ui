@@ -220,7 +220,9 @@ class Session:
             parsed = MARKER.fullmatch(match.group())
             base = ("[[" + parsed["kind"] + ":" + parsed["size"] + ":" + parsed["proof"] + "]]") if parsed else None
             owned = match.group() if parsed is not None and parsed["json_type"] else base
-            if parsed is None or owned not in self.values:
+            if parsed is None:
+                raise ContextUnavailable("Повреждена служебная метка данных. Последний вызов остановлен.")
+            if owned not in self.values:
                 raise ContextUnavailable("Метка изменена или её контекст утрачен; требуется восстановление исходного контекста портала.")
             if parsed["case"] and parsed["kind"] != "PER":
                 raise ContextUnavailable("Падеж допустим только для метки ФИО; реквизиты восстанавливаются точно.")
