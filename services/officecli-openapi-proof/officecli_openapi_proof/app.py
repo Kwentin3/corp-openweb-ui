@@ -23,7 +23,7 @@ from .officecli import (
 )
 from .rendering import RenderOfficeRequest, checked_png
 from .word_text_response import (
-    OfficeCliDocumentResult, validate_word_text_result, validate_word_outline_result,
+    OfficeCliDocumentResult, validate_word_result,
 )
 from .docx_text import (FORMTEXT_LOCK_COMMAND, body_paragraphs, require_locked_formtext,
                         require_preserved_text, synchronize_formtext_defaults,
@@ -1010,13 +1010,9 @@ def create_app(
                 annotated_output = officecli.run(*object_arguments(str(source), payload))
                 result = _inspection_result(annotated_output, payload)
                 try:
-                    validate_word_text_result(
+                    validate_word_result(
                         result, version=active_settings.expected_version,
-                        command=payload.command, mode=payload.mode, source=source,
-                    )
-                    validate_word_outline_result(
-                        result, version=active_settings.expected_version,
-                        command=payload.command, mode=payload.mode, source=source,
+                        command=payload.command, mode=payload.mode, path=payload.path, source=source,
                     )
                 except ValidationError as error:
                     raise OfficeCliFailure(
@@ -1802,10 +1798,37 @@ def create_app(
 
     native_openapi = app.openapi
 
+    def official_word_root_properties():
+        # The installed binary embeds these raw help schemas. Read once during
+        # normal OpenAPI construction; no document, per-property CLI calls or
+        # second catalog/cache. Command availability flags do not classify a
+        # producer's fixed property name (some emitted fields have get=false).
+        if active_settings.expected_version != "1.0.152":
+            return None
+        names = set()
+        try:
+            for element in ("document", "section"):
+                output = officecli.run("help", "docx", element, "--json")
+                description = json.loads(output.text)
+                if (not isinstance(description, dict) or description.get("format") != "docx"
+                        or description.get("element") != element
+                        or not isinstance(description.get("properties"), dict)
+                        or not description["properties"]):
+                    return None
+                names.update(description["properties"])
+        except (OfficeCliFailure, ValueError, TypeError):
+            # Unavailable help grants no get-root roles. Other native commands
+            # and their existing response contracts remain available.
+            return None
+        return {name: {} for name in sorted(names)}
+
     def openapi_with_official_workflow():
         if app.openapi_schema is None:
             workflow = official_workflow()
             schema = native_openapi()
+            root_properties = official_word_root_properties()
+            if root_properties:
+                schema["components"]["schemas"]["OfficeCliWordRootFormat"]["properties"] = root_properties
             operation = schema["paths"]["/v1/officecli/help"]["post"]
             operation["description"] += (
                 "\n\nInstalled OfficeCLI workflow (applies to all Office tools):\n"

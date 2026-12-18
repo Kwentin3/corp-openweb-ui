@@ -199,6 +199,24 @@ class ProtocolTests(unittest.TestCase):
                                  root_answer_id=ROOT_ANSWER, ttl_seconds=86401)
 
 
+    def test_response_role_width_uses_the_unchanged_total_node_budget(self):
+        def roles(projection):
+            return {"schema_id": "officecli:inspect_office_document", "schema_sha256": "a" * 64,
+                    "projection": projection}
+        for width in (64, 139, 255):
+            value = roles({"properties": {"field" + str(i): {} for i in range(width)}})
+            self.assertEqual(protocol._anonymizer_response_roles(value), value)
+        excessive = {"properties": {"field" + str(i): {} for i in range(256)}}
+        accumulated = {"properties": {side: {"properties": {"field" + str(i): {} for i in range(127)}}
+                                      for side in ("left", "right")}}
+        too_deep = {}
+        for _ in range(17):
+            too_deep = {"items": too_deep}
+        for projection in (excessive, accumulated, too_deep, {"properties": {"x" * 129: {}}}, {"values": ["data"]}):
+            with self.subTest(projection=projection), self.assertRaises(protocol.ProtocolError):
+                protocol._anonymizer_response_roles(roles(projection))
+
+
 class BoundaryTests(unittest.TestCase):
     def test_gateway_wires_native_route_slot_and_canonical_cache_setter(self):
         tree = ast.parse((HERE.parents[1] / "litellm_auth.py").read_text(encoding="utf-8"))

@@ -1043,7 +1043,7 @@ def _office_response_contract(tool, name, advertised, request, user, metadata, *
         # Select the actual producer model exported by the native HTTP owner.
         # The mode is the verified invocation's native command argument, never
         # a word/key allowlist or a schema supplied in caller conversation data.
-        if mode not in {"text", "outline"}:
+        if mode not in {"text", "outline", "get"}:
             return None
         title = "OfficeCliWord" + mode.title() + "Envelope"
         typed = [branch for branch in branches if isinstance(branch, dict)
@@ -1051,6 +1051,11 @@ def _office_response_contract(tool, name, advertised, request, user, metadata, *
                  and branch.get("title") == title]
         if len(typed) != 1:
             return None
+        if mode == "get":
+            root = typed[0].get("properties", {}).get("data", {}).get("properties", {}).get(
+                "results", {}).get("items", {}).get("properties", {})
+            if not root.get("format", {}).get("properties"):
+                return None  # Installed Word help did not supply root property positions.
         schema["properties"]["officecli_result"] = typed[0]
     return {"schema_id": "officecli:" + name, "schema_sha256": hashlib.sha256(json.dumps(schema,
         ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest(), "schema": schema}
@@ -1075,10 +1080,17 @@ def _office_response_roles(contract):
 
 def _office_response_applicable(contract, data, payload):
     # The native response schema owns structural keys; human values stay data.
-    mode = payload.get("mode", "annotated")
-    if contract is None or payload.get("command", "view") != "view" or mode not in {"text", "outline"}:
+    if contract is None:
         return False
     result = contract["schema"].get("properties", {}).get("officecli_result", {})
+    if payload.get("command") == "get":
+        depth = payload.get("depth", 0)
+        return (data.get("source") == "officecli v1.0.152" and payload.get("path") == "/"
+                and type(depth) is int and 0 <= depth <= 2
+                and result.get("title") == "OfficeCliWordGetEnvelope")
+    mode = payload.get("mode", "annotated")
+    if payload.get("command", "view") != "view" or mode not in {"text", "outline"}:
+        return False
     return result.get("title") == "OfficeCliWord" + mode.title() + "Envelope"
 
 
@@ -1218,8 +1230,10 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
                     if operation == "inspect_office_document" or operation in applies or operation in creates else None)
         outline_contract = (_office_response_contract(tool, name, advertised, request, user, metadata, mode="outline")
                             if operation == "inspect_office_document" else None)
+        get_contract = (_office_response_contract(tool, name, advertised, request, user, metadata, mode="get")
+                        if operation == "inspect_office_document" else None)
         async def office(*args, _function=function, _operation=operation, _name=name, _contract=contract,
-                         _outline_contract=outline_contract, **kwargs):
+                         _outline_contract=outline_contract, _get_contract=get_contract, **kwargs):
             format = creates.get(_operation, applies.get(_operation))
             source = None
             if _operation in applies or _operation == "render_office_file":
@@ -1239,7 +1253,8 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
             if _operation in inspects and isinstance(data, dict) and data.get("file_id"):
                 file_id = data["file_id"]
                 payload = kwargs.get("command_payload") or {}
-                selected = _outline_contract if payload.get("mode") == "outline" else _contract
+                selected = (_get_contract if payload.get("command") == "get"
+                            else _outline_contract if payload.get("mode") == "outline" else _contract)
                 typed = selected if _office_response_applicable(selected, data, payload) else None
                 try:
                     _, actual, binding = await _office_file(file_id, user, root_chat_id, secret)

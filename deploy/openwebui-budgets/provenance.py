@@ -137,7 +137,7 @@ def _anonymizer_response_roles(value):
         result = {}
         if "properties" in node:
             properties = node["properties"]
-            _check(isinstance(properties, dict) and len(properties) <= 64
+            _check(isinstance(properties, dict) and len(properties) <= 256 - count
                    and all(isinstance(key, str) and 0 < len(key) <= 128 for key in properties))
             result["properties"] = {key: projection(child, depth + 1) for key, child in properties.items()}
         if "items" in node:

@@ -387,6 +387,71 @@ class OfficeResponseRoleTests(unittest.TestCase):
             self.assertIn(value, values)
         self.assertNotIn("Иванов", json.dumps(roles, ensure_ascii=False))
 
+    def root_body(self):
+        body = result_body()
+        body["officecli_result"]["data"] = {"matches": 1, "results": [{
+            "path": "/", "type": "document", "childCount": 1,
+            "format": {"author": "Иванов", "lastModifiedBy": "Петров", "pageWidth": "21cm"},
+            "children": [{"path": "/body", "type": "body", "childCount": 0,
+                          "format": {}, "children": []}]}]}
+        return body
+
+    def root_contract(self):
+        c = self.base
+        # Synthetic installed-help metadata for the unit fixture. The bounded
+        # native run replaces public_schema with actual app.openapi() output.
+        properties = c.openapi["components"]["schemas"]["OfficeCliWordRootFormat"]["properties"]
+        for name in ("author", "lastModifiedBy", "pageWidth"):
+            properties.setdefault(name, {})
+        return source_owner.issuer._office_response_contract(c.tool, "inspect_office_document", c.advertised,
+            c.request, c.user, c.metadata, mode="get")
+
+    def test_root_get_contract_has_only_root_properties_and_requires_actual_producer(self):
+        c, body, contract = self.base, self.root_body(), self.root_contract()
+        self.assertIsNotNone(contract)
+        applicable = source_owner.issuer._office_response_applicable
+        payload = {"command": "get", "path": "/", "depth": 2}
+        self.assertTrue(applicable(contract, body, payload))
+        self.assertTrue(applicable(contract, body, {"command": "get", "path": "/"}))
+        for changed in ({**payload, "path": "/body"}, {**payload, "depth": 3},
+                        {**payload, "depth": True}, {"command": "view", "mode": "text"}):
+            self.assertFalse(applicable(contract, body, changed))
+        self.assertFalse(applicable(contract, {**body, "source": "officecli v1.0.153"}, payload))
+        roles = source_owner.issuer._office_response_roles(contract)
+        protocol._anonymizer_response_roles(roles)
+        guard, slots = consumer(), []
+        root = body["officecli_result"]["data"]["results"][0]
+        root["format"]["Иванов"] = "ООО Пример"
+        root["children"][0]["format"]["lastModifiedBy"] = "Иванов"
+        guard._strings([body], 0, slots, json_context=True, schema_roles=guard._response_key_roles(body, roles))
+        machine = [slot[2] for slot in slots if slot[5] == "json_key"]
+        values = [slot[2] for slot in slots if slot[5] == "text"]
+        self.assertNotIn("childCount", machine)
+        self.assertEqual(machine.count("lastModifiedBy"), 1)  # child format is data
+        self.assertIn("Иванов", machine)
+        self.assertTrue(all(slot[3] is True for slot in slots
+                            if slot[5] == "json_key" and slot[2] in {"Иванов", "lastModifiedBy"}))
+        self.assertIn("Иванов", values); self.assertIn("ООО Пример", values)
+        self.assertNotIn("Иванов", json.dumps(roles, ensure_ascii=False))
+        async def inspect_office_document(file_id, command_payload):
+            return body, {}
+        c.tool["callable"] = inspect_office_document
+        file = AsyncMock(return_value=(None, body["source_sha256"], {"stage": "approved_baseline"}))
+        record = AsyncMock()
+        async def run():
+            with patch.object(source_owner.issuer, "_office_file", file), \
+                    patch.object(source_owner.issuer, "_record_native_execution", record):
+                await source_owner.issuer._office_permissions({}, c.metadata, c.request, c.user, CHAT, SECRET, c.advertised)
+                await c.tool["callable"](file_id=body["file_id"], command_payload=payload)
+                record.assert_awaited_once()
+                self.assertEqual(record.await_args.kwargs["response_roles"], roles)
+        asyncio.run(run())
+        c.openapi["components"]["schemas"]["OfficeCliWordRootFormat"]["properties"] = {}
+        self.assertIsNone(source_owner.issuer._office_response_contract(c.tool, "inspect_office_document", c.advertised,
+            c.request, c.user, c.metadata, mode="get"))
+        self.assertIsNotNone(source_owner.issuer._office_response_contract(c.tool, "inspect_office_document", c.advertised,
+            c.request, c.user, c.metadata, mode="text"))
+
     async def mask_outline(self, value, roles=None, *, change_after_proof=False):
         # The real pinned native extraction/masking owner runs with fixed spans.
         # This is a structural contract test, not an NN/backend quality claim.
@@ -676,6 +741,28 @@ class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):
         formatter.Config.get.assert_awaited_once_with("tools.output_max_chars")
         formatter.save_tool_result_to_machine.assert_not_awaited()
         formatter.get_file_url_from_base64.assert_not_awaited()
+        self.assertEqual(await self.consume_saved_inspection(body), self.body)
+
+    async def test_root_get_record_history_masks_metadata_and_preserves_raw_barrier(self):
+        formatter = native_formatter("0.14.0")
+        self.body = self.role_fixture.root_body()
+        self.params = {"file_id": self.body["file_id"], "command_payload": {"command": "get", "path": "/", "depth": 2}}
+        self.roles = source_owner.issuer._office_response_roles(self.role_fixture.root_contract())
+        root = self.body["officecli_result"]["data"]["results"][0]
+        # Recorded fresh false-positive shape, separate from known literals.
+        spans = {(key, (), "json_key"): [{"start": 0, "end": len(key), "entity_type": "ORGANIZATION", "score": 0.85}]
+                 for key in ("childCount", "lastModifiedBy", "pageWidth")}
+        for key in ("author", "lastModifiedBy"):
+            value = root["format"][key]
+            spans[(value, (key,), "text")] = [{"start": 0, "end": len(value), "entity_type": "PERSON", "score": 0.85}]
+        body = await self.saved_inspection(formatter, native_call=True)
+        emitted = await self.consume_saved_inspection(body, spans=spans, fail_untyped=True)
+        formatted = emitted["officecli_result"]["data"]["results"][0]["format"]
+        for key in ("author", "lastModifiedBy"):
+            self.assertNotEqual(formatted[key], root["format"][key])
+            self.assertNotIn(root["format"][key], json.dumps(emitted, ensure_ascii=False))
+
+    async def consume_saved_inspection(self, body, *, spans=None, fail_untyped=False):
         fresh = SimpleNamespace(state=SimpleNamespace())
         with patch.object(source_owner.issuer, "_office_file",
                 AsyncMock(return_value=(None, self.body["source_sha256"], None))):
@@ -702,11 +789,13 @@ class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):
         from anonymizer_context import ContextCache
         from litellm.litellm_core_utils.litellm_logging import Logging
         from datetime import datetime
+        supplied = spans or {}
         class KnownDetector(CorporateAnonymizer):
             async def detect_many(self, texts, **kwargs):
-                return [[{"start": m.start(), "end": m.end(), "entity_type": row["supported_entity"], "score": 1.0}
+                return [[*supplied.get((text, tuple(kwargs.get("context", ())), kwargs.get("source_kind", "text")), []),
+                    *[{"start": m.start(), "end": m.end(), "entity_type": row["supported_entity"], "score": 1.0}
                     for row in kwargs.get("ad_hoc_recognizers", []) for term in row.get("deny_list", [])
-                    for m in __import__("re").finditer(__import__("re").escape(term), text)] for text in texts]
+                    for m in __import__("re").finditer(__import__("re").escape(term), text)]] for text in texts]
         cache = ContextCache(b"synthetic-mapping-secret-at-least-32-bytes")
         session, _ = cache.acquire(USER, CHAT)
         checkpoint = body["litellm_metadata"][protocol.ANONYMIZER_CHECKPOINT_INPUT][0]
@@ -723,10 +812,22 @@ class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):
         guard = KnownDetector("http://127.0.0.1:1", server_secret="synthetic-mapping-secret-at-least-32-bytes",
             detector_token="synthetic-detector-token-at-least32", allow_http_loopback=True)
         try:
+            if fail_untyped:
+                bad_cache = ContextCache(b"synthetic-mapping-secret-at-least-32-bytes")
+                bad_session, _ = bad_cache.acquire(USER, CHAT)
+                bad_sources = bad_session.import_checkpoint(checkpoint["checkpoint"], checkpoint["receipt"]["producer"])
+                bad = _RequestState(bad_session, {**scope, "trusted_inputs": {}}, bad_cache, owner, auth_owner=auth_owner)
+                bad.api = "responses"; bad.replay_sources = bad_sources
+                owner._corp_anonymizer_request = bad
+                with self.assertRaisesRegex(ContextUnavailable, "машинном ключе"):
+                    await ResponsesInputHandler().process_input_messages(
+                        data={**request, "input": deepcopy(request["input"])}, guardrail_to_apply=guard, litellm_logging_obj=owner)
+                owner._corp_anonymizer_request = state
             replay = guard._saved_call_slots(request, state)
             emitted = await ResponsesInputHandler().process_input_messages(data=request, guardrail_to_apply=guard, litellm_logging_obj=owner)
             guard._finish_input(emitted, state, replay)
-            self.assertEqual(json.loads(emitted["input"][1]["output"]), self.body)
+            masked_text = emitted["input"][1]["output"]
+            self.assertEqual(json.loads(guard._restore_text(masked_text, state)), self.body)
             # Exact-role authority does not bypass the old missing-raw barrier.
             empty_cache = ContextCache(b"synthetic-mapping-secret-at-least-32-bytes")
             empty, _ = empty_cache.acquire(USER, CHAT)
@@ -741,6 +842,7 @@ class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await source_owner.issuer.native_history_context(altered, fresh, self.user, CHAT, SECRET))["trusted_inputs"], {})
         with patch.object(source_owner.issuer, "_office_file", AsyncMock(return_value=(None, "f" * 64, None))):
             self.assertEqual((await source_owner.issuer.native_history_context(body, fresh, self.user, CHAT, SECRET))["trusted_inputs"], {})
+        return json.loads(masked_text)
 
     async def test_native0122_record_matches_stock_legacy_formatter(self):
         formatter = native_formatter("0.12.2")

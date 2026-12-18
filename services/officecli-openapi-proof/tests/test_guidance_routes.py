@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -11,7 +11,7 @@ import pytest
 
 from officecli_openapi_proof.app import create_app
 from officecli_openapi_proof.config import Settings
-from officecli_openapi_proof.officecli import OfficeCliOutput, SubprocessOfficeCliExecutor
+from officecli_openapi_proof.officecli import OfficeCliFailure, OfficeCliOutput, SubprocessOfficeCliExecutor
 from officecli_openapi_proof.openwebui_client import (
     HttpOpenWebUiClient,
     NativeAttachment,
@@ -207,6 +207,33 @@ def test_openapi_exposes_only_the_proof_operations() -> None:
     assert "apply_office_presentation_batch" in presentation_description
     assert "source_intent" in schema["components"]["schemas"]["CreatePresentationRequest"]["properties"]
 
+
+
+@pytest.mark.parametrize("failed_element", [None, "document", "section"])
+def test_root_schema_uses_installed_help_once_and_unavailable_help_grants_no_properties(failed_element) -> None:
+    class SchemaOfficeCli(RecordingOfficeCli):
+        def run(self, *arguments, input_text=None):
+            if arguments[:2] == ("help", "docx") and arguments[-1] == "--json":
+                self.calls.append(arguments)
+                self.inputs.append(input_text)
+                element = arguments[2]
+                if element == failed_element:
+                    raise OfficeCliFailure("unavailable help")
+                return office_output(*arguments, payload={"format": "docx", "element": element,
+                    "properties": {"lastModifiedBy" if element == "document" else "defaultTabStop": {"get": False}}})
+            return super().run(*arguments, input_text=input_text)
+    executor = SchemaOfficeCli()
+    app = create_app(executor, RecordingOpenWebUi(), replace(settings(), expected_version="1.0.152"))
+    schema = app.openapi()
+    calls = list(executor.calls)
+    assert app.openapi() is schema
+    assert executor.calls == calls
+    definitions = schema["components"]["schemas"]
+    assert definitions["OfficeCliWordRootFormat"]["properties"] == (
+        {} if failed_element else {"defaultTabStop": {}, "lastModifiedBy": {}})
+    assert "OfficeCliWordTextEnvelope" in definitions and "OfficeCliWordOutlineEnvelope" in definitions
+    assert executor.calls.count(("help", "docx", "document", "--json")) == 1
+    assert executor.calls.count(("help", "docx", "section", "--json")) == (0 if failed_element == "document" else 1)
 
 
 def test_help_uses_only_a_whitelisted_official_topic() -> None:

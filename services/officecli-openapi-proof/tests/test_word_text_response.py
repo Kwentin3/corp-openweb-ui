@@ -8,8 +8,8 @@ from zipfile import ZipFile
 
 from pydantic import BaseModel, ValidationError
 from officecli_openapi_proof.word_text_response import (
-    OfficeCliDocumentResult, OfficeCliWordTextEnvelope, validate_word_text_result,
-    OfficeCliWordOutlineEnvelope, validate_word_outline_result,
+    OfficeCliDocumentResult, OfficeCliWordTextEnvelope, validate_word_result,
+    OfficeCliWordOutlineEnvelope, OfficeCliWordGetEnvelope,
 )
 from officecli_openapi_proof.officecli import OfficeCliFailure
 
@@ -50,7 +50,7 @@ class WordTextResponseTests(unittest.TestCase):
         native["data"]["elements"][0]["unknown"] = {"Иванов": "ООО Пример"}
         native["data"]["elements"][0]["formFields"][0]["unknown"] = "Иванов"
         before = json.dumps(native, ensure_ascii=False, separators=(",", ":"))
-        result = validate_word_text_result(native, version="1.0.152", command="view", mode="text", source=self.source)
+        result = validate_word_result(native, version="1.0.152", command="view", mode="text", source=self.source)
         self.assertIs(result, native)
         rendered = PublicDocumentResult(officecli_result=result).model_dump(mode="json", exclude_unset=True)
         self.assertEqual(json.dumps(rendered["officecli_result"], ensure_ascii=False,
@@ -86,7 +86,7 @@ class WordTextResponseTests(unittest.TestCase):
                     slot = slot[key]
                 slot[path[-1]] = bad
                 with self.assertRaises(ValidationError):
-                    validate_word_text_result(native, version="1.0.152", command="view", mode="text", source=self.source)
+                    validate_word_result(native, version="1.0.152", command="view", mode="text", source=self.source)
 
     def test_missing_required_members_fail(self):
         for path in (("data",), ("data", "elements"),
@@ -102,10 +102,10 @@ class WordTextResponseTests(unittest.TestCase):
 
     def test_other_modes_commands_and_versions_are_opaque(self):
         help_result = {"source": "official", "content": "Иванов", "command": ["load_skill"]}
-        for version, command, mode in (("1.0.152", "view", "outline"),
+        for version, command, mode in (("1.0.152", "view", "stats"),
                                        ("1.0.152", "get", "text"),
                                        ("1.0.153", "view", "text")):
-            self.assertIs(validate_word_text_result(help_result, version=version,
+            self.assertIs(validate_word_result(help_result, version=version,
                           command=command, mode=mode, source=self.source), help_result)
         self.assertEqual(PublicDocumentResult(officecli_result=help_result).model_dump(
             mode="json", exclude_unset=True)["officecli_result"], help_result)
@@ -143,13 +143,13 @@ class WordTextResponseTests(unittest.TestCase):
         ):
             self.write_package(part, content_type, "<foreign/>")
             with self.subTest(part=part), self.assertRaises(OfficeCliFailure):
-                validate_word_text_result(self.native, version="1.0.152", command="view", mode="text", source=self.source)
+                validate_word_result(self.native, version="1.0.152", command="view", mode="text", source=self.source)
         # A valid Word main part without Body retains the pinned empty result.
         self.write_package("word/document.xml",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
             '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>')
         empty = {"success": True, "data": {"elements": []}}
-        self.assertIs(validate_word_text_result(empty, version="1.0.152", command="view", mode="text", source=self.source), empty)
+        self.assertIs(validate_word_result(empty, version="1.0.152", command="view", mode="text", source=self.source), empty)
 
 
 class WordOutlineResponseTests(unittest.TestCase):
@@ -167,11 +167,11 @@ class WordOutlineResponseTests(unittest.TestCase):
     def test_outline_preserves_native_data_unknown_members_and_absence(self):
         self.native["data"]["Иванов"] = {"ООО Пример": "Иванов"}
         before = deepcopy(self.native)
-        result = validate_word_outline_result(self.native, version="1.0.152", command="view", mode="outline", source=self.source)
+        result = validate_word_result(self.native, version="1.0.152", command="view", mode="outline", source=self.source)
         self.assertIs(result, self.native)
         self.assertEqual(PublicDocumentResult(officecli_result=result).model_dump(mode="json", exclude_unset=True)["officecli_result"], before)
         empty = {"success": True, "data": {}}
-        self.assertIs(validate_word_outline_result(empty, version="1.0.152", command="view", mode="outline", source=self.source), empty)
+        self.assertIs(validate_word_result(empty, version="1.0.152", command="view", mode="outline", source=self.source), empty)
         self.assertEqual(OfficeCliWordOutlineEnvelope.model_validate(empty, strict=True).model_dump(exclude_unset=True), empty)
         self.assertNotIn("watermark", result["data"])
 
@@ -184,18 +184,18 @@ class WordOutlineResponseTests(unittest.TestCase):
             for key in path[:-1]: target = target[key]
             target[path[-1]] = value
             with self.subTest(path=path), self.assertRaises(ValidationError):
-                validate_word_outline_result(body, version="1.0.152", command="view", mode="outline", source=self.source)
+                validate_word_result(body, version="1.0.152", command="view", mode="outline", source=self.source)
         del self.native["data"]["tables"]
         with self.assertRaises(ValidationError):
-            validate_word_outline_result(self.native, version="1.0.152", command="view", mode="outline", source=self.source)
+            validate_word_result(self.native, version="1.0.152", command="view", mode="outline", source=self.source)
 
     def test_outline_qualifier_requires_actual_native_command_version_and_docx(self):
         foreign = {"success": False, "data": "opaque"}
-        for version, command, mode in (("1.0.153", "view", "outline"), ("1.0.152", "get", "outline"), ("1.0.152", "view", "text")):
-            self.assertIs(validate_word_outline_result(foreign, version=version, command=command, mode=mode, source=self.source), foreign)
+        for version, command, mode in (("1.0.153", "view", "outline"), ("1.0.152", "get", "outline"), ("1.0.152", "view", "stats")):
+            self.assertIs(validate_word_result(foreign, version=version, command=command, mode=mode, source=self.source), foreign)
         self.base.write_package("xl/workbook.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml", "<foreign/>")
         with self.assertRaises(OfficeCliFailure):
-            validate_word_outline_result(self.native, version="1.0.152", command="view", mode="outline", source=self.source)
+            validate_word_result(self.native, version="1.0.152", command="view", mode="outline", source=self.source)
 
     def test_outline_public_schema_declares_structure_without_document_values(self):
         schema = PublicDocumentResult.model_json_schema()
@@ -205,6 +205,33 @@ class WordOutlineResponseTests(unittest.TestCase):
         heading = schema[chr(36) + "defs"]["OfficeCliWordOutlineHeading"]
         self.assertEqual(set(heading["properties"]), {"line", "text", "style", "level"})
         self.assertNotIn("Иванов", json.dumps(schema, ensure_ascii=False))
+
+
+class WordRootResponseTests(unittest.TestCase):
+    def test_root_get_preserves_values_and_rejects_foreign_native_shape(self):
+        base = WordTextResponseTests(); base.setUp()
+        self.addCleanup(base.doCleanups)
+        native = {"success": True, "data": {"matches": 1, "results": [{
+            "path": "/", "type": "document", "childCount": 1,
+            "format": {"author": "Иванов", "lastModifiedBy": "ООО Пример", "Иванов": 42},
+            "children": [{"path": "/body", "type": "body", "childCount": 0,
+                          "format": {"lastModifiedBy": "Иванов"}, "children": []}]}]}}
+        self.assertIs(validate_word_result(native, version="1.0.152", command="get", path="/", source=base.source), native)
+        self.assertEqual(PublicDocumentResult(officecli_result=native).model_dump(
+            mode="json", exclude_unset=True)["officecli_result"], native)
+        for path, value in ((("data", "matches"), True), (("data", "results", 0, "childCount"), "1"),
+                            (("data", "results", 0, "path"), "/body")):
+            bad = deepcopy(native); target = bad
+            for key in path[:-1]: target = target[key]
+            target[path[-1]] = value
+            with self.subTest(path=path), self.assertRaises(ValidationError):
+                OfficeCliWordGetEnvelope.model_validate(bad, strict=True)
+        opaque = {"success": False}
+        for version, command, path in (("1.0.153", "get", "/"), ("1.0.152", "get", "/body"), ("1.0.152", "query", "/")):
+            self.assertIs(validate_word_result(opaque, version=version, command=command, path=path, source=base.source), opaque)
+        base.write_package("xl/workbook.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml", "<foreign/>")
+        with self.assertRaises(OfficeCliFailure):
+            validate_word_result(native, version="1.0.152", command="get", path="/", source=base.source)
 
 
 if __name__ == "__main__":

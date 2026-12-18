@@ -1,4 +1,4 @@
-"""Representation of OfficeCLI 1.0.152 Word view text/outline --json output.
+"""Representation of OfficeCLI 1.0.152 Word inspection --json output.
 
 Source owner: iOfficeAI/OfficeCLI commit ffa8a0afbe2e9686abd636368e3da38c50f22131,
 WordHandler.View.cs:914-963 (outline), text producer, and Core/OutputFormatter.cs:55-74,181-194.
@@ -115,28 +115,62 @@ class OfficeCliWordOutlineEnvelope(OfficeCliWordTextEnvelope):
     data: OfficeCliWordOutlineData
 
 
+class OfficeCliDocumentNode(_NativeObject):
+    # Native Core/DocumentNode.cs. Nested format maps remain document data.
+    path: StrictStr
+    type: StrictStr
+    text: StrictStr = Field(default=None)
+    preview: StrictStr = Field(default=None)
+    style: StrictStr = Field(default=None)
+    childCount: StrictInt
+    format: dict[str, JsonValue]
+    children: list[JsonValue]
+
+
+class OfficeCliWordRootFormat(_NativeObject):
+    # app.openapi() supplies property positions from installed CLI help.
+    # No property value acquires a public role.
+    __pydantic_extra__: dict[str, JsonValue] = Field(init=False)
+
+
+class OfficeCliWordRootNode(OfficeCliDocumentNode):
+    path: Literal["/"]
+    type: Literal["document"]
+    format: OfficeCliWordRootFormat
+    # GetRootNode emits the top-level children. The existing get depth <= 2
+    # does not need recursive schema references or trust for child format keys.
+    children: list[OfficeCliDocumentNode]
+
+
+class OfficeCliWordGetData(_NativeObject):
+    matches: StrictInt = Field(ge=1, le=1)
+    results: list[OfficeCliWordRootNode] = Field(min_length=1, max_length=1)
+
+
+class OfficeCliWordGetEnvelope(OfficeCliWordTextEnvelope):
+    data: OfficeCliWordGetData
+
+
 # Public schema retains the typed branch, serialization retains actual JSON.
 # Applicability ALSO requires the actual native inspect_office_document call,
-# command=view, mode=text/outline, version=1.0.152. Other outputs remain opaque JsonValue.
+# view text/outline or get /, version=1.0.152. Other outputs remain opaque JsonValue.
 def _unchanged_json(value, handler):
     return value
 
 OfficeCliDocumentResult = SerializeAsAny[
-    Annotated[OfficeCliWordTextEnvelope | OfficeCliWordOutlineEnvelope | JsonValue, WrapValidator(_unchanged_json)]
+    Annotated[OfficeCliWordTextEnvelope | OfficeCliWordOutlineEnvelope | OfficeCliWordGetEnvelope | JsonValue,
+              WrapValidator(_unchanged_json)]
 ]
 
 
-def validate_word_text_result(result, *, version: str, command: str, mode: str, source: Path):
-    """Validate the selected native producer branch without reserializing it."""
-    if version == "1.0.152" and command == "view" and mode == "text":
+def validate_word_result(result, *, version: str, command: str, mode: str = "annotated",
+                         path: str | None = None, source: Path):
+    """Validate the actual pinned Word producer; retain its original JSON."""
+    if version != "1.0.152":
+        return result
+    model = ({"text": OfficeCliWordTextEnvelope, "outline": OfficeCliWordOutlineEnvelope}.get(mode)
+             if command == "view" else OfficeCliWordGetEnvelope if command == "get" and path == "/" else None)
+    if model is not None:
         require_docx_package(source)
-        OfficeCliWordTextEnvelope.model_validate(result, strict=True)
-    return result
-
-
-def validate_word_outline_result(result, *, version: str, command: str, mode: str, source: Path):
-    """Validate only the actual pinned outline producer; never reserialize it."""
-    if version == "1.0.152" and command == "view" and mode == "outline":
-        require_docx_package(source)
-        OfficeCliWordOutlineEnvelope.model_validate(result, strict=True)
+        model.model_validate(result, strict=True)
     return result
