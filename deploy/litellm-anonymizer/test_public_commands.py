@@ -174,6 +174,54 @@ def test_existing_typed_word_find_replace_survives_union_without_granting_its_te
     assert set(state.protocol_calls) == {"typed", "typed-final"}
 
 
+
+def test_native_formfield_selector_is_control_only_in_the_valid_signed_http_command():
+    from typing import Literal
+    from pydantic import BaseModel, ConfigDict, Field, StrictStr
+
+    # Consume the HTTP owner's actual DTO, not a second selector definition.
+    source = Path(__file__).parents[2] / "services/officecli-openapi-proof/officecli_openapi_proof/app.py"
+    nodes = [node for node in ast.parse(source.read_text(encoding="utf-8")).body
+             if isinstance(node, ast.ClassDef) and node.name in {"WordFormFieldTextProps", "WordFormFieldTextCommand"}]
+    namespace = dict(BaseModel=BaseModel, ConfigDict=ConfigDict, Field=Field, StrictStr=StrictStr, Literal=Literal)
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), namespace)
+    schema = namespace["WordFormFieldTextCommand"].model_json_schema()
+    guard, protocol = owners()
+    state = bound_state(protocol)
+    native = state.tool_schemas["apply_office_batch"]
+    native["parameters"]["properties"]["commands"]["items"] = {"anyOf": [schema, {"type": "object"}]}
+    role = state.scope["schema_roles"]["apply_office_batch"]
+    role["schema_digest"] = protocol.tool_schema_digest(native)
+    person = state.session.token("Иванов", "PER")
+    value = {"commands": [{"command": "set", "path": path, "props": {"text": person}}
+                          for path in ("/formfield[11]", "/formfield[36]")]}
+    for command in value["commands"]:
+        state.session.token(command["path"], "ORG")
+    encoded = json.dumps(value)
+    assert json.loads(guard._arguments(encoded, state, name="apply_office_batch")) == value
+    guard._record_protocol(state, "field-call", "apply_office_batch", encoded)
+    assert state.session.replay_arguments("field-call", "apply_office_batch", encoded) == encoded
+    slots = []
+    state.scope["protocol_calls"] = state.protocol_calls
+    guard._argument_strings([value], slots, state, "apply_office_batch", [], [], call_id="field-call")
+    assert not any(slot[1] == "path" for slot in slots)
+    assert any(slot[1] == "text" and slot[2] == person for slot in slots)
+    for path in ("/body/p[1]", "/formfield[0]", "/formfield[01]", "/formfield[11]/Иванов"):
+        state.session.token(path, "ORG")
+        changed = copy.deepcopy(value); changed["commands"][0]["path"] = path
+        assert ("commands", 0, "path") not in guard._public_command_values(changed, state, "apply_office_batch")
+    for field in ("public_schema", "name"):
+        role[field] = False
+        assert guard._public_command_values(value, state, "apply_office_batch") == {}
+        role[field] = True
+    private = copy.deepcopy(value); private["commands"][0]["props"]["text"] = "Иванов"
+    with pytest.raises(ContextUnavailable, match="исходное"):
+        guard._record_protocol(state, "private-field", "apply_office_batch", json.dumps(private))
+    changed = copy.deepcopy(value); changed["commands"][0]["props"]["extra"] = person
+    assert ("commands", 0, "path") not in guard._public_command_values(changed, state, "apply_office_batch")
+    state.checkpoint_producer = None
+    assert guard._public_command_values(value, state, "apply_office_batch") == {}
+
 def test_typed_docx_body_qname_only_preserves_data_and_saved_replay():
     guard, protocol = owners()
     state = bound_state(protocol)

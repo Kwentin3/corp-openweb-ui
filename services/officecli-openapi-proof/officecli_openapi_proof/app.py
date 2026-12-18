@@ -342,6 +342,7 @@ class WordFormFieldTextCommand(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     command: Literal["set"] = Field(json_schema_extra={"enum": ["set"]})
     path: StrictStr = Field(
+        pattern=r"^/formfield\[[1-9][0-9]*\]$",
         description="Exact one-based /formfield[N] path from native query formfield or the qualified template map. Empty/repeated field names are not selectors.",
         examples=["/formfield[1]"],
     )
@@ -1038,7 +1039,7 @@ def create_app(
                 annotated_output = officecli.run(*object_arguments(str(source), payload))
                 result = _inspection_result(annotated_output, payload)
                 try:
-                    validate_word_result(
+                    result = validate_word_result(
                         result, version=active_settings.expected_version,
                         command=payload.command, mode=payload.mode, path=payload.path, source=source,
                     )

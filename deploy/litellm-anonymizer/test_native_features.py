@@ -16,10 +16,61 @@ from litellm.litellm_core_utils.prompt_templates.factory import (
     _encode_tool_call_id_with_signature, convert_to_gemini_tool_call_invoke)
 
 from anonymizer_context import ContextUnavailable, MARKER, Session
-from guardrail import _release, _RequestState
+from guardrail import MODEL_HINT, _release, _RequestState
 from proxy_fixture import IMAGE_URL, KNOWN_INN, fixture_detector_spans, stamp_fixture_scope
 from test_native import (COMPANY, PERSON, FixedDetector, bind_component_context,
                          configured_native_auth, request_owner)
+
+
+@pytest.mark.parametrize("api", ["chat", "responses", "responses-empty"])
+def test_native_advisory_is_injected_after_masking_before_the_actual_input_digest(api, monkeypatch):
+    from proxy_fixture import fixture_auth
+    monkeypatch.setattr(fixture_auth, "anonymizer_opaque_bindings", lambda value: [], raising=False)
+
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        owner = request_owner()
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="native-test-user"))
+        auth._fixture_anonymizer_scope.update(saved_checkpoint=True, call_id="hint-case",
+            model="test", chat_id="native-test-root", message_id="answer")
+        session, _ = guardrail.contexts.acquire("native-test-user", "native-test-root")
+        session.token("URL", "ORG")  # Known false positive from prior context.
+        guardrail.contexts.release("native-test-user", "native-test-root", session)
+        data = {"model": "test", "litellm_logging_obj": owner}
+        if api == "chat":
+            data["messages"] = [{"role": "system", "content": "Priority one: " + PERSON},
+                                {"role": "user", "content": PERSON + " URL"}]
+        else:
+            data["input"] = [{"role": "user", "content": PERSON + " URL"}]
+            if api == "responses":
+                data["instructions"] = "Priority one: " + PERSON
+        try:
+            await guardrail.async_pre_call_hook(auth, DualCache(), data,
+                "acompletion" if api == "chat" else "aresponses")
+            visible = json.dumps({key: value for key, value in data.items()
+                                  if key != "litellm_logging_obj"}, ensure_ascii=False)
+            assert len(MODEL_HINT) == 962 and visible.count(MODEL_HINT) == 1
+            assert PERSON not in visible
+            messages = data["messages" if api == "chat" else "input"]
+            user = next(message for message in messages if message.get("role") == "user")
+            assert "URL" not in str(user["content"]) and "[[ORG:" in str(user["content"])
+            if api == "responses-empty":
+                assert data["instructions"] == MODEL_HINT
+            elif api == "responses":
+                assert data["instructions"].startswith("Priority one: ")
+            else:
+                assert messages[0]["role"] == "system" and messages[0]["content"].startswith("Priority one: ")
+                hint = next(message for message in messages if MODEL_HINT in str(message.get("content")))
+                assert hint["role"] in {"system", "developer"}
+            prepared = {key: data[key] for key in ("model", "messages", "input", "instructions",
+                "tools", "response_format", "text", "extra_body", "metadata") if key in data}
+            expected = hashlib.sha256(json.dumps(prepared, ensure_ascii=False, sort_keys=True,
+                separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+            assert owner._corp_anonymizer_request.input_sha256 == expected
+        finally:
+            _release(data)
+            await guardrail.detector.client.aclose()
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("api", ["chat", "responses"])
@@ -41,17 +92,20 @@ def test_checkpoint_input_digest_uses_native_datetime_projection_without_rewriti
     state = _RequestState(Session(b"test-server-secret-at-least-32-bytes", "actor", "root"),
         {"category": "personal", "root_chat_id": "root", "chat_id": "root", "message_id": "answer",
          "call_id": "test", "model": "test", "saved_checkpoint": True}, guardrail.contexts, object())
-    # The previous canonical digest is unchanged for JSON-native Responses/CC.
+    state.api = api
+    original = copy.deepcopy(data)
+    guardrail._finish_input(data, state, [])
     expected = hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True,
         separators=(",", ":"), allow_nan=False).encode()).hexdigest()
-    guardrail._finish_input(data, state, [])
     assert state.input_sha256 == expected
     value = datetime(2026, 12, 4, 13, 27, 58, tzinfo=timezone.utc)
+    data = copy.deepcopy(original)
     data["metadata"]["cached_model"]["updated_at"] = value
-    before = copy.deepcopy(data)
     guardrail._finish_input(data, state, [])
     assert state.input_sha256 == expected
-    assert data == before and data["metadata"]["cached_model"]["updated_at"] is value
+    assert data["metadata"]["cached_model"]["updated_at"] is value
+    assert data["instructions"].startswith(original["instructions"])
+    data = copy.deepcopy(original)
     data["instructions"] += " changed"
     guardrail._finish_input(data, state, [])
     assert state.input_sha256 != expected
@@ -59,7 +113,7 @@ def test_checkpoint_input_digest_uses_native_datetime_projection_without_rewriti
 
 def test_checkpoint_input_digest_still_rejects_nan_and_unsupported_native_value():
     guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
-    state = SimpleNamespace(checkpoint_producer={"call_id": "test"}, input_sha256=None)
+    state = SimpleNamespace(api="chat", checkpoint_producer={"call_id": "test"}, input_sha256=None)
     for value in (float("nan"), object()):
         data = {"model": "test", "messages": [{"role": "user", "content": "masked"}],
                 "metadata": {"value": value}}

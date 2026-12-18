@@ -1054,7 +1054,7 @@ def _office_response_contract(tool, name, advertised, request, user, metadata, *
         # Select the actual producer model exported by the native HTTP owner.
         # The mode is the verified invocation's native command argument, never
         # a word/key allowlist or a schema supplied in caller conversation data.
-        if mode not in {"text", "outline", "get", "nodes"}:
+        if mode not in {"text", "outline", "stats", "get", "nodes"}:
             return None
         title = "OfficeCliWord" + mode.title() + "Envelope"
         typed = [branch for branch in branches if isinstance(branch, dict)
@@ -1108,7 +1108,7 @@ def _office_response_applicable(contract, data, payload):
         return False
     result = contract["schema"].get("properties", {}).get("officecli_result", {})
     mode = _office_response_mode(payload)
-    if mode in {"get", "nodes"}:
+    if mode in {"get", "nodes", "stats"}:
         native_result = data.get("officecli_result")
         if (data.get("source") != "officecli v1.0.152" or not isinstance(native_result, dict)
                 or native_result.get("success") is not True):
@@ -1117,7 +1117,7 @@ def _office_response_applicable(contract, data, payload):
             depth = payload.get("depth", 0)
             if type(depth) is not int or not 0 <= depth <= 2:
                 return False
-    return mode in {"text", "outline", "get", "nodes"} and result.get("title") == "OfficeCliWord" + mode.title() + "Envelope"
+    return mode in {"text", "outline", "stats", "get", "nodes"} and result.get("title") == "OfficeCliWord" + mode.title() + "Envelope"
 
 
 def _office_response_mode(payload):
@@ -1130,7 +1130,7 @@ def _office_response_mode(payload):
     if command == "query":
         return "nodes"
     mode = payload.get("mode", "annotated")
-    return mode if command == "view" and mode in {"text", "outline"} else None
+    return mode if command == "view" and mode in {"text", "outline", "stats"} else None
 
 
 def _office_current_file_ids(body, mutations, selections=None):

@@ -404,6 +404,49 @@ class OfficeResponseRoleTests(unittest.TestCase):
         self.assertNotEqual(result["schema_sha256"], self.contract["schema_sha256"])
         return result
 
+
+    def test_native_stats_histogram_labels_are_masked_values_not_machine_keys(self):
+        from pydantic import ValidationError
+        from officecli_openapi_proof.word_text_response import OfficeCliWordStatsEnvelope
+
+        raw = {"success": True, "data": dict(paragraphs=4, words=8, totalCharacters=50,
+            emptyParagraphs=0, consecutiveSpaces=0, oleObjects=0,
+            styleDistribution={"Иванов": 3, "ООО Пример": 1}, fontUsage={}, fontSizeUsage={"10pt": 4})}
+        before = deepcopy(raw)
+        body = result_body()
+        body["officecli_result"] = OfficeCliWordStatsEnvelope.model_validate(raw).model_dump(exclude_unset=True)
+        self.assertEqual(raw, before)
+        data = body["officecli_result"]["data"]
+        for key in ("styleDistribution", "fontUsage", "fontSizeUsage"):
+            self.assertEqual(data[key], [{"label": label, "count": count} for label, count in raw["data"][key].items()])
+        self.assertEqual(OfficeCliWordStatsEnvelope.model_validate(
+            {"success": True, "data": {}}).model_dump(exclude_unset=True)["data"], {})
+        changed = deepcopy(raw); changed["data"]["styleDistribution"]["Иванов"] = "3"
+        with self.assertRaises(ValidationError):
+            OfficeCliWordStatsEnvelope.model_validate(changed, strict=True)
+        c = self.base
+        contract = source_owner.issuer._office_response_contract(c.tool, "inspect_office_document", c.advertised,
+            c.request, c.user, c.metadata, mode="stats")
+        self.assertIsNotNone(contract)
+        payload = {"command": "view", "mode": "stats"}
+        self.assertTrue(source_owner.issuer._office_response_applicable(contract, body, payload))
+        self.assertFalse(source_owner.issuer._office_response_applicable(
+            contract, {**body, "source": "officecli v1.0.153"}, payload))
+        roles = source_owner.issuer._office_response_roles(contract)
+        protocol._anonymizer_response_roles(roles)
+        guard, slots = consumer(), []
+        guard._strings([body], 0, slots, json_context=True, schema_roles=guard._response_key_roles(body, roles))
+        machine = [slot[2] for slot in slots if slot[5] == "json_key"]
+        self.assertTrue(set(data).isdisjoint(machine))
+        self.assertIn("Иванов", [slot[2] for slot in slots if slot[5] == "text"])
+        masked = asyncio.run(self.mask_outline(body, roles))
+        self.assertNotIn("Иванов", json.dumps(masked, ensure_ascii=False))
+        self.assertIn("[[PER:", masked["officecli_result"]["data"]["styleDistribution"][0]["label"])
+        foreign = deepcopy(body); foreign["officecli_result"]["data"]["extra"] = {"Иванов": 1}
+        with self.assertRaisesRegex(Exception, "машинном ключе"):
+            asyncio.run(self.mask_outline(foreign, roles))
+
+
     def outline_body(self):
         body = result_body()
         body["officecli_result"]["data"] = {"fileName": "Иванов.docx", "paragraphs": 51, "tables": 4,

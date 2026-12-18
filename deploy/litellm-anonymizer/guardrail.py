@@ -344,11 +344,6 @@ class CorporateAnonymizer(CustomGuardrail):
         except BaseException:
             _release(data)
             raise
-        if call_type in ("responses", "aresponses") and not data.get("instructions"):
-            data["instructions"] = MODEL_HINT
-        elif not self.inject_advisory_message(data, MODEL_HINT):
-            _release(data)
-            raise ContextUnavailable("Невозможно передать модели правила сохранения служебных меток.")
         try:
             replay = self._saved_call_slots(data, state)
         except BaseException:
@@ -483,6 +478,11 @@ class CorporateAnonymizer(CustomGuardrail):
     def _finish_input(self, data, state, replay):
         if replay:
             self._apply_saved_calls(data, replay, state)
+        if state.api == "responses" and not data.get("instructions"):
+            data["instructions"] = MODEL_HINT
+        elif not self.inject_advisory_message(data, MODEL_HINT):
+            _release(data)
+            raise ContextUnavailable("Невозможно передать модели правила сохранения служебных меток.")
         if state.checkpoint_producer is not None:
             prepared = {key: data[key] for key in ("model", "messages", "input", "instructions", "tools",
                         "response_format", "text", "extra_body", "metadata") if key in data}
@@ -1298,7 +1298,7 @@ class CorporateAnonymizer(CustomGuardrail):
 
     @staticmethod
     def _public_command_values(value, state, name):
-        """Project literal enum/const values from the actual signed native schema."""
+        """Project public control values from the actual signed native schema."""
         role = state.scope.get("schema_roles", {}).get(name, {})
         if (role.get("public_schema") is not True or role.get("name") is not True
                 or getattr(state, "checkpoint_producer", None) is None):
@@ -1323,6 +1323,14 @@ class CorporateAnonymizer(CustomGuardrail):
                 return
             if isinstance(current, dict):
                 properties = node.get("properties", {})
+                if (name == "apply_office_batch"
+                        and state.scope.get("operations", {}).get(name, {}).get("operation") == "office_finalize_docx"
+                        and path[:1] == ("commands",) and len(path) == 2
+                        and node.get("title") == "WordFormFieldTextCommand"
+                        and properties.get("path", {}).get("pattern")):
+                    from jsonschema import Draft202012Validator
+                    if Draft202012Validator(node).is_valid(current):
+                        literals[path + ("path",)] = current["path"]
                 # enum/const values belong to the trusted native protocol schema.
                 # Ordinary strings, additional maps and source text stay dynamic.
                 for field in current.keys() & properties.keys():

@@ -115,6 +115,40 @@ class OfficeCliWordOutlineEnvelope(OfficeCliWordTextEnvelope):
     data: OfficeCliWordOutlineData
 
 
+class OfficeCliWordStatsCount(_NativeObject):
+    label: StrictStr
+    count: StrictInt
+
+
+class OfficeCliWordStatsData(_NativeObject):
+    # Pinned ViewAsStatsJson: six counters and three document-label histograms.
+    paragraphs: StrictInt = Field(default=None)
+    words: StrictInt = Field(default=None)
+    totalCharacters: StrictInt = Field(default=None)
+    emptyParagraphs: StrictInt = Field(default=None)
+    consecutiveSpaces: StrictInt = Field(default=None)
+    oleObjects: StrictInt = Field(default=None)
+    styleDistribution: list[OfficeCliWordStatsCount] = Field(default=None)
+    fontUsage: list[OfficeCliWordStatsCount] = Field(default=None)
+    fontSizeUsage: list[OfficeCliWordStatsCount] = Field(default=None)
+
+    @model_validator(mode="before")
+    @classmethod
+    def native_body_members(cls, value):
+        if isinstance(value, dict) and value and not cls.model_fields.keys() <= value.keys():
+            raise ValueError("native Word stats body is incomplete")
+        return value
+
+    @field_validator("styleDistribution", "fontUsage", "fontSizeUsage", mode="before")
+    @classmethod
+    def histogram_labels_are_data(cls, value):
+        return [{"label": label, "count": count} for label, count in value.items()] if isinstance(value, dict) else value
+
+
+class OfficeCliWordStatsEnvelope(OfficeCliWordTextEnvelope):
+    data: OfficeCliWordStatsData
+
+
 class OfficeCliDocumentNode(_NativeObject):
     # Native Core/DocumentNode.cs. Nested format maps remain document data.
     path: StrictStr
@@ -226,23 +260,28 @@ def _unchanged_json(value, handler):
     return value
 
 OfficeCliDocumentResult = SerializeAsAny[
-    Annotated[OfficeCliWordTextEnvelope | OfficeCliWordOutlineEnvelope | OfficeCliWordGetEnvelope | OfficeCliWordNodesEnvelope | JsonValue,
+    Annotated[OfficeCliWordTextEnvelope | OfficeCliWordOutlineEnvelope | OfficeCliWordStatsEnvelope | OfficeCliWordGetEnvelope | OfficeCliWordNodesEnvelope | JsonValue,
               WrapValidator(_unchanged_json)]
 ]
 
 
 def validate_word_result(result, *, version: str, command: str, mode: str = "annotated",
                          path: str | None = None, source: Path):
-    """Validate the actual pinned Word producer; retain its original JSON."""
+    """Validate pinned Word output; stats labels become ordinary data values."""
     if version != "1.0.152":
         return result
     nodes = command == "query" or command == "get" and isinstance(path, str) and path.startswith("/") and path != "/"
-    if nodes and (not isinstance(result, dict) or result.get("success") is not True):
+    stats = command == "view" and mode == "stats"
+    if (nodes or stats) and (not isinstance(result, dict) or result.get("success") is not True):
         return result  # Other native outcomes keep the existing opaque JSON path.
-    model = ({"text": OfficeCliWordTextEnvelope, "outline": OfficeCliWordOutlineEnvelope}.get(mode)
+    model = ({"text": OfficeCliWordTextEnvelope, "outline": OfficeCliWordOutlineEnvelope, "stats": OfficeCliWordStatsEnvelope}.get(mode)
              if command == "view" else OfficeCliWordGetEnvelope if command == "get" and path == "/"
              else OfficeCliWordNodesEnvelope if nodes else None)
     if model is not None:
         require_docx_package(source)
-        model.model_validate(result, strict=True)
+        validated = model.model_validate(result, strict=True)
+        if stats:
+            # The raw CLI bytes stay unchanged; only this HTTP representation
+            # moves native dynamic labels from machine keys to string values.
+            return validated.model_dump(mode="json", exclude_unset=True)
     return result
