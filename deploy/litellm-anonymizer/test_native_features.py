@@ -45,9 +45,13 @@ def test_nonstream_malformed_tool_keeps_native_failure_spend(monkeypatch, tmp_pa
     from litellm.proxy.utils import ProxyLogging
     from guardrail import CorporateAnonymizer
     from logging_fixture import contains_fixture_original
-    from provenance import execution_arguments_digest
+    from pathlib import Path
+    from litellm.proxy.types_utils.utils import get_instance_fn
     from proxy_fixture import fixture_auth
     from unittest.mock import Mock
+
+    config = str(Path(__file__).resolve().parents[1] / "openwebui-budgets/config.yaml")
+    execution_arguments_digest = get_instance_fn("provenance.execution_arguments_digest", config_file_path=config)
 
     async def run():
         chat = api == "chat"
