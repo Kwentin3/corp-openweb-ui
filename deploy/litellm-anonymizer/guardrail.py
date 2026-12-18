@@ -578,6 +578,7 @@ class CorporateAnonymizer(CustomGuardrail):
         if _state(data).scope.get("service_operation") == "document_ocr":
             _release(data)
             return response
+        native_response = response
         response = copy.deepcopy(response)
         data["guardrail_to_apply"] = self
         try:
@@ -608,6 +609,9 @@ class CorporateAnonymizer(CustomGuardrail):
             self._visible_response(result, state)
             return self._attach_receipt(result, state, response_terminal=self._response_terminal(result, state),
                                         final_owner=data["litellm_logging_obj"] if state.api == "responses" else None)
+        except ContextUnavailable:
+            self._record_rejected_response_usage(data, _get(native_response, "usage"), native_response=native_response)
+            raise
         finally:
             _release(data)
 
@@ -627,24 +631,43 @@ class CorporateAnonymizer(CustomGuardrail):
         _release(request_data)
 
     @staticmethod
-    def _record_rejected_response_usage(data, usage):
+    def _record_rejected_response_usage(data, usage, *, native_response=None):
         from litellm.litellm_core_utils.litellm_logging import Logging
         from litellm.responses.utils import ResponseAPILoggingUtils
-        from litellm.types.llms.openai import ResponseAPIUsage
+        from litellm.types.llms.openai import ResponseAPIUsage, ResponsesAPIResponse
+        from litellm.types.utils import ModelResponse, Usage
 
         owner = data.get("litellm_logging_obj")
+        if not isinstance(owner, Logging) or owner.litellm_call_id != data.get("litellm_call_id"):
+            return
         cost = _get(usage, "cost")
-        counts = tuple(_get(usage, key) for key in ("input_tokens", "output_tokens", "total_tokens"))
-        if (not isinstance(owner, Logging) or owner.call_type != "aresponses"
-                or owner.litellm_call_id != data.get("litellm_call_id")
-                or not isinstance(usage, ResponseAPIUsage)
+        fields = ("input_tokens", "output_tokens", "total_tokens")
+        usage_type, call_type = ResponseAPIUsage, "aresponses"
+        if native_response is not None:
+            # The SDK attaches its already calculated cost and native call ID
+            # before returning this raw typed response to proxy guardrails.
+            metadata = _get(native_response, "_hidden_params")
+            if (data.get("stream", False) is not False
+                    or _get(metadata, "litellm_call_id") != owner.litellm_call_id):
+                return
+            cost = _get(metadata, "response_cost")
+            if isinstance(native_response, ModelResponse):
+                fields = ("prompt_tokens", "completion_tokens", "total_tokens")
+                usage_type, call_type = Usage, "acompletion"
+            elif not isinstance(native_response, ResponsesAPIResponse):
+                return
+        counts = tuple(_get(usage, key) for key in fields)
+        if (owner.call_type != call_type or not isinstance(usage, usage_type)
                 or type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0
                 or any(type(value) is not int or value < 0 for value in counts)
                 or counts[2] != counts[0] + counts[1]):
             return
         try:
-            owner.record_partial_usage_for_failure(
-                ResponseAPILoggingUtils._transform_response_api_usage_to_chat_usage(usage), cost)
+            if isinstance(native_response, ModelResponse):
+                owner.record_assembled_response_for_failure(native_response)
+            else:
+                owner.record_partial_usage_for_failure(
+                    ResponseAPILoggingUtils._transform_response_api_usage_to_chat_usage(usage), cost)
         except (TypeError, ValueError):
             # Accounting cannot replace the original fail-closed denial.
             return

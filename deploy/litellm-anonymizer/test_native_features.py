@@ -22,6 +22,204 @@ from test_native import (COMPANY, PERSON, FixedDetector, bind_component_context,
                          configured_native_auth, request_owner)
 
 
+@pytest.mark.parametrize("api", ["chat", "responses"])
+@pytest.mark.parametrize("accounting", ["known", "missing_cost", "foreign_response"])
+def test_nonstream_malformed_tool_keeps_native_failure_spend(monkeypatch, tmp_path, api, accounting):
+    """Original typed response/SDK cost -> Guard denial -> native spend writer.
+
+    Provider HTTP, DB insertion/batch writes and metadata lookups are fixture
+    leaves. Actual DB persistence and budget settlement are not exercised.
+    """
+    from uuid import uuid4
+    import importlib
+    import httpx
+    import litellm
+    from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
+    from litellm.llms.openai.openai import OpenAIChatCompletion
+    from litellm.litellm_core_utils.logging_worker import GLOBAL_LOGGING_WORKER
+    from litellm.proxy import proxy_server
+    from litellm.proxy.common_request_processing import ProxyBaseLLMRequestProcessing
+    from litellm.proxy.db.db_spend_update_writer import DBSpendUpdateWriter
+    from litellm.proxy.hooks.proxy_track_cost_callback import _ProxyDBLogger
+    from litellm.proxy.litellm_pre_call_utils import LiteLLMProxyRequestSetup
+    from litellm.proxy.utils import ProxyLogging
+    from guardrail import CorporateAnonymizer
+    from logging_fixture import contains_fixture_original
+    from provenance import execution_arguments_digest
+    from proxy_fixture import fixture_auth
+    from unittest.mock import Mock
+
+    async def run():
+        chat = api == "chat"
+        model, call_type = ("gpt-4o", "acompletion") if chat else ("gpt-6-luna", "aresponses")
+        monkeypatch.setattr(litellm, "model_cost", copy.deepcopy(litellm.model_cost))
+        # Same accepted native Luna snapshot and ordinary-tier dimensions as
+        # the buffered case; gpt-4o is the established native CC fixture.
+        litellm.register_model(model_cost={"gpt-6-luna": {"mode": "responses", "litellm_provider": "openai",
+            "input_cost_per_token": 1e-7, "output_cost_per_token": 5e-7,
+            "cache_read_input_token_cost": 1e-8, "cache_creation_input_token_cost": 1.25e-7}})
+        schema = {"name": "research", "description": "Fixture research", "parameters": {
+            "type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}
+        tools = [{"type": "function", "function": schema}] if chat else [{"type": "function", **schema}]
+        key_hash = hashlib.sha256(b"synthetic-other-native-mode-key").hexdigest()
+        auth = stamp_fixture_scope(UserAPIKeyAuth(api_key=key_hash, user_id="native-test-user",
+            request_route="/v1/chat/completions" if chat else "/v1/responses"), tools)
+        auth._fixture_anonymizer_scope.update(chat_id="native-test-root", message_id="answer", call_id="dispatch", model=model)
+        monkeypatch.setattr(proxy_server, "user_custom_auth", fixture_auth)
+        monkeypatch.setattr(CorporateAnonymizer, "detect_many", FixedDetector.detect_many)
+        guard = CorporateAnonymizer("http://127.0.0.1:1", server_secret="synthetic-server-secret-at-least-32-bytes",
+            detector_token="synthetic-detector-token-at-least-32-bytes", allow_http_loopback=True,
+            guardrail_name="corporate-anonymizer", event_hook=["pre_call", "post_call"])
+        signer = Mock(side_effect=lambda actor, **fields: fields)
+        monkeypatch.setattr(fixture_auth, "anonymizer_receipt_signer", signer, raising=False)
+        monkeypatch.setattr(fixture_auth, "anonymizer_arguments_digest", execution_arguments_digest, raising=False)
+        data = {"model": model, "stream": False, "tools": tools, "litellm_call_id": str(uuid4())}
+        if chat:
+            data.update(max_tokens=16384, messages=[{"role": "system", "content": PERSON},
+                {"role": "user", "content": PERSON + " " + COMPANY},
+                {"role": "assistant", "content": None, "tool_calls": [{"id": "call_prior", "type": "function",
+                    "function": {"name": "research", "arguments": json.dumps({"query": COMPANY}, ensure_ascii=False)}}]},
+                {"role": "tool", "tool_call_id": "call_prior", "content": PERSON}])
+        else:
+            data.update(store=False, max_output_tokens=16384, instructions=PERSON, input=[
+                {"role": "user", "content": PERSON + " " + COMPANY},
+                {"type": "reasoning", "id": "rs_prior", "encrypted_content": "opaque-input", "summary": []},
+                {"type": "function_call", "id": "fc_prior", "call_id": "call_prior", "name": "research",
+                    "arguments": json.dumps({"query": COMPANY}, ensure_ascii=False)},
+                {"type": "function_call_output", "call_id": "call_prior", "output": PERSON}])
+        meta_key = "metadata" if chat else "litellm_metadata"
+        data[meta_key] = dict(LiteLLMProxyRequestSetup.get_sanitized_user_information_from_key(user_api_key_dict=auth))
+        data[meta_key]["user_api_key"] = key_hash
+        owner, data = litellm.utils.function_setup(original_function=call_type, rules_obj=litellm.utils.Rules(),
+                                                  start_time=datetime.now(), **data)
+        data["litellm_logging_obj"] = owner
+        owner._defer_async_logging = True  # Existing native nonstream proxy lifecycle.
+        await guard.async_pre_call_hook(auth, DualCache(), data, call_type)
+        fields = ("messages", "tools") if chat else ("input", "instructions", "tools", "store", "max_output_tokens")
+        provider_input = copy.deepcopy({key: data[key] for key in fields})
+        expected_wire = copy.deepcopy(provider_input)
+        if chat:
+            # Exact SDK delta observed in the accepted before-probe: omit the
+            # null assistant content when the message carries a tool call.
+            assert expected_wire["messages"][2].pop("content") is None
+        assert not contains_fixture_original(json.dumps(provider_input, ensure_ascii=False))
+        marker = next(token for token, original in owner._corp_anonymizer_request.values.items() if original == PERSON)
+        assert MARKER.fullmatch(marker)
+        arguments = json.dumps({"query": marker[:-1]})
+        if chat:
+            raw = {"id": "chatcmpl-nonstream-billing", "object": "chat.completion", "created": 1, "model": model,
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": None, "tool_calls": [{
+                    "id": "call_bad", "type": "function", "function": {"name": "research", "arguments": arguments}}]},
+                    "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 98022, "completion_tokens": 1414,
+                    "total_tokens": 99436, "prompt_tokens_details": {"cached_tokens": 94555}}}
+        else:
+            raw = {"id": "resp_nonstream_billing", "object": "response", "created_at": 1, "model": model,
+                "status": "completed", "error": None, "output": [{"id": "fc_bad", "type": "function_call",
+                    "status": "completed", "call_id": "call_bad", "name": "research", "arguments": arguments}],
+                "usage": {"input_tokens": 98022, "output_tokens": 1414, "total_tokens": 99436,
+                    "input_tokens_details": {"cached_tokens": 94555, "cache_write_tokens": 3464,
+                        "cache_write_tokens_details": {"ttl_30m_tokens": 3464, "ttl_12h_tokens": 0}},
+                    "output_tokens_details": {"reasoning_tokens": 0}}}
+        requests = []
+        def provider_reply(request):
+            body = json.loads(request.content)
+            assert {key: body[key] for key in expected_wire} == expected_wire
+            if chat: assert (body.get("max_tokens") or body.get("max_completion_tokens")) == 16384
+            requests.append(body["model"])
+            return httpx.Response(200, json=raw, request=request)
+        async def http_leaf(request): return provider_reply(request)
+        client = httpx.AsyncClient(transport=httpx.MockTransport(http_leaf))
+        monkeypatch.setattr(OpenAIChatCompletion, "_get_async_http_client", lambda *args, **kwargs: client)
+        class Leaf(AsyncHTTPHandler):
+            async def post(self, *, url, stream=False, **kwargs):
+                assert stream is False
+                body = kwargs.get("json") or json.loads(kwargs["data"])
+                return provider_reply(httpx.Request("POST", url, json=body))
+        leaf = Leaf()
+        http_owner = importlib.import_module("litellm.llms.custom_httpx.llm_http_handler")
+        monkeypatch.setattr(http_owner, "get_async_httpx_client", lambda *args, **kwargs: leaf)
+        router = litellm.Router(model_list=[{"model_name": model, "litellm_params": {"model": "openai/" + model,
+            "api_key": "synthetic-provider-key", "api_base": "https://native-nonstream.invalid/v1", "max_retries": 0},
+            "model_info": {"id": "native-nonstream-" + api, "mode": "chat" if chat else "responses",
+                           **({"supports_native_streaming": False} if not chat else {})}}], num_retries=0)
+        monkeypatch.setattr(proxy_server, "llm_router", router)
+        writer, rows, queued = DBSpendUpdateWriter(), [], []
+        async def insert(*, payload, prisma_client): rows.append(copy.deepcopy(payload))
+        monkeypatch.setattr(writer, "_insert_spend_log_to_db", insert)
+        batch_write = AsyncMock()
+        monkeypatch.setattr(writer, "_batch_database_updates", batch_write)
+        monkeypatch.setattr(_ProxyDBLogger, "_enrich_failure_metadata_unless_db_stalled", AsyncMock(side_effect=lambda **v: v["metadata"]))
+        db_logger = _ProxyDBLogger(spend_writer=lambda: writer)
+        monkeypatch.setattr(litellm, "callbacks", [guard, db_logger])
+        monkeypatch.setattr(litellm, "_async_success_callback", [])
+        monkeypatch.setattr(litellm, "_async_failure_callback", [])
+        monkeypatch.setattr(litellm, "success_callback", [])
+        monkeypatch.setattr(litellm, "failure_callback", [])
+        monkeypatch.setattr(proxy_server, "general_settings", {"store_prompts_in_spend_logs": False})
+        monkeypatch.setattr(proxy_server, "disable_spend_logs", False)
+        proxy = ProxyLogging(DualCache())
+        monkeypatch.setattr(proxy_server, "proxy_logging_obj", proxy)
+        monkeypatch.setattr(GLOBAL_LOGGING_WORKER, "ensure_initialized_and_enqueue", lambda *, async_coroutine: queued.append(async_coroutine))
+        failure, served = None, None
+        try:
+            response = await (router.acompletion(**data) if chat else router.aresponses(**data))
+            data["deployment"] = router.get_deployment(model_id="native-nonstream-" + api)
+            metadata = response._hidden_params
+            assert metadata["litellm_call_id"] == owner.litellm_call_id == data["litellm_call_id"]
+            native_cost = metadata["response_cost"]
+            assert type(native_cost) in (int, float) and native_cost > 0
+            if accounting == "missing_cost": metadata.pop("response_cost")
+            elif accounting == "foreign_response": metadata["litellm_call_id"] = str(uuid4())
+            original = copy.deepcopy(response.model_dump())
+            try:
+                served = await proxy.post_call_success_hook(data=data, user_api_key_dict=auth, response=response)
+            except Exception as error:
+                failure = error
+            finally:
+                ProxyBaseLLMRequestProcessing._flush_deferred_async_logging(owner, exception_raised=failure is not None)
+            if failure is not None:
+                await proxy.post_call_failure_hook(request_data=data, original_exception=failure, user_api_key_dict=auth)
+            await asyncio.sleep(0)
+            assert response.model_dump() == original
+        finally:
+            await client.aclose()
+            await leaf.client.aclose()
+            for coroutine in queued: coroutine.close()
+        (tmp_path / "native-nonstream-spend.safe.json").write_text(json.dumps({
+            "api": api, "case": accounting, "scope": "native-spend-write-payload-not-DB",
+            "native_cached_cost": native_cost, "requests": requests, "input_parity": True,
+            "raw_response_preserved": response.model_dump() == original,
+            "denial": type(failure).__name__ if failure is not None else None,
+            "rows": [{key: row.get(key) for key in
+                ("call_type", "spend", "prompt_tokens", "completion_tokens", "total_tokens", "user", "api_key")} for row in rows],
+            "native_batch_write_calls": batch_write.await_count,
+            "state_released": not hasattr(owner, "_corp_anonymizer_request"),
+            "signed_terminal": any("response_terminal" in call.kwargs for call in signer.call_args_list),
+        }, indent=2), encoding="utf-8")
+        assert isinstance(failure, ContextUnavailable) and str(failure) == "Повреждена служебная метка данных. Последний вызов остановлен."
+        assert served is None and not hasattr(owner, "_corp_anonymizer_request") and not queued
+        assert requests == [model] and len(rows) == 1
+        assert all("response_terminal" not in call.kwargs for call in signer.call_args_list)
+        assert {key: data[key] for key in provider_input} == provider_input
+        assert not contains_fixture_original(json.dumps(rows, ensure_ascii=False, default=str))
+        row, = rows
+        assert row["call_type"] == call_type and row["api_key"] == key_hash
+        batch_write.assert_awaited_once()
+        if accounting == "known":
+            assert row["spend"] == pytest.approx(native_cost)
+            assert (row["prompt_tokens"], row["completion_tokens"], row["total_tokens"]) == (98022, 1414, 99436)
+            usage = owner.model_call_details["combined_usage_object"]
+            assert usage.prompt_tokens_details.cached_tokens == 94555
+            if not chat: assert usage.prompt_tokens_details.cache_write_tokens == 3464
+        else:
+            assert row["spend"] == 0 and "combined_usage_object" not in owner.model_call_details
+        assert batch_write.await_args.kwargs["user_id"] == auth.user_id
+        assert batch_write.await_args.kwargs["hashed_token"] == key_hash
+        assert batch_write.await_args.kwargs["response_cost"] == row["spend"]
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("accounting", ["known", "missing_cost", "foreign_call"])
 def test_early_malformed_tool_keeps_native_failure_spend(monkeypatch, tmp_path, accounting):
     """Actual buffered adapter -> CorporateAnonymizer -> proxy -> spend-row builder.
