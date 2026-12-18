@@ -231,7 +231,7 @@ if __name__ == "__main__":
 class NativePreloadTests(unittest.TestCase):
     """Current native owner -> signed source -> real Session raw barrier."""
     def fixtures(self, *, readable=True, active=True, native_version="0.14.0", assistant=False,
-                 original=True, content=CONTENT):
+                 original=True, content=CONTENT, db_rows=None):
         import json
         native = ModuleType("open_webui.tools.builtin")
         skills = ModuleType("open_webui.models.skills")
@@ -242,7 +242,7 @@ class NativePreloadTests(unittest.TestCase):
                               description="Private Иван Петров", is_active=active, version_id=VERSION)
         async def get_skills(**kwargs):
             self.assertEqual(kwargs, {"user_id": "reader"})
-            return [row] if readable else []
+            return (db_rows if db_rows is not None else [row]) if readable else []
         skills.Skills = SimpleNamespace(get_skills=get_skills)
         async def view_skill(id, __request__, __user__, __metadata__):
             self.assertEqual((id, __user__["id"]), (row.id, "reader"))
@@ -330,7 +330,21 @@ class NativePreloadTests(unittest.TestCase):
         return body
 
     def test_acl_factory_activation_version_and_same_signed_codec(self):
-        proofs, value = self.fixtures()
+        # An updated corporate Skill comes first in DB order; native 0.14 uses sorted IDs.
+        rows = [
+            SimpleNamespace(id="corporate-one-off-services", name="Corporate One-Off Services",
+                            description="Updated native form-field map", is_active=True),
+            SimpleNamespace(id="artifact-workflow", name="Private Иван Петров",
+                            description="Private Иван Петров", is_active=True),
+        ]
+        proofs, value = self.fixtures(db_rows=rows)
+        native_manifest = (
+            '<available_skills>\n<skill>\n<id>artifact-workflow</id>\n'
+            '<name>Private Иван Петров</name>\n<description>Private Иван Петров</description>\n</skill>\n'
+            '<skill>\n<id>corporate-one-off-services</id>\n<name>Corporate One-Off Services</name>\n'
+            '<description>Updated native form-field map</description>\n</skill>\n</available_skills>'
+        )
+        self.assertEqual(proofs[0]["result_sha256"], hashlib.sha256(native_manifest.encode()).hexdigest())
         self.assertEqual([x["name"] for x in proofs], ["list_available_skills", "view_skill"])
         self.assertEqual(proofs[1]["public_skill"]["content_sha256"], hashlib.sha256(CONTENT.encode()).hexdigest())
         self.assertEqual(protocol.validate_anonymizer_context({"operations": {}, "url_hashes": [],

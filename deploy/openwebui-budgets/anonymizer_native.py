@@ -1485,7 +1485,8 @@ async def _native_preload_sources(body, metadata, request, user, resolved):
     # These are resolved native mentions, including the administrative Office
     # filter's activation. Do not turn all readable Skills into preloads.
     activated = set(context.get("mentioned_skill_ids") or []) & set(metadata.get("skill_ids") or [])
-    available = [row for row in await Skills.get_skills(user_id=user.id) if row.is_active]
+    available = sorted((row for row in await Skills.get_skills(user_id=user.id) if row.is_active),
+                       key=lambda row: row.id)
     active_ids = {row.id for row in available}
     manifest = "".join(f'<skill>\n<id>{row.id}</id>\n<name>{row.name}</name>\n'
                        f'<description>{row.description or ""}</description>\n</skill>\n'
