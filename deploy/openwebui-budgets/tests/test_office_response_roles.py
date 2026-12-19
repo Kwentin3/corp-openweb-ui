@@ -955,7 +955,15 @@ class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):
         formatter.Config.get.assert_awaited_once_with("tools.output_max_chars")
         formatter.save_tool_result_to_machine.assert_not_awaited()
         formatter.get_file_url_from_base64.assert_not_awaited()
-        self.assertEqual(await self.consume_saved_inspection(body), self.body)
+        expected = deepcopy(self.body)
+        if not fixture.is_file():
+            # The synthetic company is known to the source Session; values
+            # remain private even though the response's structural keys are public.
+            outline = expected["officecli_result"]["data"]
+            outline["headers"] = [self.marker]
+            outline["watermark"] = self.marker
+            outline["headings"][0]["text"] = self.marker
+        self.assertEqual(await self.consume_saved_inspection(body), expected)
         untyped = deepcopy(body)
         untyped["messages"][1]["content"] = [{"type": "input_text", "text": self.text}]
         with patch.object(source_owner.issuer, "_office_file",
