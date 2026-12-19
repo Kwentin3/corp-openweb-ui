@@ -392,6 +392,73 @@ def test_docx_finalize_synchronizes_before_validate_and_hash_without_bypassing_m
         assert files.source == original
         assert response.json()["source_bytes_preserved"]
 
+
+@pytest.mark.parametrize("prop", ["text", "value"])
+def test_ordinary_formfield_edit_synchronizes_only_edited_default_before_publish(prop):
+    from xml.dom import minidom
+    original = formtext_package("Before")
+    source = BytesIO()
+    with ZipFile(BytesIO(original)) as package, ZipFile(source, "w") as target:
+        for item in package.infolist():
+            data = package.read(item.filename)
+            if item.filename == "word/document.xml":
+                data = data.replace(b'w:fldCharType="begin"', b'w:fldCharType="begin" w:fldLock="true"')
+                paragraph = data[data.index(b'<w:p '):data.index(b'</w:p>') + len(b'</w:p>')]
+                other = paragraph.replace(b'party', b'untouched').replace(
+                    b'Original role', b'Keep default').replace(b'Before', b'Keep current')
+                data = data.replace(b'</w:body>', other + b'</w:body>')
+            target.writestr(item, data)
+        # Native /formfield[N] refers to body fields; this unrelated header stays exact.
+        target.writestr("word/header1.xml", f'<w:hdr xmlns:w="{W}"><w:p><w:r><w:fldChar w:fldCharType="begin"><w:ffData/></w:fldChar></w:r></w:p></w:hdr>')
+    original = source.getvalue()
+    commands = [{"command": "set", "path": "/formfield[1]", "props": {prop: "After"}}]
+    class CacheOnlyNativeCli(RecordingOfficeCli):
+        before_sync_sha = None
+        def run(self, *args, input_text=None):
+            if args[0] == "batch":
+                self.calls.append(args)
+                self.inputs.append(input_text)
+                assert json.loads(input_text) == commands
+                path, output = Path(args[1]), BytesIO()
+                with ZipFile(path) as package, ZipFile(output, "w") as target:
+                    for item in package.infolist():
+                        data = package.read(item.filename)
+                        if item.filename == "word/document.xml":
+                            data = data.replace(b'<w:t>Before</w:t>', b'<w:t>After</w:t>')
+                        target.writestr(item, data)
+                path.write_bytes(output.getvalue())
+                self.before_sync_sha = sha256(path.read_bytes()).hexdigest()
+                return office_output(*args, payload={"success": True})
+            if args[0] == "query":
+                self.calls.append(args)
+                rows = native_formfield_rows("After") + [
+                    {"path": "/formfield[2]", "type": "formfield", "text": "Keep current",
+                     "format": {"type": "text", "name": "untouched", "default": "Keep default"}}]
+                return office_output(*args, payload={"success": True, "data": {"matches": 2, "results": rows}})
+            if args[0] == "validate":
+                with ZipFile(args[1]) as package:
+                    dom = minidom.parseString(package.read("word/document.xml"))
+                assert [node.getAttributeNS(W, "val") for node in dom.getElementsByTagNameNS(W, "default")] == ["After", "Keep default"]
+            return super().run(*args, input_text=input_text)
+    cli, files = CacheOnlyNativeCli(), RecordingOpenWebUi(source=original)
+    response = TestClient(create_app(cli, files, settings())).post(
+        "/v1/officecli/documents/apply-batch", headers=HEADERS,
+        json={"file_id": "source", "output_name": "edited.docx",
+              "expected_source_sha256": sha256(original).hexdigest(), "commands": commands})
+    assert response.status_code == 200, response.text
+    assert files.source == original
+    assert response.json()["source_bytes_preserved"]
+    assert response.json()["result_sha256"] == sha256(files.uploaded_bytes).hexdigest() != cli.before_sync_sha
+    assert [call[0] for call in cli.calls] == ["batch", "query", "validate"]
+    with ZipFile(BytesIO(original)) as source, ZipFile(BytesIO(files.uploaded_bytes)) as result:
+        before = minidom.parseString(source.read("word/document.xml"))
+        after = minidom.parseString(result.read("word/document.xml"))
+        assert before.getElementsByTagNameNS(W, "p")[1].toxml() == after.getElementsByTagNameNS(W, "p")[1].toxml()
+        assert all(node.parentNode.getAttributeNS(W, "fldLock") == "true" for node in after.getElementsByTagNameNS(W, "ffData"))
+        for name in source.namelist():
+            if name != "word/document.xml":
+                assert result.read(name) == source.read(name)
+
 LOCK = {"command": "raw-set", "part": "/document",
         "xpath": "/w:document/w:body//w:fldChar[w:ffData]",
         "action": "setattr", "xml": "w:fldLock=true"}

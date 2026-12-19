@@ -288,14 +288,15 @@ def require_docx_package(path: Path) -> None:
         raise OfficeCliFailure('native Word text response requires actual DOCX bytes') from error
 
 
-def synchronize_formtext_defaults(path: Path, officecli) -> None:
-    """Freeze completed FORMTEXT values for Word's open/F9, which uses ffData defaults.
+def synchronize_formtext_defaults(path: Path, officecli, field_paths: set[str] | None = None) -> None:
+    """Keep edited FORMTEXT values durable across Word's open/F9.
 
     OfficeCLI 1.0.152 writes only the result cache. Native query owns reading that
     cache; this compatibility step changes only the corresponding default attrs.
-    Header/nested fields are refused rather than guessing the native ordinal.
+    With selected body paths, other fields retain their original defaults.
+    Complete final restoration also refuses header fields instead of guessing.
     """
-    failure = 'FORMTEXT final restoration requires unambiguous native body field bindings'
+    failure = 'FORMTEXT synchronization requires unambiguous native body field bindings'
     temporary = None
     try:
         with ZipFile(path) as package:
@@ -306,10 +307,11 @@ def synchronize_formtext_defaults(path: Path, officecli) -> None:
             body = document.getElementsByTagNameNS(WORD_NS, 'body')
             if len(body) != 1 or list(wrappers) != list(body[0].getElementsByTagNameNS(WORD_NS, 'ffData')):
                 raise ValueError('non-body form field')
-            for name in package.namelist():
-                if name.startswith('word/') and name.endswith('.xml') and name != 'word/document.xml':
-                    if minidom.parseString(package.read(name)).getElementsByTagNameNS(WORD_NS, 'ffData'):
-                        raise ValueError('form field outside the body')
+            if field_paths is None:
+                for name in package.namelist():
+                    if name.startswith('word/') and name.endswith('.xml') and name != 'word/document.xml':
+                        if minidom.parseString(package.read(name)).getElementsByTagNameNS(WORD_NS, 'ffData'):
+                            raise ValueError('form field outside the body')
             _body_fields(body[0])
 
             result = json.loads(officecli.run('query', str(path), 'formfield', '--json').text)
@@ -344,7 +346,8 @@ def synchronize_formtext_defaults(path: Path, officecli) -> None:
                         or metadata.get('name', '') != (names[0].getAttributeNS(WORD_NS, 'val') if names else '')
                         or metadata.get('default') != old):
                     raise ValueError('native field identity differs')
-                if field_type != 'text' or old == row['text']:
+                if (field_type != 'text' or old == row['text']
+                        or (field_paths is not None and row['path'] not in field_paths)):
                     continue
                 if defaults:
                     defaults[0].getAttributeNodeNS(WORD_NS, 'val').value = row['text']
