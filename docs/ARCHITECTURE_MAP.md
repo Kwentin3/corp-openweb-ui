@@ -256,8 +256,10 @@ flowchart LR
   G["CustomGuardrail LiteLLM\nкандидат, защита портала OFF"] -->|"динамика / неизвестное → HTTPS /analyze + bearer"| A["Отдельный VPS · systemd активен\nPresidio + готовый NER"]
   G -.->|"inventory + Fernet checkpoint → signer/carrier"| R
   R["provider-response-v0.12.2\nизолированный кандидат"] -.->|"квитанция + opaque packet · атомарно"| H["OpenWebUI Chats\nштатная история и инструменты"]
-  H -.->|"ACL + signed digest / native schema roles → internal metadata"| G
-  O["Existing Office API\nкандидат typed Word/text response"] -.->|"typed response schema + динамические данные результата"| H
+  H -.->|"ACL + signed digest / schema roles + Office inventory → metadata"| G
+  H -.->|"whole-field ref той же File/SHA"| O
+  G -.->|"finalize intent → Session replacements"| H
+  O["Existing Office API\nwhole-field ref / native query + set"] -.->|"typed response schema + динамические данные результата"| H
   R -.->|"кандидат Tasks / unsaved API"| Q["Service Pipe / request state\nприём без фиктивной истории"]
 ```
 
@@ -302,6 +304,20 @@ schema может оставить raw-set→ORG отказ. Native history adap
 обычная дата договора сохранена. Это не ответ реальной LLM или готовый документ.
 Image inputs не менялись: согласованно обновляются существующие mounts и native
 Function; native anonymizer_workflow=True нужен для локальной финализации.
+
+**Текущий source-кандидат19.12:** в существующем Office batch модель выбирает
+целое поле той же обезличенной версии файла вместо перепечатывания меток.
+Office owner читает его штатным query и переносит штатным set; WebUI проверяет
+actor/chat/File/SHA. При финализации WebUI связывает фактические метки файла
+с тем же подписанным разрешением операции, а Gateway Session формирует замены
+из своей карты. Карта и ключ не передаются Office или модели; существующие
+default-sync, Files и admission до effects сохраняются. Нового сервиса,
+хранилища или исполнителя нет. Анонимизатор не выбирает юридические роли
+и не исправляет смысловые ошибки LLM. Общий raw-кеш адресных фрагментов снят;
+прежние cached speedups не являются замером этого исходника.
+Это локальный кандидат: реальный договор/Word/Mini и полный SLA ещё не приняты.
+Обновление OpenWebUI0.14 и выпуск анонимизации принимаются раздельно;
+production privacy остаётся OFF.
 
 **Исходное исправление14.12:** подписанное разрешение существующего Office owner связывает только POST /v1/officecli/skills/load с фактической native-схемой. В stateless Responses без opaque ровно один уже открытый селектор skill передаётся внутреннему OfficeCLI; snapshot хранит его masked-проекцию и digest фактически выданных аргументов. Поданная метка не расшифровывается, path/дополнительные поля не получают допуска; значения документов и следующий LLM-контекст сохраняют прежнюю защиту. Каталог имён и новый владелец состояния не добавлены. Живая приёмка документа после исправления ещё не выполнена.
 
