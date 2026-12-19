@@ -956,6 +956,13 @@ class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):
         formatter.save_tool_result_to_machine.assert_not_awaited()
         formatter.get_file_url_from_base64.assert_not_awaited()
         self.assertEqual(await self.consume_saved_inspection(body), self.body)
+        untyped = deepcopy(body)
+        untyped["messages"][1]["content"] = [{"type": "input_text", "text": self.text}]
+        with patch.object(source_owner.issuer, "_office_file",
+                AsyncMock(return_value=(None, self.body["source_sha256"], None))):
+            history = await source_owner.issuer.native_history_context(
+                untyped, SimpleNamespace(state=SimpleNamespace()), self.user, CHAT, SECRET)
+        self.assertNotIn("inspect-call", history["trusted_inputs"])
 
     async def test_root_get_record_history_masks_metadata_and_preserves_raw_barrier(self):
         formatter = native_formatter("0.14.0")

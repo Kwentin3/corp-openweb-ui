@@ -577,11 +577,15 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
     active_messages = _active_history_messages(body, metadata, chat, messages, root_chat_id)
     prepared = {}
     call_ids = []
-    results = [(message.get("tool_call_id"), _native_result_text(message.get("content")))
+    results = [(message.get("tool_call_id"), message.get("content"))
         for message in body.get("messages") or [] if isinstance(message, dict) and message.get("role") == "tool"]
-    result_ids = [call_id for call_id, text in results if text is not None]
+    result_ids = [call_id for call_id, text in results if isinstance(text, str)]
     texts = {call_id: hashlib.sha256(text.encode()).hexdigest()
-        for call_id, text in results if text is not None}
+        for call_id, text in results if isinstance(text, str)}
+    image_results = [(call_id, _native_result_text(content)) for call_id, content in results]
+    image_result_ids = [call_id for call_id, text in image_results if text is not None]
+    image_texts = {call_id: hashlib.sha256(text.encode()).hexdigest()
+        for call_id, text in image_results if text is not None}
     for message in body.get("messages") or []:
         if not isinstance(message, dict) or message.get("role") != "assistant":
             continue
@@ -640,6 +644,8 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
                 continue
             slots = _native_output_slots(source_message)
             for execution in receipt["executions"].values():
+                execution_result_ids, execution_texts = ((image_result_ids, image_texts)
+                    if "image_sha256" in execution else (result_ids, texts))
                 matches = {call_id for call_id, values in slots.items() if values == (
                     execution["name"], execution["arguments_sha256"], execution["text_sha256"])}
                 if (not matches and execution["kind"] in {"masked_office", "office_response"}
@@ -648,8 +654,8 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
                     # saving a separate child output. Only the same signed
                     # native execution can bind that exact live pair.
                     matches = {call_id for call_id, (name, arguments_sha256) in prepared.items()
-                        if call_ids.count(call_id) == result_ids.count(call_id) == 1
-                        and (name, arguments_sha256, texts.get(call_id)) == (
+                        if call_ids.count(call_id) == execution_result_ids.count(call_id) == 1
+                        and (name, arguments_sha256, execution_texts.get(call_id)) == (
                             execution["name"], execution["arguments_sha256"], execution["text_sha256"])
                         and receipt["protocol_calls"].get(call_id) == {
                             "name": name, "arguments_sha256": arguments_sha256}}
@@ -679,9 +685,9 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
                     continue
                 for call_id in matches:
                     if (prepared.get(call_id) == (execution["name"], execution["arguments_sha256"])
-                            and texts.get(call_id) == execution["text_sha256"]):
+                            and execution_texts.get(call_id) == execution["text_sha256"]):
                         if "image_sha256" in execution:
-                            if (call_ids.count(call_id) != 1 or result_ids.count(call_id) != 1
+                            if (call_ids.count(call_id) != 1 or execution_result_ids.count(call_id) != 1
                                     or receipt["protocol_calls"].get(call_id) != {
                                         "name": execution["name"], "arguments_sha256": execution["arguments_sha256"]}):
                                 continue
