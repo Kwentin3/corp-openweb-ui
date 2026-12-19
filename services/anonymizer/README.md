@@ -5,15 +5,14 @@ spans in the submitted text. It does not mask text, issue replacement IDs,
 resolve identities, store mappings or call an external model.
 The gateway owns replacements, overlap resolution and failure policy.
 
-The address recognizer reuses only pure native grammar results through Python's
-bounded LRU: up to 256 exact source fragments and native relative parts per
-worker process, without a TTL, until eviction or process exit. These fragments
-can contain sensitive text. Ranges, source fields, protected spans, city
-propagation and known/context decisions run on every request. No actor,
-gateway correspondence, complete NER response or mask is cached. A cold worker
-repeats the grammar work; restart/recovery does not depend on this cache.
-Source qualification and the limits of the measured speedup are in the
-[CPU report](../../docs/reports/2026-12-15/GOAL623_CPU_PDF_NATIVE.md).
+The address recognizer runs native grammar extraction for each source fragment
+without a cross-request fragment/result cache. The worker still reuses its
+native morphology analyzer, dictionaries and ready grammar. Ranges, source
+fields, protected spans, city propagation and known/context decisions run on
+every request. No actor, gateway correspondence, complete NER response or mask
+is cached. The [CPU report](../../docs/reports/2026-12-15/GOAL623_CPU_PDF_NATIVE.md)
+records measurements of the previous fragment-cache candidate; those speedups
+do not qualify this source.
 
 The current opt-in SM candidate uses the existing
 `requirements-spacy-candidate.txt`, `ANONYMIZER_NER_BACKEND=spacy`,

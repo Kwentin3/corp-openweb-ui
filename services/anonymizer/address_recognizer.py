@@ -1,7 +1,6 @@
 """Native Natasha address parts; never join first-to-last across source text."""
 
 import re
-from functools import lru_cache
 
 from presidio_analyzer import EntityRecognizer, RecognizerResult
 from razdel import sentenize
@@ -89,9 +88,8 @@ class NatashaAddressRecognizer(EntityRecognizer):
         return bool(spans) and any(start >= spans[0][0]
                                    for _, start in spans[1:])
 
-    @lru_cache(maxsize=256)
     def _extract_parts(self, fragment):
-        # Only native relative parts are reusable; source protection is rerun.
+        # Parse each source fragment without a cross-request fragment cache.
         if not self._has_two_possible_anchors(fragment):
             return ()
         return tuple(self.extractor(fragment))
