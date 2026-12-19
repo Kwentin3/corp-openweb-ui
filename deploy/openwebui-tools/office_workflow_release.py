@@ -185,7 +185,7 @@ def _update_filter(api: Api, previous: dict[str, Any], source: str, valves: dict
     api.request("POST", f"/api/v1/functions/id/{FILTER_ID}/valves/update", valves)
 
 
-def _desired_valves(previous: Any) -> dict[str, Any]:
+def _desired_valves(previous: Any, *, native_corporate_delegation: bool = False) -> dict[str, Any]:
     valves = dict(previous) if isinstance(previous, dict) else {}
     valves.update(
         {
@@ -194,10 +194,12 @@ def _desired_valves(previous: Any) -> dict[str, Any]:
             "default_terminal_id": TERMINAL_ID,
         }
     )
+    if native_corporate_delegation:
+        valves["native_corporate_delegation"] = True
     return valves
 
 
-def apply(api: Api, connection: dict[str, Any], backup_path: Path) -> dict[str, Any]:
+def apply(api: Api, connection: dict[str, Any], backup_path: Path, *, native_corporate_delegation: bool = False) -> dict[str, Any]:
     sources = _sources()
     before = _get_state(api)
     _write_backup(backup_path, api.base_url, before)
@@ -206,10 +208,11 @@ def apply(api: Api, connection: dict[str, Any], backup_path: Path) -> dict[str, 
     _upsert_terminal(api, connection)
     _upsert_resource(api, "tools", TOOL_ID, _tool_form(sources["tool"]), before["tool"] is not None)
     _upsert_resource(api, "skills", SKILL_ID, _skill_form(sources["skill"]), before["skill"] is not None)
-    _update_filter(api, before["filter"], sources["filter"], _desired_valves(before["filter_valves"]))
+    _update_filter(api, before["filter"], sources["filter"], _desired_valves(
+        before["filter_valves"], native_corporate_delegation=native_corporate_delegation))
 
     after = _get_state(api)
-    _verify_active(after, sources)
+    _verify_active(after, sources, native_corporate_delegation=native_corporate_delegation)
     return {
         "status": "activated",
         "ids": {"filter": FILTER_ID, "tool": TOOL_ID, "skill": SKILL_ID, "terminal": TERMINAL_ID},
@@ -218,7 +221,7 @@ def apply(api: Api, connection: dict[str, Any], backup_path: Path) -> dict[str, 
     }
 
 
-def _verify_active(state: dict[str, Any], sources: dict[str, str]) -> None:
+def _verify_active(state: dict[str, Any], sources: dict[str, str], *, native_corporate_delegation: bool = False) -> None:
     if _sha(state["tool"].get("content", "")) != _sha(sources["tool"]):
         raise RuntimeError("Live Tool source hash mismatch")
     if not _has_public_read(state["tool"].get("access_grants")):
@@ -235,6 +238,8 @@ def _verify_active(state: dict[str, Any], sources: dict[str, str]) -> None:
         "artifact_workflow_skill_id": SKILL_ID,
         "default_terminal_id": TERMINAL_ID,
     }
+    if native_corporate_delegation:
+        expected["native_corporate_delegation"] = True
     if not isinstance(valves, dict) or any(valves.get(key) != value for key, value in expected.items()):
         raise RuntimeError("Live Filter valves do not select the released workflow")
     terminal = next((item for item in state["terminal_connections"] if item.get("id") == TERMINAL_ID), None)
@@ -286,12 +291,15 @@ def main() -> int:
     parser.add_argument("--token-file", type=Path, required=True)
     parser.add_argument("--backup-file", type=Path, required=True)
     parser.add_argument("--terminal-connection-file", type=Path)
+    parser.add_argument("--native-corporate-delegation", action="store_true",
+                        help="Opt into the existing qualified native child route; omission preserves current valves. Configure native child limits separately before activation.")
     args = parser.parse_args()
     api = Api(args.base_url, _read_secret(args.token_file))
     if args.action == "apply":
         if args.terminal_connection_file is None:
             parser.error("apply requires --terminal-connection-file")
-        result = apply(api, _read_connection(args.terminal_connection_file), args.backup_file)
+        result = apply(api, _read_connection(args.terminal_connection_file), args.backup_file,
+                       native_corporate_delegation=args.native_corporate_delegation)
     else:
         result = rollback(api, args.backup_file)
     print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))

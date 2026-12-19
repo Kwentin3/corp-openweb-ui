@@ -1,0 +1,49 @@
+{
+  "version": "0.14.0",
+  "upstream_commit": "f8e9e6cef585b4bb83029d717ac4bef47ddb2a28",
+  "files": {
+    "backend/open_webui/storage/provider.py": {
+      "upstream_sha256": "f5cd08dc05203d2459bdda53139e555d025086b6a384291b0c9860c025c947d3",
+      "candidate_sha256": "59e43c4d64577e2e908583cf7cb8f7057d1f6be644d1781a0e754858b75f1da5"
+    },
+    "backend/open_webui/routers/files.py": {
+      "upstream_sha256": "9ebb866eb2319bc5c11a69eb3bb246e41cdb1a173cae5a4c1a0db5dd0182108b",
+      "candidate_sha256": "0e341ad2a88d29eff1e3b6c543901f92e7b7835ffb6873f9478a1356ff9fcf49"
+    },
+    "src/lib/apis/files/index.ts": {
+      "upstream_sha256": "abdba9c464c3d062dd44f94dcce2fb320b7c5e2e13d6438c789cf38eb0d4fb4b",
+      "candidate_sha256": "bbd0faefcd9c748a323eaa5867bfde046b13a173e66722305d7a53cf81987ffa"
+    },
+    "src/lib/components/chat/MessageInput.svelte": {
+      "upstream_sha256": "3557d80c500fca224cf7345489fb7b844fe91d98aa468965829e52980655f7d2",
+      "candidate_sha256": "fe4116f12ab4cbb36e04e3e2edbf98e349445cadcc65a1e35a910de1977c5f48"
+    },
+    "src/lib/components/chat/Chat.svelte": {
+      "upstream_sha256": "22d56d0922d3efdb67509d61e57e718fbb3df8b511c312cdadec16cde8d89de7",
+      "candidate_sha256": "9d4a213b58b5715cc0788c0d54fb56e260e3de15d1a960927e47482874032206"
+    },
+    "src/lib/i18n/locales/en-US/translation.json": {
+      "upstream_sha256": "390c43701da178dce007d93c77cc9b5ff42c0b2f3440eb8aa99493027f9f5fe7",
+      "candidate_sha256": "4dc53f857fcc66f8d1677c20c359dcba8da1e16213393cbd77d71fa2ef8d79b2"
+    },
+    "src/lib/i18n/locales/ru-RU/translation.json": {
+      "upstream_sha256": "44a3c8301a41c7d96e33f021df568c5e0bf9abb705e2049622e9f2f7474ad618",
+      "candidate_sha256": "140bc8d27ce8151244a69cd203282365c11d393224bbd7c62ea14d7214f54ba1"
+    },
+    "vite.config.ts": {
+      "upstream_sha256": "a6967d26afdde023742f42dff699c13bb2e27d04f4aeaa20e7715cb48320f338",
+      "candidate_sha256": "71a2fdfd9e58f412b8c2bed8c26a265f52155d2f738c749124c1e5062760bd37"
+    }
+  },
+  "build_identity": {
+    "package.json": "77a27ea69ae07ce853825e7f9f60832ab00cc38d7d2372500bce9b3df4895328",
+    "package-lock.json": "eeae787e11b6c3f49b5305f3cba183311b6db572c4e748938ce1f19a4cf2f3c9",
+    "Dockerfile": "87804c2cec19749eb77bd23482fa7497cb6bd5c8a74d47f8401ab16e432b83bd"
+  },
+  "runtime_python": "3.12",
+  "upstream_frontend_node": "node:22-alpine3.20",
+  "declared_node_engine": ">=18.13.0 <=22.x.x",
+  "declared_npm_engine": ">=6.0.0",
+  "runtime_acceptance": "not performed",
+  "patch_sha256": "d92f342b5e0d6ac0020d73b22089fbcdda1493a7c31cbc29967140180557acb0"
+}

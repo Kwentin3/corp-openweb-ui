@@ -1,0 +1,64 @@
+{
+  "status": "PROPOSAL_ONLY_NOT_APPLIED_NOT_EXECUTED",
+  "upstream_version": "0.12.2",
+  "upstream_commit": "6a18585ff4c2e5f6805f682222cfbc46dc669ef8",
+  "runtime_image": "sha256:39f3fd9c25c2529767a0f4d5a99991216b3eda0d8891b3fcd49c2fd80ba7540a",
+  "target": "backend/open_webui/utils/middleware.py",
+  "baseline_sha256": "d0c6eb1d111db4f977da98d14f2f0f668b828729f304469cebb9d11d8cf35201",
+  "candidate_sha256": "e7c140350189081268a587efdc52b0a10f125c3d7efabaa3d69f1f756cae33d9",
+  "patch_sha256": "96746c497c218c3bd8988276e945db110cc33c94bdb2ec9c57bb96cb3b647150",
+  "inspected_native_sources": {
+    "utils/filter.py": "6f94e65e9b793de3da6544e410019440a17fbab5848eedf1d03aa30a6e3bda2f",
+    "models/chats.py": "b784d932eb521cc0d20f1ce753285d4f7951e32232578feccbb07d4e86305faa",
+    "main.py": "72b5a4e804ea01930df40e56fa75b904c93601d952f197508ceb70b81feadbf3",
+    "routers/openai.py": "0039f04db833b705f2e64b9ed168efdcd93bb07b699a96e5ebb898f75960a829"
+  },
+  "transport_reference": {
+    "path": "backend/open_webui/utils/session_pool.py",
+    "source": "upstream pinned commit; not a fresh runtime export",
+    "git_blob_sha": "bc9a3a8f742d20ab3f56d6c21ea3c78313ab96ce"
+  },
+  "checks": {
+    "candidate_ast_parse_compile": true,
+    "patch_apply_check_isolated_baseline": true,
+    "baseline_copy_unchanged": true,
+    "outlet_ast_unchanged": true,
+    "modified_core_executed": false
+  },
+  "remaining": "Separate owner approval before any changed-core execution/application; future adapter/carrier, actual-route qualification, accepted-tool history and bounded runtime/browser acceptance remain required. Feature OFF; current detector quality 221/226 FAIL (API481ac683...). Static checks do not prove runtime persistence, cleanup, no dispatch or no-op.",
+  "live_identity_verification": {
+    "checked_at_utc": "2026-12-03T06:43:34.203432+00:00",
+    "running": true,
+    "runtime_image": "sha256:39f3fd9c25c2529767a0f4d5a99991216b3eda0d8891b3fcd49c2fd80ba7540a",
+    "middleware_sha256": "d0c6eb1d111db4f977da98d14f2f0f668b828729f304469cebb9d11d8cf35201",
+    "image_matches": true,
+    "source_matches": true,
+    "scope": "Only current running image ID and middleware SHA256; other inspected source pins are retained historical exports"
+  },
+  "diff": {
+    "files": 1,
+    "added": 163,
+    "removed": 3
+  },
+  "review_basis": [
+    "https://github.com/Kwentin3/corp-openweb-ui/issues/630#issuecomment-7370999631",
+    "https://github.com/Kwentin3/corp-openweb-ui/issues/630#issuecomment-7371165397",
+    "https://github.com/Kwentin3/corp-openweb-ui/issues/630#issuecomment-7372377631",
+    "https://github.com/Kwentin3/corp-openweb-ui/issues/630#issuecomment-7372512780",
+    "https://github.com/Kwentin3/corp-openweb-ui/issues/630#issuecomment-7372805747"
+  ],
+  "phase": "provider_response",
+  "fresh_native_source_verification": {
+    "checked_at_utc": "2026-12-03T08:43:50.141822+00:00",
+    "sources": {
+      "socket/main.py": "027ed837214a7df3184a42f41972b66986f62569fc70947c698b5c8e9040c1ca",
+      "models/chats.py": "b784d932eb521cc0d20f1ce753285d4f7951e32232578feccbb07d4e86305faa",
+      "routers/chats.py": "510269b6f69c8f634d2d93a6dc0605453fd5ececebf55c3ef3575532b3bc5eb3",
+      "tasks.py": "0e79d1da4b7064316cdf8994170b9d53eac1678d11369961fc2fe136f9d63e83",
+      "env.py": "c44eb4ddc6fb0fe66ee36d6910c9e128d11e91ba4df61534075437c247f7c78a",
+      "utils/middleware.py": "d0c6eb1d111db4f977da98d14f2f0f668b828729f304469cebb9d11d8cf35201",
+      "main.py": "72b5a4e804ea01930df40e56fa75b904c93601d952f197508ceb70b81feadbf3"
+    },
+    "scope": "Read-only source export; matching middleware baseline and Chats owner; no altered-core execution or live SQL/provider/browser acceptance."
+  }
+}

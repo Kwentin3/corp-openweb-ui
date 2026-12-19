@@ -1,0 +1,212 @@
+diff --git a/litellm/types/guardrails.py b/litellm/types/guardrails.py
+--- a/litellm/types/guardrails.py
++++ b/litellm/types/guardrails.py
+@@ -1366,10 +1366,14 @@
+     input_type: str = "request"
+     messages: list[dict[str, object]] | None = None
+     metadata: dict[str, object] | None = None
++    native_request: dict[str, object] | None = None
++    native_api: Literal["acompletion", "aresponses"] | None = None
++    recovery_texts: list[str] = Field(default_factory=list, repr=False)
+ 
+ 
+ class ApplyGuardrailResponse(BaseModel):
+     response_text: str
++    guardrail_metadata: dict[str, object] | None = None
+ 
+ 
+ class PatchGuardrailRequest(BaseModel):
+diff --git a/litellm/integrations/custom_guardrail.py b/litellm/integrations/custom_guardrail.py
+--- a/litellm/integrations/custom_guardrail.py
++++ b/litellm/integrations/custom_guardrail.py
+@@ -1309,6 +1309,14 @@
+         except Exception:
+             pass
+ 
++    async def async_preflight_hook(
++        self, *, request_data: dict, user_api_key_dict: Any,
++        logging_obj: Any, native_api: str, recovery_texts: list[str],
++    ) -> dict[str, object]:
++        # Optional native-request checkpoint. No provider call or source-text
++        # side channel; recovery/masking remain owned by this same guardrail.
++        raise NotImplementedError("This guardrail does not support native-request preflight")
++
+     async def apply_guardrail(
+         self,
+         inputs: GenericGuardrailAPIInputs,
+diff --git a/litellm/proxy/guardrails/guardrail_endpoints.py b/litellm/proxy/guardrails/guardrail_endpoints.py
+--- a/litellm/proxy/guardrails/guardrail_endpoints.py
++++ b/litellm/proxy/guardrails/guardrail_endpoints.py
+@@ -19,6 +19,10 @@
+ from litellm.constants import DEFAULT_MAX_RECURSE_DEPTH
+ from litellm.integrations.custom_guardrail import CustomGuardrail
+ from litellm.litellm_core_utils.safe_json_dumps import safe_dumps
++from litellm.proxy.common_utils.http_parsing_utils import (
++    _read_request_body, _safe_set_request_parsed_body, rewrite_request_model,
++)
++from litellm.proxy.litellm_pre_call_utils import refresh_proxy_server_request_body_snapshot
+ from litellm.proxy._types import LitellmUserRoles, UserAPIKeyAuth
+ from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
+ from litellm.proxy.common_utils.path_utils import is_within, safe_join
+@@ -2271,7 +2275,7 @@
+     litellm_logging_obj.call_type = "pass_through_endpoint"
+     litellm_logging_obj.model_call_details["call_type"] = "pass_through_endpoint"
+     litellm_logging_obj.update_messages(
+-        request.messages if request.messages else [{"role": "user", "content": request.text}]
++        [] if request.native_request is not None else request.messages or [{"role": "user", "content": request.text}]
+     )
+ 
+ 
+@@ -2334,11 +2338,27 @@
+     return response
+ 
+ 
++async def _prepare_apply_guardrail_request(
++    fastapi_request: Request, body: ApplyGuardrailRequest,
++) -> ApplyGuardrailRequest:
++    # This dependency runs before user_api_key_auth: it sees only the real
++    # native payload, never an outer/inner model or provenance fallback.
++    if (body.native_request is None) != (body.native_api is None):
++        raise HTTPException(status_code=422, detail="native_request and native_api must be provided together")
++    if body.native_request is not None:
++        payload = dict(body.native_request)
++        if not isinstance(payload.get("model"), str) or not payload["model"]:
++            raise HTTPException(status_code=422, detail="native_request.model is required")
++        _safe_set_request_parsed_body(fastapi_request, payload)
++        rewrite_request_model(payload, fastapi_request, payload["model"])
++    return body
++
++
+ @router.post("/guardrails/apply_guardrail", response_model=ApplyGuardrailResponse)
+ @router.post("/apply_guardrail", response_model=ApplyGuardrailResponse)
+ async def apply_guardrail(
+     fastapi_request: Request,
+-    request: ApplyGuardrailRequest,
++    request: ApplyGuardrailRequest = Depends(_prepare_apply_guardrail_request),
+     user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
+ ):
+     """
+@@ -2366,6 +2386,11 @@
+         "messages": request.messages or [],
+         "metadata": {"route": "/apply_guardrail"},
+     }
++    if request.native_request is not None:
++        data = dict(await _read_request_body(fastapi_request))
++        # Auth consumed provenance in the native cache. Refresh raw/json views
++        # before Logging snapshots are created; recovery_texts stay local.
++        rewrite_request_model(data, fastapi_request, data["model"])
+     litellm_logging_obj = None
+     start_time: Final = datetime.now(timezone.utc)
+ 
+@@ -2395,23 +2420,40 @@
+             proxy_logging_obj=proxy_logging_obj,
+             proxy_config=proxy_config,
+             route_type="apply_guardrail",
++            skip_guardrails=request.native_request is not None,
+         )
+ 
+         if litellm_logging_obj is not None:
+             _patch_logging_obj_for_guardrail(litellm_logging_obj, request)
+ 
+-        request_data: Final[dict] = {
+-            **({"messages": request.messages} if request.messages is not None else {}),
+-            **({"metadata": request.metadata} if request.metadata is not None else {}),
+-        }
+-        _input_type: Final = _resolve_guardrail_input_type(active_guardrail, request.input_type)
+-        guardrailed_inputs: Final = await active_guardrail.apply_guardrail(
+-            inputs={"texts": [request.text]},
+-            request_data=request_data,
+-            input_type=_input_type,
+-        )
+-        response_text: Final = guardrailed_inputs.get("texts", [])
+-        response = ApplyGuardrailResponse(response_text=response_text[0] if response_text else request.text)
++        if request.native_request is not None:
++            assert request.native_api is not None
++            try:
++                checkpoint = await active_guardrail.async_preflight_hook(
++                    request_data=data, user_api_key_dict=user_api_key_dict,
++                    logging_obj=litellm_logging_obj, native_api=request.native_api,
++                    recovery_texts=request.recovery_texts,
++                )
++            except NotImplementedError as exc:
++                raise HTTPException(status_code=400, detail=str(exc)) from exc
++            refresh_proxy_server_request_body_snapshot(data, guardrails_applied=True)
++            if litellm_logging_obj is not None:
++                litellm_logging_obj.update_messages(data.get("messages") or data.get("input") or [])
++            # Recovery texts never enter SDK request data, metadata or output.
++            response = ApplyGuardrailResponse(response_text="", guardrail_metadata=checkpoint)
++        else:
++            request_data: Final[dict] = {
++                **data,
++                **({"messages": request.messages} if request.messages is not None else {}),
++                **({"metadata": request.metadata} if request.metadata is not None else {}),
++            }
++            _input_type: Final = _resolve_guardrail_input_type(active_guardrail, request.input_type)
++            guardrailed_inputs: Final = await active_guardrail.apply_guardrail(
++                inputs={"texts": [request.text]}, request_data=request_data,
++                input_type=_input_type, logging_obj=litellm_logging_obj,
++            )
++            response_text: Final = guardrailed_inputs.get("texts", [])
++            response = ApplyGuardrailResponse(response_text=response_text[0] if response_text else request.text)
+     except Exception as e:
+         if litellm_logging_obj is not None and not isinstance(e, HTTPException):
+             try:
+diff --git a/open_webui/utils/filter.py b/open_webui/utils/filter.py
+--- a/open_webui/utils/filter.py
++++ b/open_webui/utils/filter.py
+@@ -248,3 +248,22 @@
+             del form_data['files']
+ 
+     return form_data, {}
++
++async def process_provider_request_filters(request, payload, *, metadata, user, headers, request_url):
++    # Native extension phase on the final request, before serialization/I/O.
++    # Headers remain the actual transport dict, for existing scoped-auth renewal.
++    metadata = metadata or {}
++    model_id = getattr(request.state, 'model_id', None) or payload.get('model')
++    model = request.app.state.MODELS.get(model_id) or {'id': model_id}
++    functions = await get_filter_functions(request, model, metadata.get('filter_ids', []))
++    payload, _ = await process_filter_functions(
++        request=request, filter_context=get_filter_context(request),
++        filter_functions=functions, filter_type='provider_request', form_data=payload,
++        extra_params={
++            '__request__': request, '__metadata__': metadata, '__model__': model,
++            '__user__': user.model_dump() if hasattr(user, 'model_dump') else {},
++            '__headers__': headers, '__request_url__': request_url,
++        },
++    )
++    return payload
++
+diff --git a/open_webui/routers/openai.py b/open_webui/routers/openai.py
+--- a/open_webui/routers/openai.py
++++ b/open_webui/routers/openai.py
+@@ -42,6 +42,7 @@
+ from open_webui.utils.auth import get_admin_user, get_verified_user
+ from open_webui.utils.headers import get_headers_and_cookies, include_user_info_headers
+ from open_webui.utils.json_codec import JSONCodec
++from open_webui.utils.filter import process_provider_request_filters
+ from open_webui.utils.provider_context_capture import capture_provider_context
+ from open_webui.utils.misc import convert_logit_bias_input_to_json, get_provider_function
+ from open_webui.utils.model_ids import strip_provider_model_prefix
+@@ -1599,6 +1600,9 @@
+     if not is_streaming_request:
+         payload.pop('stream_options', None)
+ 
++    payload = await process_provider_request_filters(
++        request, payload, metadata=metadata, user=user, headers=headers, request_url=request_url,
++    )
+     payload = JSONCodec.dumps(payload)
+     await capture_provider_context(
+         metadata, payload, request_url,
+@@ -1895,6 +1899,11 @@
+         else:
+             request_url = f'{url}/responses'
+ 
++        payload = await process_provider_request_filters(
++            request, payload, metadata=getattr(request.state, 'metadata', None),
++            user=user, headers=headers, request_url=request_url,
++        )
++        body = JSONCodec.dumps(payload)
+         session = await get_session()
+         r = await session.request(
+             method='POST',

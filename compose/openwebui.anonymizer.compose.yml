@@ -1,0 +1,61 @@
+# Add to the existing release + employee-budget Compose invocation.
+# The existing gateway remains the sole provider/budget owner.
+x-anonymizer-bind: &anonymizer-bind
+  type: bind
+  read_only: true
+  bind: {create_host_path: false}
+
+services:
+  google-gateway-0122:
+    image: ${ANONYMIZER_GATEWAY_IMAGE:?Immutable reviewed gateway image with pinned morphology dependencies}
+    # The administrator's name is presently a portal-host /etc/hosts entry;
+    # Docker does not inherit it. Preserve that mapping through native Compose.
+    extra_hosts:
+      - "${ANONYMIZER_API_HOST:?Exact approved API hostname}:${ANONYMIZER_API_HOST_IP:?Approved address from portal host mapping}"
+    environment:
+      ANONYMIZER_API_URL: ${ANONYMIZER_API_URL:?Authenticated direct HTTPS detector URL}
+      ANONYMIZER_CA_FILE: /app/anonymizer-ca.pem
+      # Preserve all current exclusions and append the exact detector host.
+      NO_PROXY: ${ANONYMIZER_GATEWAY_NO_PROXY:?Existing exclusions plus detector host}
+      no_proxy: ${ANONYMIZER_GATEWAY_NO_PROXY:?Existing exclusions plus detector host}
+    env_file:
+      - path: ${ANONYMIZER_GATEWAY_ENV_FILE:?Protected detector token and mapping secret}
+        format: raw
+    volumes:
+      - <<: *anonymizer-bind
+        source: ${ANONYMIZER_GATEWAY_CONFIG_FILE:?Reviewed native config with default_on guardrail}
+        target: /app/config.yaml
+      - <<: *anonymizer-bind
+        source: ${ANONYMIZER_GATEWAY_MODULES_DIR:?Reviewed guardrail directory}/guardrail.py
+        target: /app/corporate_anonymizer.py
+      - <<: *anonymizer-bind
+        source: ${ANONYMIZER_GATEWAY_MODULES_DIR:?Reviewed guardrail directory}/anonymizer_detector.py
+        target: /app/anonymizer_detector.py
+      - <<: *anonymizer-bind
+        source: ${ANONYMIZER_GATEWAY_MODULES_DIR:?Reviewed guardrail directory}/anonymizer_context.py
+        target: /app/anonymizer_context.py
+      - <<: *anonymizer-bind
+        source: ${ANONYMIZER_GATEWAY_MODULES_DIR:?Reviewed guardrail directory}/anonymizer_morph.py
+        target: /app/anonymizer_morph.py
+      - <<: *anonymizer-bind
+        source: ${ANONYMIZER_CA_CERTIFICATE:?Public trusted detector CA certificate}
+        target: /app/anonymizer-ca.pem
+
+  officecli-0122:
+    image: ${ANONYMIZER_OFFICE_IMAGE:?Reviewed Office API image with protected finalization}
+    environment:
+      PYTHONPATH: /app
+    volumes:
+      # One grammar owner, shared through the same reviewed source selection.
+      - <<: *anonymizer-bind
+        source: ${ANONYMIZER_GATEWAY_MODULES_DIR:?Reviewed guardrail directory}/anonymizer_context.py
+        target: /app/anonymizer_context.py
+
+  openwebui-0122:
+    volumes:
+      - <<: *anonymizer-bind
+        source: ${ANONYMIZER_GATEWAY_MODULES_DIR:?Reviewed guardrail directory}/anonymizer_context.py
+        target: /app/backend/anonymizer_context.py
+      - <<: *anonymizer-bind
+        source: ${EMPLOYEE_BUDGET_MODULES_DIR:?Reviewed shared budget and provenance modules}/anonymizer_native.py
+        target: /app/backend/employee_budget_anonymizer_native.py

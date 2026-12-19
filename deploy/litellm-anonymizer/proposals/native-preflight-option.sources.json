@@ -1,0 +1,32 @@
+[
+  {
+    "path": "litellm/types/guardrails.py",
+    "source_sha256": "6614ced8eb1db5a8845c862c4ad0b992139c3a14f5e1e955c4beacf445dfbb15",
+    "added_lines": 4,
+    "removed_lines": 0
+  },
+  {
+    "path": "litellm/integrations/custom_guardrail.py",
+    "source_sha256": "6ada6442281669b3623a1eca1f1bcb609e458e90e3d54a5273c18527f5cc0d70",
+    "added_lines": 8,
+    "removed_lines": 0
+  },
+  {
+    "path": "litellm/proxy/guardrails/guardrail_endpoints.py",
+    "source_sha256": "6c05851eda7d44434201345d8c3f17d1f57319809f4d6355ec174821e8569bca",
+    "added_lines": 56,
+    "removed_lines": 14
+  },
+  {
+    "path": "open_webui/utils/filter.py",
+    "source_sha256": "6f94e65e9b793de3da6544e410019440a17fbab5848eedf1d03aa30a6e3bda2f",
+    "added_lines": 19,
+    "removed_lines": 0
+  },
+  {
+    "path": "open_webui/routers/openai.py",
+    "source_sha256": "0039f04db833b705f2e64b9ed168efdcd93bb07b699a96e5ebb898f75960a829",
+    "added_lines": 9,
+    "removed_lines": 0
+  }
+]
