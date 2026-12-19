@@ -492,6 +492,13 @@ async def _record_native_execution(request, metadata, name, arguments, result, k
         request.state._corp_anonymizer_source_error = True
 
 
+def _native_result_text(output):
+    if isinstance(output, list):
+        output = "".join(part.get("text", "") for part in output if isinstance(part, dict)
+            and part.get("type") in {"input_text", "output_text", "text"})
+    return output if isinstance(output, str) else None
+
+
 def _native_output_slots(message):
     from employee_budget_provenance import execution_arguments_digest
 
@@ -508,10 +515,7 @@ def _native_output_slots(message):
             except (ValueError, TypeError):
                 continue
         elif item.get("type") == "function_call_output" and item.get("status") != "failed":
-            output = item.get("output")
-            if isinstance(output, list):
-                output = "".join(part.get("text", "") for part in output if isinstance(part, dict)
-                    and part.get("type") in {"input_text", "output_text", "text"})
+            output = _native_result_text(item.get("output"))
             if isinstance(output, str):
                 results[call_id] = hashlib.sha256(output.encode()).hexdigest()
     return {call_id: (*call, results[call_id]) for call_id, call in calls.items() if call_id in results}
@@ -573,11 +577,11 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
     active_messages = _active_history_messages(body, metadata, chat, messages, root_chat_id)
     prepared = {}
     call_ids = []
-    result_ids = [message.get("tool_call_id") for message in body.get("messages") or []
-        if isinstance(message, dict) and message.get("role") == "tool" and isinstance(message.get("content"), str)]
-    texts = {message.get("tool_call_id"): hashlib.sha256(message["content"].encode()).hexdigest()
-        for message in body.get("messages") or [] if isinstance(message, dict)
-        and message.get("role") == "tool" and isinstance(message.get("content"), str)}
+    results = [(message.get("tool_call_id"), _native_result_text(message.get("content")))
+        for message in body.get("messages") or [] if isinstance(message, dict) and message.get("role") == "tool"]
+    result_ids = [call_id for call_id, text in results if text is not None]
+    texts = {call_id: hashlib.sha256(text.encode()).hexdigest()
+        for call_id, text in results if text is not None}
     for message in body.get("messages") or []:
         if not isinstance(message, dict) or message.get("role") != "assistant":
             continue

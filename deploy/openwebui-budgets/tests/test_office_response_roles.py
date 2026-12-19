@@ -872,15 +872,57 @@ class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):
             {"type": "function_call", "call_id": call_id, "name": "render_office_file", "arguments": json.dumps(params)},
             {"type": "function_call_output", "call_id": call_id, "output": [
                 {"type": "input_text", "text": text}, {"type": "input_image", "image_url": "/api/v1/files/saved/content"}]}]
+        # Stock 0.14 continuation keeps the native multimodal content list;
+        # its Files loader resolves the saved image URL before the gateway.
+        content = deepcopy(self.normalized[(CHAT, ANSWER)]["output"][1]["output"])
+        content[1]["image_url"] = image
         body = {"messages": [{"role": "assistant", "tool_calls": [{"id": call_id, "function": {
             "name": "render_office_file", "arguments": json.dumps(params)}}]},
-            {"role": "tool", "tool_call_id": call_id, "content": text}]}
+            {"role": "tool", "tool_call_id": call_id, "content": content}]}
         fresh = SimpleNamespace(state=SimpleNamespace())
         with patch.object(source_owner.issuer, "_office_file", source):
             history = await source_owner.issuer.native_history_context(body, fresh, self.user, CHAT, SECRET)
         self.assertNotIn(call_id, history["trusted_inputs"])  # An image is never raw-text authority.
         allowed = fresh.state._corp_anonymizer_masked_office_images
         self.assertEqual(allowed, {digest})
+        with patch.object(source_owner.issuer, "_office_file", source):
+            legacy = deepcopy(body)
+            legacy["messages"][1]["content"] = text
+            legacy_request = SimpleNamespace(state=SimpleNamespace())
+            await source_owner.issuer.native_history_context(legacy, legacy_request, self.user, CHAT, SECRET)
+            self.assertEqual(legacy_request.state._corp_anonymizer_masked_office_images, allowed)
+            for changed in ("caption", "arguments", "duplicate_call", "duplicate_result"):
+                with self.subTest(changed=changed):
+                    altered = deepcopy(body)
+                    if changed == "caption":
+                        altered["messages"][1]["content"][0]["text"] += " changed"
+                    elif changed == "arguments":
+                        altered["messages"][0]["tool_calls"][0]["function"]["arguments"] = json.dumps({**params, "grid": 3})
+                    elif changed == "duplicate_call":
+                        altered["messages"][0]["tool_calls"].append(deepcopy(altered["messages"][0]["tool_calls"][0]))
+                    else:
+                        altered["messages"].append(deepcopy(altered["messages"][1]))
+                    denied = SimpleNamespace(state=SimpleNamespace())
+                    await source_owner.issuer.native_history_context(altered, denied, self.user, CHAT, SECRET)
+                    self.assertFalse(getattr(denied.state, "_corp_anonymizer_masked_office_images", set()))
+            receipts = self.normalized[(CHAT, ANSWER)]["meta"][source_owner.issuer.RECEIPT_META_KEY]
+            original_receipts = deepcopy(receipts)
+            try:
+                for producer, receipt in list(receipts.items()):
+                    payload = {key: deepcopy(value) for key, value in receipt.items() if key != "signature"}
+                    if call_id in payload["protocol_calls"]:
+                        payload["protocol_calls"][call_id]["arguments_sha256"] = "b" * 64
+                        receipts[producer] = protocol.sign_anonymizer_receipt(SECRET, payload)
+                denied = SimpleNamespace(state=SimpleNamespace())
+                await source_owner.issuer.native_history_context(body, denied, self.user, CHAT, SECRET)
+                self.assertFalse(getattr(denied.state, "_corp_anonymizer_masked_office_images", set()))
+            finally:
+                receipts.clear()
+                receipts.update(original_receipts)
+            for principal, root in ((SimpleNamespace(id=OTHER), CHAT), (self.user, ROOT_CHAT)):
+                with self.subTest(actor=principal.id, root=root), self.assertRaisesRegex(ValueError, "anonymizer_history_owner"):
+                    await source_owner.issuer.native_history_context(body, SimpleNamespace(state=SimpleNamespace()),
+                        principal, root, SECRET)
         frame = {"input": [{"type": "function_call_output", "call_id": call_id, "output": [
             {"type": "input_text", "text": text}, {"type": "input_image", "image_url": image}]}]}
         hashes = {hashlib.sha256(url.encode()).hexdigest() for url in consumer()._images(frame)}
