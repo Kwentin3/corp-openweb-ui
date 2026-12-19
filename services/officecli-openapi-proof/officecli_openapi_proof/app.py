@@ -79,12 +79,9 @@ def _resolve_formfield_values(request, source: Path, officecli) -> list[dict[str
             WordFormFieldValueRefCommand.model_validate(command)
         except ValidationError as error:
             raise OfficeCliFailure("value_ref requires one exact source formfield and target formfield") from error
-        reference = command["value_ref"]
-        if (request.anonymizer_finalize or not request.file_id or not request.expected_source_sha256
-                or reference["file_id"] != request.file_id
-                or reference["source_sha256"] != request.expected_source_sha256):
+        if request.anonymizer_finalize or not request.file_id or not request.expected_source_sha256:
             raise OfficeCliFailure("value_ref must select the same explicit file_id and current source SHA256")
-        references.append(reference)
+        references.append(command["value_ref"])
     if not references:
         return _native_batch_commands(request)
     result = _officecli_json(officecli.run("query", str(source), "formfield", "--json"), "query")
@@ -98,14 +95,14 @@ def _resolve_formfield_values(request, source: Path, officecli) -> list[dict[str
     for command in request.commands:
         if "value_ref" not in command:
             continue
-        for path in (command["path"], command["value_ref"]["path"]):
+        for path in (command["path"], command["value_ref"]):
             row = fields.get(path, {})
             if (row.get("type") != "formfield" or not isinstance(row.get("format"), dict)
                     or row["format"].get("type") != "text"
                     or not isinstance(row.get("text"), str)):
                 raise OfficeCliFailure("value_ref requires existing native text formfields")
     return [{"command": "set", "path": command["path"],
-             "props": {"text": fields[command["value_ref"]["path"]]["text"]}}
+             "props": {"text": fields[command["value_ref"]]["text"]}}
             if "value_ref" in command else command for command in request.commands]
 
 
@@ -391,23 +388,14 @@ class WordFormFieldTextCommand(BaseModel):
     props: WordFormFieldTextProps
 
 
-class WordFormFieldValueReference(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid")
-    file_id: StrictStr = Field(min_length=1, max_length=128,
-        description="The same classified masked file_id being edited; another file is not a value source.")
-    source_sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$",
-        description="The same current expected_source_sha256 of that file.")
-    path: StrictStr = Field(pattern=r"^/formfield\[[1-9][0-9]*\]$",
-        description="Exact native source field whose complete current text is copied, including empty text. Choose its meaning from the source conditions; a marker type or number does not identify a party.")
-
-
 class WordFormFieldValueRefCommand(BaseModel):
     """An input variant of native set; the server supplies its literal text."""
     model_config = ConfigDict(strict=True, extra="forbid")
     command: Literal["set"] = Field(json_schema_extra={"enum": ["set"]})
     path: StrictStr = Field(pattern=r"^/formfield\[[1-9][0-9]*\]$",
         description="Exact native destination formfield path.")
-    value_ref: WordFormFieldValueReference
+    value_ref: StrictStr = Field(pattern=r"^/formfield\[[1-9][0-9]*\]$",
+        description="Exact native source field in this batch's classified masked file_id/expected_source_sha256. Copies its complete current text, including empty text. Choose its meaning from the source conditions; a marker type or number does not identify a party.")
 
 
 class WordCachedTextReplaceCommand(BaseModel):
@@ -448,7 +436,7 @@ class ApplyOfficeBatchRequest(NativeDocxReference):
             "CLI help writes the corresponding flag as --prop; that singular JSON spelling is accepted "
             "and translated to props. "
             "For draft legacy form fields, use native set with the exact /formfield[N] path. Copy a known whole "
-            "field with value_ref={file_id,source_sha256,path} instead of retyping markers; the source must be "
+            "field with value_ref=/formfield[N] instead of retyping markers; the source must be "
             "this same classified masked file and SHA. Public text still uses props.text. Do not infer a party "
             "from marker type or number or compose missing requisites from fragments; clarify missing meaning. "
             "Obtain complete one-based paths from native query formfield (follow pagination) or a qualified "

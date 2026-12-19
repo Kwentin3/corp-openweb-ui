@@ -35,8 +35,7 @@ def test_whole_field_references_read_native_source_once_without_retyping_or_repa
     # The source owns every byte, including a malformed-looking suffix and an
     # intentional empty value. This operation neither repairs nor infers roles.
     values = {"/formfield[1]": MARKER + " tail]", "/formfield[2]": "", "/formfield[3]": "old"}
-    commands = [{"command": "set", "path": "/formfield[3]", "value_ref": {
-        "file_id": source_id, "source_sha256": digest, "path": path}}
+    commands = [{"command": "set", "path": "/formfield[3]", "value_ref": path}
         for path in ("/formfield[1]", "/formfield[2]")]
     commands.append({"command": "set", "path": "/formfield[3]", "props": {"text": "Public text"}})
     payload = {"file_id": source_id, "expected_source_sha256": digest,
@@ -56,13 +55,23 @@ def test_whole_field_references_read_native_source_once_without_retyping_or_repa
     assert payload == before and request.model_dump(exclude_unset=True) == before
 
 
-@pytest.mark.parametrize("change", [
-    {"file_id": "foreign"}, {"source_sha256": "b" * 64}, {"path": "/formfield[0]"},
+@pytest.mark.parametrize("reference", [
+    {"file_id": "foreign", "source_sha256": "b" * 64, "path": "/formfield[1]"},
+    {"path": "/formfield[1]"}, "/formfield[0]",
 ])
-def test_reference_foreign_source_or_bad_selector_fails_before_native_query(change, tmp_path):
-    reference = {"file_id": "source", "source_sha256": "a" * 64, "path": "/formfield[1]"} | change
+def test_reference_extra_source_fields_or_bad_selector_fail_before_native_query(reference, tmp_path):
     request = ApplyOfficeBatchRequest.model_validate({"file_id": "source", "expected_source_sha256": "a" * 64,
         "output_name": "draft.docx", "commands": [{"command": "set", "path": "/formfield[2]", "value_ref": reference}]})
+    cli = RecordingOfficeCli()
+    with pytest.raises(OfficeCliFailure):
+        _resolve_formfield_values(request, tmp_path / "source.docx", cli)
+    assert cli.calls == []
+
+
+@pytest.mark.parametrize("batch", [{}, {"file_id": "source"}, {"expected_source_sha256": "a" * 64}])
+def test_reference_requires_explicit_batch_file_and_sha_before_native_query(batch, tmp_path):
+    request = ApplyOfficeBatchRequest.model_validate(batch | {"output_name": "draft.docx",
+        "commands": [{"command": "set", "path": "/formfield[2]", "value_ref": "/formfield[1]"}]})
     cli = RecordingOfficeCli()
     with pytest.raises(OfficeCliFailure):
         _resolve_formfield_values(request, tmp_path / "source.docx", cli)

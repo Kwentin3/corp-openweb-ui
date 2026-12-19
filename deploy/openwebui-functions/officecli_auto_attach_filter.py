@@ -77,7 +77,7 @@ ANONYMIZER_OFFICE_MARKER = "[officecli-anonymizer-final-copy-v1]"
 ANONYMIZER_OFFICE_INSTRUCTION = (
     f"{ANONYMIZER_OFFICE_MARKER} This chat protects sensitive text. Keep reversible entity markers exactly as supplied in the draft, "
     "including all creation, content and layout commands. For DOCX fields, copy a complete known source field "
-    "with set /formfield[N] and value_ref={file_id,source_sha256,path} from that same current masked file/SHA; "
+    "with set /formfield[N] and value_ref=/formfield[N] from that same batch's current masked file_id/expected_source_sha256; "
     "do not retype markers. Choose source/target meaning from the conditions, not marker types or numbers; "
     "clarify missing or ambiguous requisites. Ordinary public text uses props.text. Inspect PNG only for that masked draft. "
     "A server-attested approved baseline may retain its approved static text and images; protect every new sensitive entry. "

@@ -1044,12 +1044,10 @@ def _office_value_reference(command, params):
     reference = command.get("value_ref")
     return (set(command) == {"command", "path", "value_ref"} and command.get("command") == "set"
         and isinstance(command.get("path"), str) and re.fullmatch(r"/formfield\[[1-9][0-9]*\]", command["path"]) is not None
-        and isinstance(reference, dict) and set(reference) == {"file_id", "source_sha256", "path"}
-        and isinstance(params.get("file_id"), str) and reference["file_id"] == params["file_id"]
+        and isinstance(reference, str) and re.fullmatch(r"/formfield\[[1-9][0-9]*\]", reference) is not None
+        and isinstance(params.get("file_id"), str) and bool(params["file_id"])
         and isinstance(params.get("expected_source_sha256"), str)
-        and re.fullmatch(r"[0-9a-f]{64}", params["expected_source_sha256"]) is not None
-        and reference["source_sha256"] == params["expected_source_sha256"]
-        and isinstance(reference["path"], str) and re.fullmatch(r"/formfield\[[1-9][0-9]*\]", reference["path"]) is not None)
+        and re.fullmatch(r"[0-9a-f]{64}", params["expected_source_sha256"]) is not None)
 
 
 

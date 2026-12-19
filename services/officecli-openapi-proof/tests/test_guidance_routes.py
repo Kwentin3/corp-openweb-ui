@@ -203,6 +203,8 @@ def test_openapi_exposes_only_the_proof_operations() -> None:
                          if item.get("type") == "array")
     assert {"$ref": "#/components/schemas/WordFormFieldTextCommand"} in command_array["items"]["anyOf"]
     assert {"$ref": "#/components/schemas/WordFormFieldValueRefCommand"} in command_array["items"]["anyOf"]
+    assert definitions["WordFormFieldValueRefCommand"]["properties"]["value_ref"]["type"] == "string"
+    assert not definitions["WordFormFieldValueRefCommand"]["additionalProperties"]
     # Same 71 synthetic field values as the one qualified native batch, split at API maxItems.
     commands = [{"command": "set", "path": f"/formfield[{i}]",
                  "props": {"text": "" if i in (40, 46) else f"SYNTH_FIELD_{i:03d}"}}

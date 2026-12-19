@@ -675,6 +675,8 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
     async def test_value_refs_require_owned_masked_actor_chat_source_and_current_sha_before_execution(self):
         spec = {"name": "apply_office_batch", "parameters": {"type": "object"}}
         called = AsyncMock(return_value={})
+        async def native_apply(**kwargs):
+            return await called(**kwargs)
         files, storage = ModuleType("open_webui.models.files"), ModuleType("open_webui.storage.provider")
         with TemporaryDirectory() as temporary:
             path = Path(temporary) / "source.docx"
@@ -686,10 +688,9 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
             files.Files = SimpleNamespace(get_file_by_id=AsyncMock(return_value=file))
             storage.Storage = SimpleNamespace(get_file=lambda value: value)
             metadata = {"tools": {"apply_office_batch": {"tool_id": "server:officecli", "type": "external",
-                "callable": called, "spec": spec}}}
+                "callable": native_apply, "spec": spec}}}
             params = {"file_id": CHAT, "expected_source_sha256": digest, "commands": [{
-                "command": "set", "path": "/formfield[2]", "value_ref": {
-                    "file_id": CHAT, "source_sha256": digest, "path": "/formfield[1]"}}]}
+                "command": "set", "path": "/formfield[2]", "value_ref": "/formfield[1]"}]}
             with patch.dict(sys.modules, {files.__name__: files, storage.__name__: storage,
                     "employee_budget_provenance": protocol}):
                 await issuer._office_permissions({}, metadata, SimpleNamespace(state=SimpleNamespace()),
@@ -702,8 +703,10 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
                 called.reset_mock()
                 for changed in (
                         params | {"expected_source_sha256": "f" * 64},
-                        params | {"commands": [params["commands"][0] | {"value_ref":
-                            params["commands"][0]["value_ref"] | {"file_id": OTHER}}]},
+                        params | {"file_id": OTHER},
+                        params | {"expected_source_sha256": None},
+                        params | {"commands": [params["commands"][0] | {"value_ref": {"file_id": OTHER,
+                            "path": "/formfield[1]"}}]},
                         params | {"commands": [params["commands"][0] | {"path": "/formfield[0]"}]}):
                     with self.assertRaisesRegex(ValueError, "value_source"):
                         await execute(**changed)
