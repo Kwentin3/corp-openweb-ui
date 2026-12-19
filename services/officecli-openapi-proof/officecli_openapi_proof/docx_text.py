@@ -317,10 +317,14 @@ def synchronize_formtext_defaults(path: Path, officecli, field_paths: set[str] |
             result = json.loads(officecli.run('query', str(path), 'formfield', '--json').text)
             rows = result.get('data', {}).get('results')
             if (result.get('success') is not True or not isinstance(rows, list)
-                    or len(rows) != len(wrappers) or result['data'].get('matches') != len(rows)):
+                    or result['data'].get('matches') != len(rows) or len(rows) < len(wrappers)
+                    or (field_paths is None and len(rows) != len(wrappers))):
                 raise ValueError('native field enumeration differs')
             changed = False
+            # Native formfield ordinals enumerate the body before headers/footers.
             for index, (wrapper, row) in enumerate(zip(wrappers, rows), 1):
+                if field_paths is not None and f'/formfield[{index}]' not in field_paths:
+                    continue
                 elements = [child for child in wrapper.childNodes if child.nodeType == child.ELEMENT_NODE]
                 names = [child for child in elements if child.namespaceURI == WORD_NS and child.localName == 'name']
                 types = [child for child in elements if child.namespaceURI == WORD_NS
@@ -328,6 +332,8 @@ def synchronize_formtext_defaults(path: Path, officecli, field_paths: set[str] |
                 if len(names) > 1 or len(types) != 1:
                     raise ValueError('ambiguous form field metadata')
                 field_type = {'textInput': 'text', 'checkBox': 'checkbox', 'ddList': 'dropdown'}[types[0].localName]
+                if field_paths is not None and field_type != 'text':
+                    continue
                 defaults = [child for child in types[0].childNodes if child.nodeType == child.ELEMENT_NODE
                             and child.namespaceURI == WORD_NS and child.localName == 'default']
                 if len(defaults) > 1 or (defaults and not defaults[0].hasAttributeNS(WORD_NS, 'val')):
@@ -346,8 +352,7 @@ def synchronize_formtext_defaults(path: Path, officecli, field_paths: set[str] |
                         or metadata.get('name', '') != (names[0].getAttributeNS(WORD_NS, 'val') if names else '')
                         or metadata.get('default') != old):
                     raise ValueError('native field identity differs')
-                if (field_type != 'text' or old == row['text']
-                        or (field_paths is not None and row['path'] not in field_paths)):
+                if field_type != 'text' or old == row['text']:
                     continue
                 if defaults:
                     defaults[0].getAttributeNodeNS(WORD_NS, 'val').value = row['text']

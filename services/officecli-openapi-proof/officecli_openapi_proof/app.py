@@ -440,8 +440,8 @@ class ApplyOfficeBatchRequest(NativeDocxReference):
             "this same classified masked file and SHA. Public text still uses props.text. Do not infer a party "
             "from marker type or number or compose missing requisites from fragments; clarify missing meaning. "
             "Obtain complete one-based paths from native query formfield (follow pagination) or a qualified "
-            "template map bound to the verified source; preserve supplied markers. Native formfield text/value "
-            "sets keep the displayed result and its default together for Word open/F9. Use installed help for other command shapes. "
+            "template map bound to the verified source; preserve supplied markers. Pure batches of body formfield "
+            "text/value sets keep each edited result and its default together for Word open/F9. Use installed help for other command shapes. "
             "DOCX draft batches made entirely of exact raw-set /document action=replace items, with "
             "command/part/xpath/action/xml only, absolute body paragraph or table-cell paragraph/run/w:t "
             "selectors and one plain w:t with xmlns:w and xml:space=preserve, are cache-only: every target "
@@ -1247,15 +1247,14 @@ def create_app(
                 if request.anonymizer_finalize:
                     if request.commands[-1] != FORMTEXT_LOCK_COMMAND:
                         synchronize_formtext_defaults(result_path, officecli)
-                else:
-                    field_paths = {command["path"] for command in native_commands
-                                   if command.get("command") == "set"
-                                   and isinstance(command.get("path"), str)
-                                   and re.fullmatch(r"/formfield\[[1-9][0-9]*\]", command["path"])
-                                   and isinstance(command.get("props"), dict)
-                                   and any(key in command["props"] for key in ("text", "value"))}
-                    if field_paths:
-                        synchronize_formtext_defaults(result_path, officecli, field_paths=field_paths)
+                elif all(command.get("command") == "set"
+                         and isinstance(command.get("path"), str)
+                         and re.fullmatch(r"/formfield\[[1-9][0-9]*\]", command["path"])
+                         and isinstance(command.get("props"), dict)
+                         and any(key in command["props"] for key in ("text", "value"))
+                         for command in native_commands):
+                    synchronize_formtext_defaults(result_path, officecli,
+                        field_paths={command["path"] for command in native_commands})
                 validation_output = officecli.run(
                     "validate", str(result_path), "--json"
                 )

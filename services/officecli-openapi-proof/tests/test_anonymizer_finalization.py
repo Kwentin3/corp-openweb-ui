@@ -397,6 +397,11 @@ def test_docx_finalize_synchronizes_before_validate_and_hash_without_bypassing_m
 def test_ordinary_formfield_edit_synchronizes_only_edited_default_before_publish(prop):
     from xml.dom import minidom
     original = formtext_package("Before")
+    checkbox = (f'<w:p><w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="check"/>'
+                '<w:checkBox><w:default/></w:checkBox></w:ffData></w:fldChar></w:r>'
+                '<w:r><w:instrText> FORMCHECKBOX </w:instrText></w:r>'
+                '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r>'
+                '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>').encode()
     source = BytesIO()
     with ZipFile(BytesIO(original)) as package, ZipFile(source, "w") as target:
         for item in package.infolist():
@@ -406,10 +411,18 @@ def test_ordinary_formfield_edit_synchronizes_only_edited_default_before_publish
                 paragraph = data[data.index(b'<w:p '):data.index(b'</w:p>') + len(b'</w:p>')]
                 other = paragraph.replace(b'party', b'untouched').replace(
                     b'Original role', b'Keep default').replace(b'Before', b'Keep current')
-                data = data.replace(b'</w:body>', other + b'</w:body>')
+                header = paragraph.replace(b'party', b'header').replace(
+                    b'Original role', b'Header default').replace(b'Before', b'Header current').replace(
+                    b' w14:paraId="12345678"', b'')
+                data = data.replace(b'<w:document ', b'<w:document xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ')
+                section = b'<w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/></w:sectPr>'
+                data = data.replace(b'</w:body>', other + checkbox + section + b'</w:body>')
             target.writestr(item, data)
-        # Native /formfield[N] refers to body fields; this unrelated header stays exact.
-        target.writestr("word/header1.xml", f'<w:hdr xmlns:w="{W}"><w:p><w:r><w:fldChar w:fldCharType="begin"><w:ffData/></w:fldChar></w:r></w:p></w:hdr>')
+        # A complete, connected HeaderPart is included after the body by native query.
+        target.writestr("word/header1.xml", f'<w:hdr xmlns:w="{W}">'.encode() + header + b'</w:hdr>')
+        target.writestr("word/_rels/document.xml.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdHeader" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/></Relationships>')
+        target.writestr("_rels/.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdDocument" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+        target.writestr("[Content_Types].xml", '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>')
     original = source.getvalue()
     commands = [{"command": "set", "path": "/formfield[1]", "props": {prop: "After"}}]
     class CacheOnlyNativeCli(RecordingOfficeCli):
@@ -433,12 +446,17 @@ def test_ordinary_formfield_edit_synchronizes_only_edited_default_before_publish
                 self.calls.append(args)
                 rows = native_formfield_rows("After") + [
                     {"path": "/formfield[2]", "type": "formfield", "text": "Keep current",
-                     "format": {"type": "text", "name": "untouched", "default": "Keep default"}}]
-                return office_output(*args, payload={"success": True, "data": {"matches": 2, "results": rows}})
+                     "format": {"type": "text", "name": "untouched", "default": "Keep default"}},
+                    {"path": "/formfield[3]", "type": "formfield", "text": "true",
+                     "format": {"type": "checkbox", "name": "check", "default": True}},
+                    {"path": "/formfield[4]", "type": "formfield", "text": "Header current",
+                     "format": {"type": "text", "name": "header", "default": "Header default"}}]
+                return office_output(*args, payload={"success": True, "data": {"matches": 4, "results": rows}})
             if args[0] == "validate":
                 with ZipFile(args[1]) as package:
                     dom = minidom.parseString(package.read("word/document.xml"))
-                assert [node.getAttributeNS(W, "val") for node in dom.getElementsByTagNameNS(W, "default")] == ["After", "Keep default"]
+                assert [node.getElementsByTagNameNS(W, "default")[0].getAttributeNS(W, "val")
+                        for node in dom.getElementsByTagNameNS(W, "textInput")] == ["After", "Keep default"]
             return super().run(*args, input_text=input_text)
     cli, files = CacheOnlyNativeCli(), RecordingOpenWebUi(source=original)
     response = TestClient(create_app(cli, files, settings())).post(
@@ -453,11 +471,54 @@ def test_ordinary_formfield_edit_synchronizes_only_edited_default_before_publish
     with ZipFile(BytesIO(original)) as source, ZipFile(BytesIO(files.uploaded_bytes)) as result:
         before = minidom.parseString(source.read("word/document.xml"))
         after = minidom.parseString(result.read("word/document.xml"))
-        assert before.getElementsByTagNameNS(W, "p")[1].toxml() == after.getElementsByTagNameNS(W, "p")[1].toxml()
-        assert all(node.parentNode.getAttributeNS(W, "fldLock") == "true" for node in after.getElementsByTagNameNS(W, "ffData"))
+        assert [node.toxml() for node in before.getElementsByTagNameNS(W, "p")[1:]] == [
+            node.toxml() for node in after.getElementsByTagNameNS(W, "p")[1:]]
+        assert all(node.parentNode.getAttributeNS(W, "fldLock") == "true" for node in after.getElementsByTagNameNS(W, "ffData")[:2])
         for name in source.namelist():
             if name != "word/document.xml":
                 assert result.read(name) == source.read(name)
+
+
+def test_mixed_structural_batch_keeps_native_behavior_without_rebinding_default_ordinals():
+    from xml.dom import minidom
+    commands = [{"command": "set", "path": "/formfield[1]", "props": {"text": "7"}},
+                {"command": "add", "parent": "/body", "type": "formfield", "index": 0,
+                 "props": {"name": "inserted", "text": "New current", "default": "Keep new default"}}]
+    class StructuralNativeCli(RecordingOfficeCli):
+        def run(self, *args, input_text=None):
+            if args[0] == "query":
+                pytest.fail("mixed structural batches keep their native behavior without ordinal synchronization")
+            if args[0] == "batch":
+                self.calls.append(args)
+                self.inputs.append(input_text)
+                assert json.loads(input_text) == commands
+                output = BytesIO()
+                with ZipFile(args[1]) as package, ZipFile(output, "w") as target:
+                    for item in package.infolist():
+                        data = package.read(item.filename)
+                        if item.filename == "word/document.xml":
+                            data = data.replace(b'<w:t>5</w:t>', b'<w:t>7</w:t>')
+                            paragraph = data[data.index(b'<w:p '):data.index(b'</w:p>') + len(b'</w:p>')]
+                            inserted = paragraph.replace(b'party', b'inserted').replace(
+                                b'Original role', b'Keep new default').replace(b'<w:t>7</w:t>', b'<w:t>New current</w:t>')
+                            data = data.replace(b'<w:body>', b'<w:body>' + inserted)
+                        target.writestr(item, data)
+                Path(args[1]).write_bytes(output.getvalue())
+                return office_output(*args, payload={"success": True})
+            return super().run(*args, input_text=input_text)
+    original = formtext_package("5")
+    cli, files = StructuralNativeCli(), RecordingOpenWebUi(source=original)
+    response = TestClient(create_app(cli, files, settings())).post(
+        "/v1/officecli/documents/apply-batch", headers=HEADERS,
+        json={"file_id": "source", "output_name": "mixed.docx", "commands": commands})
+    assert response.status_code == 200, response.text
+    assert files.source == original
+    assert [call[0] for call in cli.calls] == ["batch", "validate"]
+    with ZipFile(BytesIO(files.uploaded_bytes)) as package:
+        dom = minidom.parseString(package.read("word/document.xml"))
+    assert [node.firstChild.data for node in dom.getElementsByTagNameNS(W, "t")] == ["New current", "7"]
+    assert [node.getAttributeNS(W, "val") for node in dom.getElementsByTagNameNS(W, "default")] == [
+        "Keep new default", "Original role"]
 
 LOCK = {"command": "raw-set", "part": "/document",
         "xpath": "/w:document/w:body//w:fldChar[w:ffData]",
