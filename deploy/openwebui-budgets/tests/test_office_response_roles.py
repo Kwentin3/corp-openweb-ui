@@ -6,8 +6,11 @@ ChatTable method; SQL/Files are fixture leaves. Final native route remains QA.
 import ast
 import asyncio
 from copy import deepcopy
+from functools import partial, update_wrapper, wraps
 import hashlib
 import importlib.util
+import inspect
+import logging
 import json
 import os
 from pathlib import Path
@@ -15,7 +18,7 @@ import sys
 from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
-from typing import Any
+from typing import Any, get_args, get_type_hints
 
 from pydantic import BaseModel, Field, computed_field
 import test_anonymizer_context as source_owner
@@ -58,6 +61,37 @@ def native_resolver():
     namespace = {"copy": __import__("copy")}
     exec(compile(ast.Module(body=[node], type_ignores=[]), str(source), "exec"), namespace)
     return namespace["resolve_schema"]
+
+
+def native_tool_factory():
+    # Reuse the qualified source fixture; a mounted tools.py does not install
+    # the WebUI package in the native Gateway unit image. Execute the actual
+    # factory/wrappers/schema owners, just as native_formatter executes its owner.
+    source = Path(native_resolver().__code__.co_filename)
+    names = {"get_tools", "get_async_tool_function_and_apply_extra_params", "get_updated_tool_function",
+        "guard_tool_enabled", "OPENAPI_HTTP_METHODS", "resolve_schema", "convert_openapi_to_tool_payload",
+        "clean_properties", "clean_openai_tool_schema"}
+    nodes = [node for node in ast.parse(source.read_bytes()).body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names
+        or isinstance(node, ast.Assign) and any(getattr(target, "id", None) in names for target in node.targets)]
+    if len(nodes) != len(names):
+        raise AssertionError("Native tool factory owner shape changed")
+    module = ModuleType("open_webui.utils.tools")
+    module.__file__ = str(source)
+    module.__dict__.update(copy=__import__("copy"), inspect=inspect, re=__import__("re"),
+        log=logging.getLogger("native_tool_factory"), partial=partial, update_wrapper=update_wrapper, wraps=wraps,
+        get_args=get_args, get_type_hints=get_type_hints,
+        ENABLE_TOOLS=True, ENABLE_TOOL_SERVERS=True, BYPASS_ADMIN_ACCESS_CONTROL=False,
+        Groups=None, Config=None,
+        AccessGrants=SimpleNamespace(get_accessible_resource_ids=AsyncMock(return_value=set())),
+        sync_tool_sandbox_engine=AsyncMock(return_value=None))
+    # These are the existing fixed IO leaves patched by recorded_raw_apply;
+    # an unbound leaf must fail rather than initiate app/DB/HTTP work.
+    for name in ("get_tool_servers", "has_connection_access", "build_tool_server_headers", "execute_tool_server"):
+        setattr(module, name, AsyncMock(side_effect=AssertionError("Unbound native IO leaf: " + name)))
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec",
+        flags=__import__("__future__").annotations.compiler_flag, dont_inherit=True), module.__dict__)
+    return module
 
 
 def native_formatter(version):
@@ -823,9 +857,7 @@ class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):
                 protocol.ANONYMIZER_CHECKPOINT_FIELD: self.checkpoint}},
             self.metadata, self.request, required=True)
         self.protocol_only_receipt = deepcopy(signed)
-        c, native = self.role_fixture.base, self.installed_tools
-        if native is None:
-            self.skipTest("Installed native utils.tools module required for raw mutation proof")
+        c, native = self.role_fixture.base, native_tool_factory()
         schema, components = public_schema("ApplyResponse", mode="serialization")
         openapi = deepcopy(c.openapi)
         operation = openapi["paths"]["/run"]["post"]
@@ -834,7 +866,8 @@ class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):
         openapi["components"] = components
         server = {**c.server, "openapi": openapi, "url": "http://fixed-http-leaf.invalid",
             "specs": native.convert_openapi_to_tool_payload(deepcopy(openapi))}
-        connection = {**c.connection, "spec": json.dumps(openapi, ensure_ascii=False)}
+        connection = {**c.connection, "spec": json.dumps(openapi, ensure_ascii=False),
+            "config": {"function_name_filter_list": []}}
         self.request.app = SimpleNamespace(state=SimpleNamespace(TOOL_SERVERS=[server]))
         self.metadata.update(chat_id=CHAT, message_id=ANSWER, user_id=USER)
         from multidict import CIMultiDict, CIMultiDictProxy
