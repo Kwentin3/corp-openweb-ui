@@ -1372,11 +1372,13 @@ class CorporateAnonymizer(CustomGuardrail):
                 if (name == "apply_office_batch"
                         and state.scope.get("operations", {}).get(name, {}).get("operation") == "office_finalize_docx"
                         and path[:1] == ("commands",) and len(path) == 2
-                        and node.get("title") == "WordFormFieldTextCommand"
+                        and node.get("title") in {"WordFormFieldTextCommand", "WordFormFieldValueRefCommand"}
                         and properties.get("path", {}).get("pattern")):
                     from jsonschema import Draft202012Validator
                     if Draft202012Validator(node).is_valid(current):
-                        literals[path + ("path",)] = current["path"]
+                        for field in ("path", "value_ref"):
+                            if field in current and properties.get(field, {}).get("pattern"):
+                                literals[path + (field,)] = current[field]
                 # enum/const values belong to the trusted native protocol schema.
                 # Ordinary strings, additional maps and source text stay dynamic.
                 for field in current.keys() & properties.keys():
