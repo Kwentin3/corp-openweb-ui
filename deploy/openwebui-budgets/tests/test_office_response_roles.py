@@ -1245,6 +1245,15 @@ class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(case=index):
                     rejected = await source_owner.issuer.native_history_context(changed, fresh, self.user, CHAT, SECRET)
                     self.assertEqual(rejected["trusted_inputs"], {})
+            original_output = deepcopy(self.normalized[(CHAT, ANSWER)]["output"])
+            for index in (0, 1):
+                with self.subTest(stored_duplicate=index):
+                    self.normalized[(CHAT, ANSWER)]["output"] = [
+                        *deepcopy(original_output), deepcopy(original_output[index])]
+                    rejected = await source_owner.issuer.native_history_context(
+                        deepcopy(body), fresh, self.user, CHAT, SECRET)
+                    self.assertEqual(rejected["trusted_inputs"], {})
+            self.normalized[(CHAT, ANSWER)]["output"] = original_output
             for actor, root in ((SimpleNamespace(id=OTHER), CHAT), (self.user, ROOT_CHAT)):
                 with self.subTest(actor=actor.id, root=root), self.assertRaisesRegex(ValueError, "anonymizer_history_owner"):
                     await source_owner.issuer.native_history_context(deepcopy(body), fresh, actor, root, SECRET)

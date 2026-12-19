@@ -503,22 +503,28 @@ def _native_output_slots(message):
     from employee_budget_provenance import execution_arguments_digest
 
     calls, results = {}, {}
+    call_ids, result_ids = [], []
     for item in message.get("output") or []:
         if not isinstance(item, dict) or not isinstance(item.get("call_id"), str):
             continue
         call_id = item["call_id"]
         if item.get("type") == "function_call":
+            call_ids.append(call_id)
             try:
                 arguments = item.get("arguments", "{}")
                 arguments = json.loads(arguments) if isinstance(arguments, str) else arguments
                 calls[call_id] = (item.get("name"), execution_arguments_digest(arguments))
             except (ValueError, TypeError):
                 continue
-        elif item.get("type") == "function_call_output" and item.get("status") != "failed":
+        elif item.get("type") == "function_call_output":
+            result_ids.append(call_id)
+            if item.get("status") == "failed":
+                continue
             output = _native_result_text(item.get("output"))
             if isinstance(output, str):
                 results[call_id] = hashlib.sha256(output.encode()).hexdigest()
-    return {call_id: (*call, results[call_id]) for call_id, call in calls.items() if call_id in results}
+    return {call_id: (*call, results[call_id]) for call_id, call in calls.items()
+            if call_id in results and call_ids.count(call_id) == result_ids.count(call_id) == 1}
 
 
 def _active_history_messages(body, metadata, chat, messages, root_chat_id):
@@ -684,7 +690,8 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
                         and binding["stage"] not in {"masked", "approved_baseline"}):
                     continue
                 for call_id in matches:
-                    if (prepared.get(call_id) == (execution["name"], execution["arguments_sha256"])
+                    if (call_ids.count(call_id) == execution_result_ids.count(call_id) == 1
+                            and prepared.get(call_id) == (execution["name"], execution["arguments_sha256"])
                             and execution_texts.get(call_id) == execution["text_sha256"]):
                         if "image_sha256" in execution:
                             if (call_ids.count(call_id) != 1 or execution_result_ids.count(call_id) != 1
