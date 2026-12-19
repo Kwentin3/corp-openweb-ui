@@ -790,6 +790,116 @@ class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):
                 "name": "inspect_office_document", "arguments": json.dumps(self.params)}}]},
             {"role": "tool", "tool_call_id": "inspect-call", "content": self.text}]}
 
+    async def recorded_raw_apply(self, *, version="0.14.0", body_change=None, file_change=None,
+                                 params_change=None, error=None):
+        # Same native executor/storage owners as live inspection, with the full
+        # HTTP ApplyResponse and unclassified, actor-owned source/result leaves.
+        formatter = native_formatter(version)
+        self.body = {"source": "officecli v1.0.152", "source_file_id": ROOT_CHAT,
+            "result_file_id": ANSWER, "source_sha256": "a" * 64, "result_sha256": "b" * 64,
+            "result_file": {"id": ANSWER, "filename": "ООО Пример.docx", "output": "Иван Иванов"},
+            "batch_result": {"success": True, "data": {"results": [
+                {"index": 0, "success": True, "output": "ООО Пример"}]}},
+            "validation_result": {"success": True}, "source_bytes_preserved": True,
+            "auto_resident_disabled": True, "bounded_processes_completed": True,
+            "cached_text_only": False, "download_url": "/api/v1/files/" + ANSWER + "/content"}
+        self.params = {"file_id": ROOT_CHAT, "expected_source_sha256": "a" * 64,
+            "commands": [{"command": "set", "path": "/formfield[12]", "props": {"text": "7"}}]}
+        if body_change:
+            body_change(self.body)
+        self.params.update(params_change or {})
+        self.snapshot = self.body["result_sha256"]
+        own = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]["receipt"]
+        source = storage_owner.grammar_owner().Session(b"synthetic-mapping-secret-at-least-32-bytes", USER, CHAT)
+        self.marker = source.token("ООО Пример", "ORG")
+        raw = json.dumps(self.params)
+        source.record_call(own["producer"], "apply-call", "apply_office_batch", raw, raw)
+        self.checkpoint = source.checkpoint(own["producer"])
+        signed = protocol.sign_anonymizer_receipt(SECRET, {**own, "inventory": [self.marker],
+            "checkpoint_sha256": protocol.anonymizer_checkpoint_digest(self.checkpoint),
+            "protocol_calls": {"apply-call": {"name": "apply_office_batch",
+                "arguments_sha256": protocol.execution_arguments_digest(self.params)}}})
+        await source_owner.issuer.accept_native_anonymizer_receipt(
+            {"choices": [], "provider_specific_fields": {"corporate_anonymizer_receipt": signed,
+                protocol.ANONYMIZER_CHECKPOINT_FIELD: self.checkpoint}},
+            self.metadata, self.request, required=True)
+        self.protocol_only_receipt = deepcopy(signed)
+        c, native = self.role_fixture.base, self.installed_tools
+        if native is None:
+            self.skipTest("Installed native utils.tools module required for raw mutation proof")
+        schema, components = public_schema("ApplyResponse", mode="serialization")
+        openapi = deepcopy(c.openapi)
+        operation = openapi["paths"]["/run"]["post"]
+        operation.update(operationId="apply_office_batch", responses={
+            "200": {"content": {"application/json": {"schema": schema}}}})
+        openapi["components"] = components
+        server = {**c.server, "openapi": openapi, "url": "http://fixed-http-leaf.invalid",
+            "specs": native.convert_openapi_to_tool_payload(deepcopy(openapi))}
+        connection = {**c.connection, "spec": json.dumps(openapi, ensure_ascii=False)}
+        self.request.app = SimpleNamespace(state=SimpleNamespace(TOOL_SERVERS=[server]))
+        self.metadata.update(chat_id=CHAT, message_id=ANSWER, user_id=USER)
+        from multidict import CIMultiDict, CIMultiDictProxy
+        headers = CIMultiDictProxy(CIMultiDict({"Content-Type": "application/json"}))
+        async def file(identifier, *args, require_classified=True):
+            if require_classified:
+                raise ValueError("unclassified fixture")
+            actual = {ROOT_CHAT: "a" * 64, ANSWER: "b" * 64}[identifier]
+            replacement = (file_change or {}).get(identifier, actual)
+            if isinstance(replacement, Exception):
+                raise replacement
+            return None, replacement, None
+        with patch.dict(sys.modules, {"open_webui.utils.tools": native}), \
+                patch.object(sys.modules["open_webui.utils"], "tools", native), \
+                patch.object(native, "Groups", SimpleNamespace(get_groups_by_member_id=AsyncMock(return_value=[]))), \
+                patch.object(native, "Config", SimpleNamespace(get=AsyncMock(return_value=[connection]))), \
+                patch.object(native, "get_tool_servers", AsyncMock(return_value=[server])), \
+                patch.object(native, "has_connection_access", AsyncMock(return_value=True)), \
+                patch.object(native, "build_tool_server_headers", AsyncMock(return_value=({}, {}))), \
+                patch.object(native, "execute_tool_server", AsyncMock(return_value=(deepcopy(self.body), headers))), \
+                patch.object(source_owner.issuer, "_office_file", AsyncMock(side_effect=file)), \
+                patch.object(source_owner.issuer, "_classify_office_file", AsyncMock()) as classify:
+            tools = await native.get_tools(self.request, ["server:officecli"], self.user,
+                {"__metadata__": self.metadata, "__user__": {"id": USER}})
+            self.metadata["tools"] = tools
+            advertised = {name: {"type": "function", "function": deepcopy(tool["spec"])}
+                for name, tool in tools.items()}
+            self.contract = source_owner.issuer._office_response_contract(tools["apply_office_batch"],
+                "apply_office_batch", advertised, self.request, self.user, self.metadata)
+            self.roles = source_owner.issuer._office_response_roles(self.contract)
+            await source_owner.issuer._office_permissions({}, self.metadata, self.request,
+                self.user, CHAT, SECRET, advertised)
+            guarded = tools["apply_office_batch"]["callable"]
+            rebound = await native.get_updated_tool_function(guarded, {"__metadata__": self.metadata})
+            self.assertIs(rebound, guarded)
+            if error:
+                with self.assertRaisesRegex(ValueError, error):
+                    await rebound(**self.params)
+            else:
+                returned = await rebound(**self.params)
+                self.assertEqual(returned[0], self.body)
+                self.assertNotIn("anonymizer_stage", returned[0])
+                self.text, files, embeds = await formatter.process_tool_result(
+                    self.request, "apply_office_batch", returned, "external", metadata=self.metadata)
+                self.assertEqual((files, embeds), ([], []))
+            classify.assert_not_awaited()
+        receipts = self.normalized[(CHAT, ANSWER)]["meta"][source_owner.issuer.RECEIPT_META_KEY]
+        executions = [execution for value in receipts for execution in protocol.verify_anonymizer_receipt(
+            SECRET, value, actor_id=USER, root_chat_id=CHAT)["executions"].values()]
+        if error:
+            self.assertEqual(executions, [])
+            return
+        self.assertFalse(getattr(self.request.state, "_corp_anonymizer_source_error", False))
+        self.assertEqual(len(executions), 1)
+        self.assertEqual(executions[0], {"name": "apply_office_batch", "kind": "office_response",
+            "arguments_sha256": protocol.execution_arguments_digest(self.params),
+            "text_sha256": hashlib.sha256(self.text.encode()).hexdigest(), "file_id": ANSWER,
+            "source_sha256": self.snapshot, "response_roles": self.roles})
+        formatter.get_file_url_from_base64.assert_not_awaited()
+        formatter.save_tool_result_to_machine.assert_not_awaited()
+        return {"messages": [
+            {"role": "assistant", "tool_calls": [{"id": "apply-call", "function": {
+                "name": "apply_office_batch", "arguments": json.dumps(self.params)}}]},
+            {"role": "tool", "tool_call_id": "apply-call", "content": self.text}]}
     async def live_history(self, body, *, active=True):
         if not active:
             return await source_owner.issuer.native_history_context(
@@ -991,12 +1101,14 @@ class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotEqual(formatted[key], root["format"][key])
             self.assertNotIn(root["format"][key], json.dumps(emitted, ensure_ascii=False))
 
-    async def consume_saved_inspection(self, body, *, spans=None, fail_untyped=False):
+    async def consume_saved_inspection(self, body, *, spans=None, fail_untyped=False,
+                                       name="inspect_office_document", call_id="inspect-call", snapshot=None):
+        snapshot = snapshot or self.body["source_sha256"]
         fresh = SimpleNamespace(state=SimpleNamespace())
         with patch.object(source_owner.issuer, "_office_file",
-                AsyncMock(return_value=(None, self.body["source_sha256"], None))):
+                AsyncMock(return_value=(None, snapshot, None))):
             history = await source_owner.issuer.native_history_context(body, fresh, self.user, CHAT, SECRET)
-        permission = history["trusted_inputs"]["inspect-call"]
+        permission = history["trusted_inputs"][call_id]
         self.assertEqual(permission["response_roles"], self.roles)
         self.assertEqual(permission["text_sha256"], hashlib.sha256(self.text.encode()).hexdigest())
         # Actual stored HMAC lineage, not a fresh manually trusted scope.
@@ -1036,8 +1148,8 @@ class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):
         state.api = "responses"; state.replay_sources = sources
         owner._corp_anonymizer_request = state
         request = {"model": "test", "input": [
-            {"type": "function_call", "call_id": "inspect-call", "name": "inspect_office_document", "arguments": json.dumps(self.params)},
-            {"type": "function_call_output", "call_id": "inspect-call", "output": self.text}], "litellm_logging_obj": owner}
+            {"type": "function_call", "call_id": call_id, "name": name, "arguments": json.dumps(self.params)},
+            {"type": "function_call_output", "call_id": call_id, "output": self.text}], "litellm_logging_obj": owner}
         guard = KnownDetector("http://127.0.0.1:1", server_secret="synthetic-mapping-secret-at-least-32-bytes",
             detector_token="synthetic-detector-token-at-least32", allow_http_loopback=True)
         try:
@@ -1067,12 +1179,97 @@ class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await guard.detector.client.aclose()
         altered = deepcopy(body); altered["messages"][1]["content"] += " "
-        with patch.object(source_owner.issuer, "_office_file", AsyncMock(return_value=(None, self.body["source_sha256"], None))):
+        with patch.object(source_owner.issuer, "_office_file", AsyncMock(return_value=(None, snapshot, None))):
             self.assertEqual((await source_owner.issuer.native_history_context(altered, fresh, self.user, CHAT, SECRET))["trusted_inputs"], {})
         with patch.object(source_owner.issuer, "_office_file", AsyncMock(return_value=(None, "f" * 64, None))):
             self.assertEqual((await source_owner.issuer.native_history_context(body, fresh, self.user, CHAT, SECRET))["trusted_inputs"], {})
         return json.loads(masked_text)
 
+    async def raw_apply_roundtrip(self, version):
+        body = await self.recorded_raw_apply(version=version)
+        # The stock live loop has no separately saved child output. The same
+        # signed execution must qualify there before it can survive a reload.
+        with patch.object(source_owner.issuer, "_office_file", AsyncMock(return_value=(None, self.snapshot, None))):
+            live = await self.live_history(body)
+        self.assertEqual(live["trusted_inputs"]["apply-call"]["response_roles"], self.roles)
+        self.normalized[(CHAT, ANSWER)]["output"] = [
+            {"type": "function_call", "call_id": "apply-call", "name": "apply_office_batch",
+                "arguments": json.dumps(self.params)},
+            {"type": "function_call_output", "call_id": "apply-call", "output": self.text}]
+        # A deliberate structural-key detection reproduces the missing-role
+        # boundary only; it does not identify the unknown live 1796 key.
+        spans = {("source_file_id", (), "json_key"): [
+            {"start": 0, "end": 14, "entity_type": "ORGANIZATION", "score": 0.85}],
+            ("Иван Иванов", ("output",), "text"): [
+                {"start": 0, "end": 11, "entity_type": "PERSON", "score": 0.85}]}
+        result = await self.consume_saved_inspection(body, name="apply_office_batch", call_id="apply-call",
+            snapshot=self.snapshot, spans=spans, fail_untyped=True)
+        for private in ("ООО Пример", "Иван Иванов"):
+            self.assertNotIn(private, json.dumps(result, ensure_ascii=False))
+            self.assertNotIn(private, json.dumps(self.roles, ensure_ascii=False))
+        guard, slots = consumer(), []
+        guard._strings([self.body], 0, slots, json_context=True,
+            schema_roles=guard._response_key_roles(self.body, self.roles))
+        # Only batch_result.data.results[].output has a fixed key position.
+        self.assertEqual([slot[2] for slot in slots if slot[5] == "json_key"].count("output"), 1)
+
+    async def test_raw_apply_native014_records_roles_without_classification(self):
+        await self.raw_apply_roundtrip("0.14.0")
+
+    async def test_raw_apply_native0122_records_roles_without_classification(self):
+        await self.raw_apply_roundtrip("0.12.2")
+
+    async def test_raw_apply_history_requires_fresh_execution_and_exact_binding(self):
+        body = await self.recorded_raw_apply()
+        self.normalized[(CHAT, ANSWER)]["output"] = [
+            {"type": "function_call", "call_id": "apply-call", "name": "apply_office_batch",
+                "arguments": json.dumps(self.params)},
+            {"type": "function_call_output", "call_id": "apply-call", "output": self.text}]
+        saved = self.normalized[(CHAT, ANSWER)]["meta"][source_owner.issuer.RECEIPT_META_KEY]
+        fresh = SimpleNamespace(state=SimpleNamespace())
+        file = AsyncMock(return_value=(None, self.snapshot, None))
+        with patch.object(source_owner.issuer, "_office_file", file):
+            self.normalized[(CHAT, ANSWER)]["meta"][source_owner.issuer.RECEIPT_META_KEY] = [self.protocol_only_receipt]
+            missing = await source_owner.issuer.native_history_context(deepcopy(body), fresh, self.user, CHAT, SECRET)
+            self.assertEqual(missing["trusted_inputs"], {})
+            self.assertEqual(self.protocol_only_receipt["executions"], {})
+            self.normalized[(CHAT, ANSWER)]["meta"][source_owner.issuer.RECEIPT_META_KEY] = saved
+            cases = []
+            changed = deepcopy(body); changed["messages"][1]["content"] += " "; cases.append(changed)
+            changed = deepcopy(body); changed["messages"][0]["tool_calls"][0]["function"]["arguments"] = "{}"; cases.append(changed)
+            changed = deepcopy(body); changed["messages"][0]["tool_calls"][0]["function"]["name"] = "foreign"; cases.append(changed)
+            changed = deepcopy(body); changed["messages"][0]["tool_calls"][0]["id"] = "foreign"
+            changed["messages"][1]["tool_call_id"] = "foreign"; cases.append(changed)
+            changed = deepcopy(body); changed["messages"][0]["tool_calls"] *= 2; cases.append(changed)
+            changed = deepcopy(body); changed["messages"].append(deepcopy(changed["messages"][1])); cases.append(changed)
+            for index, changed in enumerate(cases):
+                with self.subTest(case=index):
+                    rejected = await source_owner.issuer.native_history_context(changed, fresh, self.user, CHAT, SECRET)
+                    self.assertEqual(rejected["trusted_inputs"], {})
+            for actor, root in ((SimpleNamespace(id=OTHER), CHAT), (self.user, ROOT_CHAT)):
+                with self.subTest(actor=actor.id, root=root), self.assertRaisesRegex(ValueError, "anonymizer_history_owner"):
+                    await source_owner.issuer.native_history_context(deepcopy(body), fresh, actor, root, SECRET)
+        with patch.object(source_owner.issuer, "_office_file", AsyncMock(return_value=(None, "f" * 64, None))):
+            rejected = await source_owner.issuer.native_history_context(deepcopy(body), fresh, self.user, CHAT, SECRET)
+            self.assertEqual(rejected["trusted_inputs"], {})
+
+    async def test_raw_apply_invalid_schema_foreign_files_and_snapshots_issue_no_roles(self):
+        cases = [
+            {"body_change": lambda body: body["batch_result"]["data"].update(results="malformed"),
+             "error": "anonymizer_office_response_schema"},
+            {"body_change": lambda body: body.pop("source"), "error": "anonymizer_office_response_schema"},
+            {"file_change": {ANSWER: ValueError("anonymizer_office_file_owner")}, "error": "anonymizer_office_file_owner"},
+            {"file_change": {ANSWER: "f" * 64}, "error": "anonymizer_office_result_snapshot"},
+            {"file_change": {ROOT_CHAT: ValueError("anonymizer_office_file_owner")}, "error": "anonymizer_office_file_owner"},
+            {"file_change": {ROOT_CHAT: "f" * 64}, "error": "anonymizer_office_source_snapshot"},
+            {"params_change": {"expected_source_sha256": "f" * 64}, "error": "anonymizer_office_source_snapshot"},
+            {"body_change": lambda body: body.update(source_file_id=OTHER), "error": "anonymizer_office_source_file"},
+        ]
+        for index, case in enumerate(cases):
+            with self.subTest(case=index):
+                self.normalized.clear()
+                self.chat.chat["history"]["messages"][ANSWER]["meta"] = {"voice": "keep"}
+                await self.recorded_raw_apply(**case)
     async def test_native0122_record_matches_stock_legacy_formatter(self):
         formatter = native_formatter("0.12.2")
         body = await self.saved_inspection(formatter)
