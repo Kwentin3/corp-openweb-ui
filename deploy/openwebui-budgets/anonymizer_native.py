@@ -946,6 +946,22 @@ async def _office_file(file_id, user, root_chat_id, secret, *, require_classifie
     return file, actual, binding
 
 
+def _office_marker_inventory(file, expected_sha256):
+    """Attest only markers in the exact classified DOCX, never a PII map."""
+    from io import BytesIO
+    from xml.etree import ElementTree
+    from zipfile import ZipFile
+    from open_webui.storage.provider import Storage
+    from anonymizer_context import MARKER
+
+    raw = Path(Storage.get_file(file.path)).read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == expected_sha256, "anonymizer_office_inventory_snapshot")
+    with ZipFile(BytesIO(raw)) as archive:
+        text = "".join("".join(ElementTree.fromstring(archive.read(name)).itertext())
+            for name in archive.namelist() if name.startswith("word/") and name.endswith(".xml"))
+    return sorted({found.group() for found in MARKER.finditer(text)})
+
+
 async def approve_native_office_baseline(file_id, expected_sha256, media_sha256, user, secret):
     """Operator-only classification of the existing explicitly approved bytes.
 
@@ -1000,6 +1016,10 @@ def _plain_office_creation(params):
     if not isinstance(commands, list) or not commands:
         return False
     for command in commands:
+        if isinstance(command, dict) and "value_ref" in command:
+            if not _office_value_reference(command, params):
+                return False
+            continue
         if (not isinstance(command, dict) or command.get("command") not in {"add", "set"}
                 or set(command) - {"command", "path", "parent", "type", "props", "prop", "index", "after", "before"}
                 or command.get("type") not in (None, "paragraph", "run", "table", "table-row", "table-cell", "slide", "shape", "cell")):
@@ -1018,6 +1038,18 @@ def _plain_office_creation(params):
                 or isinstance(props.get("value"), str) and props["value"].lstrip().startswith("=")):
             return False
     return True
+
+
+def _office_value_reference(command, params):
+    reference = command.get("value_ref")
+    return (set(command) == {"command", "path", "value_ref"} and command.get("command") == "set"
+        and isinstance(command.get("path"), str) and re.fullmatch(r"/formfield\[[1-9][0-9]*\]", command["path"]) is not None
+        and isinstance(reference, dict) and set(reference) == {"file_id", "source_sha256", "path"}
+        and isinstance(params.get("file_id"), str) and reference["file_id"] == params["file_id"]
+        and isinstance(params.get("expected_source_sha256"), str)
+        and re.fullmatch(r"[0-9a-f]{64}", params["expected_source_sha256"]) is not None
+        and reference["source_sha256"] == params["expected_source_sha256"]
+        and isinstance(reference["path"], str) and re.fullmatch(r"/formfield\[[1-9][0-9]*\]", reference["path"]) is not None)
 
 
 
@@ -1201,13 +1233,13 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
     selections = {name for name, tool in office_tools
         if (tool.get("spec") or {}).get("name") in {*creates, *applies, *inspects, "render_office_file"}
         and _native_schema_roles({name: tool}, {name: advertised[name]}, request, user, metadata).get(name)}
-    bindings, seen = {}, set()
+    bindings, inventories, seen = {}, {}, set()
     for file_id, explicit, data, call_id, text_sha256 in _office_current_file_ids(body, mutations, selections):
         if (file_id, explicit) in seen:
             continue
         seen.add((file_id, explicit))
         try:
-            _, actual, binding = await _office_file(file_id, user, root_chat_id, secret)
+            file, actual, binding = await _office_file(file_id, user, root_chat_id, secret)
         except (ValueError, OSError):
             if explicit:
                 break  # An invalid mutation/result must not select an old draft.
@@ -1232,13 +1264,15 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
                     and proof.get("text_sha256") == text_sha256
                     and data.get("result_file_id") == file_id and expected == actual):
                 try:
-                    _, source_actual, source = await _office_file(source_id, user, root_chat_id, secret)
+                    source_file, source_actual, source = await _office_file(source_id, user, root_chat_id, secret)
                 except (ValueError, OSError):
                     break
                 if source["stage"] == "masked" and source_actual == source_sha256 and source["format"] == binding["format"]:
-                    binding = source
+                    file, actual, binding = source_file, source_actual, source
         if binding["stage"] == "masked":
             bindings[binding["format"]] = binding
+            if binding["format"] == "docx":
+                inventories[binding["file_id"]] = await asyncio.to_thread(_office_marker_inventory, file, actual)
         break  # A final or explicitly selected non-masked file is not a draft.
     operations = {}
     for name, tool in office_tools:
@@ -1263,6 +1297,8 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
             operations[name] = {"operation": "office_finalize_" + format, "tool_id": tool["tool_id"],
                 "schema_digest": tool_schema_digest(advertised[name]),
                 "files": ({bindings[format]["file_id"]: bindings[format]["sha256"]} if format in bindings else {})}
+            if format == "docx":
+                operations[name]["markers"] = inventories.copy()
         if hasattr(function, "_anonymizer_office_original"):
             continue
         contract = (_office_response_contract(tool, name, advertised, request, user, metadata)
@@ -1280,6 +1316,14 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
                         source = None
                 if _operation == "render_office_file":
                     require(source is not None and source["stage"] in {"masked", "approved_baseline"}, "anonymizer_office_preview_source")
+                references = [command for command in kwargs.get("commands") or []
+                              if isinstance(command, dict) and "value_ref" in command]
+                if references:
+                    require(_operation == "apply_office_batch" and not kwargs.get("anonymizer_finalize")
+                            and source is not None and source["stage"] == "masked" and source["format"] == "docx"
+                            and kwargs.get("expected_source_sha256") == source["sha256"]
+                            and all(_office_value_reference(command, kwargs) for command in references),
+                            "anonymizer_office_value_source")
                 if kwargs.get("anonymizer_finalize"):
                     require(source is not None and source["stage"] == "masked"
                             and kwargs.get("expected_source_sha256") == source["sha256"], "anonymizer_office_final_source")

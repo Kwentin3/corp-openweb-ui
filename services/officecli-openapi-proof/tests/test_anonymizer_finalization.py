@@ -1,6 +1,7 @@
 """Snapshot and text checks at the existing authorized Office API boundary."""
 
 from hashlib import sha256
+from copy import deepcopy
 from io import BytesIO
 import json
 from types import SimpleNamespace
@@ -12,7 +13,8 @@ import sys
 from fastapi.testclient import TestClient
 import pytest
 
-from officecli_openapi_proof.app import create_app, _check_finalized_copy, _check_finalization_source, _native_batch_commands
+from officecli_openapi_proof.app import (ApplyOfficeBatchRequest, create_app, _check_finalized_copy,
+    _check_finalization_source, _native_batch_commands, _resolve_formfield_values)
 from officecli_openapi_proof.officecli import OfficeCliFailure
 from officecli_openapi_proof.docx_text import synchronize_formtext_defaults
 from test_guidance_routes import RecordingOfficeCli, RecordingOpenWebUi, settings, office_output
@@ -26,6 +28,57 @@ HEADERS = {"Authorization": "Bearer synthetic", "X-OpenWebUI-Chat-Id": "chat",
            "X-OpenWebUI-Message-Id": "message"}
 MARKER = "[[PER:J:AAAAAAAAAAAAA]]"
 SECOND = "[[PER:B:BBBBBBBBBBBBB]]"
+
+
+def test_whole_field_references_read_native_source_once_without_retyping_or_repair(tmp_path):
+    source_id, digest = "source", "a" * 64
+    # The source owns every byte, including a malformed-looking suffix and an
+    # intentional empty value. This operation neither repairs nor infers roles.
+    values = {"/formfield[1]": MARKER + " tail]", "/formfield[2]": "", "/formfield[3]": "old"}
+    commands = [{"command": "set", "path": "/formfield[3]", "value_ref": {
+        "file_id": source_id, "source_sha256": digest, "path": path}}
+        for path in ("/formfield[1]", "/formfield[2]")]
+    commands.append({"command": "set", "path": "/formfield[3]", "props": {"text": "Public text"}})
+    payload = {"file_id": source_id, "expected_source_sha256": digest,
+               "output_name": "draft.docx", "commands": commands}
+    before = deepcopy(payload)
+    calls = []
+    class NativeQuery:
+        def run(self, *args):
+            calls.append(args)
+            return office_output(*args, payload={"success": True, "data": {"matches": 3,
+                "results": [{"path": path, "type": "formfield", "format": {"type": "text"}, "text": text}
+                            for path, text in values.items()]}})
+    request = ApplyOfficeBatchRequest.model_validate(payload)
+    native = _resolve_formfield_values(request, tmp_path / "source.docx", NativeQuery())
+    assert [item["props"]["text"] for item in native] == [MARKER + " tail]", "", "Public text"]
+    assert calls == [("query", str(tmp_path / "source.docx"), "formfield", "--json")]
+    assert payload == before and request.model_dump(exclude_unset=True) == before
+
+
+@pytest.mark.parametrize("change", [
+    {"file_id": "foreign"}, {"source_sha256": "b" * 64}, {"path": "/formfield[0]"},
+])
+def test_reference_foreign_source_or_bad_selector_fails_before_native_query(change, tmp_path):
+    reference = {"file_id": "source", "source_sha256": "a" * 64, "path": "/formfield[1]"} | change
+    request = ApplyOfficeBatchRequest.model_validate({"file_id": "source", "expected_source_sha256": "a" * 64,
+        "output_name": "draft.docx", "commands": [{"command": "set", "path": "/formfield[2]", "value_ref": reference}]})
+    cli = RecordingOfficeCli()
+    with pytest.raises(OfficeCliFailure):
+        _resolve_formfield_values(request, tmp_path / "source.docx", cli)
+    assert cli.calls == []
+
+
+def test_direct_office_http_does_not_execute_unmaterialized_finalization_intent():
+    cli, files = RecordingOfficeCli(), RecordingOpenWebUi()
+    client = TestClient(create_app(cli, files, settings()))
+    response = client.post("/v1/officecli/documents/apply-batch", headers=HEADERS, json={
+        "file_id": "source", "expected_source_sha256": sha256(files.source).hexdigest(),
+        "output_name": "final.docx", "anonymizer_finalize": True})
+    assert response.status_code >= 400 and cli.calls == [] and files.uploaded is None
+    for extra in ({}, {"anonymizer_finalize": True}, {"commands": []}):
+        assert client.post("/v1/officecli/documents/apply-batch", headers=HEADERS,
+            json={"output_name": "draft.docx"} | extra).status_code == 422
 
 
 @pytest.mark.parametrize("format,path,key", [

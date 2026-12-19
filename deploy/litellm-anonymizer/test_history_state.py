@@ -78,6 +78,62 @@ def test_open_office_skill_reaches_only_local_execution_and_replays_masked(monke
     asyncio.run(run())
 
 
+def test_auto_finalization_saves_model_intent_and_served_digest_and_replays_without_new_authority(monkeypatch):
+    async def run():
+        monkeypatch.setattr(fixture_auth, "anonymizer_opaque_bindings", lambda _: [], raising=False)
+        monkeypatch.setattr(fixture_auth, "anonymizer_arguments_digest", Session._arguments_digest, raising=False)
+        name = "apply_office_batch"
+        tool = {"type": "function", "name": name, "parameters": {"type": "object", "properties": {
+            "file_id": {"type": "string"}, "expected_source_sha256": {"type": "string"},
+            "output_name": {"type": "string"}, "anonymizer_finalize": {"type": "boolean"},
+            "commands": {"type": "array", "items": {"type": "object"}}}}}
+        digest = fixture_auth.anonymizer_tool_digest(tool)
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        scope = auth._fixture_anonymizer_scope
+        scope.update(chat_id=scope["context_id"], message_id="answer", call_id="dispatch", model="test",
+            saved_checkpoint=True, continuity="new", schema_roles={name: {
+                "name": True, "public_schema": True, "schema_digest": digest}}, operations={name: {
+                "operation": "office_finalize_docx", "tool_id": "server:officecli", "schema_digest": digest,
+                "files": {"file1": "a" * 64}, "markers": {}}})
+        guard = FixedDetector("http://127.0.0.1:1", server_secret=SECRET)
+        data = {"model": "test", "store": False, "tools": [tool], "litellm_logging_obj": request_owner(),
+                "input": [{"role": "user", "content": "Finalize the inspected copy."}]}
+        await guard.async_pre_call_hook(auth, DualCache(), data, "aresponses")
+        try:
+            state = data["litellm_logging_obj"]._corp_anonymizer_request
+            marker = state.token("Known participant", "PERSON")
+            state.scope["operations"][name]["markers"] = {"file1": [marker]}
+            intent = {"file_id": "file1", "expected_source_sha256": "a" * 64,
+                      "output_name": "final.docx", "anonymizer_finalize": True}
+            raw = json.dumps(intent, separators=(",", ":"))
+            served = guard._arguments(raw, state, name=name)
+            guard._record_protocol(state, "call", name, raw)
+            saved, = state.session.raw_calls.values()
+            assert json.loads(saved["raw_arguments"]) == intent
+            assert saved["served_arguments_sha256"] == Session._arguments_digest(json.loads(served))
+            assert state.protocol_calls["call"]["arguments_sha256"] == Session._arguments_digest(intent)
+            checkpoint = state.session.checkpoint(state.checkpoint_producer)
+            scope.update(message_id="next", call_id="next", continuity="existing", inventory=[marker],
+                protocol_calls=state.protocol_calls, operations={}, schema_roles={}, checkpoints=[{
+                    "receipt": {"producer": state.checkpoint_producer}, "checkpoint": checkpoint}])
+        finally:
+            await guard.async_post_call_failure_hook(data, RuntimeError("synthetic cleanup"), auth)
+        cold = FixedDetector("http://127.0.0.1:1", server_secret=SECRET)
+        data = {"model": "test", "store": False, "litellm_logging_obj": request_owner(), "input": [
+            {"type": "function_call", "name": name, "call_id": "call", "arguments": served},
+            {"type": "function_call_output", "call_id": "call", "output": "Final copy is attached."},
+            {"role": "user", "content": "Continue editing the document."}]}
+        await cold.async_pre_call_hook(auth, DualCache(), data, "aresponses")
+        try:
+            assert json.loads(data["input"][0]["arguments"]) == intent
+            assert len(data["input"]) == 3 and data["input"][2]["content"] == "Continue editing the document."
+            assert "Known participant" not in json.dumps(data["input"])
+            assert not data["litellm_logging_obj"]._corp_anonymizer_request.scope["operations"]
+        finally:
+            await cold.async_post_call_failure_hook(data, RuntimeError("synthetic cleanup"), auth)
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("api,store,opaque_at", [
     ("responses", False, None), ("responses", True, None), ("responses", None, None),
     ("chat", False, None), ("responses", False, "before"), ("responses", False, "after"),

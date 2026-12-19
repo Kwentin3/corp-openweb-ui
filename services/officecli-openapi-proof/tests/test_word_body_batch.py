@@ -70,8 +70,9 @@ class WordBodyBatchTests(unittest.TestCase):
             self.assertNotIn("enum", props["properties"][field])
         self.assertTrue(props["additionalProperties"])
         self.assertNotIn("Иванов", props["properties"])
-        self.assertEqual(schema["properties"]["commands"]["minItems"], 1)
-        self.assertEqual(schema["properties"]["commands"]["maxItems"], 64)
+        array = next(item for item in schema["properties"]["commands"]["anyOf"] if item.get("type") == "array")
+        self.assertEqual(array["minItems"], 1)
+        self.assertEqual(array["maxItems"], 64)
 
     def test_cached_text_schema_exposes_only_existing_control_constants(self):
         schema = self.request.model_json_schema()

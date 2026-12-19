@@ -1319,6 +1319,40 @@ def test_office_finalization_is_bound_to_file_sha_and_literal_field(operation, p
     asyncio.run(run())
 
 
+def test_docx_finalization_intent_materializes_only_attested_file_markers_and_is_pure():
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        data = {"litellm_logging_obj": request_owner()}
+        bind_component_context(guardrail, data)
+        await guardrail.apply_guardrail(inputs={"texts": [COMPANY, PERSON]}, request_data=data, input_type="request")
+        state = data["litellm_logging_obj"]._corp_anonymizer_request
+        marker = next(token for token, value in state.values.items() if value == COMPANY)
+        other = next(token for token, value in state.values.items() if value == PERSON)
+        capability = {"operation": "office_finalize_docx", "files": {"file1": "a" * 64},
+                      "markers": {"file1": [marker]}}
+        state.scope["operations"]["office"] = capability
+        payload = {"file_id": "file1", "expected_source_sha256": "a" * 64,
+                   "output_name": "final.docx", "anonymizer_finalize": True}
+        raw = json.dumps(payload)
+        before = copy.deepcopy(capability)
+        served = guardrail._arguments(raw, state, name="office")
+        assert served == guardrail._arguments(raw, state, name="office")
+        assert capability == before and json.loads(raw) == payload
+        assert json.loads(served)["commands"] == [{"command": "set", "path": "/body",
+            "props": {"find": marker, "replace": COMPANY}}]
+        assert other not in served  # A Session entry absent from this file grants no replacement.
+        for inventory in (None, [], [marker, marker], [marker[:-1]], [other] * 65):
+            capability["markers"] = {} if inventory is None else {"file1": inventory}
+            with pytest.raises(ContextUnavailable):
+                guardrail._arguments(raw, state, name="office")
+        capability["markers"] = before["markers"]
+        for change in ({"file_id": "foreign"}, {"expected_source_sha256": "b" * 64}):
+            with pytest.raises(ContextUnavailable):
+                guardrail._arguments(json.dumps(payload | change), state, name="office")
+        _release(data)
+    asyncio.run(run())
+
+
 def test_gateway_final_lock_is_literal_last_and_snapshot_bound():
     gate = FixedDetector._office_arguments
     marker = "[[PER:J:AAAAAAAAAAAAA]]"

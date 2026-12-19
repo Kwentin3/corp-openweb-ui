@@ -69,6 +69,46 @@ def _native_batch_commands(request):
             for command in request.commands]
 
 
+def _resolve_formfield_values(request, source: Path, officecli) -> list[dict[str, Any]]:
+    """Read complete cached values from this exact source before any writes."""
+    references = []
+    for command in request.commands or []:
+        if "value_ref" not in command:
+            continue
+        try:
+            WordFormFieldValueRefCommand.model_validate(command)
+        except ValidationError as error:
+            raise OfficeCliFailure("value_ref requires one exact source formfield and target formfield") from error
+        reference = command["value_ref"]
+        if (request.anonymizer_finalize or not request.file_id or not request.expected_source_sha256
+                or reference["file_id"] != request.file_id
+                or reference["source_sha256"] != request.expected_source_sha256):
+            raise OfficeCliFailure("value_ref must select the same explicit file_id and current source SHA256")
+        references.append(reference)
+    if not references:
+        return _native_batch_commands(request)
+    result = _officecli_json(officecli.run("query", str(source), "formfield", "--json"), "query")
+    data = result.get("data", {})
+    rows = data.get("results") if isinstance(data, dict) else None
+    if (not isinstance(rows, list) or data.get("matches") != len(rows)
+            or any(not isinstance(row, dict) or not isinstance(row.get("path"), str) for row in rows)
+            or len({row["path"] for row in rows}) != len(rows)):
+        raise OfficeCliFailure("value_ref requires a complete native formfield enumeration")
+    fields = {row["path"]: row for row in rows}
+    for command in request.commands:
+        if "value_ref" not in command:
+            continue
+        for path in (command["path"], command["value_ref"]["path"]):
+            row = fields.get(path, {})
+            if (row.get("type") != "formfield" or not isinstance(row.get("format"), dict)
+                    or row["format"].get("type") != "text"
+                    or not isinstance(row.get("text"), str)):
+                raise OfficeCliFailure("value_ref requires existing native text formfields")
+    return [{"command": "set", "path": command["path"],
+             "props": {"text": fields[command["value_ref"]["path"]]["text"]}}
+            if "value_ref" in command else command for command in request.commands]
+
+
 def _check_finalization_source(request, source_sha256: str, format: str, source=None, officecli=None) -> None:
     """Check the exact native file snapshot before the existing batch executor."""
     expected = request.expected_source_sha256
@@ -79,6 +119,8 @@ def _check_finalization_source(request, source_sha256: str, format: str, source=
     marker, _ = _anonymizer_markers()
     if not request.file_id or expected is None:
         raise OpenWebUiFailure("final restoration requires an explicit file_id and its source SHA256")
+    if not request.commands:
+        raise OfficeCliFailure("final restoration commands must be materialized by the authorized anonymizer")
     for index, command in enumerate(request.commands):
         if (format == "docx" and index == len(request.commands) - 1
                 and command == FORMTEXT_LOCK_COMMAND):
@@ -349,6 +391,25 @@ class WordFormFieldTextCommand(BaseModel):
     props: WordFormFieldTextProps
 
 
+class WordFormFieldValueReference(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    file_id: StrictStr = Field(min_length=1, max_length=128,
+        description="The same classified masked file_id being edited; another file is not a value source.")
+    source_sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$",
+        description="The same current expected_source_sha256 of that file.")
+    path: StrictStr = Field(pattern=r"^/formfield\[[1-9][0-9]*\]$",
+        description="Exact native source field whose complete current text is copied, including empty text. Choose its meaning from the source conditions; a marker type or number does not identify a party.")
+
+
+class WordFormFieldValueRefCommand(BaseModel):
+    """An input variant of native set; the server supplies its literal text."""
+    model_config = ConfigDict(strict=True, extra="forbid")
+    command: Literal["set"] = Field(json_schema_extra={"enum": ["set"]})
+    path: StrictStr = Field(pattern=r"^/formfield\[[1-9][0-9]*\]$",
+        description="Exact native destination formfield path.")
+    value_ref: WordFormFieldValueReference
+
+
 class WordCachedTextReplaceCommand(BaseModel):
     """The existing cache-only draft operation; docx_text validates real nodes."""
     model_config = ConfigDict(strict=True, extra="forbid")
@@ -367,17 +428,18 @@ def _retain_batch_item_json(value, handler):
 
 
 NativeWordBatchItem = SerializeAsAny[Annotated[
-    WordFormFieldTextCommand | WordBodyFindReplaceCommand | WordCachedTextReplaceCommand | dict[str, Any],
+    WordFormFieldValueRefCommand | WordFormFieldTextCommand | WordBodyFindReplaceCommand | WordCachedTextReplaceCommand | dict[str, Any],
     WrapValidator(_retain_batch_item_json)
 ]]
 
 
 class ApplyOfficeBatchRequest(NativeDocxReference):
-    anonymizer_finalize: bool = Field(default=False, description="Final local restoration after inspecting the masked layout. The prescribed final FORMTEXT lock operation preserves original defaults; otherwise completed legacy FORMTEXT values also become their defaults for Word open/F9. Never send the restored preview to an external model.")
+    anonymizer_finalize: bool = Field(default=False, description="Final local restoration after inspecting the masked layout. Pass file_id, its exact expected_source_sha256 and output_name, and omit commands: the authorized server enumerates this file's actual markers and restores them locally. Completed legacy FORMTEXT values also become their defaults; the existing explicit lock variant preserves original defaults. Never send the restored preview to an external model.")
     expected_source_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$",
         description="For every masked FORMTEXT draft batch and final restoration, pass the current file_id and its SHA256. Start with the inspected source_sha256. For each next batch use the preceding result_file_id and result_sha256.")
     output_name: str = Field(min_length=6, max_length=120)
-    commands: list[NativeWordBatchItem] = Field(
+    commands: list[NativeWordBatchItem] | None = Field(
+        default=None,
         min_length=1,
         max_length=64,
         description=(
@@ -385,7 +447,10 @@ class ApplyOfficeBatchRequest(NativeDocxReference):
             "arguments as sibling fields, for example command=set with path and props. The official "
             "CLI help writes the corresponding flag as --prop; that singular JSON spelling is accepted "
             "and translated to props. "
-            "For draft legacy form fields, use native set with the exact /formfield[N] path and props.text. "
+            "For draft legacy form fields, use native set with the exact /formfield[N] path. Copy a known whole "
+            "field with value_ref={file_id,source_sha256,path} instead of retyping markers; the source must be "
+            "this same classified masked file and SHA. Public text still uses props.text. Do not infer a party "
+            "from marker type or number or compose missing requisites from fragments; clarify missing meaning. "
             "Obtain complete one-based paths from native query formfield (follow pagination) or a qualified "
             "template map bound to the verified source; preserve supplied markers. This changes the displayed "
             "field result and keeps the existing final restoration. Use installed help for other command shapes. "
@@ -404,9 +469,16 @@ class ApplyOfficeBatchRequest(NativeDocxReference):
     @field_validator("commands")
     @classmethod
     def translate_official_prop_alias(
-        cls, value: list[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
-        return _translate_official_prop_alias(value)
+        cls, value: list[dict[str, Any]] | None
+    ) -> list[dict[str, Any]] | None:
+        return _translate_official_prop_alias(value) if value is not None else None
+
+    @model_validator(mode="after")
+    def require_commands_or_finalization_intent(self):
+        if self.commands is None and not (
+                self.anonymizer_finalize and self.file_id and self.expected_source_sha256):
+            raise ValueError("commands are required except for explicit anonymizer finalization of a current file")
+        return self
 
     @field_validator("output_name")
     @classmethod
@@ -1165,6 +1237,7 @@ def create_app(
                 openwebui.download(source_file_id, bearer, source_path)
                 source_sha256 = sha256(source_path.read_bytes()).hexdigest()
                 _check_finalization_source(request, source_sha256, "docx", source_path, officecli)
+                native_commands = _resolve_formfield_values(request, source_path, officecli)
                 cached_draft = (not request.anonymizer_finalize
                                 and all(is_cached_text_replacement(command) for command in request.commands))
                 if cached_draft:
@@ -1177,7 +1250,7 @@ def create_app(
                     "--stop-on-error",
                     "--json",
                     input_text=json.dumps(
-                        _native_batch_commands(request), ensure_ascii=False, separators=(",", ":")
+                        native_commands, ensure_ascii=False, separators=(",", ":")
                     ),
                 )
                 batch_result = _officecli_json(batch_output, "batch")

@@ -660,11 +660,78 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
                 "name": "apply_office_batch", "arguments": "{}"}}]},
             {"role": "tool", "tool_call_id": "child",
              "content": json.dumps({"result_file_id": CHAT, "result_sha256": digest})}]}
-        with patch.dict(sys.modules, {"employee_budget_provenance": protocol}), patch.object(issuer, "_office_file", classified):
+        marker = "[[PER:J:AAAAAAAAAAAAA]]"
+        with patch.dict(sys.modules, {"employee_budget_provenance": protocol}), \
+                patch.object(issuer, "_office_file", classified), \
+                patch.object(issuer, "_office_marker_inventory", return_value=[marker]) as inventory:
             result = await issuer._office_permissions(body, metadata, request, SimpleNamespace(id=USER), ROOT_CHAT,
                 SECRET, {"apply_office_batch": spec})
         self.assertEqual(result["apply_office_batch"]["files"], {CHAT: digest})
+        self.assertEqual(result["apply_office_batch"]["markers"], {CHAT: [marker]})
+        self.assertEqual(protocol.validate_anonymizer_context({"operations": result, "url_hashes": []})["operations"], result)
+        inventory.assert_called_once_with(None, digest)
         classified.assert_awaited_once_with(CHAT, SimpleNamespace(id=USER), ROOT_CHAT, SECRET)
+
+    async def test_value_refs_require_owned_masked_actor_chat_source_and_current_sha_before_execution(self):
+        spec = {"name": "apply_office_batch", "parameters": {"type": "object"}}
+        called = AsyncMock(return_value={})
+        files, storage = ModuleType("open_webui.models.files"), ModuleType("open_webui.storage.provider")
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "source.docx"
+            path.write_bytes(b"classified masked Office bytes")
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            binding = protocol.office_artifact_binding(SECRET, actor_id=USER, root_chat_id=ROOT_CHAT,
+                file_id=CHAT, sha256=digest, format="docx", stage="masked")
+            file = SimpleNamespace(path=str(path), user_id=USER, meta={"owui_anonymizer_office": binding})
+            files.Files = SimpleNamespace(get_file_by_id=AsyncMock(return_value=file))
+            storage.Storage = SimpleNamespace(get_file=lambda value: value)
+            metadata = {"tools": {"apply_office_batch": {"tool_id": "server:officecli", "type": "external",
+                "callable": called, "spec": spec}}}
+            params = {"file_id": CHAT, "expected_source_sha256": digest, "commands": [{
+                "command": "set", "path": "/formfield[2]", "value_ref": {
+                    "file_id": CHAT, "source_sha256": digest, "path": "/formfield[1]"}}]}
+            with patch.dict(sys.modules, {files.__name__: files, storage.__name__: storage,
+                    "employee_budget_provenance": protocol}):
+                await issuer._office_permissions({}, metadata, SimpleNamespace(state=SimpleNamespace()),
+                    SimpleNamespace(id=USER), ROOT_CHAT, SECRET, {"apply_office_batch": spec})
+                execute = metadata["tools"]["apply_office_batch"]["callable"]
+                before = copy.deepcopy(params)
+                await execute(**params)
+                called.assert_awaited_once_with(**before)
+                self.assertEqual(params, before)
+                called.reset_mock()
+                for changed in (
+                        params | {"expected_source_sha256": "f" * 64},
+                        params | {"commands": [params["commands"][0] | {"value_ref":
+                            params["commands"][0]["value_ref"] | {"file_id": OTHER}}]},
+                        params | {"commands": [params["commands"][0] | {"path": "/formfield[0]"}]}):
+                    with self.assertRaisesRegex(ValueError, "value_source"):
+                        await execute(**changed)
+                for actor, chat, stage in ((OTHER, ROOT_CHAT, "masked"), (USER, OTHER, "masked"), (USER, ROOT_CHAT, "final")):
+                    file.user_id = actor
+                    file.meta["owui_anonymizer_office"] = protocol.office_artifact_binding(SECRET,
+                        actor_id=actor, root_chat_id=chat, file_id=CHAT, sha256=digest, format="docx", stage=stage)
+                    with self.assertRaisesRegex(ValueError, "value_source"):
+                        await execute(**params)
+                called.assert_not_awaited()
+
+    async def test_office_marker_inventory_reads_exact_docx_bytes_and_checks_snapshot(self):
+        from io import BytesIO
+        from zipfile import ZipFile
+        storage = ModuleType("open_webui.storage.provider")
+        storage.Storage = SimpleNamespace(get_file=lambda value: value)
+        marker = "[[PER:J:AAAAAAAAAAAAA]]"
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "source.docx"
+            with ZipFile(path, "w") as package:
+                package.writestr("word/document.xml", "<document><t>" + marker + "</t><t>" + marker + "</t></document>")
+                package.writestr("word/header1.xml", "<header><t>[[LOC:A:BBBBBBBBBBBBB]]</t></header>")
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            with patch.dict(sys.modules, {storage.__name__: storage}):
+                self.assertEqual(issuer._office_marker_inventory(SimpleNamespace(path=str(path)), digest),
+                                 ["[[LOC:A:BBBBBBBBBBBBB]]", marker])
+                with self.assertRaisesRegex(ValueError, "inventory_snapshot"):
+                    issuer._office_marker_inventory(SimpleNamespace(path=str(path)), "f" * 64)
 
     async def test_current_file_id_is_native_operation_data_not_user_metadata(self):
         body = {"messages": [{"role": "user", "content": json.dumps({"result_file_id": OTHER}),

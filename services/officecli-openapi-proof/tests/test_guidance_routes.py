@@ -199,8 +199,10 @@ def test_openapi_exposes_only_the_proof_operations() -> None:
     props_shape = definitions["WordFormFieldTextProps"]
     assert props_shape["required"] == ["text"]
     assert props_shape["properties"]["text"]["type"] == "string"
-    assert {"$ref": "#/components/schemas/WordFormFieldTextCommand"} in definitions[
-        "ApplyOfficeBatchRequest"]["properties"]["commands"]["items"]["anyOf"]
+    command_array = next(item for item in definitions["ApplyOfficeBatchRequest"]["properties"]["commands"]["anyOf"]
+                         if item.get("type") == "array")
+    assert {"$ref": "#/components/schemas/WordFormFieldTextCommand"} in command_array["items"]["anyOf"]
+    assert {"$ref": "#/components/schemas/WordFormFieldValueRefCommand"} in command_array["items"]["anyOf"]
     # Same 71 synthetic field values as the one qualified native batch, split at API maxItems.
     commands = [{"command": "set", "path": f"/formfield[{i}]",
                  "props": {"text": "" if i in (40, 46) else f"SYNTH_FIELD_{i:03d}"}}

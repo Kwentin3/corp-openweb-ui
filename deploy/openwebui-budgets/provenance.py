@@ -422,7 +422,7 @@ def validate_anonymizer_context(value: dict) -> dict:
         _model(name)
         _check(isinstance(descriptor, dict)
                and {"operation", "tool_id", "schema_digest"} <= set(descriptor)
-               and set(descriptor) <= {"operation", "tool_id", "schema_digest", "files"})
+               and set(descriptor) <= {"operation", "tool_id", "schema_digest", "files", "markers"})
         _check(isinstance(descriptor["operation"], str) and descriptor["operation"] in ANONYMIZER_OPERATIONS)
         _model(descriptor["tool_id"])
         if descriptor["operation"] == "office_skill":
@@ -435,10 +435,17 @@ def validate_anonymizer_context(value: dict) -> dict:
             for file_id, file_hash in descriptor["files"].items():
                 _uuid(file_id)
                 _check(isinstance(file_hash, str) and len(file_hash) == 64 and all(c in "0123456789abcdef" for c in file_hash))
+        if "markers" in descriptor:
+            _check(descriptor["operation"] == "office_finalize_docx" and isinstance(descriptor["markers"], dict)
+                   and set(descriptor["markers"]) <= descriptor.get("files", {}).keys())
+            for inventory in descriptor["markers"].values():
+                _anonymizer_inventory(inventory)
     _check(isinstance(urls, list) and len(urls) <= ANONYMIZER_MAX_URL_HASHES)
     _check(all(isinstance(url, str) and len(url) == 64 and all(c in "0123456789abcdef" for c in url) for url in urls))
     _check(len(set(urls)) == len(urls))
-    result = {"operations": {name: {**item, **({"files": item["files"].copy()} if "files" in item else {})}
+    result = {"operations": {name: {**item, **({"files": item["files"].copy()} if "files" in item else {}),
+                                   **({"markers": {key: list(markers) for key, markers in item["markers"].items()}}
+                                      if "markers" in item else {})}
                              for name, item in operations.items()}, "url_hashes": list(urls)}
     if "native_preloads" in value:
         preloads = value["native_preloads"]

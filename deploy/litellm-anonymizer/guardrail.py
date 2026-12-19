@@ -1438,6 +1438,19 @@ class CorporateAnonymizer(CustomGuardrail):
             return raw
         capability = state.scope.get("operations", {}).get(name, {})
         operation = capability.get("operation")
+        if (operation == "office_finalize_docx" and isinstance(parsed, dict)
+                and parsed.get("anonymizer_finalize") is True and parsed.get("commands") is None):
+            identifier = parsed.get("file_id")
+            inventories = capability.get("markers")
+            inventory = inventories.get(identifier) if isinstance(inventories, dict) and isinstance(identifier, str) else None
+            if (not isinstance(inventory, list) or not 1 <= len(inventory) <= 64
+                    or any(not isinstance(marker, str) or MARKER.fullmatch(marker) is None for marker in inventory)
+                    or len(set(inventory)) != len(inventory)):
+                raise ContextUnavailable("Финализации нужен проверенный список фактических меток этой копии: от 1 до 64.")
+            # Pure materialization: protocol recording and dispatch call this
+            # function independently. Preserve the model's original intent.
+            parsed["commands"] = [{"command": "set", "path": "/body", "props": {"find": marker, "replace": marker}}
+                                  for marker in inventory]
         # Only the already visible selector can reach this local guide endpoint.
         # record_call still masks the saved replay independently of this dispatch.
         if (operation == "office_skill" and state.checkpoint_producer is not None and state.allow_raw_projection
@@ -1577,6 +1590,8 @@ class CorporateAnonymizer(CustomGuardrail):
         commands = parsed.get("commands")
         if not isinstance(commands, list) or not commands:
             raise ContextUnavailable("Нет команд окончательной подстановки.")
+        if operation == "office_finalize_docx" and len(commands) > 64:
+            raise ContextUnavailable("DOCX финализация превышает существующий лимит 64 команд.")
         for index, command in enumerate(commands):
             if (operation == "office_finalize_docx" and index == len(commands) - 1
                     and command == _DOCX_FORMTEXT_LOCK_COMMAND):
