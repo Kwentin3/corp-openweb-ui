@@ -967,7 +967,8 @@ class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):
         run = module._LoopRunState(compaction=module.LoopCompactionOptions(enabled=False),
             large_results=module.LargeToolResultOptions(mode="raw"),
             encoder=None, encoder_ready=False, filter_identity=None)
-        with patch.dict(sys.modules, {"open_webui.utils.plugin": plugin,
+        with patch.dict(sys.modules, {"employee_budget_anonymizer_native": source_owner.issuer,
+                                     "open_webui.utils.plugin": plugin,
                                      "open_webui.utils.middleware": middleware}), \
                 patch.object(sys.modules["open_webui.utils"], "middleware", middleware, create=True):
             with self.assertRaises(HistoryReached):
