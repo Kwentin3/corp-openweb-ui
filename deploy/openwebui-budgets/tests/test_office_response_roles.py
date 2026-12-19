@@ -908,17 +908,16 @@ class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):
             receipts = self.normalized[(CHAT, ANSWER)]["meta"][source_owner.issuer.RECEIPT_META_KEY]
             original_receipts = deepcopy(receipts)
             try:
-                for producer, receipt in list(receipts.items()):
+                for index, receipt in enumerate(receipts):
                     payload = {key: deepcopy(value) for key, value in receipt.items() if key != "signature"}
                     if call_id in payload["protocol_calls"]:
                         payload["protocol_calls"][call_id]["arguments_sha256"] = "b" * 64
-                        receipts[producer] = protocol.sign_anonymizer_receipt(SECRET, payload)
+                        receipts[index] = protocol.sign_anonymizer_receipt(SECRET, payload)
                 denied = SimpleNamespace(state=SimpleNamespace())
                 await source_owner.issuer.native_history_context(body, denied, self.user, CHAT, SECRET)
                 self.assertFalse(getattr(denied.state, "_corp_anonymizer_masked_office_images", set()))
             finally:
-                receipts.clear()
-                receipts.update(original_receipts)
+                receipts[:] = original_receipts
             for principal, root in ((SimpleNamespace(id=OTHER), CHAT), (self.user, ROOT_CHAT)):
                 with self.subTest(actor=principal.id, root=root), self.assertRaisesRegex(ValueError, "anonymizer_history_owner"):
                     await source_owner.issuer.native_history_context(body, SimpleNamespace(state=SimpleNamespace()),
