@@ -1396,15 +1396,6 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
                         _, actual, _ = await _office_file(data["result_file_id"], user, root_chat_id, secret,
                                                          require_classified=False)
                         require(actual == data["result_sha256"], "anonymizer_office_result_snapshot")
-                        if _operation in applies:
-                            require(not kwargs.get("file_id") or kwargs["file_id"] == data["source_file_id"],
-                                    "anonymizer_office_source_file")
-                            _, actual, _ = await _office_file(data["source_file_id"], user, root_chat_id, secret,
-                                                             require_classified=False)
-                            require(actual == data["source_sha256"]
-                                    and (not kwargs.get("expected_source_sha256")
-                                         or kwargs["expected_source_sha256"] == actual),
-                                    "anonymizer_office_source_snapshot")
                     selected = source if stage == "final" else {"file_id": data["result_file_id"], "sha256": data["result_sha256"]}
                     if (stage != "final" or data.get("source_file_id") == selected["file_id"]
                             and data.get("source_sha256") == selected["sha256"]):

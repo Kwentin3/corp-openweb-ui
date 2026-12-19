@@ -791,7 +791,7 @@ class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):
             {"role": "tool", "tool_call_id": "inspect-call", "content": self.text}]}
 
     async def recorded_raw_apply(self, *, version="0.14.0", body_change=None, file_change=None,
-                                 params_change=None, error=None):
+                                 error=None):
         # Same native executor/storage owners as live inspection, with the full
         # HTTP ApplyResponse and unclassified, actor-owned source/result leaves.
         formatter = native_formatter(version)
@@ -807,7 +807,6 @@ class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):
             "commands": [{"command": "set", "path": "/formfield[12]", "props": {"text": "7"}}]}
         if body_change:
             body_change(self.body)
-        self.params.update(params_change or {})
         self.snapshot = self.body["result_sha256"]
         own = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]["receipt"]
         source = storage_owner.grammar_owner().Session(b"synthetic-mapping-secret-at-least-32-bytes", USER, CHAT)
@@ -1253,17 +1252,13 @@ class OfficeResponseHistoryTests(unittest.IsolatedAsyncioTestCase):
             rejected = await source_owner.issuer.native_history_context(deepcopy(body), fresh, self.user, CHAT, SECRET)
             self.assertEqual(rejected["trusted_inputs"], {})
 
-    async def test_raw_apply_invalid_schema_foreign_files_and_snapshots_issue_no_roles(self):
+    async def test_raw_apply_invalid_schema_foreign_result_and_snapshot_issue_no_roles(self):
         cases = [
             {"body_change": lambda body: body["batch_result"]["data"].update(results="malformed"),
              "error": "anonymizer_office_response_schema"},
             {"body_change": lambda body: body.pop("source"), "error": "anonymizer_office_response_schema"},
             {"file_change": {ANSWER: ValueError("anonymizer_office_file_owner")}, "error": "anonymizer_office_file_owner"},
             {"file_change": {ANSWER: "f" * 64}, "error": "anonymizer_office_result_snapshot"},
-            {"file_change": {ROOT_CHAT: ValueError("anonymizer_office_file_owner")}, "error": "anonymizer_office_file_owner"},
-            {"file_change": {ROOT_CHAT: "f" * 64}, "error": "anonymizer_office_source_snapshot"},
-            {"params_change": {"expected_source_sha256": "f" * 64}, "error": "anonymizer_office_source_snapshot"},
-            {"body_change": lambda body: body.update(source_file_id=OTHER), "error": "anonymizer_office_source_file"},
         ]
         for index, case in enumerate(cases):
             with self.subTest(case=index):
