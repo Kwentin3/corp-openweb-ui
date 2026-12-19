@@ -683,7 +683,8 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
                 return metadata["tools"]["apply_office_batch"]["callable"]
             commands = [{"command": "set", "path": "/body", "props": {"find": MARKER, "replace": MARKER}}]
             with patch.dict(sys.modules, {"open_webui.models.files": files, "open_webui.storage.provider": storage}), \
-                    patch.object(issuer, "_office_response_contract", return_value=contract):
+                    patch.object(issuer, "_office_response_contract", return_value=contract), \
+                    patch.object(issuer, "_office_marker_inventory", return_value=[MARKER]):
                 for api in ("chat", "responses"):
                     outputs.clear()
                     self.normalized.clear()
