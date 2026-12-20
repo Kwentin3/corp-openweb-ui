@@ -34,6 +34,8 @@ ANONYMIZER_OPERATIONS = frozenset({"research_search", "research_fetch", "office_
     "office_finalize_xlsx", "office_finalize_pptx", "office_skill", "delegate", "client_return"})
 ANONYMIZER_MAX_URL_HASHES = 512
 MAX_PROVENANCE_TOKEN_BYTES = 65536
+# Full native call permissions have their own bounded JWT envelope.
+MAX_CALL_PROVENANCE_TOKEN_BYTES = 512 * 1024
 ANONYMIZER_RECEIPT_MAX_MARKERS = 4096
 ANONYMIZER_CHECKPOINT_MAX_BYTES = 6 * 1024 * 1024
 # The runtime still caps plaintext at 4 MiB. Allow its Fernet envelope and
@@ -683,12 +685,16 @@ def _encode(secret: str, *, audience: str, limit: int, user_id: str,
     claims = {"schema": 1, "iss": ISSUER, "aud": audience, "sub": user_id,
               "jti": str(uuid4()), "iat": issued, "exp": issued + ttl_seconds, **scope}
     _validate(claims, audience, limit)
-    return jwt.encode(claims, secret, algorithm="HS256")
+    token = jwt.encode(claims, secret, algorithm="HS256")
+    max_bytes = MAX_CALL_PROVENANCE_TOKEN_BYTES if audience == CALL_AUDIENCE else MAX_PROVENANCE_TOKEN_BYTES
+    _check(isinstance(token, str) and 0 < len(token) <= max_bytes)
+    return token
 
 
 def _decode(token: str, secret: str, audience: str, limit: int) -> dict:
     _secret(secret)
-    _check(isinstance(token, str) and 0 < len(token) <= MAX_PROVENANCE_TOKEN_BYTES)
+    max_bytes = MAX_CALL_PROVENANCE_TOKEN_BYTES if audience == CALL_AUDIENCE else MAX_PROVENANCE_TOKEN_BYTES
+    _check(isinstance(token, str) and 0 < len(token) <= max_bytes)
     try:
         claims = jwt.decode(token, secret, algorithms=["HS256"], issuer=ISSUER,
                             audience=audience, options={"require": sorted(_COMMON),

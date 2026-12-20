@@ -228,8 +228,8 @@ Production policy, обычный пользователь и конечная �
 шлюза. OpenWebUI хранит непрозрачный пакет. При следующем запросе существующий
 native history owner читает его с ACL и подписью, внутренний metadata carrier
 проверяется и удаляется custom auth до Logging/provider, а guardrail
-восстанавливает Session. Бюджет карты и raw replay остаётся 4 MiB, JWT/receipt —
-64 KiB; отдельный внутренний bulk ограничен 6 MiB. Для API без чата, Tasks и
+восстанавливает Session. Бюджет карты и raw replay остаётся 4 MiB, call JWT —
+512 KiB, остальные provenance JWT/receipts/opaque IDs — 64 KiB; отдельный внутренний bulk ограничен 6 MiB. Для API без чата, Tasks и
 community inner loop этот saved-chat режим не включается.
 Копии метаданных primary и штатного internal child привязываются к существующему
 проверенному root-контексту; дочерний чат сохраняет собственные IDs.

@@ -277,7 +277,7 @@ class SignedExecutorTests(unittest.TestCase):
             with self.subTest(unsafe_command=change):
                 self.assertFalse(issuer._plain_office_creation({"commands": [command | change]}))
 
-    def test_research_url_bound_uses_body_proof_with_existing_64k_decoder_limit(self):
+    def test_research_url_bound_uses_body_proof_with_call_decoder_limit(self):
         permission = {"operations": {}, "url_hashes": [hashlib.sha256(str(n).encode()).hexdigest() for n in range(512)]}
         token = protocol.encode_call(SECRET, user_id=USER, chat_id=CHAT, answer_id=ANSWER,
             root_chat_id=ROOT_CHAT, root_answer_id=ROOT_ANSWER, model=MODEL, anonymizer=permission)
@@ -289,7 +289,7 @@ class SignedExecutorTests(unittest.TestCase):
         with self.assertRaises(protocol.ProtocolError):
             protocol.validate_anonymizer_context(permission)
         with self.assertRaises(protocol.ProtocolError):
-            protocol.decode_call("x" * 65537, SECRET, user_id=USER, model=MODEL)
+            protocol.decode_call("x" * (protocol.MAX_CALL_PROVENANCE_TOKEN_BYTES + 1), SECRET, user_id=USER, model=MODEL)
 
     def test_native_admin_optouts_cannot_disable_a_managed_guardrail(self):
         for key in ("guardrails", "disable_global_guardrails", "disable_global_guardrail", "opted_out_global_guardrails"):
