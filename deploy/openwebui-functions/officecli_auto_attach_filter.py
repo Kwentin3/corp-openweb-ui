@@ -518,6 +518,15 @@ async def _template_handoff_messages(prompt: str, messages: list, metadata: dict
     return [*deepcopy(messages), {"role": "system", "content": tag}]
 
 
+def _validate_native_worker_tool_ids(tool_ids: list[str], available: str = "", excluded: str = "") -> None:
+    """Validate the native owner's scope without changing parent resume state."""
+    selected = _comma_separated_values(available)
+    denied = _comma_separated_values(excluded) | {"corporate_document_delegation"}
+    scope = set(tool_ids) - {"corporate_document_delegation"}
+    if (selected and scope != selected - denied) or scope & denied:
+        raise ValueError("Native tool scope does not match AVAILABLE_TOOL_IDS/EXCLUDED_TOOL_IDS; align native worker profile toolIds and bind DEFAULT_MODEL before delegation.")
+
+
 async def _native_corporate_delegate(
     original, params: dict, metadata: dict, user: dict, *, anonymizer_workflow: bool = False,
 ) -> str:
@@ -558,7 +567,10 @@ async def _native_corporate_delegate(
     skill_id, snapshot, _ = await _template_handoff_snapshot(prompt, metadata, user)
     if snapshot["content"] in prompt:
         raise ValueError("Pass the template Skill ID and confirmed facts; native child loading supplies its complete pinned instructions.")
+    profile_meta = profile.meta.model_dump() if hasattr(profile.meta, "model_dump") else profile.meta or {}
     if VERSION == "0.14.0":
+        _validate_native_worker_tool_ids(profile_meta.get("toolIds") or [],
+            getattr(owner.valves, "AVAILABLE_TOOL_IDS", ""), getattr(owner.valves, "EXCLUDED_TOOL_IDS", ""))
         # Native async delivery reuses this metadata to resume the lead. Its
         # model, tools, instruction priorities and params must stay the lead's.
         # The native worker profile and subagents.system_prompt own child rules.
@@ -575,7 +587,6 @@ async def _native_corporate_delegate(
         )
     # Native main owns model instructions/params, ACLs and tool resolution.
     # Inherited lead messages, tools, params and client tool servers are omitted.
-    profile_meta = profile.meta.model_dump() if hasattr(profile.meta, "model_dump") else profile.meta or {}
     child_metadata = {
         "model_id": model_id,
         "session_id": metadata.get("session_id"),
@@ -672,6 +683,17 @@ async def _native_generic_delegate(original, params: dict, metadata: dict, user:
                 for file in child.get("files") or [] if isinstance(file, dict)
                 and (file.get("id") or (file.get("file") or {}).get("id") or file.get("url"))]
     if VERSION == "0.14.0":
+        # With no fixed worker, stock delegate uses the lead's tool selection.
+        # Do not apply this Tool's valves to unrelated native child requests.
+        if valves.DEFAULT_MODEL:
+            if profile is None:
+                raise ValueError("Bind DEFAULT_MODEL to an available native worker profile before delegation.")
+            profile_meta = profile.meta.model_dump() if hasattr(profile.meta, "model_dump") else profile.meta or {}
+            native_tool_ids = profile_meta.get("toolIds") or []
+        else:
+            native_tool_ids = metadata.get("tool_ids") or []
+        _validate_native_worker_tool_ids(native_tool_ids, getattr(valves, "AVAILABLE_TOOL_IDS", ""),
+                                         getattr(valves, "EXCLUDED_TOOL_IDS", ""))
         default_valves = source["coerce_user_valves"]({}, owner.UserValves)
         custom_system = str(getattr(user_valves, "SYSTEM_PROMPT", "") or "").strip()
         default_system = str(getattr(default_valves, "SYSTEM_PROMPT", "") or "").strip()
@@ -1023,9 +1045,9 @@ class Filter:
             if owner is None:
                 from open_webui.models.tools import Tools as NativeTools
                 saved_valves = await NativeTools.get_tool_valves_by_id("corporate_document_delegation")
-                worker_id = saved_valves.get("DEFAULT_MODEL") if isinstance(saved_valves, dict) else None
             else:
-                worker_id = getattr(getattr(owner, "valves", None), "DEFAULT_MODEL", None)
+                saved_valves = vars(owner.valves)
+            worker_id = saved_valves.get("DEFAULT_MODEL") if isinstance(saved_valves, dict) else None
             if not isinstance(worker_id, str):
                 raise ValueError("The configured native worker binding is unavailable.")
             if worker_id and body.get("model") == worker_id:
@@ -1033,8 +1055,13 @@ class Filter:
                 if profile is None or not profile.is_active:
                     raise ValueError("The native Office worker profile is unavailable.")
                 profile_meta = profile.meta.model_dump() if hasattr(profile.meta, "model_dump") else profile.meta or {}
-                body["tool_ids"] = deepcopy(profile_meta.get("toolIds") or [])
-                metadata["tool_ids"] = deepcopy(body["tool_ids"])
+                tool_ids = deepcopy(profile_meta.get("toolIds") or [])
+                from open_webui.env import VERSION
+                if VERSION == "0.14.0":
+                    _validate_native_worker_tool_ids(tool_ids, saved_valves.get("AVAILABLE_TOOL_IDS", ""),
+                                                     saved_valves.get("EXCLUDED_TOOL_IDS", ""))
+                body["tool_ids"] = tool_ids
+                metadata["tool_ids"] = deepcopy(tool_ids)
         target_model_ids = _comma_separated_values(valves.target_model_ids)
 
         # Fail closed: only named direct chat models opt in.  A normal OpenWebUI

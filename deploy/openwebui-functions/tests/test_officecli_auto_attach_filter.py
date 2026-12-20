@@ -1458,6 +1458,114 @@ def test_native_014_generic_preserves_parent_model_tools_rules_and_params(native
     assert state["metadata"] == before
 
 
+@pytest.mark.parametrize("fixed_worker", [False, True])
+@pytest.mark.parametrize("cold_cache", [False, True])
+def test_native_014_effective_child_tools_follow_compatible_profile_without_parent_mutation(
+    native_generic_context, native_014_delegate, monkeypatch, fixed_worker, cold_cache,
+):
+    import sys
+    import types
+    from unittest.mock import AsyncMock
+    state = native_generic_context
+    state["owner"].valves.DEFAULT_MODEL = "corporate-office-worker" if fixed_worker else ""
+    state["owner"].valves.AVAILABLE_TOOL_IDS = "server:officecli,excluded" if fixed_worker else ""
+    state["metadata"]["model"] = {"id": "lead-model" if fixed_worker else "corporate-office-worker"}
+    state["metadata"]["tool_ids"] = (["server:officecli", "excluded", "corporate_document_delegation"]
+                                       if fixed_worker else ["server:officecli"])
+    before = copy.deepcopy(state["metadata"])
+    if cold_cache:
+        monkeypatch.setattr(sys.modules["open_webui.utils.plugin"], "get_tools_cache", lambda request: {})
+        tools = types.ModuleType("open_webui.models.tools")
+        tools.Tools = types.SimpleNamespace(get_tool_valves_by_id=AsyncMock(return_value=vars(state["owner"].valves)))
+        monkeypatch.setitem(sys.modules, tools.__name__, tools)
+
+    async def scenario():
+        await MODULE._native_generic_delegate(state["owner"].run_sub_agent, state["params"], state["metadata"], {"id": "user"})
+        call = state["delegates"][0]
+        # Stock 0.14 delegate inherits these IDs, then main invokes the child
+        # inlet before resolving them. Assert that resulting request's scope.
+        child = {**copy.deepcopy(call["metadata"]), "internal": True, "subagent": True}
+        body = {"model": call["model_id"] or child["model"]["id"], "tool_ids": list(child["tool_ids"])}
+        instance = configured_filter()
+        instance.valves.native_corporate_delegation = True
+        await instance.inlet(body, __metadata__=child, __request__=state["request"])
+        assert body["tool_ids"] == child["tool_ids"] == ["server:officecli"]
+        assert call["metadata"] == before and call["metadata"] is not state["metadata"]
+        assert state["metadata"] == before
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("incompatible", ["excluded", "available", "inherited_excluded"])
+def test_native_014_incompatible_tool_controls_fail_before_dispatch(
+    native_generic_context, native_014_delegate, monkeypatch, incompatible,
+):
+    import sys
+    from unittest.mock import AsyncMock
+    state = native_generic_context
+    if incompatible == "excluded":
+        state["profile"].meta["toolIds"].append("excluded")
+    elif incompatible == "available":
+        state["owner"].valves.AVAILABLE_TOOL_IDS = "required-tool"
+    else:
+        state["owner"].valves.DEFAULT_MODEL = ""
+        state["models"]["lead-model"] = {"id": "lead-model"}
+        monkeypatch.setattr(sys.modules["open_webui.models.models"].Models, "get_model_by_id", AsyncMock(return_value=None))
+    before = copy.deepcopy(state["metadata"])
+    with pytest.raises(ValueError, match="native worker profile.*tool|tool.*native worker profile"):
+        asyncio.run(MODULE._native_generic_delegate(state["owner"].run_sub_agent, state["params"], state["metadata"], {"id": "user"}))
+    assert state["delegates"] == [] and state["metadata"] == before
+
+
+@pytest.mark.parametrize("restricted", [False, True])
+def test_native_014_direct_model_keeps_compatible_native_inheritance(
+    native_generic_context, native_014_delegate, monkeypatch, restricted,
+):
+    import sys
+    from unittest.mock import AsyncMock
+    state = native_generic_context
+    state["owner"].valves.DEFAULT_MODEL = state["owner"].valves.EXCLUDED_TOOL_IDS = ""
+    if restricted:
+        state["owner"].valves.AVAILABLE_TOOL_IDS = "selected"
+        state["owner"].valves.EXCLUDED_TOOL_IDS = "excluded"
+        state["metadata"]["tool_ids"] = ["selected"]
+    state["models"]["lead-model"] = {"id": "lead-model"}
+    monkeypatch.setattr(sys.modules["open_webui.models.models"].Models, "get_model_by_id", AsyncMock(return_value=None))
+    before = copy.deepcopy(state["metadata"])
+
+    async def scenario():
+        await MODULE._native_generic_delegate(state["owner"].run_sub_agent, state["params"], state["metadata"], {"id": "user"})
+        child = {**copy.deepcopy(state["delegates"][0]["metadata"]), "internal": True, "subagent": True}
+        body = {"model": "lead-model", "tool_ids": list(child["tool_ids"])}
+        instance = configured_filter()
+        instance.valves.native_corporate_delegation = True
+        await instance.inlet(body, __metadata__=child, __request__=state["request"])
+        assert body["tool_ids"] == child["tool_ids"] == before["tool_ids"]
+        assert state["metadata"] == before
+
+    asyncio.run(scenario())
+
+
+def test_native_014_unbound_community_controls_do_not_change_builtin_delegate_child(
+    native_generic_context, native_014_delegate, monkeypatch,
+):
+    import sys
+    from unittest.mock import AsyncMock
+    state = native_generic_context
+    state["owner"].valves.DEFAULT_MODEL = ""
+    state["owner"].valves.AVAILABLE_TOOL_IDS = "unrelated-community-tool"
+    lookup = AsyncMock(side_effect=AssertionError("An unrelated native child must keep its own tool selection"))
+    monkeypatch.setattr(sys.modules["open_webui.models.models"].Models, "get_model_by_id", lookup)
+    child = {**copy.deepcopy(state["metadata"]), "internal": True, "subagent": True, "tool_ids": ["calendar"]}
+    before = copy.deepcopy(child)
+    body = {"model": "calendar-worker", "tool_ids": ["calendar"]}
+    instance = configured_filter()
+    instance.valves.native_corporate_delegation = True
+    asyncio.run(instance.inlet(body, __metadata__=child, __request__=state["request"]))
+    assert child == before and body["tool_ids"] == ["calendar"]
+    lookup.assert_not_awaited()
+
+
 @pytest.mark.parametrize("scoped_profile", [False, True])
 def test_native_014_custom_user_system_needs_existing_scoped_profile(native_generic_context, native_014_delegate, monkeypatch, scoped_profile):
     import types

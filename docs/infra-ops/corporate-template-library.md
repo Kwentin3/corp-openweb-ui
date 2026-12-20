@@ -519,11 +519,27 @@ Native Workspace worker profile — единственный владелец bu
 проверяется перед dispatch. Другие manual callers только exposed; их фактическое
 использование не установлено.
 
-Generic задания не требуют корпоративного шаблона. Как и прежний fresh-context
-Tool, child не наследует историю или параметры lead: необходимые факты передают
-в prompt. Сохраняются UserValves instructions, selected Tool IDs с
-AVAILABLE/EXCLUDED (self Tool исключён), Skill IDs/versions, Files, features,
-terminal и server-owned signed parent. Native main повторно разрешает доступ;
+Generic задания не требуют корпоративного шаблона. На 0.12.2 сохраняется прежний
+fresh-context Tool: необходимые факты передают в prompt; child не наследует
+историю или параметры lead. Сохраняются UserValves instructions, selected Tool
+IDs с AVAILABLE/EXCLUDED (self Tool исключён), Skill IDs/versions, Files,
+features, terminal и server-owned signed parent. На 0.14.0 stock async delegate
+сохраняет metadata lead для его последующего resume; менять там tool IDs,
+инструкции или параметры нельзя. При заданном `DEFAULT_MODEL` инструменты child
+берутся из `toolIds` указанного native Workspace profile. При пустом
+`DEFAULT_MODEL` сохраняется штатное наследование tool IDs lead.
+
+Перед dispatch на 0.14.0 legacy ограничения должны совпадать с native profile:
+непустой `AVAILABLE_TOOL_IDS` задаёт полный набор после вычета `EXCLUDED_TOOL_IDS`
+и self Tool; при одном `EXCLUDED_TOOL_IDS` профиль не должен содержать запрещённые
+ID. При пустом `DEFAULT_MODEL` проверяется фактически наследуемый набор tools:
+совместимый набор допускается, несовпадение даёт ошибку конфигурации до создания
+child. Тогда оператор согласует `toolIds` существующего native worker profile
+и явно связывает его через `DEFAULT_MODEL`. Адаптер не меняет профиль, parent
+metadata или scope посторонних builtin children и не применяет второй набор
+scope. Direct base model с совместимыми или пустыми legacy ограничениями
+сохраняет штатное наследование tools.
+Native main повторно разрешает доступ;
 child получает реальные собственные Chat/message IDs. Request-local API без
 saved parent этим адаптером в saved history не превращается. Saved API/1C вызов
 не обязан иметь websocket `session_id`: stock delegate сам выбирает native SID
