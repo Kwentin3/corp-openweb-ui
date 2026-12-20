@@ -108,6 +108,25 @@ def test_current_catalog_restores_only_selection_and_keeps_saved_replay_masked(a
     assert served == {"choice": marker, "note": marker}
 
 
+@pytest.mark.parametrize("schema_type,allowed", [(None, True), (["string", "null"], True), ("number", False)],
+    ids=["enum-without-type", "nullable-string", "contradictory-number"])
+def test_catalog_string_selection_uses_complete_schema_type_constraints(schema_type, allowed):
+    source = {"name": "native_pick", "description": "Native selection", "parameters": {"type": "object",
+        "properties": {"choice": {}}, "required": ["choice"], "additionalProperties": False}}
+    if schema_type is not None:
+        source["parameters"]["properties"]["choice"]["type"] = schema_type
+    current = copy.deepcopy(source)
+    current["parameters"]["properties"]["choice"]["enum"] = ["Иван Петров"]
+    guard, _, state, _ = catalog_state(source=source, current=current)
+    marker = state.token("Иван Петров", "PER")
+    raw = json.dumps({"choice": marker})
+    if allowed:
+        assert json.loads(guard._arguments(raw, state, name=current["name"])) == {"choice": "Иван Петров"}
+    else:
+        with pytest.raises(ContextUnavailable, match="полной схеме"):
+            guard._arguments(raw, state, name=current["name"])
+
+
 @pytest.mark.parametrize("case", ["obsolete", "composed", "foreign", "neighbor", "partial", "changed_schema", "wrong_type"])
 def test_catalog_selector_rejects_unproven_choices_and_context(case):
     guard, _, state, current = catalog_state()

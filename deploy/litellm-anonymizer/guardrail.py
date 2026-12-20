@@ -1528,8 +1528,7 @@ class CorporateAnonymizer(CustomGuardrail):
             if (isinstance(value, str) and isinstance(choices, list)
                     and id(choices) in dynamic and MARKER_LIKE.search(value)):
                 selected = state.restore(value, json_value=True)
-                if (node.get("type") != "string" or not isinstance(selected, str)
-                        or not all(isinstance(item, str) for item in choices)
+                if (not isinstance(selected, str) or not all(isinstance(item, str) for item in choices)
                         or selected not in choices or MARKER_LIKE.search(selected)):
                     raise ContextUnavailable("Выбор отсутствует в текущем проверенном native-каталоге.")
                 changed = True
