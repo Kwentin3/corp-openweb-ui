@@ -28,12 +28,12 @@ def load(name, path):
 issuer = load("employee_budget_anonymizer_native", Path(__file__).parents[1] / "anonymizer_native.py")
 
 
-def native_builtin_modules(tools, static_specs):
+def native_builtin_modules(tools, static_specs, *, provenance=protocol):
     native = ModuleType("open_webui.utils.tools")
     native.get_builtin_tool_spec = lambda original: copy.deepcopy(static_specs[original])
     base, utils = ModuleType("open_webui"), ModuleType("open_webui.utils")
     base.tools, base.utils, utils.tools = tools, utils, native
-    return {"employee_budget_provenance": protocol, "open_webui": base,
+    return {"employee_budget_provenance": provenance, "open_webui": base,
         "open_webui.tools": tools, "open_webui.utils": utils, "open_webui.utils.tools": native}
 
 

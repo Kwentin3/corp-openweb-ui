@@ -17,6 +17,8 @@ import unittest
 from unittest.mock import AsyncMock, patch
 from uuid import NAMESPACE_URL, uuid5
 
+from test_anonymizer_context import native_builtin_modules
+
 
 HERE = Path(__file__).parents[1]
 
@@ -263,7 +265,7 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
         body = self.body()
         body["tools"] = [{"type": "function", "function": spec}]
         recorder = AsyncMock()
-        with patch.dict(sys.modules, {"open_webui.tools": builtin}), \
+        with patch.dict(sys.modules, native_builtin_modules(builtin, {search_web: spec}, provenance=protocol)), \
                 patch.object(peer, "_record_native_execution", recorder):
             first = await self.sign(body)
             original_token = first["litellm_metadata"]["owui_budget_provenance"]

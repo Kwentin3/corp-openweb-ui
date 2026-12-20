@@ -21,7 +21,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from test_provenance import protocol, auth, SECRET, USER, OTHER, CHAT, ANSWER, ROOT_CHAT, ROOT_ANSWER, MODEL
-from test_anonymizer_context import issuer
+from test_anonymizer_context import issuer, native_builtin_modules
 
 
 HERE = Path(__file__).parents[1]
@@ -935,7 +935,8 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
                              "arguments": json.dumps(args), "status": "completed"},
                             {"type": "function_call_output", "call_id": call_id, "status": "completed",
                              "output": [{"type": "input_text", "text": text}]}])
-        with patch.dict(sys.modules, {"open_webui.tools": tools}), \
+        with patch.dict(sys.modules, native_builtin_modules(tools,
+                {getattr(tools.builtin, spec["name"]): spec for spec in specs})), \
                 patch.object(issuer, "native_user_url_hashes", AsyncMock(return_value=set())), \
                 patch.object(issuer, "native_fetch_with_links", AsyncMock(side_effect=[
                     deepcopy(oversized), deepcopy(normal), deepcopy(normal)])):
