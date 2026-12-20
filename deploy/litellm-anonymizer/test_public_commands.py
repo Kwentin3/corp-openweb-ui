@@ -13,11 +13,11 @@ import pytest
 from anonymizer_context import ContextUnavailable, MARKER, MARKER_LIKE, Session
 
 
-def owners():
+def owners(*, extra_functions=(), extra_methods=(), extra_classes=()):
     source = Path(__file__).with_name("guardrail.py")
     tree = ast.parse(source.read_text(encoding="utf-8"))
-    functions = {"_get", "_set", "_json_text_parts", "_native_schema_data_fields"}
-    methods = {"_public_command_values", "_argument_strings", "_strings", "_arguments", "_record_protocol", "_office_arguments", "_native_url_allowed", "_delegate_text_fields", "_restore_text"}
+    functions = {"_get", "_set", "_json_text_parts", "_native_schema_data_fields"} | set(extra_functions)
+    methods = {"_public_command_values", "_argument_strings", "_strings", "_arguments", "_record_protocol", "_office_arguments", "_native_url_allowed", "_delegate_text_fields", "_restore_text"} | set(extra_methods)
     nodes = []
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name in functions:
@@ -27,6 +27,8 @@ def owners():
             nodes.append(node)
         elif isinstance(node, ast.ClassDef) and node.name == "CorporateAnonymizer":
             node.body = [item for item in node.body if getattr(item, "name", None) in methods]
+            nodes.append(node)
+        elif isinstance(node, ast.ClassDef) and node.name in extra_classes:
             nodes.append(node)
     namespace = dict(globals(), CustomGuardrail=object)
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), namespace)

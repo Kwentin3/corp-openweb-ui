@@ -17,7 +17,7 @@ import re
 import sys
 import time
 from types import ModuleType, SimpleNamespace
-from typing import Any, get_args, get_type_hints
+from typing import Any, Optional, get_args, get_type_hints
 import unittest
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -37,13 +37,21 @@ def source_functions(path, names, namespace):
         flags=__import__("__future__").annotations.compiler_flag, dont_inherit=True), namespace)
 
 
-def native_owners(model_id, person):
+def load_source(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def native_owners(model_id, person, *, image_edit=False):
     root = Path(os.environ.get("GOAL623_NATIVE014_ROOT", ""))
     if not (root / "utils/tools.py").is_file():
         raise unittest.SkipTest("Exact native 0.14 source fixture required")
     tools, subagents = ModuleType("open_webui.utils.tools"), ModuleType("open_webui.utils.subagents")
     builtin = ModuleType("open_webui.tools.builtin")
-    config = SimpleNamespace(get_many=AsyncMock(return_value={"subagents.enable": True}),
+    config = SimpleNamespace(get_many=AsyncMock(return_value={"subagents.enable": not image_edit,
+        "images.edit.enable": image_edit, "image_generation.enable": False}),
         get=AsyncMock(return_value=None))
     shared = dict({name: value for name, value in globals().items() if not name.startswith("__")},
         JSONCodec=json, Config=config, UserModel=SimpleNamespace)
@@ -51,12 +59,15 @@ def native_owners(model_id, person):
         "TEMPORARY_CHAT_ID_PREFIXES": ("temporary:", "local:")}
     source_functions(root / "utils/chat_id.py", {"is_saved_chat_id", "is_temporary_chat_id"}, chat_ids)
     builtin.__dict__.update(shared)
-    source_functions(root / "tools/builtin.py", {"delegate_task", "timer"}, builtin.__dict__)
+    builtin_names = {"delegate_task", "timer"} | ({"generate_image"} if image_edit else set())
+    source_functions(root / "tools/builtin.py", builtin_names, builtin.__dict__)
     tools.__dict__.update(shared, **chat_ids)
     tools.__dict__.update(delegate_task=builtin.delegate_task, timer=builtin.timer,
         ENABLE_TOOLS=True,
-        get_permissions=AsyncMock(return_value={"features": {"subagents": True}}),
+        get_permissions=AsyncMock(return_value={"features": {"subagents": True, "image_generation": True}}),
         get_attached_knowledge=AsyncMock(return_value=[]))
+    if image_edit:
+        tools.generate_image = builtin.generate_image
     names = {"get_builtin_tools", "get_builtin_tool_spec", "get_async_tool_function_and_apply_extra_params",
         "get_builtin_function_introspection", "build_builtin_tool_spec_json", "parse_description",
         "parse_docstring", "convert_function_to_pydantic_model", "clean_properties", "clean_openai_tool_schema"}
@@ -69,6 +80,9 @@ def native_owners(model_id, person):
         if not artifact.is_file():
             raise AssertionError("Native LangChain converter or exact producer schemas required")
         schemas = json.loads(artifact.read_text(encoding="utf-8"))
+        image_artifact = os.environ.get("GOAL623_NATIVE_IMAGE_SCHEMA")
+        if image_artifact:
+            schemas.update(json.loads(Path(image_artifact).read_text(encoding="utf-8")))
         tools.build_builtin_tool_spec_json = lambda func: json.dumps(schemas[func.__name__])
 
     class CapturedNativeInsert(BaseException):
@@ -95,7 +109,7 @@ def native_owners(model_id, person):
         and node.func.id == "is_builtin_tool_enabled" and node.args and isinstance(node.args[0], ast.Constant)}
     model = {"id": "parent", "info": {"meta": {"builtinTools": dict.fromkeys(categories, False),
         "subagents": {"model_ids": [model_id, "denied"]}}}}
-    model["info"]["meta"]["builtinTools"]["subagents"] = True
+    model["info"]["meta"]["builtinTools"]["image_generation" if image_edit else "subagents"] = True
     metadata = {"chat_id": "channel:synthetic", "model_id": "parent", "model": model}
     extras = {"__user__": vars(user), "__metadata__": metadata,
         "__chat_id__": metadata["chat_id"], "__message_id__": "answer"}
@@ -115,13 +129,8 @@ class NativeSchemaDataTests(unittest.IsolatedAsyncioTestCase):
         from guardrail import CorporateAnonymizer, _release
         from proxy_fixture import fixture_auth, fixture_detector_spans, stamp_fixture_scope
         from anonymizer_context import MARKER
-        def load(name, path):
-            spec = importlib.util.spec_from_file_location(name, path)
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            return module
-        issuer = load("schema_data_native", HERE / "anonymizer_native.py")
-        provenance = load("employee_budget_provenance", HERE / "provenance.py")
+        issuer = load_source("schema_data_native", HERE / "anonymizer_native.py")
+        provenance = load_source("employee_budget_provenance", HERE / "provenance.py")
 
         class Detector(CorporateAnonymizer):
             async def detect_many(self, texts, **kwargs):
@@ -226,3 +235,75 @@ class NativeSchemaDataTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_sensitive_runtime_model_id_restores_for_exact_native_acl(self):
         await self.qualify("Иванов Пётр Сергеевич", known=True, sensitive_id=True)
+
+    async def test_native_image_edit_required_references_survive_private_homonyms(self):
+        from litellm.caching.caching import DualCache
+        from litellm.litellm_core_utils.litellm_logging import Logging
+        from litellm.proxy import proxy_server
+        from litellm.proxy._types import UserAPIKeyAuth
+        from guardrail import CorporateAnonymizer, _release
+        from proxy_fixture import fixture_auth, fixture_detector_spans, stamp_fixture_scope
+        baseline = Path(os.environ.get("GOAL623_REQUIRED_BASELINE_GUARD", ""))
+        if not baseline.is_file():
+            raise unittest.SkipTest("Exact pre-correction guard source required for before/after")
+        previous = load_source("pre_required_correction_guard", baseline)
+        issuer = load_source("required_native_issuer", HERE / "anonymizer_native.py")
+        provenance = load_source("employee_budget_provenance", HERE / "provenance.py")
+        for api in ("chat", "responses"):
+            native = native_owners("worker", "synthetic", image_edit=True)
+            native.modules["employee_budget_provenance"] = provenance
+            with (patch.dict(sys.modules, native.modules),
+                  patch.object(proxy_server, "user_custom_auth", fixture_auth),
+                  patch.object(fixture_auth, "anonymizer_tool_digest", provenance.tool_schema_digest),
+                  patch.object(fixture_auth, "anonymizer_opaque_bindings", provenance.anonymizer_opaque_bindings, create=True),
+                  patch.object(fixture_auth, "anonymizer_arguments_digest", provenance.execution_arguments_digest, create=True)):
+                registry = await native.tools.get_builtin_tools(native.request, native.extras,
+                    features={"image_generation": True}, model=native.model)
+                self.assertEqual(set(registry), {"generate_image"})
+                native.metadata["tools"] = registry
+                raw = {"type": "function", "function": copy.deepcopy(registry["generate_image"]["spec"])}
+                parameters = raw["function"]["parameters"]
+                self.assertEqual(parameters["required"], ["prompt", "image_urls"])
+                static = native.tools.get_builtin_tool_spec(native.builtin.generate_image)
+                self.assertEqual(static["parameters"]["required"], ["prompt"])
+                role = issuer._native_schema_roles(registry, {"generate_image": raw}, native.request,
+                    native.user, native.metadata)["generate_image"]
+                observed = {}
+                for legacy, guard_type in ((True, previous.CorporateAnonymizer), (False, CorporateAnonymizer)):
+                    class Detector(guard_type):
+                        async def detect_many(self, texts, **kwargs):
+                            return [fixture_detector_spans(text, **{k: v for k, v in kwargs.items()
+                                if k in {"ad_hoc_recognizers", "context"}}) for text in texts]
+                    guard = Detector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes",
+                        detector_token="synthetic-detector-token-at-least-32-bytes", allow_http_loopback=True)
+                    auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="synthetic-payer"))
+                    scope = auth._fixture_anonymizer_scope
+                    scope.update(chat_id="root", message_id="answer", call_id="image-producer", model="test",
+                        saved_checkpoint=True, continuity="new", checkpoints=[], inventory=[],
+                        schema_roles={"generate_image": role}, operations={})
+                    session, _ = guard.contexts.acquire(scope["actor_id"], scope["context_id"])
+                    session.token("prompt", "ORG")
+                    session.token("image_urls", "ORG")
+                    guard.contexts.release(scope["actor_id"], scope["context_id"], session)
+                    owner = Logging(model="test", messages=[], stream=False, call_type="acompletion",
+                        start_time=datetime.now(), litellm_call_id="test", function_id="test")
+                    tool = copy.deepcopy(raw if api == "chat" else {"type": "function", **raw["function"]})
+                    data = {"model": "test", "tools": [tool], "litellm_logging_obj": owner,
+                        "messages" if api == "chat" else "input": [{"role": "user", "content": "prompt"}]}
+                    await guard.async_pre_call_hook(auth, DualCache(), data, "acompletion" if api == "chat" else "aresponses")
+                    provider = data["tools"][0].get("function", data["tools"][0])
+                    observed["before" if legacy else "after"] = {key: copy.deepcopy(data[key])
+                        for key in ("model", "messages", "input", "instructions", "tools") if key in data}
+                    self.assertEqual(set(provider["parameters"]["properties"]), set(parameters["properties"]))
+                    if legacy:
+                        self.assertEqual(provider["parameters"]["required"],
+                            [session.mask_known("prompt"), session.mask_known("image_urls")])
+                    else:
+                        self.assertEqual(provider, raw["function"])
+                    user_message = next(item for item in data.get("messages", data.get("input")) if item.get("role") == "user")
+                    self.assertEqual(user_message["content"], session.mask_known("prompt"))
+                    if legacy:
+                        previous._release(data)
+                    else:
+                        _release(data)
+                print(json.dumps({"case": "native image edit required", "api": api, "provider_inputs": observed}, ensure_ascii=False))

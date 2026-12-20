@@ -166,13 +166,22 @@ def _get(value, key, default=None):
     return value.get(key, default) if isinstance(value, dict) else getattr(value, key, default)
 
 
-def _json_schema_roles(schema):
-    """Let native JSON Schema own keyword and valid type-token positions."""
+def _json_schema_roles(schema, *, public_data=None):
+    """Let JSON Schema own controls; qualify native property references."""
     from jsonschema.validators import validator_for
     from jsonschema_specifications import REGISTRY
     from referencing import Resource
     from referencing.jsonschema import DRAFT202012
 
+    # The signed native diff supplies only positions. A changed subtree/new
+    # property cannot establish a public name just by declaring that name.
+    dynamic_fields = {(id(parent), key) for parent, key, _, _ in public_data or ()}
+    dynamic_nodes, values = set(), [parent[key] for parent, key, _, _ in public_data or ()]
+    while values:
+        value = values.pop()
+        if isinstance(value, (dict, list)) and id(value) not in dynamic_nodes:
+            dynamic_nodes.add(id(value))
+            values.extend(value.values() if isinstance(value, dict) else value)
     roles, dialects = {}, {}
     pending = [(Resource.from_contents(schema, default_specification=DRAFT202012), validator_for(schema))]
     while pending:
@@ -189,10 +198,26 @@ def _json_schema_roles(schema):
             keywords = frozenset(key for item in metas for key in item.get("properties", {}))
             parent = next(item for item in metas if "type" in item.get("properties", {}))
             type_validator = validator(parent, registry=REGISTRY).evolve(schema=parent["properties"]["type"])
-            dialects[validator] = keywords, type_validator
-        keywords, type_validator = dialects[validator]
+            parent = next((item for item in metas if "required" in item.get("properties", {})), None)
+            required_validator = (validator(parent, registry=REGISTRY).evolve(schema=parent["properties"]["required"])
+                                  if parent else None)
+            dialects[validator] = keywords, type_validator, required_validator
+        keywords, type_validator, required_validator = dialects[validator]
         roles[id(node)] = {"keys": keywords, "values": frozenset(
-            {"type"} if "type" in node and type_validator.is_valid(node["type"]) else ())}
+            {"type"} if "type" in node and type_validator.is_valid(node["type"]) else ()),
+            # Literal values/annotations remain data, including lookalike JSON
+            # inside defaults. Other scalar schema controls cannot be rewritten.
+            "machine_values": frozenset(key for key in node.keys() & keywords
+                if key not in {"enum", "const", "default", "examples", "title", "description", "$comment"}
+                and (isinstance(node[key], str) or type(node[key]) in (int, float)))}
+        required, properties = node.get("required"), node.get("properties")
+        if "required" in keywords and isinstance(required, list):
+            public_names = (set(properties) - {key for key in properties if (id(properties), key) in dynamic_fields}
+                            if public_data is not None and isinstance(properties, dict)
+                            and id(properties) not in dynamic_nodes else set())
+            trusted = (frozenset(index for index, name in enumerate(required) if name in public_names)
+                       if required_validator is not None and required_validator.is_valid(required) else frozenset())
+            roles[id(required)] = {"values": trusted, "machine": True}
         # Native subresources exclude defaults/examples/property-name maps.
         pending.extend((child, validator) for child in resource.subresources())
     return roles
@@ -1050,13 +1075,17 @@ class CorporateAnonymizer(CustomGuardrail):
                                                  json_context=index in encoded)
                 return
         if isinstance(value, str) or type(value) in (int, float):
-            machine = machine_value or schema and key in ("name", "type", "$ref", "format", "model", "role", "id", "call_id", "tool_call_id", "item_id", "previous_response_id")
+            machine = (machine_value or key in (schema_roles or {}).get(id(container), {}).get("machine_values", ())
+                       or schema and key in ("name", "type", "$ref", "format", "model", "role", "id", "call_id", "tool_call_id", "item_id", "previous_response_id"))
             slots.append((container, key, str(value), True if machine else "protocol" if protocol else "trusted" if trusted else False, context, "text"))
         elif isinstance(value, list):
+            role = (schema_roles or {}).get(id(value), {})
             for index in range(len(value)):
+                if index in role.get("values", ()):
+                    continue
                 CorporateAnonymizer._strings(value, index, slots, schema=schema, trusted=trusted, protocol=protocol,
                                              json_context=json_context, context=context, schema_roles=schema_roles,
-                                             machine_value=machine_value or schema and key == "type",
+                                             machine_value=machine_value or role.get("machine", False) or schema and key == "type",
                                              text_fields=text_fields, content_json=content_json)
         elif isinstance(value, dict):
             role = (schema_roles or {}).get(id(value), {})
@@ -1793,13 +1822,19 @@ class CorporateAnonymizer(CustomGuardrail):
                             # in the wrapper/function remain protected data.
                             covered = frozenset({"name", "description", "parameters", "strict"})
                             schema_roles[id(function)] = {"keys": covered, "values": covered}
-                            for parent, key, prefix, added in _native_schema_data_fields(function, descriptor):
+                            data_fields = list(_native_schema_data_fields(function, descriptor))
+                            native_roles = (_json_schema_roles(parameters, public_data=data_fields)
+                                            if data_fields and isinstance(parameters, (dict, bool)) else {})
+                            schema_roles.update(native_roles)
+                            for parent, key, prefix, added in data_fields:
+                                if key in native_roles.get(id(parent), {}).get("values", ()):
+                                    continue
                                 if added and key not in schema_roles.get(id(parent), {}).get("keys", ()):
                                     slots.append(([key], 0, key, True, None, "json_key"))
                                 parts = [parent[key][:prefix], parent[key][prefix:]] if prefix else None
                                 container, field = (parts, 1) if parts is not None else (parent, key)
                                 self._strings(container, field, slots, json_context=True,
-                                    text_fields={id(container): {field}}, content_json=content_json)
+                                    schema_roles=schema_roles, text_fields={id(container): {field}}, content_json=content_json)
                                 if parts is not None:
                                     content_json.append((parent, key, parts, {}))
                         elif descriptor.get("name") is True and isinstance(function, dict):
