@@ -232,6 +232,8 @@ jobs:
           for field, value in (("command", "raw-set"), ("part", "/document"), ("action", "replace")):
               assert cached["properties"][field]["const"] == value
           commands = components["ApplyOfficeBatchRequest"]["properties"]["commands"]
+          commands = next(branch for branch in commands.get("anyOf", [commands])
+                          if branch.get("type") == "array")
           assert commands["minItems"] == 1 and commands["maxItems"] == 64
           item = commands["items"]
           assert {"$ref": "#/components/schemas/WordBodyFindReplaceCommand"} in item["anyOf"]
