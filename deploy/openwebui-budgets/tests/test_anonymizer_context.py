@@ -28,6 +28,15 @@ def load(name, path):
 issuer = load("employee_budget_anonymizer_native", Path(__file__).parents[1] / "anonymizer_native.py")
 
 
+def native_builtin_modules(tools, static_specs):
+    native = ModuleType("open_webui.utils.tools")
+    native.get_builtin_tool_spec = lambda original: copy.deepcopy(static_specs[original])
+    base, utils = ModuleType("open_webui"), ModuleType("open_webui.utils")
+    base.tools, base.utils, utils.tools = tools, utils, native
+    return {"employee_budget_provenance": protocol, "open_webui": base,
+        "open_webui.tools": tools, "open_webui.utils": utils, "open_webui.utils.tools": native}
+
+
 class NativeSchemaRoleTests(unittest.TestCase):
     def setUp(self):
         self.request, self.user = SimpleNamespace(), SimpleNamespace(id=USER)
@@ -414,7 +423,8 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
                    "final_source": "https://example.org/final", "links_truncated": True,
                    "sources": [{"source": "https://example.org/a.pdf", "file_id": CHAT}]}
         recorded = AsyncMock()
-        with patch.dict(sys.modules, {"employee_budget_provenance": protocol, "open_webui.tools": tools}), \
+        with patch.dict(sys.modules, native_builtin_modules(tools,
+                {getattr(tools.builtin, spec["name"]): spec for spec in specs})), \
                 patch.object(issuer, "native_fetch_with_links", AsyncMock(side_effect=lambda *a: copy.deepcopy(content))), \
                 patch.object(issuer, "_record_native_execution", recorded):
             await issuer.native_anonymizer_permissions(body, metadata, request, None, CHAT)
@@ -452,7 +462,7 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
         body = {"messages": [], "tools": [{"type": "function", "function": spec}]}
         content = {"content": "FULL page content", "links": [known_pdf, "https://example.org/ungranted.pdf"],
                    "final_source": "https://example.org/redirected"}
-        with patch.dict(sys.modules, {"employee_budget_provenance": protocol, "open_webui.tools": tools}), \
+        with patch.dict(sys.modules, native_builtin_modules(tools, {fetch_url: spec})), \
                 patch.object(issuer, "native_fetch_with_links", AsyncMock(return_value=content)):
             await issuer.native_anonymizer_permissions(body, metadata, request, None, CHAT)
             result = json.loads(await metadata["tools"]["fetch_url"]["callable"](url=known_pdf))
@@ -921,7 +931,8 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
                 "tools": [{"type": "function", "function": schema}]}
         tool = {"tool_id": "builtin:search_web", "type": "builtin", "callable": search_web, "spec": schema}
         metadata["tools"]["search_web"] = tool
-        with patch.dict(sys.modules, {"employee_budget_provenance": protocol, "open_webui.tools": parent}):
+        with patch.dict(sys.modules, native_builtin_modules(parent,
+                {search_web: schema, shadow: {**schema, "name": "shadow"}})):
             admitted = await issuer.native_anonymizer_permissions(body, metadata, request, None, CHAT)
             self.assertEqual(admitted["operations"]["search_web"]["operation"], "research_search")
             self.assertEqual(admitted["url_hashes"], [])
