@@ -205,6 +205,7 @@ def _json_schema_roles(schema, *, public_data=None):
         keywords, type_validator, required_validator = dialects[validator]
         roles[id(node)] = {"keys": keywords, "values": frozenset(
             {"type"} if "type" in node and type_validator.is_valid(node["type"]) else ()),
+            "annotations": frozenset({"description"} & keywords),
             # Literal values/annotations remain data, including lookalike JSON
             # inside defaults. Other scalar schema controls cannot be rewritten.
             "machine_values": frozenset(key for key in node.keys() & keywords
@@ -1062,17 +1063,19 @@ class CorporateAnonymizer(CustomGuardrail):
         return [masked[key] for key in zip(zip(prepared, contexts, source_kinds), numeric_types)]
 
     @staticmethod
-    def _strings(container, key, slots, *, schema=False, trusted=False, protocol=False, json_context=False, context=None, schema_roles=None, machine_value=False, text_fields=None, content_json=None):
+    def _strings(container, key, slots, *, schema=False, trusted=False, protocol=False, json_context=False, context=None, schema_roles=None, machine_value=False, text_fields=None, content_json=None, annotation_objects=None, data_keys=False):
         value = _get(container, key) if not isinstance(container, list) else container[key]
-        if isinstance(value, str) and key in (text_fields or {}).get(id(container), ()):
-            # Only the native delegate's declared text carriers share the
-            # top-level prose/embedded-JSON codec. Data fields stay whole.
+        annotation = annotation_objects is not None and key in (schema_roles or {}).get(id(container), {}).get("annotations", ())
+        if isinstance(value, str) and (annotation or key in (text_fields or {}).get(id(container), ())):
+            # Annotation strings contain data, including decoded JSON keys.
+            # Other text carriers retain their existing strict key semantics.
             parts, encoded = _json_text_parts(value)
             if encoded:
                 content_json.append((container, key, parts, encoded))
                 for index in range(len(parts)):
                     CorporateAnonymizer._strings(parts, index, slots, trusted=trusted,
-                                                 json_context=index in encoded)
+                                                 json_context=index in encoded, annotation_objects=annotation_objects,
+                                                 data_keys=data_keys or annotation)
                 return
         if isinstance(value, str) or type(value) in (int, float):
             machine = (machine_value or key in (schema_roles or {}).get(id(container), {}).get("machine_values", ())
@@ -1086,13 +1089,19 @@ class CorporateAnonymizer(CustomGuardrail):
                 CorporateAnonymizer._strings(value, index, slots, schema=schema, trusted=trusted, protocol=protocol,
                                              json_context=json_context, context=context, schema_roles=schema_roles,
                                              machine_value=machine_value or role.get("machine", False) or schema and key == "type",
-                                             text_fields=text_fields, content_json=content_json)
+                                             text_fields=text_fields, content_json=content_json,
+                                             annotation_objects=annotation_objects, data_keys=data_keys)
         elif isinstance(value, dict):
             role = (schema_roles or {}).get(id(value), {})
+            keys = []
             for field in value:
                 # Origin comes only from this structural owner, never a user
-                # field named source_kind. Keys are checked, never rewritten.
-                if field not in role.get("keys", ()):
+                # field named source_kind. Actual machine keys stay immutable.
+                if data_keys:
+                    holder = [field]
+                    keys.append((field, holder))
+                    slots.append((holder, 0, field, False, None, "json_key"))
+                elif field not in role.get("keys", ()):
                     slots.append(([field], 0, field, True, None, "json_key"))
                 if field in role.get("values", ()):
                     continue
@@ -1104,7 +1113,10 @@ class CorporateAnonymizer(CustomGuardrail):
                 field_context = context if isinstance(field, str) and field.isdecimal() else field
                 CorporateAnonymizer._strings(value, field, slots, schema=schema, trusted=trusted, protocol=protocol,
                                              json_context=json_context, context=field_context if json_context and field else None,
-                                             schema_roles=schema_roles, text_fields=text_fields, content_json=content_json)
+                                             schema_roles=schema_roles, text_fields=text_fields, content_json=content_json,
+                                             annotation_objects=annotation_objects, data_keys=data_keys)
+            if data_keys:
+                annotation_objects.append((value, keys))
 
     @staticmethod
     def _native_text_mapping(inputs, data, state):
@@ -1486,6 +1498,63 @@ class CorporateAnonymizer(CustomGuardrail):
         self._strings(holder, 0, slots, trusted=trusted, json_context=True,
                       text_fields=text_fields, content_json=content_json, schema_roles=roles)
 
+    @staticmethod
+    def _catalog_arguments(parsed, state, name):
+        """Restore only exact choices from this request's signed native catalog."""
+        role = state.scope.get("schema_roles", {}).get(name, {})
+        if (role.get("public_schema") is not True or role.get("name") is not True
+                or not role.get("schema_data")):
+            return parsed
+        schema = state.tool_schemas.get(name)
+        digest = getattr(state.auth_owner, "anonymizer_tool_digest", None)
+        if schema is None or not callable(digest) or digest(schema) != role.get("schema_digest"):
+            raise ContextUnavailable("Схема проверенного инструмента изменилась; раскрытие запрещено.")
+        function = _get(schema, "function", schema)
+        parameters = _get(function, "parameters")
+        dynamic, pending = set(), [parent[key] for parent, key, _, _ in _native_schema_data_fields(function, role)]
+        while pending:
+            value = pending.pop()
+            if isinstance(value, dict):
+                pending.extend(value.values())
+            elif isinstance(value, list):
+                dynamic.add(id(value))
+                pending.extend(value)
+        changed = False
+        def select(node, value):
+            nonlocal changed
+            if not isinstance(node, dict) or "$ref" in node or "$dynamicRef" in node:
+                return value
+            choices = node.get("enum")
+            if (isinstance(value, str) and isinstance(choices, list)
+                    and id(choices) in dynamic and MARKER_LIKE.search(value)):
+                selected = state.restore(value, json_value=True)
+                if (node.get("type") != "string" or not isinstance(selected, str)
+                        or not all(isinstance(item, str) for item in choices)
+                        or selected not in choices or MARKER_LIKE.search(selected)):
+                    raise ContextUnavailable("Выбор отсутствует в текущем проверенном native-каталоге.")
+                changed = True
+                return selected
+            if isinstance(value, dict):
+                properties = node.get("properties", {})
+                if not isinstance(properties, dict):
+                    return value
+                return {key: select(properties[key], item) if key in properties else item for key, item in value.items()}
+            if isinstance(value, list) and isinstance(node.get("items"), dict) and "prefixItems" not in node:
+                return [select(node["items"], item) for item in value]
+            return value
+        candidate = select(parameters, parsed)
+        if changed:
+            from jsonschema.validators import validator_for
+            from jsonschema_specifications import REGISTRY
+            try:
+                validator = validator_for(parameters)
+                validator.check_schema(parameters)
+                if not validator(parameters, registry=REGISTRY).is_valid(candidate):
+                    raise ValueError("native catalog argument schema")
+            except Exception:
+                raise ContextUnavailable("Выбор не соответствует полной схеме текущего native-инструмента.") from None
+        return candidate
+
     def _arguments(self, raw, state, *, name):
         try:
             parsed = json.loads(raw)
@@ -1599,15 +1668,7 @@ class CorporateAnonymizer(CustomGuardrail):
                 container[key] = self._restore_text(container[key], state)
             for container, key, holder in encoded_tasks:
                 container[key] = json.dumps(holder[0], ensure_ascii=False, separators=(",", ":"))
-            if (capability.get("tool_id") == "builtin:delegate_task"
-                    and isinstance(parsed.get("model_id"), str) and MARKER_LIKE.search(parsed["model_id"])):
-                schema = state.tool_schemas.get(name)
-                choices = _get(_get(_get(schema, "function", schema), "parameters"), "properties", {}).get("model_id", {}).get("enum", [])
-                selected = state.restore(parsed["model_id"], json_value=True)
-                if selected not in choices:
-                    raise ContextUnavailable("Выбранная модель отсутствует в проверенном native-каталоге.")
-                parsed["model_id"] = selected
-                fields = (*fields, "model_id")
+            parsed = self._catalog_arguments(parsed, state, name)
             field = None
         elif operation == "client_return":
             if state.scope.get("category") != "api" or state.scope.get("root_chat_id") is not None:
@@ -1630,9 +1691,9 @@ class CorporateAnonymizer(CustomGuardrail):
             self._office_arguments(parsed, capability, operation, state)
             field = None
         else:
-            # Masked local processing is allowed. Absence of a capability grants
-            # no restoration, including when the model guessed a known original.
-            return encoded
+            # Other fields retain masked local processing. The signed catalog
+            # grants only its exact selected values, never ordinary text.
+            return json.dumps(self._catalog_arguments(parsed, state, name), ensure_ascii=False, separators=(",", ":"))
         # A capability covers its actual operation field, not arbitrary extra
         # arguments, commands, metadata or another tool with the same name.
         excluded = set(fields) if operation == "delegate" else {field}
@@ -1741,7 +1802,7 @@ class CorporateAnonymizer(CustomGuardrail):
             result["texts"] = [self._restore_text(text, state) for text in result["texts"]]
         if "tool_calls" in inputs:
             result["tool_calls"] = copy.deepcopy(inputs["tool_calls"])
-        slots, arguments, content_json = [], [], []
+        slots, arguments, content_json, annotation_objects = [], [], [], []
         if masking:
             result_permissions = self._native_result_text_permissions(inputs, request_data, state)
             trusted_texts = {index for index, permission in result_permissions.items() if permission["kind"] == "masked_office"}
@@ -1810,6 +1871,8 @@ class CorporateAnonymizer(CustomGuardrail):
                 for tool in result["tools"]:
                     function = _get(tool, "function", tool)
                     parameters = _get(function, "parameters")
+                    if isinstance(function, dict) and _get(tool, "type") == "function":
+                        schema_roles[id(function)] = {"annotations": frozenset({"description"})}
                     if isinstance(parameters, (dict, bool)):
                         schema_roles.update(_json_schema_roles(parameters))
                     descriptor = state.scope.get("schema_roles", {}).get(_get(function, "name"))
@@ -1821,7 +1884,7 @@ class CorporateAnonymizer(CustomGuardrail):
                             # in both native API representations. Extra fields
                             # in the wrapper/function remain protected data.
                             covered = frozenset({"name", "description", "parameters", "strict"})
-                            schema_roles[id(function)] = {"keys": covered, "values": covered}
+                            schema_roles.setdefault(id(function), {}).update(keys=covered, values=covered)
                             data_fields = list(_native_schema_data_fields(function, descriptor))
                             native_roles = (_json_schema_roles(parameters, public_data=data_fields)
                                             if data_fields and isinstance(parameters, (dict, bool)) else {})
@@ -1833,17 +1896,21 @@ class CorporateAnonymizer(CustomGuardrail):
                                     slots.append(([key], 0, key, True, None, "json_key"))
                                 parts = [parent[key][:prefix], parent[key][prefix:]] if prefix else None
                                 container, field = (parts, 1) if parts is not None else (parent, key)
+                                if parts is not None and key in schema_roles.get(id(parent), {}).get("annotations", ()):
+                                    schema_roles[id(parts)] = {"annotations": frozenset({field})}
                                 self._strings(container, field, slots, json_context=True,
-                                    schema_roles=schema_roles, text_fields={id(container): {field}}, content_json=content_json)
+                                    schema_roles=schema_roles, text_fields={id(container): {field}}, content_json=content_json,
+                                    annotation_objects=annotation_objects)
                                 if parts is not None:
                                     content_json.append((parent, key, parts, {}))
                         elif descriptor.get("name") is True and isinstance(function, dict):
-                            schema_roles[id(function)] = {"values": frozenset({"name"})}
+                            schema_roles.setdefault(id(function), {}).update(values=frozenset({"name"}))
                         if isinstance(parameters, dict) and descriptor.get("properties"):
                             properties = parameters.get("properties")
                             if isinstance(properties, dict):
                                 schema_roles[id(properties)] = {"keys": frozenset(descriptor["properties"])}
-                self._strings(result, "tools", slots, schema=True, schema_roles=schema_roles)
+                self._strings(result, "tools", slots, schema=True, schema_roles=schema_roles,
+                              content_json=content_json, annotation_objects=annotation_objects)
         for call in result.get("tool_calls", []):
             function = _get(call, "function")
             raw = _get(function, "arguments")
@@ -1874,7 +1941,7 @@ class CorporateAnonymizer(CustomGuardrail):
                         raise ContextUnavailable("Подписанная история провайдера содержит исходные данные; требуется точное защищённое состояние, отправка остановлена.")
                     raise ContextUnavailable("Чувствительные данные в машинном ключе/идентификаторе схемы; отправка остановлена.")
                 current = container[key] if isinstance(container, list) else _get(container, key)
-                if protected is False and kind == "text" and isinstance(current, str):
+                if protected is False and kind in ("text", "json_key") and isinstance(current, str):
                     # All detector batches have now populated this same Session.
                     # Actual JSON fields keep the Detector decision for finite numeric text too.
                     field_number = False
@@ -1908,6 +1975,15 @@ class CorporateAnonymizer(CustomGuardrail):
                     _set(container, key, changed)
             for index, parts in instruction_parts:
                 result["texts"][index] = "".join(parts)
+            rebuilt = []
+            for container, keys in annotation_objects:
+                pairs = [(holder[0], container[field]) for field, holder in keys]
+                if len({field for field, _ in pairs}) != len(pairs):
+                    raise ContextUnavailable("Маскированные ключи JSON совпали; исходные данные не отправлены.")
+                rebuilt.append((container, dict(pairs)))
+            for container, value in rebuilt:
+                container.clear()
+                container.update(value)
             for container, key, parts, encoded in content_json:
                 container[key] = "".join((encoded[index] if part == json.loads(encoded[index]) else
                                           json.dumps(part, ensure_ascii=False, separators=(",", ":")))

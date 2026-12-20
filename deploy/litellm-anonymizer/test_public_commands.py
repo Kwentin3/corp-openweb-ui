@@ -13,11 +13,11 @@ import pytest
 from anonymizer_context import ContextUnavailable, MARKER, MARKER_LIKE, Session
 
 
-def owners(*, extra_functions=(), extra_methods=(), extra_classes=()):
-    source = Path(__file__).with_name("guardrail.py")
+def owners(*, extra_functions=(), extra_methods=(), extra_classes=(), source_path=None):
+    source = Path(source_path) if source_path is not None else Path(__file__).with_name("guardrail.py")
     tree = ast.parse(source.read_text(encoding="utf-8"))
     functions = {"_get", "_set", "_json_text_parts", "_native_schema_data_fields"} | set(extra_functions)
-    methods = {"_public_command_values", "_argument_strings", "_strings", "_arguments", "_record_protocol", "_office_arguments", "_native_url_allowed", "_delegate_text_fields", "_restore_text"} | set(extra_methods)
+    methods = {"_public_command_values", "_argument_strings", "_strings", "_arguments", "_catalog_arguments", "_record_protocol", "_office_arguments", "_native_url_allowed", "_delegate_text_fields", "_restore_text"} | set(extra_methods)
     nodes = []
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name in functions:
@@ -32,7 +32,7 @@ def owners(*, extra_functions=(), extra_methods=(), extra_classes=()):
             nodes.append(node)
     namespace = dict(globals(), CustomGuardrail=object)
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), namespace)
-    path = source.parent.parent / "openwebui-budgets/provenance.py"
+    path = Path(__file__).parents[1] / "openwebui-budgets/provenance.py"
     nodes = [node for node in ast.parse(path.read_text(encoding="utf-8")).body
              if isinstance(node, ast.FunctionDef) and node.name in {
                  "tool_schema_digest", "execution_arguments_digest", "_check"}
@@ -63,6 +63,132 @@ def bound_state(protocol):
         auth_owner=SimpleNamespace(anonymizer_tool_digest=protocol.tool_schema_digest,
             anonymizer_arguments_digest=protocol.execution_arguments_digest))
     return state
+
+
+def catalog_state(*, api="chat", source=None, current=None):
+    from test_schema_data_references import projected
+    guard, protocol = owners(extra_classes={"_RequestState"})
+    source = source or {"name": "native_pick", "description": "Native selection", "parameters": {
+        "type": "object", "properties": {"choice": {"type": "string"}, "note": {"type": "string"}},
+        "required": ["choice"], "additionalProperties": False}}
+    if current is None:
+        current = copy.deepcopy(source)
+        current["parameters"]["properties"]["choice"]["enum"] = ["safe", "Иван Петров"]
+    tool = ({"type": "function", "function": current} if api == "chat" else
+            {"type": "function", "strict": current.get("strict", False), **current})
+    role = {"name": True, "public_schema": True, "schema_digest": protocol.tool_schema_digest(tool),
+        "schema_data": projected(source, current)}
+    session = Session(b"synthetic-current-catalog-secret-at-least32", "actor", "root")
+    scope = {"category": "personal", "root_chat_id": "root", "chat_id": "root", "message_id": "answer",
+        "call_id": "producer", "model": "test", "saved_checkpoint": True,
+        "schema_roles": {current["name"]: role}, "operations": {}}
+    state_type = guard._arguments.__globals__["_RequestState"]
+    state = state_type(session, scope, None, SimpleNamespace(), auth_owner=SimpleNamespace(
+        anonymizer_tool_digest=protocol.tool_schema_digest, anonymizer_arguments_digest=protocol.execution_arguments_digest))
+    state.tool_schemas[current["name"]] = tool
+    return guard, protocol, state, current
+
+
+@pytest.mark.parametrize("api", ["chat", "responses"])
+def test_current_catalog_restores_only_selection_and_keeps_saved_replay_masked(api):
+    guard, _, state, current = catalog_state(api=api)
+    marker = state.token("Иван Петров", "PER")
+    raw = json.dumps({"choice": marker, "note": marker}, ensure_ascii=False)
+    assert guard._public_command_values({"choice": "Иван Петров"}, state, current["name"]) == {}
+    guard._record_protocol(state, "selected", current["name"], raw)
+    served = json.loads(guard._arguments(raw, state, name=current["name"]))
+    assert served == {"choice": "Иван Петров", "note": marker}
+    assert state.session.replay_arguments("selected", current["name"], raw) == raw
+    state.scope["protocol_calls"] = state.protocol_calls
+    slots = []
+    guard._argument_strings([served], slots, state, current["name"], [], [], call_id="selected")
+    for container, key, text, protected, _, _ in slots:
+        if not protected:
+            container[key] = state.session.mask_known(text)
+    assert served == {"choice": marker, "note": marker}
+
+
+@pytest.mark.parametrize("case", ["obsolete", "composed", "foreign", "neighbor", "partial", "changed_schema", "wrong_type"])
+def test_catalog_selector_rejects_unproven_choices_and_context(case):
+    guard, _, state, current = catalog_state()
+    marker = state.token("Иван Петров", "PER")
+    if case == "obsolete":
+        marker = state.token("Мария Сидорова", "PER")
+    elif case == "composed":
+        marker = "extra " + marker
+    elif case in {"foreign", "neighbor"}:
+        secret = b"foreign-synthetic-secret" if case == "foreign" else b"synthetic-current-catalog-secret-at-least32"
+        marker = Session(secret, "actor", "other-root").token("Иван Петров", "PER")
+    elif case == "partial":
+        marker = marker[:-1]
+    elif case == "changed_schema":
+        current["parameters"]["properties"]["choice"]["enum"] = ["other"]
+    elif case == "wrong_type":
+        current["parameters"]["properties"]["choice"]["type"] = "integer"
+        state.scope["schema_roles"][current["name"]]["schema_digest"] = state.auth_owner.anonymizer_tool_digest(
+            state.tool_schemas[current["name"]])
+    with pytest.raises(ContextUnavailable):
+        guard._arguments(json.dumps({"choice": marker}), state, name=current["name"])
+
+
+def test_catalog_restore_preserves_full_path_and_complete_schema_constraints():
+    source = {"name": "nested_native", "description": "Nested selection", "parameters": {"type": "object",
+        "properties": {"selected": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]},
+            "other": {"type": "object"}}, "required": ["selected"], "additionalProperties": False}}
+    current = copy.deepcopy(source)
+    current["parameters"]["properties"]["selected"]["properties"]["id"]["enum"] = ["Иван Петров"]
+    guard, _, state, _ = catalog_state(source=source, current=current)
+    marker = state.token("Иван Петров", "PER")
+    args = {"selected": {"id": marker}, "other": {"id": marker}}
+    assert json.loads(guard._arguments(json.dumps(args), state, name=current["name"])) == {
+        "selected": {"id": "Иван Петров"}, "other": {"id": marker}}
+    with pytest.raises(ContextUnavailable, match="полной схеме"):
+        guard._arguments(json.dumps({**args, "undeclared": "ordinary"}), state, name=current["name"])
+
+
+def test_catalog_does_not_union_choices_from_inapplicable_schema_branches():
+    source = {"name": "conditional_native", "description": "Conditional selection", "parameters": {
+        "type": "object", "properties": {"choice": {"type": "string"}, "kind": {"type": "string"}},
+        "required": ["choice", "kind"], "additionalProperties": False}}
+    current = copy.deepcopy(source)
+    current["parameters"]["oneOf"] = [
+        {"properties": {"kind": {"const": "first"}, "choice": {"type": "string", "enum": ["Иван Петров"]}}},
+        {"properties": {"kind": {"const": "second"}, "choice": {"type": "string", "enum": ["other"]}}}]
+    guard, _, state, _ = catalog_state(source=source, current=current)
+    marker = state.token("Иван Петров", "PER")
+    # Branch-local enum alone supplies no general disclosure authority.
+    assert json.loads(guard._arguments(json.dumps({"choice": marker, "kind": "second"}), state,
+        name=current["name"]))["choice"] == marker
+    # A direct enum still has to satisfy every applicable root constraint.
+    current["parameters"]["properties"]["choice"]["enum"] = ["Иван Петров"]
+    guard, _, state, _ = catalog_state(source=source, current=current)
+    marker = state.token("Иван Петров", "PER")
+    with pytest.raises(ContextUnavailable, match="полной схеме"):
+        guard._arguments(json.dumps({"choice": marker, "kind": "second"}), state, name=current["name"])
+
+
+def test_catalog_restore_keeps_delegate_text_and_research_url_semantics():
+    source = {"name": "delegate_task", "description": "Native delegate", "parameters": {"type": "object",
+        "properties": {"task": {"type": "string"}, "context": {"type": "string"}, "model_id": {"type": "string"}},
+        "required": ["task"], "additionalProperties": False}}
+    current = copy.deepcopy(source)
+    current["parameters"]["properties"]["model_id"]["enum"] = ["Иван Петров"]
+    guard, _, state, _ = catalog_state(source=source, current=current)
+    state.scope["operations"][current["name"]] = {"operation": "delegate", "tool_id": "builtin:delegate_task"}
+    marker = state.token("Иван Петров", "PER")
+    args = {"task": "inspect " + marker, "context": "complete context " + marker, "model_id": marker}
+    assert json.loads(guard._arguments(json.dumps(args), state, name=current["name"])) == {
+        "task": "inspect Иван Петров", "context": "complete context Иван Петров", "model_id": "Иван Петров"}
+    state.scope["operations"][current["name"]] = {"operation": "research_fetch"}
+    with pytest.raises(ContextUnavailable, match="URL"):
+        guard._arguments(json.dumps({"url": marker}), state, name=current["name"])
+
+
+def test_catalog_selector_requires_current_signed_native_scope():
+    guard, _, state, current = catalog_state()
+    marker = state.token("Иван Петров", "PER")
+    state.scope["schema_roles"].clear()
+    assert json.loads(guard._arguments(json.dumps({"choice": marker}), state, name=current["name"])) == {"choice": marker}
 
 
 @pytest.mark.parametrize("field,value", [("command", "raw-set"), ("op", "RAW-SET")])
