@@ -253,6 +253,7 @@ Native child и конечная приёмка портала ещё не пр�
 flowchart LR
   I["Native tool / Skill owners\nserver registry / Config / ACL"] -.->|"signed public_schema · фактическая схема"| G
   I -.->|"signed public_skill · source fragment"| G
+  G -.->|"только точный строковый выбор current signed enum · native ACL"| I
   G["CustomGuardrail LiteLLM\nкандидат, защита портала OFF"] -->|"динамика / неизвестное → HTTPS /analyze + bearer"| A["Отдельный VPS · systemd активен\nPresidio + готовый NER"]
   G -.->|"inventory + Fernet checkpoint → signer/carrier"| R
   R["provider-response-v0.12.2\nизолированный кандидат"] -.->|"квитанция + opaque packet · атомарно"| H["OpenWebUI Chats\nштатная история и инструменты"]
@@ -262,6 +263,8 @@ flowchart LR
   O["Existing Office API\nwhole-field ref / native query + set"] -.->|"typed response schema + динамические данные результата"| H
   R -.->|"кандидат Tasks / unsaved API"| Q["Service Pipe / request state\nприём без фиктивной истории"]
 ```
+
+**Кандидат20.12 — выбор из native-каталога.** Тот же Guard/Session маскирует динамический каталог перед LLM и восстанавливает только точный строковый элемент текущего подписанного enum разрешённому штатному инструменту. По решению владельца инструмент может передать этот выбор своему сервису; остальные аргументы сохраняют прежние правила. Следующий обычный модельный ход снова защищает историю и результаты. JSON внутри текстового description обрабатывается как данные, настоящие ключи schema/arguments не переписываются. Нового сервиса, маршрута или владельца соответствий нет; приёмка кандидата и production ON остаются отдельными.
 
 Исходники: [`deploy/litellm-anonymizer/`](../deploy/litellm-anonymizer/),
 [`services/anonymizer/`](../services/anonymizer/),
