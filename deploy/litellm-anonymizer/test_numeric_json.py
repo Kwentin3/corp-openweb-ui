@@ -169,14 +169,14 @@ class NumericJsonBoundaryTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(type(after["string"]), str)
         self.assertEqual(resumed.restore(marker), "1234567890")
 
-    async def test_source_lookalike_is_literal_and_keys_keep_existing_rejection(self):
+    async def test_source_lookalike_is_literal_and_owned_data_keys_restore(self):
         self.sensitive(1234567890, ["inn"])
         _, text = await self.mask({"inn": 1234567890})
         marker = json.loads(text)["inn"]
         _, literal = await self.mask({"literal": marker})
         self.assertEqual(await self.restore(literal), {"literal": marker})
-        with self.assertRaises(ContextUnavailable):
-            await self.restore(json.dumps({marker: "ordinary"}))
+        self.assertEqual(await self.restore(json.dumps({marker: "ordinary"})),
+                         {"1234567890": "ordinary"})
 
     async def test_text_interpolation_stream_fragments_and_verified_client_json_types(self):
         self.sensitive(1234567890, ["inn"])
