@@ -205,6 +205,27 @@ def _set(value, key, content):
         setattr(value, key, content)
 
 
+def _native_schema_data_fields(function, descriptor):
+    """Expand signed source positions only inside the digest-bound schema."""
+    try:
+        for piece in descriptor.get("schema_data", []):
+            parent = function
+            for key in piece["path"][:-1]:
+                parent = parent[key]
+            key = piece["path"][-1]
+            value = parent[key]
+            if "static_keys" in piece:
+                for field in value.keys() - set(piece["static_keys"]):
+                    yield value, field, 0, True
+            else:
+                prefix = piece.get("prefix_length", 0)
+                if prefix and (not isinstance(value, str) or prefix > len(value)):
+                    raise ValueError("native schema prefix")
+                yield parent, key, prefix, False
+    except (KeyError, TypeError, AttributeError, ValueError) as error:
+        raise ContextUnavailable("Динамические поля штатной схемы изменились; отправка остановлена.") from error
+
+
 def _json_text_parts(text):
     """Decode JSON containers embedded in native text with the stdlib decoder.
 
@@ -1353,6 +1374,11 @@ class CorporateAnonymizer(CustomGuardrail):
         digest = getattr(state.auth_owner, "anonymizer_tool_digest", None)
         if schema is None or not callable(digest) or digest(schema) != role.get("schema_digest"):
             raise ContextUnavailable("Схема проверенного инструмента изменилась; раскрытие запрещено.")
+        # Runtime enum/const inserts are data, including a model ID. They must
+        # use the same Session marker/argument restoration as any other value.
+        function = copy.deepcopy(_get(schema, "function", schema))
+        for parent, key, _, _ in _native_schema_data_fields(function, role):
+            parent.pop(key)
         literals = {}
         def finite(node):
             if not isinstance(node, dict):
@@ -1394,7 +1420,7 @@ class CorporateAnonymizer(CustomGuardrail):
             for keyword in ("allOf", "anyOf", "oneOf"):
                 for branch in node.get(keyword, []):
                     visit(branch, current, path)
-        visit(_get(_get(schema, "function", schema), "parameters"), value, ())
+        visit(function.get("parameters"), value, ())
         return literals
 
     def _argument_strings(self, holder, slots, state, name, arguments, content_json, *, call_id=None, trusted=False, result=False):
@@ -1544,6 +1570,15 @@ class CorporateAnonymizer(CustomGuardrail):
                 container[key] = self._restore_text(container[key], state)
             for container, key, holder in encoded_tasks:
                 container[key] = json.dumps(holder[0], ensure_ascii=False, separators=(",", ":"))
+            if (capability.get("tool_id") == "builtin:delegate_task"
+                    and isinstance(parsed.get("model_id"), str) and MARKER_LIKE.search(parsed["model_id"])):
+                schema = state.tool_schemas.get(name)
+                choices = _get(_get(_get(schema, "function", schema), "parameters"), "properties", {}).get("model_id", {}).get("enum", [])
+                selected = state.restore(parsed["model_id"], json_value=True)
+                if selected not in choices:
+                    raise ContextUnavailable("Выбранная модель отсутствует в проверенном native-каталоге.")
+                parsed["model_id"] = selected
+                fields = (*fields, "model_id")
             field = None
         elif operation == "client_return":
             if state.scope.get("category") != "api" or state.scope.get("root_chat_id") is not None:
@@ -1758,6 +1793,15 @@ class CorporateAnonymizer(CustomGuardrail):
                             # in the wrapper/function remain protected data.
                             covered = frozenset({"name", "description", "parameters", "strict"})
                             schema_roles[id(function)] = {"keys": covered, "values": covered}
+                            for parent, key, prefix, added in _native_schema_data_fields(function, descriptor):
+                                if added and key not in schema_roles.get(id(parent), {}).get("keys", ()):
+                                    slots.append(([key], 0, key, True, None, "json_key"))
+                                parts = [parent[key][:prefix], parent[key][prefix:]] if prefix else None
+                                container, field = (parts, 1) if parts is not None else (parent, key)
+                                self._strings(container, field, slots, json_context=True,
+                                    text_fields={id(container): {field}}, content_json=content_json)
+                                if parts is not None:
+                                    content_json.append((parent, key, parts, {}))
                         elif descriptor.get("name") is True and isinstance(function, dict):
                             schema_roles[id(function)] = {"values": frozenset({"name"})}
                         if isinstance(parameters, dict) and descriptor.get("properties"):

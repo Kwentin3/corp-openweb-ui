@@ -137,9 +137,47 @@ class NativeSchemaRoleTests(unittest.TestCase):
 
     def test_builtin_specs_come_from_the_same_acl_resolver(self):
         self.tool.update(type="builtin", tool_id="builtin:native_tool")
+        self.native.get_builtin_tool_spec = lambda original: copy.deepcopy(self.spec)
         self.assertTrue(self.roles()["native_tool"]["public_schema"])
         self.tool["spec"]["name"] = "other"
         self.assertEqual(self.roles(), {})
+
+    def test_builtin_runtime_schema_values_are_data_without_raw_values_or_keys_in_grant(self):
+        self.tool.update(type="builtin", tool_id="builtin:native_tool")
+        static = copy.deepcopy(self.spec)
+        static["description"] = "Native static description"
+        self.native.get_builtin_tool_spec = lambda original: copy.deepcopy(static)
+        self.tool["spec"] = copy.deepcopy(static)
+        self.tool["spec"]["description"] += " Runtime contact Иванов Пётр Сергеевич"
+        self.tool["spec"]["parameters"]["properties"]["Иванов Пётр Сергеевич"] = {"enum": ["new private ID"]}
+        self.advertised["native_tool"]["function"] = copy.deepcopy(self.tool["spec"])
+        role = self.roles()["native_tool"]
+        self.assertEqual(role["schema_data"], [
+            {"path": ["description"], "prefix_length": len(static["description"])},
+            {"path": ["parameters", "properties"], "static_keys": sorted(static["parameters"]["properties"])}])
+        self.assertNotIn("Иванов", json.dumps(role, ensure_ascii=False))
+        self.assertNotIn("new private ID", json.dumps(role))
+        value = protocol.validate_anonymizer_context({"operations": {}, "url_hashes": [],
+            "schema_roles": {"native_tool": role}})
+        self.assertEqual(value["schema_roles"]["native_tool"], role)
+        token = protocol.encode_call(SECRET, user_id=USER, chat_id=CHAT, answer_id=ANSWER,
+            root_chat_id=ROOT_CHAT, root_answer_id=ROOT_ANSWER, model=MODEL, anonymizer=value)
+        claims = protocol.decode_call(token, SECRET, user_id=USER, model=MODEL)
+        context = auth._anonymizer_context(claims, {"tools": [self.advertised["native_tool"]]},
+            validate=protocol.validate_anonymizer_context, digest=protocol.tool_schema_digest)
+        self.assertEqual(context["schema_roles"]["native_tool"], role)
+        self.native.get_builtin_tool_spec = None
+        self.assertNotIn("public_schema", self.roles()["native_tool"])
+
+    def test_signed_schema_data_rejects_ambiguous_positions(self):
+        for piece in ({"path": []}, {"path": ["foreign"]},
+                      {"path": ["description"], "prefix_length": True},
+                      {"path": ["parameters"], "static_keys": ["x", "x"]},
+                      {"path": ["description"], "prefix_length": 1, "static_keys": []}):
+            with self.subTest(piece=piece), self.assertRaises(protocol.ProtocolError):
+                protocol.validate_anonymizer_context({"operations": {}, "url_hashes": [],
+                    "schema_roles": {"native_tool": {"schema_digest": protocol.tool_schema_digest(self.spec),
+                        "name": True, "public_schema": True, "schema_data": [piece]}}})
 
     def test_local_server_tool_schema_uses_native_cached_owner_not_client_metadata(self):
         class Owner:

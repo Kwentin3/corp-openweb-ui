@@ -801,6 +801,22 @@ def _executor_original(function):
     return function
 
 
+def _native_schema_data(source, current, path):
+    """Locate runtime inserts without putting their values/keys in a grant."""
+    if source == current:
+        return []
+    if isinstance(source, dict) and isinstance(current, dict):
+        result = [piece for key in sorted(source.keys() & current.keys())
+                  for piece in _native_schema_data(source[key], current[key], [*path, key])]
+        if current.keys() - source.keys():
+            result.append({"path": path, "static_keys": sorted(source)})
+        return result
+    piece = {"path": path}
+    if isinstance(source, str) and isinstance(current, str) and source and current.startswith(source):
+        piece["prefix_length"] = len(source)
+    return [piece]
+
+
 def _native_schema_roles(resolved, advertised, request, user, metadata):
     """Use ACL-resolved native schemas; runtime arguments remain protected data.
 
@@ -840,7 +856,25 @@ def _native_schema_roles(resolved, advertised, request, user, metadata):
         if (spec.get("name") != name
                 or tool_schema_digest(spec) != tool_schema_digest(advertised[name])):
             continue
-        roles[name] = {"schema_digest": tool_schema_digest(spec), "name": True, "public_schema": True}
+        role = {"schema_digest": tool_schema_digest(spec), "name": True}
+        if kind == "builtin":
+            # get_builtin_tools starts with this native static spec, then may
+            # insert current model/configuration data. The resolved registry
+            # proves execution/ACL, not that those inserted values are public.
+            from open_webui.utils import tools as native
+            builder = getattr(native, "get_builtin_tool_spec", None)
+            original = _executor_original(tool["callable"])
+            source = builder(original) if callable(builder) else None
+            if not isinstance(source, dict) or source.get("name") != name:
+                roles[name] = role
+                continue
+            data = [piece for key, default in (("name", ""), ("description", ""),
+                    ("parameters", {}), ("strict", False))
+                    for piece in _native_schema_data(source.get(key, default), spec.get(key, default), [key])]
+            if data:
+                role["schema_data"] = data
+        role["public_schema"] = True
+        roles[name] = role
     return roles
 
 

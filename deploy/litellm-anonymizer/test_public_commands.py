@@ -16,8 +16,8 @@ from anonymizer_context import ContextUnavailable, MARKER, MARKER_LIKE, Session
 def owners():
     source = Path(__file__).with_name("guardrail.py")
     tree = ast.parse(source.read_text(encoding="utf-8"))
-    functions = {"_get", "_set", "_json_text_parts"}
-    methods = {"_public_command_values", "_argument_strings", "_strings", "_arguments", "_record_protocol", "_office_arguments", "_native_url_allowed"}
+    functions = {"_get", "_set", "_json_text_parts", "_native_schema_data_fields"}
+    methods = {"_public_command_values", "_argument_strings", "_strings", "_arguments", "_record_protocol", "_office_arguments", "_native_url_allowed", "_delegate_text_fields", "_restore_text"}
     nodes = []
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name in functions:
@@ -127,6 +127,33 @@ def test_schema_literals_keep_their_native_position_and_unknown_values_stay_dyna
     slots = []
     guard._strings([value], 0, slots, json_context=True)
     assert any(slot[1] == "command" and slot[2] == "raw-set" for slot in slots)
+
+
+def test_runtime_enum_never_grants_public_literal_or_bypasses_argument_restore():
+    guard, protocol = owners()
+    state = bound_state(protocol)
+    schema = state.tool_schemas.pop("apply_office_batch")
+    schema["name"] = "delegate_task"
+    state.tool_schemas["delegate_task"] = schema
+    state.scope["schema_roles"]["delegate_task"] = state.scope["schema_roles"].pop("apply_office_batch")
+    state.scope["operations"] = {"delegate_task": {"operation": "delegate", "tool_id": "builtin:delegate_task"}}
+    state.restore = state.session.restore
+    # The native resolver inserted this runtime value into a formerly static
+    # parameter. Its source position, not a PII spelling, removes public trust.
+    schema["parameters"]["properties"]["model_id"] = {"type": "string", "enum": ["Иванов"]}
+    role = state.scope["schema_roles"]["delegate_task"]
+    role.update(schema_digest=protocol.tool_schema_digest(schema), schema_data=[{
+        "path": ["parameters", "properties"], "static_keys": ["commands"]}])
+    assert guard._public_command_values({"model_id": "Иванов"}, state, "delegate_task") == {}
+    marker = state.session.token("Иванов", "PER")
+    raw = json.dumps({"task": "ordinary", "model_id": marker}, ensure_ascii=False)
+    restored = {"task": "ordinary", "model_id": "Иванов"}
+    assert json.loads(guard._arguments(raw, state, name="delegate_task")) == restored
+    guard._record_protocol(state, "dynamic-model", "delegate_task", raw)
+    assert state.session.replay_arguments("dynamic-model", "delegate_task", json.dumps(restored, ensure_ascii=False)) == raw
+    unknown = state.session.token("foreign-model", "ORG")
+    with pytest.raises(ContextUnavailable, match="каталоге"):
+        guard._arguments(json.dumps({"task": "ordinary", "model_id": unknown}), state, name="delegate_task")
 
 
 def test_existing_typed_word_find_replace_survives_union_without_granting_its_text_values():

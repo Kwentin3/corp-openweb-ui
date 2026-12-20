@@ -479,13 +479,32 @@ def validate_anonymizer_context(value: dict) -> dict:
         for name, descriptor in roles.items():
             _model(name)
             _check(isinstance(descriptor, dict) and "schema_digest" in descriptor
-                   and set(descriptor) <= {"schema_digest", "properties", "name", "public_schema"})
+                   and set(descriptor) <= {"schema_digest", "properties", "name", "public_schema", "schema_data"})
             _sha256(descriptor["schema_digest"])
             _check("name" not in descriptor or descriptor["name"] is True)
             # Disclosure permission is separate from public dispatch identity.
             # The issuer obtains it from the qualified immutable source owner.
             _check("public_schema" not in descriptor or
                    descriptor["public_schema"] is True and descriptor.get("name") is True)
+            if "schema_data" in descriptor:
+                pieces = descriptor["schema_data"]
+                _check(descriptor.get("public_schema") is True and isinstance(pieces, list)
+                       and 0 < len(pieces) <= 512)
+                for piece in pieces:
+                    _check(isinstance(piece, dict) and "path" in piece
+                           and set(piece) <= {"path", "static_keys", "prefix_length"})
+                    path = piece["path"]
+                    _check(isinstance(path, list) and 0 < len(path) <= 32
+                           and all(isinstance(key, str) and 0 < len(key) <= 256 for key in path)
+                           and path[0] in {"name", "description", "parameters", "strict"})
+                    _check(not {"static_keys", "prefix_length"} <= set(piece))
+                    if "static_keys" in piece:
+                        keys = piece["static_keys"]
+                        _check(isinstance(keys, list) and len(keys) <= 512
+                               and all(isinstance(key, str) and 0 < len(key) <= 256 for key in keys)
+                               and len(set(keys)) == len(keys))
+                    if "prefix_length" in piece:
+                        _check(type(piece["prefix_length"]) is int and 0 < piece["prefix_length"] <= 65536)
             properties = descriptor.get("properties", [])
             _check(isinstance(properties, list) and len(properties) <= 2
                    and all(isinstance(key, str) for key in properties)
@@ -495,7 +514,10 @@ def validate_anonymizer_context(value: dict) -> dict:
                        for key in properties))
             _check(properties or descriptor.get("name") is True)
         result["schema_roles"] = {name: {**item, **({"properties": list(item["properties"])}
-            if "properties" in item else {})} for name, item in roles.items()}
+            if "properties" in item else {}), **({"schema_data": [
+                {**piece, "path": list(piece["path"]), **({"static_keys": list(piece["static_keys"])}
+                    if "static_keys" in piece else {})} for piece in item["schema_data"]]}
+                if "schema_data" in item else {})} for name, item in roles.items()}
     if "images" in value:
         images = value["images"]
         _check(isinstance(images, dict) and set(images) == {"user_original_sha256", "masked_office_sha256"})
