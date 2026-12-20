@@ -299,7 +299,8 @@ class NativeSchemaDataTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(provider["parameters"]["required"],
                             [session.mask_known("prompt"), session.mask_known("image_urls")])
                     else:
-                        self.assertEqual(provider, raw["function"])
+                        self.assertEqual(provider, raw["function"] if api == "chat"
+                            else {"type": "function", **raw["function"]})
                     user_message = next(item for item in data.get("messages", data.get("input")) if item.get("role") == "user")
                     self.assertEqual(user_message["content"], session.mask_known("prompt"))
                     if legacy:
