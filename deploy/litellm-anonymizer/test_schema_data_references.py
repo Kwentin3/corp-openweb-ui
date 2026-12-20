@@ -193,3 +193,31 @@ def test_description_key_marker_lookalike_keeps_source_literal_rules():
     key, value = next(iter(payload.items()))
     assert key == value and key != marker
     assert session.restore(key) == marker
+
+
+def test_data_key_response_restore_preserves_escaping_order_and_source_literals():
+    guard, _ = owners()
+    session = Session(b"synthetic-data-key-response-secret", "actor", "root")
+    original = 'quoted\\key\n' + '\u0418\u0432\u0430\u043d \u041f\u0435\u0442\u0440\u043e\u0432'
+    marker = session.token(original, "PER")
+    literal = session.prepare(marker)
+    state = SimpleNamespace(restore=session.restore)
+    payload = {"first": [{marker: {literal: marker}}, 7], "last": "ordinary"}
+    result = json.loads(guard._restore_text(json.dumps(payload, ensure_ascii=True), state), object_pairs_hook=list)
+    expected = {"first": [{original: {marker: original}}, 7], "last": "ordinary"}
+    assert result == json.loads(json.dumps(expected), object_pairs_hook=list)
+
+
+@pytest.mark.parametrize("case", ["foreign", "collision"])
+def test_data_key_response_restore_refuses_foreign_markers_and_key_collisions(case):
+    guard, _ = owners()
+    session = Session(b"synthetic-data-key-response-secret", "actor", "root")
+    original = "private key"
+    marker = session.token(original, "ORG")
+    if case == "foreign":
+        foreign = Session(b"foreign-data-key-response-secret", "other", "elsewhere")
+        payload = {foreign.token(original, "ORG"): "ordinary"}
+    else:
+        payload = {original: 1, marker: 2}
+    with pytest.raises(ContextUnavailable):
+        guard._restore_text(json.dumps(payload), SimpleNamespace(restore=session.restore))

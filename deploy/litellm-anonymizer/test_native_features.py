@@ -760,17 +760,144 @@ def test_task_result_enum_and_counts_require_the_bound_native_result(monkeypatch
             message = {"role": "user", "tool_call_id": call, "content": result}
         key = "messages" if api == "chat" else "input"
         data = {"model": "test", "litellm_logging_obj": request_owner(), key: [message], "tools": [tool]}
-        if origin != "bound":
+        if origin == "user":
             with pytest.raises(ContextUnavailable, match="машинном ключе"):
                 await guardrail.async_pre_call_hook(auth, DualCache(), data, "acompletion" if api == "chat" else "aresponses")
             return
         await guardrail.async_pre_call_hook(auth, DualCache(), data, "acompletion" if api == "chat" else "aresponses")
         final = json.loads(data[key][0]["content" if api == "chat" else "output"])
-        assert final["summary"] == summary
+        expected = summary if origin == "bound" else {private if k == "pending" else k: v for k, v in summary.items()}
+        assert final["summary"] == expected
         row, = final["tasks"]
-        assert row["status"] == "pending" and row["note"] == private
+        assert row["status"] == ("pending" if origin == "bound" else private) and row["note"] == private
         assert MARKER.fullmatch(row["content"]) and session.restore(row["content"]) == PERSON
         _release(data)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("api", ["chat", "responses"])
+@pytest.mark.parametrize("permission", ["none", "masked_office", "protocol_only"])
+def test_native_tool_output_json_keys_are_data_without_new_public_authority(api, permission):
+    async def run():
+        from proxy_fixture import fixture_auth
+
+        guard = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        if api == "responses":
+            auth.request_route = "/v1/responses"
+        scope = auth._fixture_anonymizer_scope
+        session, _ = guard.contexts.acquire(scope["actor_id"], scope["context_id"])
+        marker = session.token("issues", "ORG")
+        guard.contexts.release(scope["actor_id"], scope["context_id"], session)
+        payload = {"count": 1, "issues": [{"code": "example", "message": COMPANY, PERSON: [{'quoted\\\\key\\n' + COMPANY: "issues"}, 7]}],
+                   "last": "ordinary"}
+        text = json.dumps(payload, ensure_ascii=True)
+        if permission == "masked_office":
+            scope["trusted_inputs"] = {"inspect": {"kind": "masked_office", "file_id": "file1",
+                "source_sha256": "a" * 64, "text_sha256": hashlib.sha256(text.encode()).hexdigest()}}
+        tools = []
+        if permission == "protocol_only":
+            spec = {"name": "inspect_office_document", "parameters": {"type": "object", "properties": {
+                "command": {"enum": ["view"]}, "mode": {"enum": ["issues"]}}}}
+            tool = {"type": "function", "function": spec} if api == "chat" else {"type": "function", **spec}
+            tools.append(tool)
+            scope.update(protocol_calls={"inspect": {"name": spec["name"]}}, schema_roles={spec["name"]: {
+                "name": True, "public_schema": True, "schema_digest": fixture_auth.anonymizer_tool_digest(tool)}})
+        field = "content" if api == "chat" else "output"
+        message = ({"role": "tool", "tool_call_id": "inspect", field: text} if api == "chat" else
+                   {"type": "function_call_output", "call_id": "inspect", field: text})
+        prior = {"role": "user", "content": "Original question"}
+        after = {"role": "user", "content": "Continue"}
+        untouched = copy.deepcopy([prior, after])
+        data = {"model": "test", "litellm_logging_obj": request_owner(), "tools": tools,
+                "messages" if api == "chat" else "input": [prior, message, after]}
+        await guard.async_pre_call_hook(auth, DualCache(), data, "acompletion" if api == "chat" else "aresponses")
+        masked = json.loads(message[field])
+        assert list(masked) == ["count", marker, "last"]
+        assert PERSON not in message[field] and COMPANY not in message[field]
+        assert masked[marker][0]["message"] != COMPANY and masked[marker][0]["code"] == "example"
+        assert [prior, after] == untouched
+        if api == "chat":
+            response = ModelResponse(model="test", choices=[{"index": 0, "message": {
+                "role": "assistant", "content": message[field]}, "finish_reason": "stop"}])
+        else:
+            response = {"model": "test", "status": "completed", "error": None, "output": [{
+                "type": "message", "id": "answer", "role": "assistant",
+                "content": [{"type": "output_text", "text": message[field], "annotations": []}]}]}
+        raw = response.model_dump() if api == "chat" else copy.deepcopy(response)
+        served = await guard.async_post_call_success_hook(data=data, user_api_key_dict=auth, response=response)
+        content = served.choices[0].message.content if api == "chat" else served["output"][0]["content"][0]["text"]
+        assert json.loads(content, object_pairs_hook=list) == json.loads(text, object_pairs_hook=list)
+        assert (response.model_dump() if api == "chat" else response) == raw
+        _release(data)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("api", ["chat", "responses"])
+def test_same_json_key_in_native_function_arguments_stays_immutable(api):
+    async def run():
+        guard = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        scope = auth._fixture_anonymizer_scope
+        session, _ = guard.contexts.acquire(scope["actor_id"], scope["context_id"])
+        session.token("issues", "ORG")
+        guard.contexts.release(scope["actor_id"], scope["context_id"], session)
+        function = {"name": "inspect_office_document", "arguments": '{"count":1,"issues":[]}'}
+        message = ({"role": "assistant", "tool_calls": [{"type": "function", "id": "inspect", "function": function}]}
+                   if api == "chat" else {"type": "function_call", "call_id": "inspect", **function})
+        data = {"model": "test", "litellm_logging_obj": request_owner(),
+                "messages" if api == "chat" else "input": [message]}
+        with pytest.raises(ContextUnavailable):
+            await guard.async_pre_call_hook(auth, DualCache(), data, "acompletion" if api == "chat" else "aresponses")
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("api", ["chat", "responses"])
+@pytest.mark.parametrize("trusted", [False, True])
+def test_old_tool_value_receipt_does_not_admit_marker_keys(api, trusted):
+    async def run():
+        guard = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        scope = auth._fixture_anonymizer_scope
+        session, _ = guard.contexts.acquire(scope["actor_id"], scope["context_id"])
+        original = session.token(PERSON, "PER")
+        guard.contexts.release(scope["actor_id"], scope["context_id"], session)
+        text = json.dumps({original: original})
+        if trusted:
+            scope["trusted_inputs"] = {"inspect": {"kind": "masked_office", "file_id": "file1",
+                "source_sha256": "a" * 64, "text_sha256": hashlib.sha256(text.encode()).hexdigest()}}
+        field = "content" if api == "chat" else "output"
+        message = ({"role": "tool", "tool_call_id": "inspect", field: text} if api == "chat" else
+                   {"type": "function_call_output", "call_id": "inspect", field: text})
+        data = {"model": "test", "litellm_logging_obj": request_owner(),
+                "messages" if api == "chat" else "input": [message]}
+        await guard.async_pre_call_hook(auth, DualCache(), data, "acompletion" if api == "chat" else "aresponses")
+        key, = json.loads(message[field])
+        value = json.loads(message[field])[key]
+        assert MARKER.fullmatch(key)["kind"] == "LIT" and session.restore(key) == original
+        assert key != original and session.restore(key) != PERSON
+        if trusted:
+            assert value == original
+        else:
+            assert session.restore(value) == original
+        _release(data)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("api", ["chat", "responses"])
+@pytest.mark.parametrize("body", ['{"issues":1,"issues":2}', '{"issues":1,"\\u0069ssues":2}'])
+def test_native_tool_output_duplicate_decoded_keys_fail_without_writeback(api, body):
+    async def run():
+        guard = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        field = "content" if api == "chat" else "output"
+        message = ({"role": "tool", "tool_call_id": "inspect", field: body} if api == "chat" else
+                   {"type": "function_call_output", "call_id": "inspect", field: body})
+        data = {"model": "test", "litellm_logging_obj": request_owner(),
+                "messages" if api == "chat" else "input": [message]}
+        with pytest.raises(ContextUnavailable, match="JSON"):
+            await guard.async_pre_call_hook(auth, DualCache(), data, "acompletion" if api == "chat" else "aresponses")
+        assert message[field] == body
     asyncio.run(run())
 
 
