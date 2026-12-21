@@ -373,14 +373,23 @@ is an external source of adversarial-format examples, not a borrowed quality
 score or replacement for our gateway. No private benchmark exceptions or
 identity/inflection rules were imported.
 
-### Acceptance criteria confirmed by the quality owner
+### Current scope of acceptance
+
+The [21 December revision of #623](https://github.com/Kwentin3/corp-openweb-ui/issues/623)
+targets personal data, including sole proprietors and company representatives.
+Keep company-only details and commercial terms readable. A detector label
+alone cannot establish whom a value identifies. The existing candidate still
+recognizes a broader set. See the [technical scope](../../docs/commercial/internal/DATA_ANONYMIZATION_CONTEXT_2026-11-21.md)
+for current criteria and the distinction between detection and masking.
+
+### Historical acceptance criteria for the 2 December evaluation
 
 The owner confirmed these tolerances on 2026-12-02 before the final fresh-set
 run. They are acceptance criteria for the approved material, not a claimed
 corpus-wide SLA. Freeze source/fixture hashes and select the candidate before
 that run; do not use its failures to tune and rerun the same final set.
 
-| Area | Proposed criterion on approved fresh material |
+| Area | Original criterion on the December evaluation set |
 | --- | --- |
 | Explicitly labelled requisites and contacts | Every original value fully covered, including invalid checksums and agreed OCR confusables; exact restoration of every digit/character. A labelled wrong-checksum INN is not a negative example. |
 | Persons, organizations and complete address fields | At least 98% of values fully covered in letters/digits, no wholly missed person/company, and no remaining known `ИП` surname or apartment-number regression. Split spans separated only by whitespace are reported separately from exposed name letters. |
