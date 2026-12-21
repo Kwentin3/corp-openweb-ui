@@ -150,17 +150,18 @@ The existing auth owner rejects body/metadata/key/team guardrail opt-outs.
 production policy helper while substituting identity/DB; this is not production
 database end-to-end acceptance.
 
-## Source delivery and post-write rollback (15 December 2026)
+## Source delivery and post-write rollback (21 December 2026)
 
-The published source snapshot is
-`2d56d7756932e6e4bbe0755c85b9ab22806f3ff1`; the qualified reader floor for the
-native Research/Office change is `4c0fb7a1ae14460b4eb8f3622a63eec4acea96de`.
-The three changed runtime files below are identical at those commits. Git is the
-source artifact; use a detached checkout under the existing operator release
-directory. A separate bundle, installer or state manifest is unnecessary.
+The current source candidate is
+`9bf9f344b4de6434ff20197d205369c850f857f6`. The earlier 15 December snapshot
+`2d56d7756932e6e4bbe0755c85b9ab22806f3ff1` and qualified Research/Office reader
+floor `4c0fb7a1ae14460b4eb8f3622a63eec4acea96de` remain historical rollback
+references; they do not select the current candidate. Git is the source
+artifact; use a detached checkout under the existing operator release directory.
+A separate bundle, installer or state manifest is unnecessary.
 
 ```sh
-git worktree add --detach "$GOAL623_SOURCE_RELEASE" 2d56d7756932e6e4bbe0755c85b9ab22806f3ff1
+git worktree add --detach "$GOAL623_SOURCE_RELEASE" 9bf9f344b4de6434ff20197d205369c850f857f6
 git -C "$GOAL623_SOURCE_RELEASE" rev-parse HEAD
 ```
 
@@ -170,7 +171,13 @@ current owners. The existing deployment environment selects
 `ANONYMIZER_GATEWAY_MODULES_DIR=$GOAL623_SOURCE_RELEASE/deploy/litellm-anonymizer`
 and `EMPLOYEE_BUDGET_MODULES_DIR=$GOAL623_SOURCE_RELEASE/deploy/openwebui-budgets`.
 
-The retained qualification images are unchanged:
+For the 0.14.0 WebUI candidate, use the existing
+[native build profile](../openwebui-upgrade-0140/README.md) and its resulting
+immutable image identity. That image packages the reviewed 0.14 core adaptations;
+the shared budget/Guard modules remain the ordinary Compose binds below. The
+three `/qualification/...` codec aliases in the private HOME profile are not
+additional installation requirements. The following image table records the
+retained 0.12.2 qualification, not the 0.14 image selection:
 
 | Owner | Immutable image |
 | --- | --- |
@@ -188,7 +195,7 @@ and [`openwebui.anonymizer.compose.yml`](../../compose/openwebui.anonymizer.comp
 | --- | --- | --- |
 | `deploy/litellm-anonymizer/guardrail.py` | Gateway `/app/corporate_anonymizer.py` | Whole-result URL qualification, at least the 4c0 reader |
 | `deploy/openwebui-budgets/anonymizer_native.py` | WebUI `/app/backend/employee_budget_anonymizer_native.py` | Native result admission and exact issued-final→masked-source selection, at least the 4c0 reader |
-| `deploy/openwebui-budgets/provenance.py` | Gateway `/app/provenance.py` **and** WebUI `/app/backend/employee_budget_provenance.py` | One matching codec; both aliases must accept the new `research_fetch` trusted input |
+| `deploy/openwebui-budgets/provenance.py` | Gateway `/app/provenance.py` **and** WebUI `/app/backend/employee_budget_provenance.py` | One codec from the selected source release; both aliases accept `research_fetch` and CALL_AUDIENCE up to 512 KiB; other provenance audiences, receipts and opaque IDs remain 64 KiB |
 | `deploy/litellm-anonymizer/anonymizer_context.py` | Gateway/Office `/app/anonymizer_context.py`, WebUI `/app/backend/anonymizer_context.py` | Same grammar and authenticated v2 reader; unchanged from 7fec |
 
 The detector client, morphology module and `litellm_auth.py` also remain
@@ -552,8 +559,10 @@ packets, independently of warm RAM. Release the native history adapter and
 Session/guardrail reader-writer together. A pre-v2 worker cannot read v2; a
 rollback must retain a compatible reader for chats that have issued v2.
 
-The full Session and raw replay share the existing 4 MiB budget. JWT and receipt
-limits remain 64 KiB; the additional internal bulk is capped at 6 MiB. The server
+The full Session and raw replay share the existing 4 MiB budget. The signed
+CALL_AUDIENCE token is capped at 512 KiB; other provenance audiences, receipts
+and opaque IDs remain capped at 64 KiB. The additional internal bulk is capped
+at 6 MiB. The server
 selects this mode only for the saved personal response consumer, including the
 supported native internal-child binding. Unsaved API, service Tasks and the
 community inner loop do not acquire it. Legacy unbound opaque state is rejected

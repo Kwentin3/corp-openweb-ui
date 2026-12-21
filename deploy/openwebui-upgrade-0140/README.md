@@ -21,6 +21,13 @@ frontend. Continue fixes, PDF probe and corrected Brotli dependencies are native
 Retained media/context/status/response/web adaptations remain exact per-version
 packages. The previous 0.12.2 profile/assets are preserved for rollback.
 
+Budget/provenance and Guard modules are supplied separately through the existing
+read-only [budget](../../compose/openwebui.employee-budgets.compose.yml) and
+[anonymizer](../../compose/openwebui.anonymizer.compose.yml) overlays, selected from
+the same [source release](../litellm-anonymizer/README.md#source-delivery-and-post-write-rollback-21-december-2026).
+They are not baked into this WebUI image. The ordinary Compose targets provide
+the import aliases; private HOME qualification aliases are not required.
+
 Source-level checks do not qualify a built image or migrate saved data.
 GOAL623 owns the isolated build, backup/clone migration, source/UI binding,
 same-ID saved Research continuation, actual provider context and useful document
