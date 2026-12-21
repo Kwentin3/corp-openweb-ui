@@ -660,6 +660,26 @@ def test_saved_tool_key_origin_never_promotes_caller_or_unknown_data(monkeypatch
             raw = {"ЧастнаяКомпания": marker}
         elif case == "raw_value":
             raw = {"query": "query"}
+            raw_text = json.dumps(raw)
+            served = guardrail._arguments(raw_text, state, name=name)
+            guardrail._record_protocol(state, "unsafe", name, raw_text)
+            protected = {"query": state.session.token("query", "ORG")}
+            assert protected["query"] != "query"
+            assert state.scope["operations"][name]["operation"] == "research_search"
+            assert json.loads(served) == raw
+            assert state.protocol_calls == {"unsafe": {"name": name,
+                "arguments_sha256": fixture_auth.anonymizer_arguments_digest(protected)}}
+            producer = state.checkpoint_producer
+            cold = Session(b"test-server-secret-at-least-32-bytes", state.session.actor, state.session.context)
+            owned = cold.import_checkpoint(state.session.checkpoint(producer), producer)
+            replayed = cold.replay_arguments("unsafe", name, served, sources=owned)
+            assert json.loads(replayed) == protected
+            assert cold.values[protected["query"]] == "query"
+            assert cold.replay_arguments("unsafe", name, replayed, sources=owned) == replayed
+            with pytest.raises(ContextUnavailable):
+                cold.replay_arguments("unsafe", name, json.dumps({"query": "changed"}), sources=owned)
+            assert cold.replay_arguments("unsafe", name, served, sources=set()) is None
+            return
         elif case == "late_schema":
             state.tool_schemas["research"]["function"]["parameters"]["properties"]["query"]["type"] = "object"
         with pytest.raises(ContextUnavailable):
