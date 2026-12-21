@@ -153,7 +153,7 @@ database end-to-end acceptance.
 ## Source delivery and post-write rollback (21 December 2026)
 
 The current source candidate is
-`fd17b7952bd596f3dcb798bafe7a0ea97b57a6bb`. Saved tool intent uses the existing native masking batch.
+`3ab613a7eba85de8fcc022659fffd5f1adfa5eb1`. Saved tool intent uses the existing native masking batch.
 Complete PERSON Research privacy and release acceptance remain open in
 [GOAL #623](https://github.com/Kwentin3/corp-openweb-ui/issues/623).
 The earlier 15 December snapshot
@@ -164,7 +164,7 @@ artifact; use a detached checkout under the existing operator release directory.
 A separate bundle, installer or state manifest is unnecessary.
 
 ```sh
-git worktree add --detach "$GOAL623_SOURCE_RELEASE" fd17b7952bd596f3dcb798bafe7a0ea97b57a6bb
+git worktree add --detach "$GOAL623_SOURCE_RELEASE" 3ab613a7eba85de8fcc022659fffd5f1adfa5eb1
 git -C "$GOAL623_SOURCE_RELEASE" rev-parse HEAD
 ```
 
