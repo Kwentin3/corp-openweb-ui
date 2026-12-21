@@ -362,7 +362,11 @@ class CorporateAnonymizer(CustomGuardrail):
             session, scope, self.contexts, owner, auth_owner=configured_auth, auth=user_api_key_dict)
         owner._corp_anonymizer_request.api = "responses" if call_type in ("responses", "aresponses") else "chat"
         state = owner._corp_anonymizer_request
-        state.allow_raw_projection = state.api == "responses" and data.get("store") is False
+        # Native CC replays the supplied messages; store controls retention,
+        # not an implicit history chain or the bytes of visible arguments.
+        state.allow_raw_projection = (
+            call_type in ("completion", "acompletion") and isinstance(data.get("messages"), list)
+            or state.api == "responses" and data.get("store") is False)
         # Keep the already owner/digest-verified native public contract in this
         # request only. Caller schemas and header-only roles grant no key origin.
         state.tool_schemas = {name: copy.deepcopy(schemas[name])
@@ -582,7 +586,7 @@ class CorporateAnonymizer(CustomGuardrail):
                     CorporateAnonymizer._strings([saved], 0, raw_strings)
                     # A later fetch can make a previously public URL sensitive.
                     # Keep the current reversible projection, never change the signed source.
-                    if (state.allow_raw_projection and name == "fetch_url" and set(saved) == {"url"}
+                    if (state.api == "responses" and state.allow_raw_projection and name == "fetch_url" and set(saved) == {"url"}
                             and isinstance(saved["url"], str) and saved["url"] in protected_uris
                             and state.scope.get("protocol_calls", {}).get(call_id) == {
                                 "name": name, "arguments_sha256": state.auth_owner.anonymizer_arguments_digest(saved)}
@@ -1605,7 +1609,7 @@ class CorporateAnonymizer(CustomGuardrail):
                                   for marker in inventory]
         # Only the already visible selector can reach this local guide endpoint.
         # record_call still masks the saved replay independently of this dispatch.
-        if (operation == "office_skill" and state.checkpoint_producer is not None and state.allow_raw_projection
+        if (operation == "office_skill" and state.api == "responses" and state.checkpoint_producer is not None and state.allow_raw_projection
                 and isinstance(parsed, dict) and set(parsed) <= {"skill", "path"} and parsed.get("path") is None
                 and isinstance(parsed.get("skill"), str) and parsed["skill"].strip()
                 and not MARKER_LIKE.search(parsed["skill"])):
