@@ -321,6 +321,141 @@ class NativeProof:
         self.check('next turn did not rerun tool', self.effects == ['executed'])
         self.report['provider_payloads'].append({'label': 'next turn after SQL reload', 'payload': captured[0]})
 
+    async def stop_continue(self):
+        """Stop after a committed effect; continue the same saved answer ON."""
+        from open_webui import runs
+        from open_webui.models.models import Models, ModelForm
+        self.user = await self.Users.update_user_role_by_id(self.user.id, 'user')
+        self.check('Stop/Continue uses an ordinary owned-chat user', self.user is not None and self.user.role == 'user')
+        registered = await Models.insert_new_model(ModelForm(id=MODEL_ID, name=self.model['name'],
+            meta=self.model['info']['meta'], params={}), self.user.id)
+        self.check('native synthetic model is registered to its user', registered is not None and registered.user_id == self.user.id)
+        request = self.request(tool=True)
+        continued = self.request(tool=True)
+        call_id = identifier()
+        partial_text = 'ADMITTED_PARTIAL_623630'
+        partial_ready, continued_ready, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        owned_runs, completed_producers = [], []
+        stopped_metadata = None
+        closed = []
+        self.report['closed_iterators'].append({'label': 'stopped round2', 'closed': closed})
+
+        async def first(_request, body, user):
+            self.report['provider_payloads'].append({'label': 'stop round1', 'payload': copy.deepcopy(body)})
+            wire = chunk({'tool_calls': [{'index': 0, 'id': call_id, 'type': 'function',
+                'function': {'name': 'synthetic_artifact', 'arguments': '{}'}}]},
+                provider_specific_fields={'corporate_anonymizer_receipt': _request.state.fixture_receipt})
+            return await self.response([wire, 'data: [DONE]\n\n'], 'stop round1',
+                receipt=_request.state.fixture_receipt, finish_reason='tool_calls')
+
+        async def second(_request, body, user, **kwargs):
+            nonlocal stopped_metadata
+            from starlette.responses import StreamingResponse
+            from starlette.background import BackgroundTask
+            stopped_metadata = body['metadata']
+            saved = await self.Chats.get_message_by_id_and_message_id(self.chat, self.answer)
+            self.check('tool result committed before stopped round2', saved.get('done') is False and any(
+                i.get('type') == 'function_call_output' and i.get('call_id') == call_id for i in saved.get('output', [])))
+            self.report['provider_payloads'].append({'label': 'stopped round2', 'payload': copy.deepcopy(body)})
+            wire = chunk({'content': partial_text}, provider_specific_fields={
+                'corporate_anonymizer_receipt': _request.state.fixture_receipt})
+            async def partial():
+                try:
+                    yield 'data: ' + json.dumps(wire) + '\n\n'
+                    partial_ready.set()
+                    await release.wait()  # No terminal or EOF before the native Stop.
+                finally:
+                    closed.append(True)
+            async def background():
+                self.report['backgrounds'].append('stopped round2')
+            return StreamingResponse(partial(), media_type='text/event-stream', background=BackgroundTask(background))
+
+        async def continuation(_request, body, user):
+            self.report['provider_payloads'].append({'label': 'same-id Continue ON', 'payload': copy.deepcopy(body)})
+            saved = await self.Chats.get_message_by_id_and_message_id(self.chat, self.answer)
+            self.check('native Continue clears error and marks same answer running', saved.get('done') is False
+                and saved.get('error') is None and saved.get('id') == self.answer)
+            producer = _request.state._corp_anonymizer_native_producers[id(body['metadata'])]
+            self.check('Continue has no inherited response or terminal admission', not producer.get('response_accepted', False)
+                and not producer.get('terminal_accepted', False))
+            messages = body['messages']
+            self.check('Continue reconstructs the committed tool pair and admitted partial', any(
+                m.get('role') == 'assistant' and any(t.get('id') == call_id for t in m.get('tool_calls', [])) for m in messages)
+                and any(m.get('role') == 'tool' and m.get('tool_call_id') == call_id and str(self.artifact) in json.dumps(m)
+                    for m in messages) and partial_text in json.dumps(messages), messages=messages)
+            continued_ready.set()
+            await release.wait()
+            return await self.response([chunk({'content': 'CONTINUED_SAFE'}, provider_specific_fields={
+                'corporate_anonymizer_receipt': _request.state.fixture_receipt}), 'data: [DONE]\n\n'],
+                'same-id Continue ON', receipt=_request.state.fixture_receipt)
+
+        native_filter = self.mw.provider_response_filter_handler
+        async def observe_completion(*args, **kwargs):
+            result = await native_filter(*args, **kwargs)
+            if kwargs.get('filter_type') == 'provider_response_complete':
+                completed_producers.append(args[2].state.fixture_issued[-1]['call_id'])
+            return result
+
+        try:
+            with patch.object(self.main, 'chat_completion_handler', first), \
+                 patch.object(self.mw, 'generate_chat_completion', second), \
+                 patch.object(self.mw, 'provider_response_filter_handler', observe_completion):
+                started = await self.main.chat_completion(request, self.body(session_id='synthetic-stop-continue'), self.user)
+                owned_runs.extend(started['run_ids'])
+                self.check('native saved-chat route started one run', len(owned_runs) == 1)
+                stopped_task = runs.runs[owned_runs[0]]
+                await asyncio.wait_for(partial_ready.wait(), timeout=20)
+                producer = request.state._corp_anonymizer_native_producers[id(stopped_metadata)]
+                self.check('stopped round has no successful terminal', not producer.get('terminal_accepted', False))
+                stopped = await asyncio.wait_for(
+                    self.main.cancel_runs_by_chat_id_endpoint(request, self.chat, self.user), timeout=20)
+                self.check('native Stop completed cancellation', stopped['status'] is True
+                    and stopped_task.done() and stopped_task.cancelled())
+                saved = await self.Chats.get_message_by_id_and_message_id(self.chat, self.answer)
+                self.check('Stop saved admitted partial and completed tool output', saved.get('done') is True
+                    and not saved.get('error') and partial_text in json.dumps(saved.get('output', [])) and any(
+                        i.get('type') == 'function_call_output' and i.get('call_id') == call_id for i in saved.get('output', [])))
+                self.check('Stop marks the interrupted message incomplete', any(
+                    i.get('type') == 'message' and i.get('status') == 'incomplete' and partial_text in json.dumps(i)
+                    for i in saved.get('output', [])))
+                reloaded = await self.Chats.get_chat_by_id(self.chat)
+                reloaded_message = reloaded.chat['history']['messages'][self.answer]
+                self.check('native SQL-backed chat reload retained same answer and result', reloaded_message.get('done') is True
+                    and call_id in json.dumps(reloaded_message) and partial_text in json.dumps(reloaded_message)
+                    and str(self.artifact) in json.dumps(reloaded_message))
+                self.check('native Stop removed its run and stream', not await runs.list_run_ids_by_item_id(None, self.chat)
+                    and owned_runs[0] not in runs.response_streams)
+                with patch.object(self.main, 'chat_completion_handler', continuation):
+                    resumed = await self.main.chat_completion(continued,
+                        self.body(session_id='synthetic-stop-continue', assistant_message_id=self.answer), self.user)
+                    owned_runs.extend(resumed['run_ids'])
+                    self.check('same-id Continue starts a distinct native run', len(resumed['run_ids']) == 1
+                        and resumed['run_ids'][0] != started['run_ids'][0])
+                    continued_task = runs.runs[resumed['run_ids'][0]]
+                    await asyncio.wait_for(continued_ready.wait(), timeout=20)
+                    release.set()
+                    await asyncio.wait_for(asyncio.shield(continued_task), timeout=20)
+                final = await self.Chats.get_message_by_id_and_message_id(self.chat, self.answer)
+                issued = request.state.fixture_issued + continued.state.fixture_issued
+                self.check('both requests remained ON with three distinct producers', request.state.fixture_protected
+                    and continued.state.fixture_protected and len(issued) == 3 and len({x['call_id'] for x in issued}) == 3)
+                self.check('EOF admission belongs only to finished rounds', completed_producers == [issued[0]['call_id'], issued[2]['call_id']])
+                self.check('Continue finished the same saved answer', final.get('done') is True and final.get('error') is None
+                    and 'CONTINUED_SAFE' in json.dumps(final.get('output', [])) and call_id in json.dumps(final.get('output', [])))
+                self.check('acknowledged effect was not replayed and artifact is unchanged', self.effects == ['executed']
+                    and self.artifact.read_text() == 'Synthetic immutable artifact result 623630.')
+                self.check('each native response closed once', closed == [True]
+                    and all(self.report['backgrounds'].count(label) == 1 for label in ('stop round1', 'stopped round2', 'same-id Continue ON')))
+                self.check('Continue left no native run or response stream', not await runs.list_run_ids_by_item_id(None, self.chat)
+                    and all(run_id not in runs.response_streams for run_id in owned_runs))
+                self.report['stop_continue'] = {'stopped_message': saved, 'continued_message': final,
+                    'run_ids': owned_runs, 'completed_producers': completed_producers, 'artifact_sha256': digest(self.artifact.read_bytes())}
+        finally:
+            release.set()
+            for run_id in owned_runs:
+                if run_id in runs.runs:
+                    await runs.stop_run(None, run_id)
+
     async def guarded_tool_cases(self):
         from open_webui.models.chats import ChatForm
         from open_webui.models.functions import Functions
@@ -401,6 +536,7 @@ class NativeProof:
         await self.prepare()
         for phase in self.phases:
             await {'scope': self.scope_and_representation, 'history': self.main_history,
+                   'stop_continue': self.stop_continue,
                    'guarded': self.guarded_tool_cases, 'transport': self.transport_cleanup,
                    'legacy': self.legacy_checkpoint, 'legacy_refusal': self.legacy_refusal, 'scope_remaining': self.remaining_scope,
                    'nonstream': self.nonstream_receipt_storage_failure}[phase]()
