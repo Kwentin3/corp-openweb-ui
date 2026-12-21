@@ -153,7 +153,7 @@ database end-to-end acceptance.
 ## Source delivery and post-write rollback (21 December 2026)
 
 The current source candidate is
-`21330341ca25aad793632de48a0b29de55b02847`. Saved tool intent uses the existing native masking batch.
+`fd17b7952bd596f3dcb798bafe7a0ea97b57a6bb`. Saved tool intent uses the existing native masking batch.
 Complete PERSON Research privacy and release acceptance remain open in
 [GOAL #623](https://github.com/Kwentin3/corp-openweb-ui/issues/623).
 The earlier 15 December snapshot
@@ -164,7 +164,7 @@ artifact; use a detached checkout under the existing operator release directory.
 A separate bundle, installer or state manifest is unnecessary.
 
 ```sh
-git worktree add --detach "$GOAL623_SOURCE_RELEASE" 21330341ca25aad793632de48a0b29de55b02847
+git worktree add --detach "$GOAL623_SOURCE_RELEASE" fd17b7952bd596f3dcb798bafe7a0ea97b57a6bb
 git -C "$GOAL623_SOURCE_RELEASE" rev-parse HEAD
 ```
 
@@ -536,11 +536,12 @@ call source with a matching prepared argument digest. No new endpoint, database
 or recovery service is introduced.
 
 Arguments needing no known-value replacement retain their exact provider bytes.
-For saved Responses with explicit `store=False` and no opaque input/output,
-Session can apply its existing known-value masking before retaining a new call;
-the protocol receipt binds that protected source. Existing case/type markers,
-attested keys and finite schema literals keep their established meaning.
-Untrusted sensitive keys still refuse. Chat Completions and opaque state require
+For ordinary Chat Completions with explicit `messages` and no opaque input/output,
+Session can mask visible saved arguments independently of `store`; storage flags
+are forwarded unchanged. Responses projection requires explicit `store=False`
+and no opaque input/output. The protocol receipt binds the protected source.
+Existing case/type markers, attested keys and finite schema literals keep their
+established meaning. Untrusted sensitive keys still refuse. Opaque state requires
 exact raw arguments; opaque output arriving after projection also refuses.
 Previously signed call sources and checkpoints are never rewritten.
 
