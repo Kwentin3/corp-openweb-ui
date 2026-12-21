@@ -1095,7 +1095,7 @@ class CorporateAnonymizer(CustomGuardrail):
         if isinstance(value, str) or type(value) in (int, float):
             machine = (machine_value or key in (schema_roles or {}).get(id(container), {}).get("machine_values", ())
                        or schema and key in ("name", "type", "$ref", "format", "model", "role", "id", "call_id", "tool_call_id", "item_id", "previous_response_id"))
-            slots.append((container, key, str(value), True if machine else "protocol" if protocol else "trusted" if trusted else False, context, "text"))
+            slots.append((container, key, str(value), True if machine else "protocol" if protocol else "replay" if trusted == "replay" else "trusted" if trusted else False, context, "text"))
         elif isinstance(value, list):
             role = (schema_roles or {}).get(id(value), {})
             for index in range(len(value)):
@@ -1177,7 +1177,10 @@ class CorporateAnonymizer(CustomGuardrail):
                     and _get(message, "role") in (None, "assistant") and content_index is None):
                 identifier, name = _get(message, "call_id"), _get(message, "name")
                 if name and (calls.get(identifier, {}).get("name") == name
-                             or preloads.get(identifier, {}).get("name") == name):
+                             or preloads.get(identifier, {}).get("name") == name
+                             or state.scope.get("saved_checkpoint") is True):
+                    # _saved_call_slots admitted every saved native call before
+                    # extraction, even when its old tool is no longer advertised.
                     trusted[index] = {"kind": "arguments", "name": name, "call_id": identifier}
                 continue
             identifier = _get(message, "call_id") if _get(message, "type") == "function_call_output" else _get(message, "tool_call_id")
@@ -1516,7 +1519,10 @@ class CorporateAnonymizer(CustomGuardrail):
             for container, key in carriers:
                 text_fields.setdefault(id(container), set()).add(key)
             arguments.extend(encoded_tasks)
-        self._strings(holder, 0, slots, trusted=trusted, json_context=True,
+        # Authenticated raw intent already contains issued markers. Preserve
+        # that origin while its unmarked values receive normal DATA protection.
+        replay = call_id and state.scope.get("saved_checkpoint") is True
+        self._strings(holder, 0, slots, trusted="replay" if replay else trusted, json_context=True,
                       text_fields=text_fields, content_json=content_json, schema_roles=roles,
                       data_keys=data_keys, annotation_objects=annotation_objects)
 
@@ -1962,7 +1968,7 @@ class CorporateAnonymizer(CustomGuardrail):
                 value = container[key] if isinstance(container, list) else _get(container, key)
                 numeric_types.append("jint" if type(value) is int else "jfloat" if type(value) is float else None)
             masked = await self._mask_many(originals, state, protocol=[
-                index for index, slot in enumerate(slots) if slot[3] in ("protocol", "trusted")],
+                index for index, slot in enumerate(slots) if slot[3] in ("protocol", "trusted", "replay")],
                 contexts=[slot[4] for slot in slots], source_kinds=[slot[5] for slot in slots], numeric_types=numeric_types)
             for (container, key, original, protected, context, kind), changed in zip(slots, masked):
                 if protected in (True, "protocol") and original != changed:
@@ -1970,7 +1976,7 @@ class CorporateAnonymizer(CustomGuardrail):
                         raise ContextUnavailable("Подписанная история провайдера содержит исходные данные; требуется точное защищённое состояние, отправка остановлена.")
                     raise ContextUnavailable("Чувствительные данные в машинном ключе/идентификаторе схемы; отправка остановлена.")
                 current = container[key] if isinstance(container, list) else _get(container, key)
-                if protected is False and kind in ("text", "json_key") and isinstance(current, str):
+                if protected in (False, "replay") and kind in ("text", "json_key") and isinstance(current, str):
                     # All detector batches have now populated this same Session.
                     # Actual JSON fields keep the Detector decision for finite numeric text too.
                     field_number = False
