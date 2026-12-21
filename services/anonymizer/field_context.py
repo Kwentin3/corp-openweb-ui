@@ -633,6 +633,13 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                     (f.kind in {"SENSITIVE", "BANK_CONTEXT"} and f.entity != cell.entity)
                     for f in children) or min(f.end for f in children) <= max(f.start for f in children)):
                 fields[index] = Field("BOUNDARY", cell.start, cell.end, cell.start)
+                # The column can still declare its opening scalar when the
+                # independent captions begin on later logical lines.
+                first_break = view.index("\n")
+                opening_end = len(view[:first_break].rstrip())
+                if cell.kind != "BOUNDARY" and opening_end and all(f.header > first_break for f in children):
+                    fields.append(Field(cell.kind, cell.start, cell.start + opening_end,
+                                        cell.start, cell.entity, cell.declared))
             else:
                 children = []
         if cell.kind == "BOUNDARY" and not children:

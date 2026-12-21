@@ -1969,6 +1969,20 @@ class SourceFieldTest(unittest.TestCase):
         wrapped_address = "654321, г. Киров,<br>ул. Учебная, д. 42"
         self.assert_span(f"| Адрес | {wrapped_address} |", "LOCATION", wrapped_address)
 
+        # A subsequent signed value does not erase the column's declaration
+        # of an otherwise unlabelled opening scalar.
+        for heading, entity, value in (("Покупатель", "ORGANIZATION", "ООО УЧЕБНЫЙ АТЛАС"),
+                                       ("Адрес", "LOCATION", address)):
+            text = f"| {heading} | {value}<br>Требуется сверка<br>Р/с: {account} |"
+            with self.subTest(heading=heading):
+                hits = self.analyze(text)
+                for kind, expected in ((entity, value), ("BANK_ACCOUNT_RF", account)):
+                    self.assertTrue(any(r.entity_type == kind and text[r.start:r.end] == expected for r in hits),
+                                    (kind, expected))
+                masked = self.actual_mask(text, hits)
+                self.assertIn("Требуется сверка", masked)
+                self.assertIn("Р/с:", masked)
+
         # The plain-cell address completion must stop before an independent
         # signed value in a compound cell, even without a native person/company.
         text = f"| Покупатель | {address}<br>Р/с: {account}<br>Требуется сверка |"
