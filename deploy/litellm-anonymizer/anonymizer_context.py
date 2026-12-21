@@ -38,6 +38,15 @@ def kind_for(entity):
             "CREDIT_CARD": "CRD", "LITERAL": "LIT"}.get(entity, "DAT")
 
 
+def _known_literal_pattern(values):
+    """Match exact source values, longest first, at their word boundaries."""
+    return re.compile("|".join(
+        (r"(?<!\w)" if value[0].isalnum() else "") + re.escape(value)
+        + (r"(?!\w)" if value[-1].isalnum() else "")
+        for value in sorted(values, key=len, reverse=True) if value
+    ))
+
+
 class Session:
     def __init__(self, secret, actor, context, reserve=None):
         self.actor, self.context = actor, context
@@ -141,11 +150,7 @@ class Session:
                             kinds.setdefault(name, set()).add("ORG")
             if not kinds:
                 return []
-            pattern = re.compile("|".join(
-                (r"(?<!\w)" if value[0].isalnum() else "") + re.escape(value)
-                + (r"(?!\w)" if value[-1].isalnum() else "")
-                for value in sorted(kinds, key=len, reverse=True)
-            ))
+            pattern = _known_literal_pattern(kinds)
             grouped = {}
             for text in texts:
                 for match in pattern.finditer(text):
@@ -167,11 +172,7 @@ class Session:
             if not candidates:
                 return text
             if self._pattern is None:
-                self._pattern = re.compile("|".join(
-                    (r"(?<!\w)" if value[0].isalnum() else "") + re.escape(value)
-                    + (r"(?!\w)" if value[-1].isalnum() else "")
-                    for value in sorted(candidates, key=len, reverse=True) if value
-                ))
+                self._pattern = _known_literal_pattern(candidates)
             # Only prepared, freshly masked source scalars may resolve a repeat
             # through their own issued occurrence. Other callers still need
             # exact original protocol when the inverse mapping is ambiguous.
