@@ -833,7 +833,17 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                         or not re.fullmatch(r"[A-ZА-ЯЁ]{2,}(?:[-/.][A-ZА-ЯЁ]{2,})+", value)):
                     continue
             if start < end:
-                fields.append(Field(kind, start, end, line.start() + header.start(), entity, declared))
+                field_header = line.start() + header.start()
+                # An explicitly declared empty address parent still owns the
+                # value of its immediately following bare address introducer.
+                if kind == "LOCATION" and header.re is ADDRESS_SLOT and ":" not in header.group() and pos:
+                    parent = headers[pos - 1]
+                    if (parent.re is HEADER and _kind(parent.group("label")) == "LOCATION"
+                            and not body[parent.end():header.start()].strip()
+                            and (_starts_field(text, line.start() + parent.start(), sentences)
+                                 or re.fullmatch(CITY, parent.group("label"), re.I))):
+                        field_header = line.start() + parent.start()
+                fields.append(Field(kind, start, end, field_header, entity, declared))
 
     # A label-looking fragment inside an explicitly typed value cannot make
     # that value public. Keep one field owner, including multiline declarations.
@@ -1317,6 +1327,17 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
             if result.entity_type == "LOCATION" and owner == "SignedFieldRecognizer":
                 meaningful = {i for i in range(result.start, result.end) if text[i].isalnum()}
                 if meaningful and meaningful <= emails:
+                    continue
+                # A bare introducer needs native address evidence before it
+                # can extend masking over the complete signed field.
+                bare_field = next((f for f in fields if f.kind == "LOCATION" and f.declared
+                    and f.start <= result.start < result.end <= f.end
+                    and (caption := ADDRESS_SLOT.match(text, f.header, f.start)) is not None
+                    and ":" not in caption.group()), None)
+                explicit_location_context = context and len(context) == 1 and (
+                    _CONTEXT_FIELDS.get(context[0].strip().casefold(), (None, None))[0] == "LOCATION")
+                if bare_field is not None and not explicit_location_context and not any(
+                        bare_field.start <= p.start < p.end <= bare_field.end for p in address_parts):
                     continue
                 # Razdel may treat a terminal building letter as a person's
                 # initial and retain the next sentence. Resolve only that

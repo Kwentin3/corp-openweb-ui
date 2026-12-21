@@ -2290,6 +2290,48 @@ class SourceSemanticBoundaryTest(unittest.TestCase):
                 self.assertEqual((broad.start, broad.end, broad.entity_type, broad.score),
                                  (0, len(text), "PERSON", .73))
 
+    def test_bare_address_without_native_parts_drops_only_signed_prose(self):
+        value = "ответственного подразделения после согласования графика"
+        text = f"Документы направить по адресу {value}."
+        broad = self.native(text, value, owner="SignedFieldRecognizer")
+        native = self.native(text, "подразделения")
+        before = (native.start, native.end, native.entity_type, native.score)
+        output = SourceFieldContextEnhancer().enhance_using_context(
+            text, [broad, native], None, [])
+        self.assertEqual(output, [native])
+        self.assertEqual((native.start, native.end, native.entity_type, native.score), before)
+
+        broad = self.native(text, value, owner="SignedFieldRecognizer")
+        known = self.native(text, value, "LITERAL", "KnownSession0")
+        known_before = (known.start, known.end, known.entity_type, known.score)
+        output = SourceFieldContextEnhancer().enhance_using_context(
+            text, [broad, native, known], None, [])
+        self.assertEqual(output, [native, known])
+        self.assertEqual((native.start, native.end, native.entity_type, native.score), before)
+        self.assertEqual((known.start, known.end, known.entity_type, known.score), known_before)
+
+        broad = self.native(text, value, owner="SignedFieldRecognizer")
+        output = SourceFieldContextEnhancer().enhance_using_context(
+            text, [broad, native], None, [], context=["registered_address_ref"])
+        self.assertEqual(output, [native])
+
+    def test_explicit_location_context_preserves_bare_value_without_native_parts(self):
+        from presidio_analyzer import RecognizerRegistry
+
+        registry = RecognizerRegistry(supported_languages=["ru"])
+        registry.add_recognizer(SignedFieldRecognizer())
+        analyzer = AnalyzerEngine(registry=registry, supported_languages=["ru"],
+            nlp_engine=NoOpNlpEngine(models=[{"lang_code": "ru", "model_name": ""}]),
+            context_aware_enhancer=SourceFieldContextEnhancer())
+        value = "Тихая поляна"
+        for text, context in ((f"по адресу {value}", ["registered_address"]),
+                              (f"Адрес: по адресу {value}", [])):
+            with self.subTest(text=text, context=context):
+                start = text.index(value)
+                output = analyzer.analyze(text=text, language="ru", context=context)
+                self.assertTrue(any(r.entity_type == "LOCATION" and
+                                    (r.start, r.end) == (start, start + len(value)) for r in output))
+
     def test_address_role_qualifier_ends_at_colon_before_the_value(self):
         address = "654321, г. Киров, ул. Учебная, д. 42"
         for heading in ("по адресу заказчика:", "по адресу получателя :",
