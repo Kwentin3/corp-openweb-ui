@@ -510,6 +510,8 @@ class CorporateAnonymizer(CustomGuardrail):
                                 function["name"], raw, raw, allow_projection=False)
                         state.protocol_calls[call_id] = dict(native)
                     if raw is not None:
+                        # Legacy source proofs do not establish unique keys.
+                        _json_text_parts(raw)
                         slots.append((field, index, offset, call_id, function.get("name"), raw))
                     elif state.scope.get("saved_checkpoint") is True:
                         raise ContextUnavailable("Нет проверенного raw источника прежнего вызова; история сохранена, запрос модели не отправлен.")

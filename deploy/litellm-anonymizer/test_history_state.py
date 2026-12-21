@@ -24,11 +24,14 @@ SECRET = "test-server-secret-at-least-32-bytes"
     ("responses", False, False), ("responses", True, False), ("responses", None, False),
     ("chat", False, False), ("responses", False, True),
 ])
-@pytest.mark.parametrize("private,entity,known", [
-    ("Alice Teston", "PERSON", False), ("contact@example.test", "EMAIL_ADDRESS", False),
-    ("Alice Teston", None, True), ("public query", None, False),
+@pytest.mark.parametrize("private,entity,known,duplicate", [
+    ("Alice Teston", "PERSON", False, None), ("contact@example.test", "EMAIL_ADDRESS", False, None),
+    ("Alice Teston", None, True, None), ("public query", None, False, None),
+    ("contact@example.test", None, False, "root"),
+    ("contact@example.test", None, False, "escaped"),
+    ("contact@example.test", None, False, "nested"),
 ])
-def test_saved_call_intent_is_scanned_before_replay(monkeypatch, warm, api, store, opaque, private, entity, known):
+def test_saved_call_intent_is_scanned_before_replay(monkeypatch, warm, api, store, opaque, private, entity, known, duplicate):
     async def run():
         from pathlib import Path
         from litellm.proxy.types_utils.utils import get_instance_fn
@@ -53,7 +56,13 @@ def test_saved_call_intent_is_scanned_before_replay(monkeypatch, warm, api, stor
         producer = {"call_id": "prior", "model": "test", "chat_id": root, "message_id": "answer-1"}
         source = Session(SECRET.encode(), actor, root)
         raw = '{\n  "query": ' + json.dumps("Find " + private) + '\n}'
-        served = json.dumps({"query": "Find " + private})
+        if duplicate:
+            if duplicate == "nested":
+                raw = '{"query":{"value":' + json.dumps(private) + ',"value":"public query"}}'
+            else:
+                second_key = '"query"' if duplicate == "root" else '"qu\\u0065ry"'
+                raw = '{"query":' + json.dumps(private) + ',' + second_key + ':"public query"}'
+        served = json.dumps(json.loads(raw))
         source.record_call(producer, "prior-call", "search_web", raw, served)
         if known:
             source.token(private, "PERSON")
@@ -87,6 +96,12 @@ def test_saved_call_intent_is_scanned_before_replay(monkeypatch, warm, api, stor
         if opaque:
             data[key].append(hidden)
         try:
+            if duplicate:
+                with pytest.raises(ContextUnavailable, match="Повторяющийся ключ JSON"):
+                    await guard.async_pre_call_hook(auth, DualCache(), data,
+                        "acompletion" if api == "chat" else "aresponses")
+                assert not hasattr(owner, "_corp_anonymizer_request")
+                return
             if (entity or known) and not (api == "responses" and store is False and not opaque):
                 with pytest.raises(ContextUnavailable, match="исходное значение"):
                     await guard.async_pre_call_hook(auth, DualCache(), data,
