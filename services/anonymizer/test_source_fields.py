@@ -1944,6 +1944,41 @@ class SourceFieldTest(unittest.TestCase):
         SourceFieldContextEnhancer().enhance_using_context(text, [*parts, person], None, [])
         self.assertEqual(parts[-1].end, text.index("г. Киров") + len("г. Киров"))
 
+    def test_multiline_table_compound_values_keep_signed_children_and_scalar_columns(self):
+        company = "ООО «Учебный Атлас»"
+        address = "654321, г. Киров, ул. Учебная, д. 42"
+        account = "40702810987654321098"
+        compound = f"{company}<br>Юридический адрес: {address}<BR />Р/с:<br />{account}<br>Требуется сверка"
+        scalar = "ООО «Учебная мастерская»<br>(филиал)"
+        morph = next(r.morph for r in self.analyzer.registry.recognizers if r.name == "NatashaAddressRecognizer")
+        for text in (f"| Покупатель | {compound} |\n| Продавец | {scalar} |",
+                     f"| Покупатель | Продавец |\n| {compound} | {scalar} |"):
+            with self.subTest(text=text):
+                fields = source_fields(text, morph)
+                self.assertTrue(any(f.kind == "BOUNDARY" and text[f.start:f.end] == compound for f in fields))
+                self.assertFalse(any(f.kind == "ORGANIZATION" and text[f.start:f.end] == compound for f in fields))
+                hits = self.analyze(text)
+                for entity, value in (("ORGANIZATION", company), ("LOCATION", address),
+                                      ("BANK_ACCOUNT_RF", account), ("ORGANIZATION", scalar)):
+                    self.assertTrue(any(r.entity_type == entity and text[r.start:r.end] == value for r in hits),
+                                    (entity, value))
+                masked = self.actual_mask(text, hits)
+                for ordinary in ("Юридический адрес:", "Р/с:", "Требуется сверка"):
+                    self.assertIn(ordinary, masked)
+
+        wrapped_address = "654321, г. Киров,<br>ул. Учебная, д. 42"
+        self.assert_span(f"| Адрес | {wrapped_address} |", "LOCATION", wrapped_address)
+
+        # The plain-cell address completion must stop before an independent
+        # signed value in a compound cell, even without a native person/company.
+        text = f"| Покупатель | {address}<br>Р/с: {account}<br>Требуется сверка |"
+        owner = {RecognizerResult.RECOGNIZER_NAME_KEY: "NatashaAddressRecognizer"}
+        parts = [RecognizerResult("LOCATION", text.index(value), text.index(value) + len(value), .8,
+                                 recognition_metadata=owner)
+                 for value in ("654321", "г. Киров", "д. 42")]
+        SourceFieldContextEnhancer().enhance_using_context(text, parts, None, [])
+        self.assertEqual(parts[-1].end, text.index("д. 42") + len("д. 42"))
+
 
     def test_key_value_geometry_uses_shared_qualified_role_and_exact_raw_bounds(self):
         for separator in ("|", "\t"):

@@ -377,6 +377,7 @@ def _identifier_fields(text, lines, fields, morph):
 
 
 _ORDINARY_COLUMNS = {'№', "артикул", "кол-во", "количество", "цена", "цена, руб.", "сумма", "сумма, руб.", "роль"}
+TABLE_BREAK = re.compile(r"<br[ \t]*/?[ \t]*>", re.I)
 
 
 def _column_kind(label):
@@ -613,15 +614,33 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
     # decisions run in their existing owners, on each caller's separate list.
     lines = list(re.finditer(r"[^\n]*(?:\n|$)", text))
     fields, table_rows = _table_fields(lines)
-    # Untyped physical cells retain their native bounds. Reuse the same signed
-    # numeric grammar locally; the column itself declares no sensitive type.
-    for cell in tuple(fields):
-        if cell.kind == 'BOUNDARY':
-            for field in source_fields(text[cell.start:cell.end], morph):
-                if field.kind == 'SENSITIVE':
-                    fields.append(Field(field.kind, cell.start + field.start,
-                                        cell.start + field.end, cell.start + field.header,
-                                        field.entity, field.declared))
+    for index, cell in enumerate(tuple(fields)):
+        if cell.kind == "HEADER":
+            continue
+        value = text[cell.start:cell.end]
+        # An explicit Markdown cell break supplies a logical line boundary.
+        # A local view preserves every coordinate, including next-line values.
+        view = TABLE_BREAK.sub(lambda match: " " * (len(match.group()) - 1) + "\n", value)
+        children = []
+        if view != value:
+            children = [f for f in source_fields(view, morph)
+                        if f.kind in {"PERSON", "ORGANIZATION", "LOCATION", "SENSITIVE", "BANK_CONTEXT"}
+                        and (f.header < f.start or f.declared)
+                        and (f.kind != "LOCATION" or _declared_location(view, f))]
+            # A wrapped scalar keeps its column type. Independently signed
+            # different types or disjoint values establish a compound cell.
+            if children and (any(f.kind != cell.kind or
+                    (f.kind in {"SENSITIVE", "BANK_CONTEXT"} and f.entity != cell.entity)
+                    for f in children) or min(f.end for f in children) <= max(f.start for f in children)):
+                fields[index] = Field("BOUNDARY", cell.start, cell.end, cell.start)
+            else:
+                children = []
+        if cell.kind == "BOUNDARY" and not children:
+            # Reuse the existing numeric grammar for ordinary untyped cells.
+            children = [f for f in source_fields(value, morph) if f.kind == "SENSITIVE"]
+        for f in children:
+            fields.append(Field(f.kind, cell.start + f.start, cell.start + f.end,
+                                cell.start + f.header, f.entity, f.declared or f.kind == "LOCATION"))
     sentences = list(sentenize(text))
     for index, line in enumerate(lines):
         body = line.group().rstrip("\r\n")
@@ -1285,6 +1304,13 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
         # value prevents completion; adjacent columns are never included.
         for field in fields:
             if field.kind != "BOUNDARY" or field.header != field.start:
+                continue
+            # A logical multiline cell with independent signed values owns
+            # more than an address. Its original bounds still clip crossings.
+            if TABLE_BREAK.search(text[field.start:field.end]) and any(
+                    child.kind in {"PERSON", "ORGANIZATION", "LOCATION", "SENSITIVE", "BANK_CONTEXT"}
+                    and field.start <= child.header <= child.start < child.end <= field.end
+                    for child in fields):
                 continue
             parts = [r for r in address_parts if field.start <= r.start < r.end <= field.end]
             if len(parts) < 2 or min(r.start for r in parts) != field.start:
