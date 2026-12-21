@@ -1488,7 +1488,7 @@ class CorporateAnonymizer(CustomGuardrail):
         visit(function.get("parameters"), value, ())
         return literals
 
-    def _argument_strings(self, holder, slots, state, name, arguments, content_json, *, call_id=None, trusted=False, result=False, data_keys=False, annotation_objects=None):
+    def _argument_strings(self, holder, slots, state, name, arguments, content_json, *, call_id=None, trusted=False, result=False, data_keys=False, annotation_objects=None, replay=False):
         text_fields = {}
         roles = {}
         if call_id and isinstance(holder[0], dict) and state.scope.get("protocol_calls", {}).get(call_id, {}).get("name") == name:
@@ -1521,7 +1521,6 @@ class CorporateAnonymizer(CustomGuardrail):
             arguments.extend(encoded_tasks)
         # Authenticated raw intent already contains issued markers. Preserve
         # that origin while its unmarked values receive normal DATA protection.
-        replay = call_id and state.scope.get("saved_checkpoint") is True
         self._strings(holder, 0, slots, trusted="replay" if replay else trusted, json_context=True,
                       text_fields=text_fields, content_json=content_json, schema_roles=roles,
                       data_keys=data_keys, annotation_objects=annotation_objects)
@@ -1827,6 +1826,14 @@ class CorporateAnonymizer(CustomGuardrail):
         result["texts"] = list(inputs.get("texts", []))
         if not masking:
             result["texts"] = [self._restore_text(text, state) for text in result["texts"]]
+        replay_calls = set()
+        if masking and state.api == "chat" and state.scope.get("saved_checkpoint") is True:
+            # The pinned native extractor appends the original call objects.
+            # Its generic tool_calls list also includes calls in user/tool
+            # messages; only the admitted assistant positions carry raw origin.
+            replay_calls = {id(call) for message in inputs.get("structured_messages", [])
+                            if _get(message, "role") == "assistant"
+                            for call in _get(message, "tool_calls", []) or []}
         if "tool_calls" in inputs:
             result["tool_calls"] = copy.deepcopy(inputs["tool_calls"])
         slots, arguments, content_json, annotation_objects = [], [], [], []
@@ -1884,7 +1891,8 @@ class CorporateAnonymizer(CustomGuardrail):
                     name = permission.get("name") or (next(iter(names)) if len(names) == 1 and index not in result_texts else None)
                     self._argument_strings(holder, slots, state, name, arguments,
                                            content_json, call_id=permission.get("call_id"), trusted=index in trusted_texts,
-                                           data_keys=index in result_texts, annotation_objects=annotation_objects)
+                                           data_keys=index in result_texts, annotation_objects=annotation_objects,
+                                           replay=permission.get("kind") == "arguments" and state.scope.get("saved_checkpoint") is True)
                 else:
                     parts, encoded = _json_text_parts(text)
                     if encoded:
@@ -1946,7 +1954,7 @@ class CorporateAnonymizer(CustomGuardrail):
                                 schema_roles[id(properties)] = {"keys": frozenset(descriptor["properties"])}
                 self._strings(result, "tools", slots, schema=True, schema_roles=schema_roles,
                               content_json=content_json, annotation_objects=annotation_objects)
-        for call in result.get("tool_calls", []):
+        for position, call in enumerate(result.get("tool_calls", [])):
             function = _get(call, "function")
             raw = _get(function, "arguments")
             if not isinstance(raw, str):
@@ -1955,7 +1963,7 @@ class CorporateAnonymizer(CustomGuardrail):
                 holder = [json.loads(raw)]
                 arguments.append((function, "arguments", holder))
                 self._argument_strings(holder, slots, state, _get(function, "name"), arguments, content_json,
-                                       call_id=_get(call, "id"))
+                                       call_id=_get(call, "id"), replay=id(inputs["tool_calls"][position]) in replay_calls)
             else:
                 self._record_protocol(state, _get(call, "id"), _get(function, "name"), raw)
                 _set(function, "arguments", self._arguments(raw, state, name=_get(function, "name")))

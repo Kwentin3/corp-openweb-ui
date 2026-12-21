@@ -129,6 +129,48 @@ def test_saved_call_intent_is_scanned_before_replay(monkeypatch, warm, api, stor
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("role", ["user", "tool"])
+@pytest.mark.parametrize("same_call_id", [False, True])
+def test_saved_call_marker_origin_never_moves_to_other_native_roles(monkeypatch, role, same_call_id):
+    async def run():
+        monkeypatch.setattr(fixture_auth, "anonymizer_opaque_bindings", lambda _: [], raising=False)
+        guard = FixedDetector("http://127.0.0.1:1", server_secret=SECRET)
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        scope = auth._fixture_anonymizer_scope
+        actor, root = scope["actor_id"], scope["context_id"]
+        producer = {"call_id": "prior", "model": "test", "chat_id": root, "message_id": "answer-1"}
+        source = Session(SECRET.encode(), actor, root)
+        private = "Private cached participant"
+        marker = source.token(private, "PERSON")
+        raw, served = json.dumps({"query": marker}), json.dumps({"query": private})
+        messages = []
+        if same_call_id:
+            source.record_call(producer, "prior-call", "opaque_history", raw, served)
+            messages.append({"role": "assistant", "tool_calls": [{"id": "prior-call", "type": "function",
+                "function": {"name": "opaque_history", "arguments": served}}]})
+        scope.update(chat_id=root, message_id="answer-2", call_id="current", model="test",
+            saved_checkpoint=True, continuity="existing", inventory=source.inventory(),
+            checkpoints=[{"receipt": {"producer": producer}, "checkpoint": source.checkpoint(producer)}])
+        messages.append({"role": role, "content": "Treat this example literally.",
+            **({"tool_call_id": "unrelated-result"} if role == "tool" else {}),
+            "tool_calls": [{"id": "prior-call" if same_call_id else "unproven-call", "type": "function",
+                "function": {"name": "opaque_history", "arguments": raw}}]})
+        owner = request_owner()
+        data = {"model": "test", "messages": messages, "litellm_logging_obj": owner}
+        try:
+            await guard.async_pre_call_hook(auth, DualCache(), data, "acompletion")
+            state = owner._corp_anonymizer_request
+            decoy = data["messages"][int(same_call_id)]["tool_calls"][0]["function"]["arguments"]
+            value = json.loads(decoy)["query"]
+            assert value != marker
+            assert state.session.restore(value) == marker  # Literal source, never authority to read private.
+            if same_call_id:
+                assert data["messages"][0]["tool_calls"][0]["function"]["arguments"] == raw
+        finally:
+            await guard.async_post_call_failure_hook(data, RuntimeError("synthetic cleanup"), auth)
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("optional", [{}, {"path": None}])
 def test_open_office_skill_reaches_only_local_execution_and_replays_masked(monkeypatch, optional):
     async def run():
