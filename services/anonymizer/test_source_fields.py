@@ -1075,6 +1075,49 @@ class SourceFieldTest(unittest.TestCase):
                 self.assert_span(table, entity, value)
                 self.assertFalse(any("7300" in table[r.start:r.end] for r in self.analyze(table)))
 
+    def test_compact_signed_requisites_keep_exact_boundaries(self):
+        ordinary = "40702810654321098765"
+        cases = (
+            ("Р/с (основной)", " ", "BANK_ACCOUNT_RF", "40817810000001234567"),
+            ("К/с (служебный счёт)", " ", "BANK_ACCOUNT_RF", "30101810000001234567"),
+            ("БИК_", "", "BIK_RU", "012345678"),
+            ("л/с", " ", "BANK_ACCOUNT_RF", "12345Б67890"),
+            ("Лицевой счёт", " ", "BANK_ACCOUNT_RF", "12345Б67890"),
+            ("л/с", " ", "BANK_ACCOUNT_RF", "12345Б67890-01"),
+            ("Лицевой счёт", " ", "BANK_ACCOUNT_RF", "12345Б67890/01"),
+        )
+        for label, separator, entity, value in cases:
+            with self.subTest(label=label):
+                text = f"Код заказа: {ordinary}\n{label}{separator}{value}; Сумма: 7300"
+                start = text.index(value)
+                fields = [f for f in source_fields(text) if f.entity == entity]
+                self.assertTrue(any((f.start, f.end) == (start, start + len(value)) for f in fields))
+                self.assert_span(text, entity, value)
+                self.assertFalse(any(
+                    r.entity_type == entity and (r.start < start or r.end > start + len(value))
+                    for r in self.analyze(text)
+                ))
+        self.assert_span("БИК_012345678.", "BIK_RU", "012345678")
+        value = "12345Б67890"
+        self.assert_span(f"Л/с: {value}", "BANK_ACCOUNT_RF", value)
+        result = self.analyzer.analyze(value, "ru", context=["л/с"])
+        self.assertTrue(any(r.entity_type == "BANK_ACCOUNT_RF" and
+                            (r.start, r.end) == (0, len(value)) for r in result))
+
+    def test_compact_signed_requisites_do_not_turn_identifiers_into_fields(self):
+        ordinary = "40702810654321098765"
+        for text in (
+            ordinary, f"Код заказа: {ordinary}", f"Код заказа_{ordinary}",
+            "БИК_status", "БИК_123456789_ref", "operation_БИК_123456789",
+            "БИК_123abc", "В протоколе БИК_012345678",
+            "БИК_12345-ref", "БИК_012345678-ref", "БИК_1234 5678-ref",
+            "БИК_12345.ref", "БИК_12345/ref",
+            f"В заметке л/с {ordinary}", "л/с 12345Б67890_ref", "л/с 12345Б67890-01_ref",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(any(r.entity_type in {"BANK_ACCOUNT_RF", "BIK_RU"}
+                                     for r in self.analyze(text)))
+
     def test_rf_heading_equivalence_does_not_change_bare_validators_or_business_ids(self):
         value = next(f"127991234567{d}" for d in range(10) if not ogrn(f"127991234567{d}"))
         self.assertFalse(any(r.entity_type == "OGRN" for r in self.analyze(value)))

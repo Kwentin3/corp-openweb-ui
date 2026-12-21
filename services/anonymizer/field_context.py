@@ -34,11 +34,15 @@ def _rf_label(token):
                          else re.escape(letter) for letter in token.upper())
 
 
+PERSONAL_ACCOUNT_SHORT = _rf_label("л/с")
+PERSONAL_ACCOUNT_HEADING = rf"(?:{PERSONAL_ACCOUNT_SHORT}|лицевой[ \t]+сч[её]т)"
+
+
 SENSITIVE_TYPES = (
     ("INN_RU", _rf_label("ИНН")), ("KPP_RU", _rf_label("КПП")), ("BIK_RU", _rf_label("БИК")),
     ("OGRNIP", _rf_label("ОГРНИП")), ("OGRN", _rf_label("ОГРН")), ("SNILS", _rf_label("СНИЛС")),
     ("PASSPORT_RF", rf"(?:{_rf_label('паспорт')}(?:а|у|ом|е)?|серия[ \t]+паспорта)"),
-    ("BANK_ACCOUNT_RF", rf"(?:{_rf_label('р/с')}|{_rf_label('к/с')}|(?:лицевой|расч[её]тный|корреспондентский|банковский)[ \t]+сч[её]т|сч[её]т[ \t]+для[ \t]+перечисления)"),
+    ("BANK_ACCOUNT_RF", rf"(?:{_rf_label('р/с')}|{_rf_label('к/с')}|{PERSONAL_ACCOUNT_HEADING}|(?:расч[её]тный|корреспондентский|банковский)[ \t]+сч[её]т|сч[её]т[ \t]+для[ \t]+перечисления)"),
     ("CREDIT_CARD", r"(?:карта|номер[ \t]+(?:банковской[ \t]+)?карты)"),
     ("PHONE_RF", r"(?:телефон|тел\.)"),
     ("EMAIL_ADDRESS", r"(?:(?:эл\.?[ \t]*)?почта|e-?mail)"),
@@ -57,7 +61,13 @@ COMPANY_SLOT = re.compile(rf'^[ \t]*(?P<label>(?i:{ORG}))[ \t]+(?=[А-ЯЁA-Z]{{
 # proper name. This lists legal forms, never company names or participant roles.
 LEGAL_FORM = r"(?:ООО|АО|ПАО|ОАО|ЗАО)"
 QUOTED_COMPANY = re.compile(rf'(?<!\w){LEGAL_FORM}[ \t]+(?:«(?P<guillemet>[^«»\n]+)»|"(?P<quoted>[^"\n]+)")')
-SENSITIVE_NUMBER = re.compile(rf"(?i)(?<!\w)(?P<label>{SENSITIVE}|{BANK_CONTEXT})[ \t]+(?=[+0-9ОоOoІіIlLЗз])")
+SENSITIVE_NUMBER = re.compile(rf"(?i)(?<!\w)(?!(?:{PERSONAL_ACCOUNT_SHORT})(?!\w))(?P<label>{SENSITIVE}|{BANK_CONTEXT})[ \t]+(?=[+0-9ОоOoІіIlLЗз])")
+# Compact printed fields have a line-start caption and a digit-start value.
+# Do not treat underscores in inline identifiers as general field separators.
+SIGNED_COMPACT_HEADER = re.compile(
+    rf"(?i)^[ \t]*(?P<label>{SENSITIVE})"
+    r"(?P<sep>[ \t]*_[ \t]*|[ \t]*\([^\W\d_]+(?:[ \t]+[^\W\d_]+)*\)[ \t]+|[ \t]+)(?=[0-9])"
+)
 # A qualified account caption supplies only the existing native bank context,
 # not permission to declare arbitrary numeric/OCR values as a bank account.
 # The caption is bounded by its physical line/colon and native sentence below;
@@ -618,6 +628,10 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
         if not body.strip() or line.start() in table_rows or "|" in body:
             continue
         headers = list(HEADER.finditer(body))
+        compact = SIGNED_COMPACT_HEADER.match(body)
+        personal_account = compact is not None and re.fullmatch(PERSONAL_ACCOUNT_HEADING, compact.group("label"), re.I)
+        if compact and (compact.group("sep").strip() or personal_account):
+            headers.append(compact)
         bank_slots = [match for sentence in sentences
                       if sentence.start < line.start() + len(body) and line.start() < sentence.stop
                       for match in BANK_SLOT.finditer(body, max(0, sentence.start - line.start()),
@@ -735,6 +749,20 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                 # Grouping is unbounded by digit counts and is never repaired.
                 if not re.search(SEPARATOR, header.group()):
                     number = RAW_NUMBER.match(text, start, end)
+                    if header is compact:
+                        identifier = re.compile(IDENTIFIER)
+                        if personal_account:
+                            # A signed personal account may be a mixed
+                            # alphanumeric identifier, including connectors.
+                            token = identifier.match(text, start, end)
+                            if token is not None and (number is None or token.end() > number.end()):
+                                number = token
+                        if number is not None:
+                            # A compact caption must not mask only the numeric
+                            # prefix of a connected identifier on this line.
+                            tail = identifier.match(text, number.end() - 1, line.start() + len(body))
+                            if tail is not None and tail.end() > number.end():
+                                continue
                     if number is not None:
                         # Confusable OCR letters at the start of an ordinary
                         # word are not a complete numeric value token.
