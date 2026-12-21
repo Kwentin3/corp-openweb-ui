@@ -513,6 +513,13 @@ class CorporateAnonymizer(CustomGuardrail):
                         slots.append((field, index, offset, call_id, function.get("name"), raw))
                     elif state.scope.get("saved_checkpoint") is True:
                         raise ContextUnavailable("Нет проверенного raw источника прежнего вызова; история сохранена, запрос модели не отправлен.")
+        # Scan the authenticated model intent in the existing native batch,
+        # rather than scanning executor-expanded arguments and replacing them
+        # with an unscanned older source after protection has finished.
+        for field, index, offset, call_id, name, raw in slots:
+            message = data[field][index]
+            function = message if offset is None else message["tool_calls"][offset]["function"]
+            function["arguments"] = raw
         return slots
 
     @staticmethod
@@ -567,6 +574,7 @@ class CorporateAnonymizer(CustomGuardrail):
                     function = call["function"]
                 if not valid or function.get("name") != name:
                     raise ValueError()
+                changed = json.loads(function["arguments"]) != json.loads(raw)
                 if protected_uris:
                     saved = json.loads(raw)
                     CorporateAnonymizer._strings([saved], 0, raw_strings)
@@ -589,6 +597,11 @@ class CorporateAnonymizer(CustomGuardrail):
             # generic DAT tokens and morphological protocol forms do not.
             if any(text in protected_uris for _, _, text, *_ in raw_strings):
                 raise ContextUnavailable("В истории инструмента есть ссылка с защищёнными данными. Повторите поиск с сообщения до этой ссылки.")
+            if changed:
+                if not state.allow_raw_projection:
+                    raise ContextUnavailable("Прежние аргументы содержат исходное значение; точный повтор запрещён, запрос модели не отправлен.")
+                state.projected_protocol = True
+                continue
             function["arguments"] = raw
 
     @staticmethod

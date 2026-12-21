@@ -19,6 +19,101 @@ from test_native import FixedDetector, request_owner, configured_native_auth
 SECRET = "test-server-secret-at-least-32-bytes"
 
 
+@pytest.mark.parametrize("warm", [False, True])
+@pytest.mark.parametrize("api,store,opaque", [
+    ("responses", False, False), ("responses", True, False), ("responses", None, False),
+    ("chat", False, False), ("responses", False, True),
+])
+@pytest.mark.parametrize("private,entity,known", [
+    ("Alice Teston", "PERSON", False), ("contact@example.test", "EMAIL_ADDRESS", False),
+    ("Alice Teston", None, True), ("public query", None, False),
+])
+def test_saved_call_intent_is_scanned_before_replay(monkeypatch, warm, api, store, opaque, private, entity, known):
+    async def run():
+        from pathlib import Path
+        from litellm.proxy.types_utils.utils import get_instance_fn
+        config = str(Path(__file__).resolve().parents[1] / "openwebui-budgets/config.yaml")
+        opaque_bindings = get_instance_fn("provenance.anonymizer_opaque_bindings", config_file_path=config)
+        monkeypatch.setattr(fixture_auth, "anonymizer_opaque_bindings", opaque_bindings, raising=False)
+
+        class NewlyDetected(FixedDetector):
+            async def detect_many(self, texts, **kwargs):
+                results = await super().detect_many(texts, **kwargs)
+                for text, spans in zip(texts, results):
+                    if entity and private in text:
+                        start = text.index(private)
+                        spans.append({"start": start, "end": start + len(private),
+                                      "entity_type": entity, "score": 1.0})
+                return results
+
+        guard = NewlyDetected("http://127.0.0.1:1", server_secret=SECRET)
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        scope = auth._fixture_anonymizer_scope
+        actor, root = scope["actor_id"], scope["context_id"]
+        producer = {"call_id": "prior", "model": "test", "chat_id": root, "message_id": "answer-1"}
+        source = Session(SECRET.encode(), actor, root)
+        raw = '{\n  "query": ' + json.dumps("Find " + private) + '\n}'
+        served = json.dumps({"query": "Find " + private})
+        source.record_call(producer, "prior-call", "search_web", raw, served)
+        if known:
+            source.token(private, "PERSON")
+        hidden = {"type": "reasoning", "id": "rs-prior", "summary": [],
+                  "encrypted_content": "synthetic-native-opaque-bytes"}
+        if opaque:
+            source.record_opaque(opaque_bindings({"input": [hidden]}), producer, "test", api, "0" * 64)
+        checkpoint = source.checkpoint(producer)
+        result = json.dumps([{"title": "Result", "link": "https://example.test/", "snippet": private}])
+        scope.update(chat_id=root, message_id="answer-2", call_id="current", model="test",
+            saved_checkpoint=True, continuity="existing", inventory=source.inventory(), operations={}, schema_roles={},
+            protocol_calls={"prior-call": {"name": "search_web", "arguments_sha256":
+                Session._arguments_digest(json.loads(raw))}},
+            trusted_inputs={"prior-call": {"kind": "research_search",
+                "text_sha256": hashlib.sha256(result.encode()).hexdigest()}},
+            checkpoints=[{"receipt": {"producer": producer}, "checkpoint": checkpoint}])
+        if warm:
+            cached, _ = guard.contexts.acquire(actor, root)
+            cached.import_checkpoint(checkpoint, producer)
+            guard.contexts.release(actor, root, cached)
+        call = ({"role": "assistant", "tool_calls": [{"id": "prior-call", "type": "function",
+            "function": {"name": "search_web", "arguments": served}}]} if api == "chat" else
+            {"type": "function_call", "call_id": "prior-call", "name": "search_web", "arguments": served})
+        output = ({"role": "tool", "tool_call_id": "prior-call", "content": result} if api == "chat" else
+                  {"type": "function_call_output", "call_id": "prior-call", "output": result})
+        owner, key = request_owner(), "messages" if api == "chat" else "input"
+        data = {"model": "test", "litellm_logging_obj": owner, "tools": [], key: [
+            call, output, {"role": "user", "content": "Summarize the prior evidence."}]}
+        if store is not None:
+            data["store"] = store
+        if opaque:
+            data[key].append(hidden)
+        try:
+            if (entity or known) and not (api == "responses" and store is False and not opaque):
+                with pytest.raises(ContextUnavailable, match="исходное значение"):
+                    await guard.async_pre_call_hook(auth, DualCache(), data,
+                        "acompletion" if api == "chat" else "aresponses")
+                assert not hasattr(owner, "_corp_anonymizer_request")
+                return
+            await guard.async_pre_call_hook(auth, DualCache(), data,
+                "acompletion" if api == "chat" else "aresponses")
+            state = owner._corp_anonymizer_request
+            current = data[key][0]
+            arguments = current["tool_calls"][0]["function"]["arguments"] if api == "chat" else current["arguments"]
+            assert state.session.replay_arguments("prior-call", "search_web", served,
+                sources=state.replay_sources) == raw  # Source proof remains immutable.
+            if entity or known:
+                marker = next(token for token, value in state.values.items() if value == private)
+                assert json.loads(arguments) == {"query": "Find " + marker}
+                assert private not in json.dumps(data[key])
+                assert state.session.restore(json.loads(arguments)["query"]) == "Find " + private
+                assert state.projected_protocol
+            else:
+                assert arguments == raw  # Keep unchanged provider intent byte-for-byte.
+                assert not state.projected_protocol
+        finally:
+            await guard.async_post_call_failure_hook(data, RuntimeError("synthetic cleanup"), auth)
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("optional", [{}, {"path": None}])
 def test_open_office_skill_reaches_only_local_execution_and_replays_masked(monkeypatch, optional):
     async def run():
