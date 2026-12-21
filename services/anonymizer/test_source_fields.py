@@ -209,6 +209,35 @@ class SourceFieldTest(unittest.TestCase):
                     if not direct:
                         self.assertTrue(any(r.start == text.rindex(core) and r.end == text.rindex(core) + len(core) for r in output))
                     self.assertEqual((raw.start, raw.end, raw.entity_type, raw.score), before)
+        for covered in (False, True):
+            text = (f'Клиент подписал ранее. Обсуждены сроки с Клиентом. {company} использует сокращение «Клиент». '
+                    'Документы подписаны Клиентом. Согласовано клиентом отдельно.')
+            raw = self.native_result(text, company)
+            start = text.index("Клиент", text.index("сокращение"))
+            collision = RecognizerResult("PERSON", start, start + len("Клиент"), .71,
+                recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: "SpacyRecognizer"})
+            output = SourceFieldContextEnhancer().enhance_using_context(
+                text, [raw, collision] if covered else [raw], None, [])
+            with self.subTest(covered=covered):
+                later = text.rindex("Клиентом")
+                self.assertTrue(any(r.entity_type == "ORGANIZATION" and
+                    (r.start, r.end) == (later, later + len("Клиентом")) for r in output))
+                for value in ("Клиент", "Клиентом", "клиентом"):
+                    earlier = text.index(value)
+                    self.assertFalse(any(r.start <= earlier < r.end for r in output))
+                if covered:
+                    self.assertIn(collision, output)
+                    self.assertFalse(any(r.start == start and r.entity_type == "ORGANIZATION" for r in output))
+        uppercase = 'ООО «КЛИЕНТ»'
+        text = (f'{uppercase} приняло заявку. Подписано КЛИЕНТОМ. Обсудили сроки с Клиентом. '
+                f'{company} использует сокращение «Клиент». Документы подписаны Клиентом.')
+        output = self.document_repeats(text, [uppercase, company])
+        for value in ("КЛИЕНТОМ", "Клиентом"):
+            start = text.rindex(value)
+            self.assertTrue(any(r.entity_type == "ORGANIZATION" and
+                (r.start, r.end) == (start, start + len(value)) for r in output))
+        earlier = text.index("Клиентом")
+        self.assertFalse(any(r.start <= earlier < r.end for r in output))
 
     def test_explicit_org_alias_requires_full_known_core_and_closed_literal(self):
         company, core = 'АО «Медный Компас»', "Медный Компас"
@@ -2526,12 +2555,15 @@ class PublicBusinessSpansTest(unittest.TestCase):
                 self.assertIn(private, self.enhance(text, [private]))
 
     def test_role_named_companies_and_known_values_outrank_the_public_convention(self):
-        for company in ('ООО «Поставщик»', "Поставщик"):
+        for company, detected, confirmed in (('ООО «Поставщик»', 'ООО «Поставщик»', True),
+                ("Поставщик", "Поставщик", False), ("АО Поставщик Север", "АО Поставщик", False)):
             text = f"{company} подтвердил заявку. Со стороны Поставщика — Громов Виктор Леонидович."
-            organization = self.native(text, company, "ORGANIZATION")
+            organization = self.native(text, detected, "ORGANIZATION")
             role = self.native(text, "Поставщика", last=True)
             with self.subTest(company=company):
-                self.assertIn(role, self.enhance(text, [organization, role]))
+                output = self.enhance(text, [organization, role])
+                self.assertIn(organization, output)
+                self.assertEqual(role in output, confirmed)
         text = "Со стороны Заказчика — Громов Виктор Леонидович."
         for entity, owner in (("ORGANIZATION", "SpacyRecognizer"),
                               ("PERSON", "KnownSourceValues"), ("PER", "KnownSession0")):
@@ -2591,21 +2623,40 @@ class PublicBusinessSpansTest(unittest.TestCase):
         self.assertIn(person, output)
         self.assertEqual((person.start, person.end), before)
 
-    def test_accepted_private_role_word_keeps_its_forms_without_reclassifying_it(self):
+    def test_only_confirmed_private_role_word_expands_forms_without_reclassifying_it(self):
         text = "Оплату принимает Заказчик. Со стороны Заказчика действует Громов Виктор Леонидович. Документы выданы Заказчику."
-        private = self.native(text, "Заказчик", "PERSON")
-        person = self.native(text, "Громов Виктор Леонидович")
-        output = self.enhance(text, [private, person])
-        for value in ("Заказчик", "Заказчика", "Заказчику"):
-            start = text.index(value)
-            self.assertTrue(any(r.start == start and r.end == start + len(value)
-                                and r.entity_type == "PERSON" for r in output))
+        for entity, owner in (("PERSON", "SpacyRecognizer"), ("ORGANIZATION", "SlovnetRecognizer")):
+            with self.subTest(owner=owner):
+                weak = self.native(text, "Заказчик", entity, owner)
+                person = self.native(text, "Громов Виктор Леонидович")
+                before = (weak.start, weak.end, weak.entity_type, weak.score)
+                output = self.enhance(text, [weak, person])
+                self.assertIn(weak, output)
+                self.assertIn(person, output)
+                self.assertEqual((weak.start, weak.end, weak.entity_type, weak.score), before)
+                for value in ("Заказчика", "Заказчику"):
+                    start = text.index(value)
+                    self.assertFalse(any(r.start < start + len(value) and start < r.end for r in output))
+        for owner in ("KnownSession0", "KnownSourceValues"):
+            with self.subTest(owner=owner):
+                confirmed = self.native(text, "Заказчик", "PERSON", owner)
+                output = self.enhance(text, [confirmed])
+                for value in ("Заказчик", "Заказчика", "Заказчику"):
+                    start = text.index(value)
+                    self.assertTrue(any(r.start == start and r.end == start + len(value)
+                                        and r.entity_type == "PERSON" for r in output))
+        signed_text = "Контактное лицо: Заказчик. Документы выданы Заказчику."
+        signed = self.native(signed_text, "Заказчик", "PERSON", "SignedFieldRecognizer")
+        output = self.enhance(signed_text, [signed])
+        start = signed_text.index("Заказчику")
+        self.assertTrue(any(r.start == start and r.end == start + len("Заказчику")
+                            and r.entity_type == "PERSON" for r in output))
         text = "Заказчик обязан передать комплект. Документы выданы Заказчику."
         rejected = self.native(text, "Заказчик")
         self.assertEqual(self.enhance(text, [rejected]), [])
 
     def test_role_named_company_does_not_disable_a_different_public_role(self):
-        for company in ('АО «Исполнитель»', 'АО Исполнитель'):
+        for company, confirmed in (('АО «Исполнитель»', True), ('АО Исполнитель', False)):
             with self.subTest(company=company):
                 text = f"{company} подтвердило запрос. Исполнитель обязан передать комплект. Заказчик обязан принять комплект."
                 organization = self.native(text, company, "ORGANIZATION")
@@ -2613,18 +2664,28 @@ class PublicBusinessSpansTest(unittest.TestCase):
                 public = self.native(text, "Заказчик")
                 output = self.enhance(text, [organization, private, public])
                 self.assertIn(organization, output)
-                self.assertTrue(any(r.start == private.start and r.end == private.end for r in output))
+                self.assertEqual(any(r.start == private.start and r.end == private.end for r in output), confirmed)
                 self.assertNotIn(public, output)
 
     def test_private_forms_keep_source_capitalization_and_do_not_expand_generic_roles(self):
         for private_word, private_form in (("Клиент", "Клиентом"), ("КЛИЕНТ", "КЛИЕНТОМ")):
             text = f"Получатель платежа — {private_word}. Документы подписаны {private_form}. Сведения получены клиентом при использовании услуги."
-            private = self.native(text, private_word)
+            private = self.native(text, private_word, owner="KnownSession0")
             output = self.enhance(text, [private])
             start = text.index(private_form)
             self.assertTrue(any(r.start == start and r.end == start + len(private_form) for r in output))
             generic = text.index("клиентом")
             self.assertFalse(any(r.start < generic + len("клиентом") and generic < r.end for r in output))
+        text = "Контактное лицо: Клиент. Документы подписаны Клиентом. Отмечен клиентом в журнале. Указан клиентом отдельно."
+        confirmed = self.native(text, "Клиент", owner="SignedFieldRecognizer")
+        weak = self.native(text, "клиентом", owner="SlovnetRecognizer")
+        output = self.enhance(text, [confirmed, weak])
+        self.assertIn(confirmed, output)
+        self.assertIn(weak, output)
+        start = text.index("Клиентом")
+        self.assertTrue(any(r.start == start and r.end == start + len("Клиентом") for r in output))
+        later = text.rindex("клиентом")
+        self.assertFalse(any(r.start < later + len("клиентом") and later < r.end for r in output))
 
     def test_ruler_leaves_crossing_entities_and_unlabelled_organizations_intact(self):
         text = "Представитель Перевозчика Громов Виктор Леонидович"

@@ -897,7 +897,7 @@ def _document_org_repeats(text, native_orgs, raw_results, nlp_artifacts, fields,
             if value and value[0].isupper():
                 candidates.setdefault(value, []).append((match.end(), match.group(), value != core or len(words) == 1))
     if not candidates and not declared:
-        return []
+        return [], declared
     repeated = known_value_recognizer("ORGANIZATION", sorted(candidates, key=len, reverse=True)).analyze(
         text, ["ORGANIZATION"], nlp_artifacts) if candidates else []
     output = []
@@ -949,7 +949,7 @@ def _document_org_repeats(text, native_orgs, raw_results, nlp_artifacts, fields,
                 continue
             result.recognition_metadata = {RecognizerResult.RECOGNIZER_NAME_KEY: "KnownSourceValues"}
             output.append(result)
-    return output
+    return output, declared
 
 
 def _declared_location(text, field):
@@ -1107,15 +1107,13 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
         private_bounds.extend((r.start, r.end) for r in raw_results if _known_result(r) or
             (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY) not in neural)
         public = _public_business_fields(text, nlp_artifacts, private_bounds)
-        declared_public = {expression for expression in PARTY_ROLES if any(
-            f.kind == "METADATA" and re.fullmatch(expression, text[f.start:f.end], re.I) for f in [*fields, *public])}
-        company_bounds = [(r.start, r.end) for r in raw_results if r.entity_type in {"ORGANIZATION", "ORG"}]
+        known = {id(r) for r in raw_results if _known_result(r)}
         strong_company_bounds = [(f.start, f.end) for f in fields if f.kind == "ORGANIZATION"]
         strong_company_bounds.extend((m.start(), m.end()) for m in QUOTED_COMPANY.finditer(text))
         strong_company_bounds.extend((r.start, r.end) for r in raw_results
-            if r.entity_type in {"ORGANIZATION", "ORG"} and (_known_result(r) or
-                (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY) not in neural))
-        company_bounds.extend(strong_company_bounds)
+            if r.entity_type in {"ORGANIZATION", "ORG"} and (
+                id(r) in known
+                or (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY) == "SignedFieldRecognizer"))
 
         def complete_name(start, end):
             value = text[start:end].strip()
@@ -1127,12 +1125,11 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                 return value[1:-1].strip()
             return value
 
-        company_names = {bound: complete_name(*bound) for bound in company_bounds}
-        # A complete company name may itself be a party word. A component of
-        # a compound name cannot make the same ordinary word private elsewhere.
+        company_names = [complete_name(*bound) for bound in strong_company_bounds]
+        # Only an explicit company core can establish a private party word.
+        # A neural guess or component of a compound name has its own span.
         private_roles = {expression: "ORGANIZATION" for expression in PARTY_ROLES if any(
-            re.fullmatch(expression, company_names[(start, end)], re.I)
-            for start, end in (strong_company_bounds if expression in declared_public else company_bounds))}
+            re.fullmatch(expression, value, re.I) for value in company_names)}
         fields.extend(f for f in public if f.kind != "ROLE_CONTEXT" or not any(
             re.search(rf"(?<![\w-]){expression}(?![\w-])", text[f.start:f.end], re.I) for expression in private_roles))
         metadata = [f for f in fields if f.kind in METADATA_KINDS]
@@ -1152,7 +1149,6 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
             return bool(eligible) and all(c.isspace() or any(f.start <= index < f.end for f in eligible)
                 for index, c in enumerate(text[result.start:result.end], result.start))
 
-        known = {id(r) for r in raw_results if _known_result(r)}
         affected = [(r.start, r.end) for r in raw_results if id(r) not in known
                     and (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY) in {"SpacyRecognizer", "SlovnetRecognizer"}
                     and ((r.entity_type == "PERSON" and "\n" in text[r.start:r.end])
@@ -1268,7 +1264,8 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                             result.end = quoted.end()
         # Generation is source-local. Session receives finalized actual values,
         # preserving normal known-literal recovery, never unseen candidates.
-        repeated = _document_org_repeats(text, native_orgs, raw_results, nlp_artifacts, fields, include_covered=bool(metadata))
+        repeated, declared_aliases = _document_org_repeats(
+            text, native_orgs, raw_results, nlp_artifacts, fields, include_covered=bool(metadata))
         protected.extend((r.start, r.end) for r in repeated)
         uncovered = [r for r in repeated if not any(old.start <= r.start and r.end <= old.end for old in raw_results)]
         raw_results.extend(uncovered)
@@ -1391,43 +1388,48 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                 continue
             if result.end > result.start:
                 results.append(result)
-        # An already accepted private party word remains private in its printed
-        # grammatical forms. Derive this only after public/field decisions, so
-        # a rejected role false positive cannot seed new private candidates.
-        # Preserve its supplied entity; this is no company/person classifier.
-        for result in results:
-            if result.entity_type in {"PERSON", "ORGANIZATION", "LOCATION", "PER", "ORG", "LOC"}:
-                for expression in PARTY_ROLES:
-                    if re.fullmatch(expression, text[result.start:result.end].strip(), re.I):
-                        owner = (result.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY)
-                        # A neural component of a compound quoted company stays
-                        # private there, without owning that role word elsewhere.
-                        # A complete roleword company core is still authoritative.
-                        if (owner in neural and not _known_result(result) and any(
-                                a <= result.start and result.end <= b
-                                and QUOTED_COMPANY.fullmatch(text[a:b])
-                                and not re.fullmatch(expression, complete_name(a, b), re.I)
-                                for a, b in private_bounds)):
-                            continue
-                        if (expression in declared_public and owner in neural and not _known_result(result)
-                                and not any(a <= result.start and result.end <= b for a, b in private_bounds)):
-                            continue
-                        private_roles.setdefault(expression, result.entity_type)
+        # Expand only accepted signed fields and supplied exact known values.
+        # Newly generated literal candidates and neural guesses keep their spans
+        # without establishing private role forms or another capitalization.
+        confirmed_roles = [r for r in results
+            if r.entity_type in {"PERSON", "ORGANIZATION", "LOCATION", "PER", "ORG", "LOC"}
+            and (id(r) in known or
+                (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY) == "SignedFieldRecognizer")]
+        for result in confirmed_roles:
+            for expression in PARTY_ROLES:
+                if re.fullmatch(expression, text[result.start:result.end].strip(), re.I):
+                    private_roles.setdefault(expression, result.entity_type)
+        for expression in PARTY_ROLES:
+            if any(re.fullmatch(expression, value, re.I) for value in declared_aliases):
+                private_roles.setdefault(expression, "ORGANIZATION")
         occupied = {(r.start, r.end, r.entity_type) for r in results}
         for expression, entity in private_roles.items():
-            source_values = [value for value in company_names.values()
+            source_values = [value for value in company_names
                              if re.fullmatch(expression, value, re.I)]
-            source_values.extend(text[r.start:r.end].strip() for r in results
+            source_values.extend(text[r.start:r.end].strip() for r in confirmed_roles
                                  if re.fullmatch(expression, text[r.start:r.end].strip(), re.I))
             # Keep the literal owner's printed capitalization. A private/name
             # «Клиент» must not seed the generic lowercase word «клиентом».
-            forms = {expression.upper() if value.isupper() else
-                     expression[0].upper() + expression[1:] if value[0].isupper() else expression
-                     for value in source_values}
+            # A declared alias is source-local. Its exact occurrences already
+            # belong to the alias matcher, and its inflections start there.
+            aliases = {value: min(start for start, _ in bounds)
+                       for value, bounds in declared_aliases.items()
+                       if re.fullmatch(expression, value, re.I)}
+            forms = {}
+            for value, start in [(value, 0) for value in source_values] + list(aliases.items()):
+                form = (expression.upper() if value.isupper() else
+                        expression[0].upper() + expression[1:] if value[0].isupper() else expression)
+                forms[form] = min(forms.get(form, start), start)
             repeated = PatternRecognizer(name="KnownSourceValues", supported_entity=entity, supported_language="ru",
                 patterns=[Pattern("private source party forms", rf"(?<![\w-]){form}(?![\w-])", 1.0) for form in forms],
                 global_regex_flags=0).analyze(text, [entity], nlp_artifacts)
             for result in repeated:
+                if aliases:
+                    value = text[result.start:result.end]
+                    start = min(start for form, start in forms.items() if re.fullmatch(form, value))
+                    if start and (value in aliases or result.start < start or any(
+                            old.start <= result.start and result.end <= old.end for old in results)):
+                        continue
                 if (result.start, result.end, entity) not in occupied:
                     result.recognition_metadata = {RecognizerResult.RECOGNIZER_NAME_KEY: "KnownSourceValues"}
                     results.append(result)
