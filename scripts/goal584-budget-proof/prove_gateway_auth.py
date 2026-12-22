@@ -549,9 +549,11 @@ async def file_service(args, state, gateway, receipt):
                 and row.get("model_group") == alias and row.get("model_id") == alias + "-v1"
                 and row.get("session_id") == "owui-service:file:" + file_id,
                 "file_service_native_row_binding")
-            own = [g for g in metadata.get("guardrail_information", []) if isinstance(g, dict)
-                   and g.get("guardrail_name") == "owui_budget_usage"]
             if unknown:
+                guardrails = metadata.get("guardrail_information")
+                require(isinstance(guardrails, list), "file_service_unknown_guardrail_information")
+                own = [g for g in guardrails if isinstance(g, dict)
+                       and g.get("guardrail_name") == "owui_budget_usage"]
                 require(len(own) == 1 and own[0].get("guardrail_action") == "block"
                     and own[0].get("violation_categories") == ["usage_unavailable"], "file_service_unknown_marker")
             else:

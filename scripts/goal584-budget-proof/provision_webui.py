@@ -416,7 +416,8 @@ def snapshot(webui: WebUI, state: dict) -> dict:
                 observed["keys"].append({
                     "user_id": user_id, "model": model, "key_alias": key_info["key_alias"],
                     "spend_usd": str(amount(key_info["spend"])),
-                    "max_budget_usd": str(amount(key_info.get("max_budget"))),
+                    "max_budget_usd": (None if key_info["max_budget"] is None
+                                       else str(amount(key_info["max_budget"]))),
                     "budget_duration": key_info["budget_duration"], "budget_reset_at": key_info["budget_reset_at"],
                 })
         return observed
