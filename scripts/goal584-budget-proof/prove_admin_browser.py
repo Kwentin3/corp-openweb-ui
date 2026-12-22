@@ -665,9 +665,15 @@ def submit_plan(page, frame, plan, base, output, label, *, approve, source=None,
     expect(review_plan(frame)).to_contain_text("→")
     preview_images = capture_editor(page, frame, output, label + "-preview", source)
     desktop = page.viewport_size
+    apply_button = frame.get_by_role("button", name="Применить изменения", exact=True)
     if not approve:
         page.set_viewport_size({"width": 390, "height": 420})
-    frame.get_by_role("button", name="Применить изменения", exact=True).click()
+        apply_button.scroll_into_view_if_needed()
+        apply_button.focus()
+        expect(apply_button).to_be_focused()
+        page.keyboard.press("Enter")
+    else:
+        apply_button.click()
     observe("after_click")
     prompt = page.get_by_role("dialog", name="Confirm Prompt from Embed", exact=True)
     try: expect(prompt).to_be_visible()
