@@ -129,7 +129,7 @@ class NativeGuardrailWebBoundTests(unittest.IsolatedAsyncioTestCase):
         from litellm.caching.caching import DualCache
         from litellm.proxy._types import UserAPIKeyAuth
         from guardrail import _release
-        from proxy_fixture import COMPANY, stamp_fixture_scope
+        from proxy_fixture import PERSON, stamp_fixture_scope
 
         name = "summarize_vendor_records"
         spec = {"name": name, "description": "Native administrative tool contract", "parameters": {
@@ -143,14 +143,15 @@ class NativeGuardrailWebBoundTests(unittest.IsolatedAsyncioTestCase):
                 auth._fixture_anonymizer_scope.update(operations={}, schema_roles={name: {
                     "name": True, "public_schema": True, "schema_digest": digest}})
                 data = {"model": "test", "tools": [deepcopy(tool)], "litellm_logging_obj": self.owner(),
-                    "messages" if api == "chat" else "input": [{"role": "user", "content": COMPANY}]}
+                    "messages" if api == "chat" else "input": [{"role": "user", "content": PERSON}]}
                 await self.guard.async_pre_call_hook(auth, DualCache(), data, "acompletion" if api == "chat" else "aresponses")
                 try:
                     self.assertEqual(data["tools"], [tool])
                     state = data["litellm_logging_obj"]._corp_anonymizer_request
-                    arguments = json.loads(self.guard._arguments(json.dumps({"counterparty": COMPANY, "mode": "summary"}),
+                    arguments = json.loads(self.guard._arguments(json.dumps({"counterparty": PERSON, "mode": "summary"}),
                         state, name=name))
-                    self.assertNotEqual(arguments["counterparty"], COMPANY)
+                    self.assertNotEqual(arguments["counterparty"], PERSON)
+                    self.assertEqual(state.restore(arguments["counterparty"]), PERSON)
                     self.assertEqual(arguments["mode"], "summary")
                     self.assertEqual(state.scope["operations"], {})
                 finally:
@@ -168,7 +169,7 @@ class NativeGuardrailWebBoundTests(unittest.IsolatedAsyncioTestCase):
             owner = patch.object(self.auth_owner, key, value, create=True)
             owner.start()
             self.addCleanup(owner.stop)
-        name, selector = "load_officecli_skill", "UnknownPrivateCompany"
+        name, selector = "load_officecli_skill", "Иванов Иван Иванович"
         tool = {"type": "function", "name": name, "parameters": {"type": "object",
             "properties": {"skill": {"type": "string"}, "path": {"type": "string"}}}}
         auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
@@ -183,7 +184,7 @@ class NativeGuardrailWebBoundTests(unittest.IsolatedAsyncioTestCase):
         await self.guard.async_pre_call_hook(auth, DualCache(), data, "aresponses")
         try:
             state = data["litellm_logging_obj"]._corp_anonymizer_request
-            marker = state.token(selector, "ORG")
+            marker = state.token(selector, "PER")
             raw = json.dumps({"skill": selector})
             served = self.guard._arguments(raw, state, name=name)
             self.assertEqual(json.loads(served), {"skill": selector})  # Local dispatch only.
