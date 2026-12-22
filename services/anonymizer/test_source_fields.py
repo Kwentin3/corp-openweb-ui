@@ -38,7 +38,7 @@ class SourceFieldTest(unittest.TestCase):
         from yargy import or_
 
         if not hasattr(type(self), "native_names"):
-            morph = next(r.morph for r in self.analyzer.registry.recognizers if r.name == "NatashaAddressRecognizer")
+            morph = next(r.morph for r in self.analyzer.registry.recognizers if r.name == "SignedFieldRecognizer")
             grammar = Extractor(or_(FIRST_MIDDLE_LAST, LAST_FIRST_MIDDLE).interpretation(Name), morph)
             grammar.parser.tokenizer.remove_types("EOL")
             type(self).native_names = SimpleNamespace(name="SlovnetRecognizer", full_names=grammar)
@@ -754,7 +754,7 @@ class SourceFieldTest(unittest.TestCase):
     def test_inflected_party_before_quoted_company_keeps_value_and_role_bounds(self):
         company = 'ООО «Новый Причал»'
         recognizers = self.analyzer.registry.recognizers
-        morph = next(r.morph for r in recognizers if r.name == "NatashaAddressRecognizer")
+        morph = next(r.morph for r in recognizers if r.name == "SignedFieldRecognizer")
         for role in ("Покупателю", "Поставщиком", "Перевозчика"):
             text = f'🙂 Передано {role} {company}. Позднее {role} подтвердил получение.'
             with self.subTest(role=role):
@@ -779,7 +779,7 @@ class SourceFieldTest(unittest.TestCase):
     def test_inflected_party_inside_private_name_or_without_company_is_not_a_caption(self):
         company = 'АО «Покупателю ООО "Новый Причал"»'
         recognizers = self.analyzer.registry.recognizers
-        morph = next(r.morph for r in recognizers if r.name == "NatashaAddressRecognizer")
+        morph = next(r.morph for r in recognizers if r.name == "SignedFieldRecognizer")
         for text in (company, 'Обсудили Покупателю ООО «Новый Причал.',
                      'Обсудили Покупателю обычную мастерскую.',
                      'Контакт: Покупателю ООО «Новый Причал»'):
@@ -794,7 +794,7 @@ class SourceFieldTest(unittest.TestCase):
 
     def test_complete_quoted_company_declares_exact_value_without_a_field_caption(self):
         recognizers = self.analyzer.registry.recognizers
-        morph = next(r.morph for r in recognizers if r.name == "NatashaAddressRecognizer")
+        morph = next(r.morph for r in recognizers if r.name == "SignedFieldRecognizer")
         for prefix, company in (("от", 'ООО «Ладометр Снабжение»'),
                                 ("с", 'АО «Перевал Контур»'),
                                 ("к", 'ПАО "Нативный Банк"'),
@@ -813,7 +813,7 @@ class SourceFieldTest(unittest.TestCase):
 
     def test_quoted_company_does_not_replace_nested_signed_or_known_private_values(self):
         recognizers = self.analyzer.registry.recognizers
-        morph = next(r.morph for r in recognizers if r.name == "NatashaAddressRecognizer")
+        morph = next(r.morph for r in recognizers if r.name == "SignedFieldRecognizer")
         company = 'АО «Отдел ООО "Учебный Поставщик"»'
         self.assert_span(company, "ORGANIZATION", company)
         self.assertEqual([(f.start, f.end) for f in source_fields(company, morph)
@@ -1246,7 +1246,7 @@ class SourceFieldTest(unittest.TestCase):
     def test_inflected_document_reference_owns_only_its_following_lexical_id(self):
         value = "MR-285/31"
         recognizers = self.analyzer.registry.recognizers
-        morph = next(r.morph for r in recognizers if r.name == "NatashaAddressRecognizer")
+        morph = next(r.morph for r in recognizers if r.name == "SignedFieldRecognizer")
         for heading in ("к договору", "по акту", "из отчёта", "в документе"):
             text = f"Материалы сверены {heading} {value}. Позднее {value} упомянуто без контекста."
             first = self.native_result(text, value, "ORGANIZATION", "SpacyRecognizer", .85)
@@ -1266,7 +1266,7 @@ class SourceFieldTest(unittest.TestCase):
     def test_document_reference_does_not_override_private_fields_names_or_known_values(self):
         value = "MR-285/31"
         recognizers = self.analyzer.registry.recognizers
-        morph = next(r.morph for r in recognizers if r.name == "NatashaAddressRecognizer")
+        morph = next(r.morph for r in recognizers if r.name == "SignedFieldRecognizer")
         for text in (f'АО «Договор {value}»', f"Организация: по договору {value}.",
                      f"Контактное лицо: по акту {value}.", f"Адрес: по документу {value}."):
             with self.subTest(text=text):
@@ -1696,7 +1696,7 @@ class SourceFieldTest(unittest.TestCase):
     def test_company_requisites_bridge_declares_roles_before_weak_ner_can_seed_forms(self):
         company = 'АО «Учебный блок»'
         text = f'{company} (ИНН 1234567890), в дальнейшем Подрядчик, согласовало условия. Подрядчик поручает подготовку. Контакт Подрядчика: Серов Виктор Семёнович.'
-        morph = next(r.morph for r in self.analyzer.registry.recognizers if r.name == "NatashaAddressRecognizer")
+        morph = next(r.morph for r in self.analyzer.registry.recognizers if r.name == "SignedFieldRecognizer")
         metadata = [f for f in source_fields(text, morph) if f.kind == "METADATA"]
         self.assertEqual([text[f.start:f.end] for f in metadata], ["Подрядчик", "Подрядчик", "Подрядчика"])
         for entity in ("PERSON", "LOCATION", "ORGANIZATION"):
@@ -1711,7 +1711,7 @@ class SourceFieldTest(unittest.TestCase):
     def test_native_instrumental_organization_references_share_declared_role_owner(self):
         company = 'АО «Исполнитель»'
         text = f'{company} и ООО «Учебный контур» подписали соглашение. Продавцом является первая компания, Покупателем — вторая. Покупатель поручает подготовку. Представитель Покупателя подписал акт. Документы Исполнителя проверены.'
-        morph = next(r.morph for r in self.analyzer.registry.recognizers if r.name == "NatashaAddressRecognizer")
+        morph = next(r.morph for r in self.analyzer.registry.recognizers if r.name == "SignedFieldRecognizer")
         metadata = [f for f in source_fields(text, morph) if f.kind == "METADATA"]
         self.assertEqual([text[f.start:f.end] for f in metadata], ["Продавцом", "Покупателем", "Покупатель", "Покупателя"])
         raw = [self.native_result(text, company, "ORGANIZATION", "SpacyRecognizer")]
@@ -1735,7 +1735,7 @@ class SourceFieldTest(unittest.TestCase):
         company, person = 'ООО «Учебная мастерская Поставщика»', 'Серов Виктор Семёнович'
         text = (f'Поставщиком по договору является {company}. Поставщик обязан передать комплект. '
                 f'Документы направлены Поставщику. Контакт Поставщика: {person}.')
-        morph = next(r.morph for r in self.analyzer.registry.recognizers if r.name == "NatashaAddressRecognizer")
+        morph = next(r.morph for r in self.analyzer.registry.recognizers if r.name == "SignedFieldRecognizer")
         metadata = [f for f in source_fields(text, morph) if f.kind == "METADATA"]
         self.assertEqual([text[f.start:f.end] for f in metadata],
                          ["Поставщиком", "Поставщик", "Поставщику", "Поставщика"])
@@ -1761,7 +1761,7 @@ class SourceFieldTest(unittest.TestCase):
                 text, [known], None, self.analyzer.registry.recognizers))
 
     def test_document_qualifier_does_not_relax_instrumental_copula_or_company_anchor(self):
-        morph = next(r.morph for r in self.analyzer.registry.recognizers if r.name == "NatashaAddressRecognizer")
+        morph = next(r.morph for r in self.analyzer.registry.recognizers if r.name == "SignedFieldRecognizer")
         for clause in ('Поставщик по договору является ООО «Учебный узел»',
                        'Поставщиком около мастерской является ООО «Учебный узел»',
                        'Поставщиком по договору работает ООО «Учебный узел»',
@@ -1950,7 +1950,7 @@ class SourceFieldTest(unittest.TestCase):
         account = "40702810987654321098"
         compound = f"{company}<br>Юридический адрес: {address}<BR />Р/с:<br />{account}<br>Требуется сверка"
         scalar = "ООО «Учебная мастерская»<br>(филиал)"
-        morph = next(r.morph for r in self.analyzer.registry.recognizers if r.name == "NatashaAddressRecognizer")
+        morph = next(r.morph for r in self.analyzer.registry.recognizers if r.name == "SignedFieldRecognizer")
         for text in (f"| Покупатель | {compound} |\n| Продавец | {scalar} |",
                      f"| Покупатель | Продавец |\n| {compound} | {scalar} |"):
             with self.subTest(text=text):
@@ -2128,7 +2128,7 @@ class SourceFieldTest(unittest.TestCase):
             with self.subTest(quoted_company=caption):
                 self.assertFalse(any(f.kind in {"PHONE_ID", "BUSINESS"}
                     for f in source_fields(text, next(r.morph for r in self.analyzer.registry.recognizers
-                        if r.name == "NatashaAddressRecognizer"))))
+                        if r.name == "SignedFieldRecognizer"))))
                 self.assertTrue(any(r.entity_type == "PHONE_RF" and text[r.start:r.end] == number
                                     for r in self.analyze(text)))
         for caption in ("Код", "Код Иванова", "Номер участника", "Код телефона"):
