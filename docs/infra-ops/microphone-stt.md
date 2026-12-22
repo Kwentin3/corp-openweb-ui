@@ -50,6 +50,11 @@ Changing the key in the attachment service does not rotate the native Audio
 configuration automatically. During credential rotation, update both existing
 configuration consumers using the protected secret source and recheck the routes.
 
+The [15 December single-provider configuration research](../reports/2026-12-15/STT_PROVIDER_UNIFICATION_RESEARCH.md)
+proposes native Audio settings as the sole connection owner for both paths.
+It is review material, not a deployed change; the two-consumer rotation
+procedure above still applies until an implementation is accepted and released.
+
 The standard route is:
 
 `microphone → getUserMedia → MediaRecorder → /api/v1/audio/transcriptions → native OpenAI-compatible STT adapter → Lemonfox → chat input`.
