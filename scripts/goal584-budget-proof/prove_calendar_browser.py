@@ -507,6 +507,16 @@ def browser(args):
             outcome["accounting_diagnostic"] = native("accounting-diagnostic")
             audit_rows = outcome["accounting_diagnostic"]["rows"]
             rejected_rows = [row for row in audit_rows if row["status"] == "failure"]
+            require(all(failure["metadata_status"] in (None, "failure")
+                        and Decimal(str(failure["spend"])) == 0
+                        and all(type(value) is int and value == 0 for value in failure["usage"].values())
+                        and failure["error_class"] == "BudgetExceededError"
+                        and str(failure["error_code"]) == "422"
+                        and failure["error_budget_entity_type"] == "user"
+                        and failure["error_budget_entity_id_matches_user"] is True
+                        and failure["provider_request_id_present"] is False
+                        and failure["cost_failure_debug_present"] is False for failure in rejected_rows),
+                    "Native budget denial audit does not prove zero provider usage")
             current_calls = [*(earlier if fresh_seed else []), denied, zero_denied, *calls]
             require(len(context_rows) == len(current_calls), "Calendar chat generated an unexpected signed attempt")
             for call in current_calls:
@@ -530,16 +540,6 @@ def browser(args):
                     if call is zero_denied:
                         require(len(failures) == 1, "Zero-cap denial lacks its single native failure audit row")
                     for failure in failures:
-                        require(failure["metadata_status"] in (None, "failure")
-                                and Decimal(str(failure["spend"])) == 0
-                                and all(type(value) is int and value == 0 for value in failure["usage"].values())
-                                and failure["error_class"] == "BudgetExceededError"
-                                and str(failure["error_code"]) == "422"
-                                and failure["error_budget_entity_type"] == "user"
-                                and failure["error_budget_entity_id_matches_user"] is True
-                                and failure["provider_request_id_present"] is False
-                                and failure["cost_failure_debug_present"] is False,
-                                "Native budget denial audit does not prove zero provider usage")
                         rejected_rows.remove(failure)
                 else:
                     row, = matching
@@ -550,9 +550,21 @@ def browser(args):
                             "Calendar spend attribution differs")
                     compare_provider(observed, provider_rows[row["id"]], call["model"],
                                      prompt_tokens=STAFF_PROMPT_TOKENS if seed_call else 10)
-            prior_denials = {call["message_id"] for call in earlier if call["outcome"] == "budget_blocked"}
-            require(all(not fresh_seed and row["scope"] is not None and row["scope"]["root_answer_id"] in prior_denials
-                        and row["scope"]["root_chat_id"] == chat_id for row in rejected_rows),
+            # Native common auth denies the underfunded employee before the
+            # request-scoped audit is attached. The user-level audit has no
+            # session, unlike the post-auth zero-cap denial.
+            underfund_audits = [row for row in rejected_rows if row["session"] is None and row["scope"] is None
+                                and row["model"] == MODELS[0]
+                                and same_money(row["error_budget_limit"], old_cost - Decimal(".10"))
+                                and same_money(row["error_budget_spend"], old_cost)]
+            require(len(underfund_audits) == 1, "Underfunded employee lacks its native user-level denial audit")
+            rejected_rows.remove(underfund_audits[0])
+            prior_denials = [call for call in earlier if call["outcome"] == "budget_blocked"]
+            require(len(rejected_rows) <= len(prior_denials) and all(not fresh_seed and (
+                        row["scope"] is not None and row["scope"]["root_chat_id"] == chat_id
+                        and any(row["scope"]["root_answer_id"] == call["message_id"] for call in prior_denials)
+                        or row["scope"] is None and row["session"] is None
+                        and any(row["model"] == call["model"] for call in prior_denials)) for row in rejected_rows),
                     "Unexpected scoped native failure audit row")
             page.reload(wait_until="domcontentloaded")
             now = read_chat(page, token)
