@@ -36,7 +36,7 @@ def tool(native, monkeypatch):
     functions = sys.modules["open_webui.models.functions"].Functions
     functions.get_function_by_id.side_effect = lambda fid: (native.function if fid == extension.MONTHLY_ID
         else SimpleNamespace(type="filter", is_active=True))
-    request = SimpleNamespace(state=SimpleNamespace(direct=False, internal=False))
+    request = SimpleNamespace(app=native.app, state=SimpleNamespace(direct=False, internal=False))
     metadata = {"user_id": ACTOR, "chat_id": CHAT, "message_id": ANSWER}
     return SimpleNamespace(native=native, extension=extension, tools=extension.Tools(), reader=reader,
         chats=chats, request=request, metadata=metadata, functions=functions,
@@ -49,8 +49,8 @@ def test_monthly_tool_reuses_real_owner_and_projects_only_self_budget(tool):
     assert (data["budget_usd"], data["spend_usd"], data["remaining_usd"]) == ("10", "3", "7")
     assert data["budget_duration"] == "1mo" and data["budget_reset_at"] == RESET
     assert data["expense_observation_scope"] == "native_budget_counters" and data["as_of"]
-    assert data["models"][0]["model"] == "native-a" and data["models"][0]["spend_usd"] == "3"
-    tool.native.read_service.assert_awaited_once_with(ACTOR)
+    assert data["models"][0]["model"] == "Model A" and data["models"][0]["spend_usd"] == "3"
+    tool.native.read_employee.assert_awaited_once_with(ACTOR, ("native-a",))
     for private in (ACTOR, OTHER, KEY, BASE_URL, "@synthetic.invalid", "revision", "a" * 64, "private-native-key-alias"):
         assert private not in text
     for name in ("my_budget", "current_chat_cost"):
@@ -75,22 +75,22 @@ def test_missing_foreign_auxiliary_and_unverified_contexts_do_not_read(tool):
         tool.request.state.internal = True
         assert json.loads(asyncio.run(method(**tool.args)))["status"] == "unavailable"
         tool.request.state.internal = False
-    tool.native.read_service.assert_not_awaited()
+    tool.native.read_employee.assert_not_awaited()
     tool.native.get_session.assert_not_awaited()
 
 
 def test_monthly_revocation_and_inactive_owner_never_expose_snapshot(tool):
-    async def revoke(uid):
+    async def revoke(uid, models):
         tool.native.users[ACTOR].role = "pending"
         return copy.deepcopy(tool.native.states[uid])
-    tool.native.read_service.side_effect = revoke
+    tool.native.read_employee.side_effect = revoke
     assert json.loads(asyncio.run(tool.tools.my_budget(**tool.args))) == {
         "status": "unavailable", "scope": "current_month", "spend_usd": None}
     tool.native.users[ACTOR].role = "user"
     tool.native.function.is_active = False
-    tool.native.read_service.reset_mock()
+    tool.native.read_employee.reset_mock()
     assert json.loads(asyncio.run(tool.tools.my_budget(**tool.args)))["status"] == "unavailable"
-    tool.native.read_service.assert_not_awaited()
+    tool.native.read_employee.assert_not_awaited()
 
 
 async def ledger(tool, exercise):

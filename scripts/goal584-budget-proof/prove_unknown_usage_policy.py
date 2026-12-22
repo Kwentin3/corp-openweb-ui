@@ -242,7 +242,7 @@ async def execute(receipt, *, diagnostic=None):
         async def before_write(): require(routing(native) == route, "unknown_route_drift")
         expected, initial, last = {}, {}, {}
         for label in ("A", "B"):
-            budget = await admin.initialize_employee(state["user_ids"][label], tuple((a, Decimal(2)) for a in ALIASES), Decimal(6), secret,
+            budget = await admin.initialize_employee(state["user_ids"][label], tuple(ALIASES), Decimal(6), secret,
                                                      before_write=before_write)
             expected[label] = budget;initial[label] = last[label] = snapshot(native, budget)
             require(not initial[label]["rows"], "unknown_fresh_history")

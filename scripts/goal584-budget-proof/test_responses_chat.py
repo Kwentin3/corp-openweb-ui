@@ -129,7 +129,8 @@ class ConfigurationTests(unittest.TestCase):
         gateway = 'synthetic-private-gateway'
         before = {'ENABLE_OPENAI_API': True, 'OPENAI_API_BASE_URLS': ['http://proxy:4000/v1'], 'OPENAI_API_KEYS': [gateway],
             'OPENAI_API_CONFIGS': {'0': {'enable': True, 'auth_type': 'bearer', 'model_ids': ['goal584-a', 'goal584-b'],
-                'headers': {'X-OpenWebUI-User-Id': '{{USER_ID}}', 'X-OpenWebUI-Task': '{{TASK}}'}, 'keep_native_option': True}}}
+                'headers': {'X-OpenWebUI-User-Id': '{{USER_ID}}', 'X-OpenWebUI-User-Role': '{{USER_ROLE}}',
+                            'X-OpenWebUI-Task': '{{TASK}}'}, 'keep_native_option': True}}}
         frozen = copy.deepcopy(before)
         actual = P.connection_config(before, gateway)
         self.assertEqual(before, frozen)

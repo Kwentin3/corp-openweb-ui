@@ -125,7 +125,7 @@ async def execute(receipt):
         admin = BudgetAdminClient(session, fixture.PROXY_URL, operator["operator_token"])
         async def before_write():
             require(routing(native) == route, "block_route_changed_before_write")
-        created = await admin.initialize_employee(uid, ((MODEL, CAP),), CAP, secret, before_write=before_write)
+        created = await admin.initialize_employee(uid, (MODEL,), CAP, secret, before_write=before_write)
         require(created.user_id == uid and created.max_budget == CAP and created.spend == 0
                 and len(created.models) == 1 and created.models[0].model == MODEL
                 and created.models[0].blocked is False, "block_initial_assignment")

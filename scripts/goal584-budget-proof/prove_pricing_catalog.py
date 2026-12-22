@@ -34,10 +34,10 @@ STATUS = '/schedule/model_cost_map_reload/status'
 SCHEDULE = '/schedule/model_cost_map_reload'
 RELOAD = '/reload/model_cost_map'
 MAX_BYTES = 4 * 1024 * 1024
-PROVIDER_SHA = 'd9e4cd382a8ff6f0a5089a2f48c8231277494ecaf83c41354cc0abc83c63deca'
-HELPERS = {'prove_native_budgets.py': 'b31b13400683770aa5366d92e76e5dac8596a6a7f47ad104c001ed5f1689e331',
-    'prove_gateway_auth.py': 'aec065251e8c5164ff4d10f33e4b27a76f7647a2f0e026aea0d0908a6e8f7f09',
-    'native_floor_identity.py': '39d28b28e3d60fb6e5989cdd4b23a2a1341277bc569f2bf3ef0eb9e32deac839',
+PROVIDER_SHA = '769d686c60071bb21927749c33a53f82997ba1002ded79d0c6e0d94be58c32fe'
+HELPERS = {'prove_native_budgets.py': 'c74d62c2991658d575024708e68b51e1bea1653bee691f58d3536edddaceff4d',
+    'prove_gateway_auth.py': '28ada2522a6a2c4023658dde754728725bd1429fbd28360ff272148dd808a701',
+    'native_floor_identity.py': '92551c815057db87b4ad133cc462d8e47a9cce719f2436d1d20f7a489a322645',
     'manifest.json': '1695ef5f07b8662e8c8a0bc031c01debb74266f92873bac12cc5f2edac93b99b'}
 NATIVE = {'litellm_core_utils/get_model_cost_map.py': '66fe0c8a066efebd34cca8815ac23ebf09379b76f7b32525321503ef6d7db679',
     'proxy/common_utils/periodic_reload_schedule.py': 'db917c79f25dc931afa2d1dd5a5146b231b1aaf526621f9f01a3bbe7abdbd4d4',

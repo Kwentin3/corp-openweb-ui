@@ -36,7 +36,7 @@ from provision_cost_display import (
     STATE, FILTER_ID, assert_private_text_absent, denied_admin_get, grant_set,
     model_body, persisted_scope, secret_values, source_hash,
 )
-from prove_native_budgets import BUDGET_EXCEEDED_STATUS, amount, expected_budget_message
+from prove_native_budgets import BUDGET_EXCEEDED_STATUS, amount, close_amount, expected_budget_message
 
 
 TOOL_ID = "employee_budget_admin"
@@ -52,7 +52,7 @@ SKILL = """# Employee budget administration
 For a request to view or configure employee budgets, call open_budget_form.
 Use view_json only for display filters. Present the native form to the admin.
 When the current user turn is a JSON employee_budget_plan,
-employee_budget_template, employee_budget_initialize or provider_balance_snapshot, call apply_budget_form
+employee_budget_template, employee_budget_initialize, employee_budget_prepare or provider_balance_snapshot, call apply_budget_form
 with no business arguments. The server reads the exact saved parent user turn;
 do not copy, rewrite or interpret its changes as tool arguments. Applying requires
 the native server confirmation. Treat the returned fresh form as the result;
@@ -100,8 +100,12 @@ def read_states(state, *, include_admin=True):
 
 
 def staff_profiles(webui, state):
-    return {model: source_hash(json.dumps(model_body(webui.model(state["admin"]["token"], model)),
-                                         sort_keys=True, allow_nan=False)) for model in MODELS}
+    profiles = {}
+    for model in MODELS:
+        body = model_body(webui.model(state["admin"]["token"], model))
+        body["access_grants"] = sorted(grant_set(body))
+        profiles[model] = source_hash(json.dumps(body, sort_keys=True, allow_nan=False))
+    return profiles
 
 
 def filter_admin_key(webui, state, *, install=False):
@@ -169,6 +173,155 @@ def installation(webui, state, *, managed_model_ids=MODELS, base_model_id=None, 
             "employee_access": access}
 
 
+async def migrate_staff_caps(state, before):
+    """Remove only employee key caps in the disposable proof installation."""
+    async with ClientSession(trust_env=False) as session:
+        client = BudgetAdminClient(session, PROXY_URL, read_private(OPERATOR_STATE)["operator_token"])
+        for employee in before:
+            for key in employee.models:
+                if key.max_budget is not None:
+                    await client.set_model_cap(key.key_hash, None)
+        after = await actual_states(state, include_admin=False)
+    expected = [replace(employee, models=tuple(replace(key, max_budget=None) for key in employee.models))
+                for employee in before]
+    require(after == expected, "Employee cap migration changed native identity, spend, period or blocked state")
+    return after
+
+
+async def legacy_browser_caps(state, before):
+    """Stage representative legacy caps for the fresh GUI proof employee."""
+    actor = before[0]
+    require(actor.spend == 0 and len(actor.models) == 2 and all(key.spend == 0 for key in actor.models),
+            "Legacy browser cap fixture must be fresh")
+    caps = {MODELS[0]: Decimal(".10"), MODELS[1]: Decimal(0)}
+    async with ClientSession(trust_env=False) as session:
+        client = BudgetAdminClient(session, PROXY_URL, read_private(OPERATOR_STATE)["operator_token"])
+        for key in actor.models:
+            await client.set_model_cap(key.key_hash, caps[key.model])
+    actual = await actual_states(state, include_admin=False)
+    require(actual == [replace(actor, models=tuple(replace(key, max_budget=caps[key.model])
+                for key in actor.models)), *before[1:]], "Legacy browser caps changed non-cap native state")
+    return actual
+
+
+def migration_fixture(state, path):
+    """Prove a legacy positive and zero key cap migration with actual spend."""
+    from litellm_auth import PROVENANCE_FIELD, TASK_HEADER, USER_ID_HEADER, USER_ROLE_HEADER
+    from provenance import encode_call
+
+    user_id = str(uuid5(UUID(state["admin"]["id"]), "goal649-legacy-migration"))
+    secret = os.environ["OWUI_BUDGET_GATEWAY_SECRET"]
+    operator = read_private(OPERATOR_STATE)["operator_token"]
+    state["migration_fixture"] = {"user_id": user_id}
+    write_private(path, state)
+    native = native_client(state)
+
+    async def observe():
+        async with ClientSession(trust_env=False) as session:
+            return await BudgetAdminClient(session, PROXY_URL, operator).read_employee(user_id, tuple(MODELS))
+
+    async def create():
+        async def before_write():
+            require(state["migration_fixture"]["user_id"] == user_id, "Migration fixture identity changed")
+        async with ClientSession(trust_env=False) as session:
+            client = BudgetAdminClient(session, PROXY_URL, operator)
+            created = await client.initialize_employee(user_id, tuple(MODELS), Decimal(20),
+                                                       secret, before_write=before_write)
+            for key in created.models:
+                await client.set_model_cap(key.key_hash, Decimal(2) if key.model == MODELS[0] else Decimal(0))
+                if key.model == MODELS[1]:
+                    await client.block_model_key(key.key_hash)
+    asyncio.run(create())
+    legacy = asyncio.run(observe())
+    require([key.max_budget for key in legacy.models] == [Decimal(2), Decimal(0)]
+            and [key.blocked for key in legacy.models] == [False, True], "Legacy caps/blocked not installed")
+    chat, answer = str(uuid4()), str(uuid4())
+    scope = encode_call(secret, user_id=user_id, model=MODELS[0], chat_id=chat, answer_id=answer,
+                        root_chat_id=chat, root_answer_id=answer)
+    provider_before = proof_provider(native, "/__proof/requests")["requests"]
+    response = native.ok("POST", "/v1/chat/completions", token=secret,
+        extra_headers={USER_ID_HEADER: user_id, TASK_HEADER: "", USER_ROLE_HEADER: "user"},
+        body={"model": MODELS[0], "messages": [{"role": "user", "content": "Hi"}], "stream": False,
+              "max_tokens": 5, "litellm_metadata": {PROVENANCE_FIELD: scope}})
+    usage = response.get("usage", {})
+    require(isinstance(usage, dict) and [usage.get(field) for field in
+            ("prompt_tokens", "completion_tokens", "total_tokens")] == [10, 5, 15]
+            and isinstance(response.get("id"), str), "Legacy migration fixture did not return actual usage")
+
+    def settled():
+        actual = asyncio.run(observe())
+        logs = [row for row in native.logs(user_id) if row.get("request_id") == response["id"]]
+        if actual.spend != Decimal(".20") or actual.models[0].spend != Decimal(".20") or len(logs) != 1:
+            return None
+        require(amount(logs[0].get("spend")) == Decimal(".20")
+                and persisted_scope(logs[0], user_id)["model"] == MODELS[0],
+                "Legacy migration native ledger differs from signed usage")
+        return actual, logs[0]
+
+    before, logged = native.poll("legacy migration actual spend", settled)
+    physical = proof_provider(native, "/__proof/requests")["requests"]
+    require(len(physical) == len(provider_before) + 1 and physical[-1]["id"] == logged["request_id"],
+            "Legacy migration fixture did not dispatch exactly once")
+
+    async def set_caps(models):
+        async with ClientSession(trust_env=False) as session:
+            client = BudgetAdminClient(session, PROXY_URL, operator)
+            for key in models:
+                await client.set_model_cap(key.key_hash, key.max_budget)
+
+    # Reproduce a mid-month legacy cap already below actual settled usage.
+    # This supplies the old configuration for a deliberate rollback drill.
+    legacy = replace(before, models=(replace(before.models[0], max_budget=Decimal(".10")), before.models[1]))
+    asyncio.run(set_caps(legacy.models[:1]))
+    before, before_log = native.poll("legacy spent-above-cap readback", settled)
+    require(before == legacy and before_log == logged, "Legacy cap adjustment changed native spend or identity")
+    native.ok("POST", "/key/update", body={"key": before.models[0].key_hash})
+    require(asyncio.run(observe()) == before, "Omitted cap changed native state")
+
+    null_keys = tuple(replace(key, max_budget=None) for key in before.models)
+    asyncio.run(set_caps(null_keys))
+    after, final_log = native.poll("post-migration actual spend", settled)
+    require(after == replace(before, models=tuple(replace(key, max_budget=None) for key in before.models))
+            and final_log == logged and proof_provider(native, "/__proof/requests")["requests"] == physical,
+            "Explicit null changed native accounting history or assignment state")
+
+    asyncio.run(set_caps(before.models))
+    try:
+        restored, restored_log = native.poll("legacy rollback readback", settled)
+        require(restored == before and restored_log == logged, "Rollback changed native identity or spend history")
+        denied_answer = str(uuid4())
+        denied_scope = encode_call(secret, user_id=user_id, model=MODELS[0], chat_id=chat, answer_id=denied_answer,
+                                   root_chat_id=chat, root_answer_id=denied_answer)
+        status, payload, _ = native.request("POST", "/v1/chat/completions", token=secret,
+            extra_headers={USER_ID_HEADER: user_id, TASK_HEADER: "", USER_ROLE_HEADER: "user"},
+            body={"model": MODELS[0], "messages": [{"role": "user", "content": "Hi"}], "stream": False,
+                  "max_tokens": 5, "litellm_metadata": {PROVENANCE_FIELD: denied_scope}})
+        error = payload.get("error")
+        require(status == BUDGET_EXCEEDED_STATUS and isinstance(error, dict)
+                and error.get("type") == "budget_exceeded", "Restored legacy key cap did not deny admission")
+        expected_budget_message(error, scope="key")
+        require(proof_provider(native, "/__proof/requests")["requests"] == physical
+                and asyncio.run(observe()) == restored, "Rollback denial dispatched or changed native spend")
+    finally:
+        asyncio.run(set_caps(null_keys))
+    reapplied, reapplied_log = native.poll("repeat migration readback", settled)
+    require(reapplied == after and reapplied_log == logged
+            and proof_provider(native, "/__proof/requests")["requests"] == physical,
+            "Repeated null migration changed native accounting history")
+    result = {"user_id": user_id, "before": normalize([before]), "after": normalize([after]),
+              "omitted_cap_preserved": True, "null_caps_readback": True,
+              "key_identity_spend_reset_blocked_unchanged": True, "native_ledger_unchanged": True,
+              "blocked_models": [key.model for key in after.models if key.blocked],
+              "rollback": {"restored": normalize([restored]), "legacy_cap_below_spend": True,
+                           "denial_http_status": status, "provider_calls": 0,
+                           "null_caps_reapplied": reapplied == after},
+              "synthetic_signed_attempts": 2,
+              "synthetic_inference_calls": 1}
+    state["migration_fixture"]["receipt"] = result
+    write_private(path, state)
+    return result
+
+
 def setup(webui, state, path):
     require("admin_fixture" not in state and "admin_budgetnative_keys" not in state,
             "Admin setup requires a fresh disposable installation")
@@ -180,21 +333,31 @@ def setup(webui, state, path):
     source = SOURCE.read_text(encoding="utf-8")
     require(0 < len(source.encode()) <= 128 * 1024, "Admin Tool source exceeds fixture bounds")
     before = read_states(state, include_admin=False)
+    goal649 = os.environ.get("PROOF_GOAL649") == "true"
+    if goal649:
+        migration_fixture(state, path)
+        before = asyncio.run(legacy_browser_caps(state, before))
+    legacy_staff = normalize(before)
+    before = asyncio.run(migrate_staff_caps(state, before))
     profiles = staff_profiles(webui, state)
     admin, native = state["admin"], native_client(state)
     state["admin_fixture"] = {"stage": "installing", "source_sha256": source_hash(source),
-                              "staff_baseline": normalize(before), "staff_profiles": profiles}
+                              "staff_baseline": normalize(before), "staff_profiles": profiles,
+                              "legacy_staff_caps": legacy_staff}
     state["admin_budgetnative_keys"] = []
     write_private(path, state)
     native.schema()
+    admin_cap = None if goal649 else 1000.0
+    key_cap = None if goal649 else 500.0
+    period = "1mo" if goal649 else "30d"
     native.ok("POST", "/user/new", body={"user_id": admin["id"], "user_role": "internal_user",
-              "models": list(MODELS), "max_budget": 1000.0, "budget_duration": "30d",
+              "models": list(MODELS), "max_budget": admin_cap, "budget_duration": period,
               "auto_create_key": False, "send_invite_email": False})
     for model in MODELS:
         alias = assignment_alias(admin["id"], model)
         generated = native.ok("POST", "/key/generate", body={"user_id": admin["id"], "models": [model],
-            "key_alias": alias, "metadata": assignment_metadata(model), "max_budget": 500.0,
-            "budget_duration": "30d", "allowed_routes": ["llm_api_routes"]})
+            "key_alias": alias, "metadata": assignment_metadata(model), "max_budget": key_cap,
+            "budget_duration": period, "allowed_routes": ["llm_api_routes"]})
         key = generated.get("key")
         require(isinstance(key, str) and key.startswith("sk-"), "Native admin personal key was not returned")
         state["admin_budgetnative_keys"].append({"user_id": admin["id"], "model": model,
@@ -205,10 +368,10 @@ def setup(webui, state, path):
     require(after[:2] == before and staff_profiles(webui, state) == profiles,
             "Admin setup changed existing staff state or native model profiles")
     own = after[2]
-    require(own.max_budget == Decimal("1000") and own.spend == 0 and own.budget_duration == "30d"
+    require(own.max_budget == (None if goal649 else Decimal("1000")) and own.spend == 0 and own.budget_duration == period
             and own.budget_reset_at is not None and len(own.models) == 2
-            and all(key.max_budget == Decimal("500") and key.spend == 0
-                    and key.budget_duration == "30d" and key.budget_reset_at is not None for key in own.models),
+            and all(key.max_budget == (None if goal649 else Decimal("500")) and key.spend == 0
+                    and key.budget_duration == period and key.budget_reset_at is not None for key in own.models),
             "Admin personal native caps/spend differ from the synthetic setup")
     installation(webui, state)
     state["admin_fixture"]["stage"] = "setup_complete"
@@ -431,7 +594,7 @@ async def unknown_setup(webui, common, office, unknown, path, handoff):
             selected['journal'].append('native-initialization-before-write'); write_private(path, selected)
         async with ClientSession(trust_env=False) as session:
             client = BudgetAdminClient(session, PROXY_URL, read_private(OPERATOR_STATE)['operator_token'])
-            own = await client.initialize_employee(selected['admin']['id'], ((ALIASES[0], UNKNOWN_ADMIN_CAP),),
+            own = await client.initialize_employee(selected['admin']['id'], (ALIASES[0],),
                                                    UNKNOWN_ADMIN_CAP, gateway, before_write=guard)
             require(await client.read_employee(own.user_id, (ALIASES[0],)) == own, 'New admin native budget readback differs')
         selected['admin_fixture']['preset'] = install_resources(webui, unknown_view(common, selected), source,
@@ -442,7 +605,7 @@ async def unknown_setup(webui, common, office, unknown, path, handoff):
         own = observed['own']['budget']
         require(own['user_id'] == selected['admin']['id'] and Decimal(own['max_budget']) == UNKNOWN_ADMIN_CAP
                 and Decimal(own['spend']) == 0 and len(own['models']) == 1
-                and own['models'][0]['model'] == ALIASES[0] and Decimal(own['models'][0]['max_budget']) == UNKNOWN_ADMIN_CAP,
+                and own['models'][0]['model'] == ALIASES[0] and own['models'][0]['max_budget'] is None,
                 'New admin native budget differs from the known-only synthetic assignment')
         after = unknown_webui_state(webui, common, office, unknown)
         unknown_preserved(before, after, new_admin=selected['admin'], installing=True)
@@ -518,6 +681,8 @@ def snapshot(webui, state):
     baseline = state["admin_fixture"]["staff_baseline"]
     rows, unqualified = positive_logs(native_client(state), state)
     return {**staff, "admin_accounting": {**admin, "native_role": "internal_user"},
+            "migration_fixture": state.get("migration_fixture", {}).get("receipt"),
+            "legacy_staff_caps": state["admin_fixture"].get("legacy_staff_caps"),
             "installation": installation(webui, state), "attributed_spend_logs": rows,
             "unqualified_zero_row_count": unqualified,
             "no_change_checks": {"staff_budgets_equal_setup": staff == baseline,
@@ -711,10 +876,19 @@ def public_prices(state, *, restore=False):
             'financial_history_unchanged': True, 'inference_calls': 0}
 
 
-async def provider_refusal_recovery(state, session, client, user_id, created, secret):
+def proof_provider(native, path, body=None):
+    request = Request('http://provider:8000' + path, method='GET' if body is None else 'POST',
+        data=None if body is None else json.dumps(body).encode(), headers={'Content-Type': 'application/json'})
+    with native.opener.open(request, timeout=5) as response:
+        raw = response.read(2 * 1024 * 1024 + 1)
+        require(response.status == 200 and len(raw) <= 2 * 1024 * 1024, 'Provider proof read/control failed')
+        return json.loads(raw)
+
+
+async def provider_refusal_recovery(state, session, client, user_id, secret):
     """Two synthetic calls, with status derived from actual durable native rows."""
     from employee_budget_cost_readback import read_admin_overview, _financial_refusal
-    from litellm_auth import PROVENANCE_FIELD, TASK_HEADER, USER_ID_HEADER
+    from litellm_auth import PROVENANCE_FIELD, TASK_HEADER, USER_ID_HEADER, USER_ROLE_HEADER
     from provenance import decode_call, encode_call
     import httpx
     import openai
@@ -723,15 +897,12 @@ async def provider_refusal_recovery(state, session, client, user_id, created, se
             'Provider account proof requires the isolated synthetic catalog')
     native = native_client(state)
     native.timeout = 10
+    baseline = await client.read_employee(user_id, tuple(MODELS))
     def provider(path, body=None):
-        request = Request('http://provider:8000' + path, method='GET' if body is None else 'POST',
-            data=None if body is None else json.dumps(body).encode(), headers={'Content-Type': 'application/json'})
-        with native.opener.open(request, timeout=5) as response:
-            raw = response.read(2 * 1024 * 1024 + 1)
-            require(response.status == 200 and len(raw) <= 2 * 1024 * 1024, 'Provider proof read/control failed')
-            return json.loads(raw)
+        return proof_provider(native, path, body)
     def control(status):
-        provider('/__proof/control', {'response_status': status, 'admin_mode': False, 'tool_round': False})
+        provider('/__proof/control', {'response_status': status, 'admin_mode': False, 'tool_round': False,
+                                     'prompt_tokens': 10, 'completion_tokens': 5})
     def diagnostic(expected, since, last):
         """Bounded safe schema evidence, including rows lacking deployment ids."""
         result = {'expected': expected, 'last_projection': last, 'rows': []}
@@ -785,9 +956,12 @@ async def provider_refusal_recovery(state, session, client, user_id, created, se
                             'native_user_spend_usd': str(actual.spend), 'native_model_spend_usd': str(actual.models[1].spend)}
                     expected_spend = Decimal('.20') if expected == 'success' else Decimal(0)
                     if (account.get('status') == expected and stamp is not None and stamp >= since
-                            and actual.spend == expected_spend and actual.models[1].spend == expected_spend):
+                            and close_amount(actual.spend, baseline.spend + expected_spend)
+                            and close_amount(actual.models[1].spend, baseline.models[1].spend + expected_spend)):
                         return {'status': expected, 'event_at': timestamp, 'account_id': account['id'],
-                                'native_user_and_model_spend_usd': str(expected_spend)}
+                                'native_user_spend_usd': str(actual.spend),
+                                'native_model_spend_usd': str(actual.models[1].spend),
+                                'spend_increment_usd': str(expected_spend)}
                     await asyncio.sleep(.25)
         except asyncio.TimeoutError:
             failure = ProofError('Actual native provider status/usage/counters remain unconfirmed: ' + expected)
@@ -806,7 +980,7 @@ async def provider_refusal_recovery(state, session, client, user_id, created, se
                     async with openai.AsyncOpenAI(api_key=secret, base_url=PROXY_URL.rstrip('/') + '/v1',
                             max_retries=0, http_client=http_client) as sdk:
                         stream = await sdk.chat.completions.create(**body,
-                            extra_headers={USER_ID_HEADER: user_id, TASK_HEADER: ''},
+                            extra_headers={USER_ID_HEADER: user_id, TASK_HEADER: '', USER_ROLE_HEADER: 'user'},
                             extra_body={'litellm_metadata': {PROVENANCE_FIELD: capsule}})
                         evidence['http_status'] = stream.response.status_code
                         async with stream:
@@ -827,7 +1001,6 @@ async def provider_refusal_recovery(state, session, client, user_id, created, se
         except asyncio.TimeoutError:
             evidence.update(error_class='TimeoutError')
         return evidence
-    await client.set_model_cap(created.key_hash, Decimal('.60'))
     proof_chat = str(uuid4())  # API-only lineage; no WebUI chat is claimed.
     before = len(provider('/__proof/requests')['requests'])
     body = {'model': MODELS[1], 'messages': [{'role': 'user', 'content': 'Hi'}], 'stream': True,
@@ -872,34 +1045,222 @@ async def provider_refusal_recovery(state, session, client, user_id, created, se
         control(200)
 
 
-async def model_expansion(state):
-    """Native pending -> zero assignment, then one synthetic account recovery."""
+def webui_acl_denial(webui, account, body):
+    request = Request(WEBUI_URL + "/api/chat/completions", method="POST",
+        headers={"Authorization": "Bearer " + account["token"], "Content-Type": "application/json"},
+        data=json.dumps(body).encode())
+    try:
+        response = webui.opener.open(request, timeout=20)
+    except HTTPError as error:
+        response = error
+    with response:
+        status = response.code
+        detail = json.loads(response.read(65536))
+    require(status in (400, 403, 404) and isinstance(detail, dict) and detail.get("detail") == "Model not found",
+            "Revoked WebUI model request did not reach native ACL denial")
+    return status
+
+
+async def expansion_chat_call(webui, native, client, account, model, *, chat_id=None, prior=None,
+                              denied=False, missing_assignment=False):
+    """Submit through the real WebUI chat endpoint and reconcile native settlement."""
+    user_id = account["id"]
+    parent = prior["answer_id"] if prior else None
+    user_message = {"id": str(uuid4()), "parentId": parent, "childrenIds": [],
+                    "role": "user", "content": "Hi", "models": [model],
+                    "timestamp": int(datetime.now(timezone.utc).timestamp())}
+    answer_id = str(uuid4())
+    history = prior["messages"] if prior else []
+    body = {"model": model, "messages": [*history, {"role": "user", "content": "Hi"}],
+            "stream": True, "parent_id": parent, "id": answer_id, "user_message": user_message,
+            "session_id": str(uuid4()), "background_tasks": {}}
+    if chat_id:
+        body["chat_id"] = chat_id
+    before = await client.read_employee(user_id, tuple(MODELS))
+    physical = proof_provider(native, "/__proof/requests")["requests"]
+    if denied:
+        status = webui_acl_denial(webui, account, body)
+        require(proof_provider(native, "/__proof/requests")["requests"] == physical
+                and await client.read_employee(user_id, tuple(MODELS)) == before,
+                "Revoked request reached provider or changed native budget")
+        return {"http_status": status, "chat_id": chat_id, "provider_calls": 0}
+    result = webui.ok("POST", "/api/chat/completions", token=account["token"], body=body)
+    actual_chat = result.get("chat_id")
+    require(isinstance(actual_chat, str) and str(UUID(actual_chat)) == actual_chat
+            and (chat_id is None or chat_id == actual_chat), "Native WebUI chat identity differs")
+    async with asyncio.timeout(40):
+        while True:
+            saved = webui.ok("GET", "/api/v1/chats/" + actual_chat, token=account["token"])
+            answer = saved.get("chat", {}).get("history", {}).get("messages", {}).get(answer_id, {})
+            actual = await client.read_employee(user_id, tuple(MODELS))
+            if missing_assignment and answer.get("done") is True:
+                error = answer.get("error")
+                detail = error.get("content") if isinstance(error, dict) else error
+                require(isinstance(detail, str) and "Exactly one native user/model assignment is required" in detail,
+                        "Missing assignment did not reach the native identity denial")
+                require(proof_provider(native, "/__proof/requests")["requests"] == physical and actual == before,
+                        "Missing assignment dispatched to the provider or changed native state")
+                return {"chat_id": actual_chat, "answer_id": answer_id, "provider_calls": 0,
+                        "outcome": "native_assignment_required", "terminal_persisted": True}
+            matching = [row for row in native.logs(user_id) if amount(row.get("spend")) > 0
+                        and persisted_scope(row, user_id)["answer_id"] == answer_id]
+            if answer.get("done") is True and matching and actual.spend == before.spend + Decimal(".20"):
+                require(not answer.get("error") and isinstance(answer.get("content"), str)
+                        and bool(answer["content"]) and len(matching) == 1, "Native WebUI answer or ledger is ambiguous")
+                row = matching[0]
+                scope = persisted_scope(row, user_id)
+                require(scope["chat_id"] == actual_chat and scope["model"] == model
+                        and amount(row.get("spend")) == Decimal(".20"), "Native expanded model attribution differs")
+                after = proof_provider(native, "/__proof/requests")["requests"]
+                require(len(after) == len(physical) + 1 and after[-1]["id"] == row["request_id"],
+                        "Native WebUI chat did not settle exactly one provider call")
+                return {"chat_id": actual_chat, "answer_id": answer_id, "provider_calls": 1,
+                        "spend_usd": ".20", "messages": [*body["messages"],
+                            {"role": "assistant", "content": answer["content"]}]}
+            require(missing_assignment or not answer.get("error"), "Native WebUI chat failed before settlement")
+            await asyncio.sleep(.25)
+
+
+async def model_expansion(webui, state, path):
+    """Actual WebUI ACL grants, native assignments and same-chat regrant."""
     before = await actual_states(state)
-    user_id = str(uuid5(UUID(state['admin']['id']), 'goal584-model-expansion'))
+    bootstrap_before = await bootstrap_inspection(state) if "bootstrap_fixture" in state else None
+    admin = state["admin"]["token"]
+    profile_before = {model: model_body(webui.model(admin, model)) for model in MODELS}
+    service_payer = webui.ok("GET", "/api/v1/functions/id/" + FILTER_ID + "/valves", token=admin).get("service_payer_id")
+    email, password = "expanded-" + secrets.token_hex(12) + "@example.com", "Aa1!" + secrets.token_urlsafe(32)
+    account = account_from_response(webui.ok("POST", "/api/v1/auths/add", token=admin,
+        body={"name": "Proof expanded employee", "email": email, "password": password, "role": "user"}),
+        email, password, "user")
+    user_id = account["id"]
+    state["model_expansion_fixture"] = {"user_id": user_id, "account": account}
+    write_private(path, state)
     key = read_private(OPERATOR_STATE)['operator_token']
     secret = os.environ.get('OWUI_BUDGET_GATEWAY_SECRET', '')
+    native = native_client(state)
+
+    def set_grants(model, extra):
+        body = copy.deepcopy(profile_before[model])
+        body["access_grants"].extend(extra)
+        webui.ok("POST", "/api/v1/models/model/update", token=admin, body=body)
+        require(not model_grant_changes(body, model_body(webui.model(admin, model))),
+                "Native model grants changed unexpectedly")
+
+    def catalog(expected):
+        refresh_login(webui, account, "user")
+        data = webui.ok("GET", "/api/models?refresh=true", token=account["token"])["data"]
+        require({model["id"] for model in data if model["id"] in MODELS} == set(expected),
+                "Actual effective WebUI model access differs")
+        return tuple(expected)
+
     async def before_write():
         require(await actual_states(state) == before, 'Model expansion changed an existing employee')
-    async with ClientSession(trust_env=False) as session:
-        client = BudgetAdminClient(session, PROXY_URL, key)
-        initial = await client.initialize_employee(user_id, ((MODELS[0], Decimal(1)),), Decimal(1),
-                                                    secret, before_write=before_write)
-        pending = await client.read_employee(user_id, tuple(MODELS))
-        require(pending.max_budget == 1 and pending.spend == 0 and pending.models[0] == initial.models[0]
-                and pending.models[1].pending and pending.models[1].max_budget is None
-                and pending.models[1].spend is None, 'New model read projection changed native values')
-        created = await client.create_model_assignment(user_id, MODELS[1], secret, before_write=before_write)
-        actual = await client.read_employee(user_id, tuple(MODELS))
-        require(actual.max_budget == initial.max_budget and actual.spend == initial.spend
-                and actual.budget_reset_at == initial.budget_reset_at
-                and actual.models[0] == initial.models[0] and actual.models[1] == created
-                and created.max_budget == 0 and created.spend == 0 and not created.pending,
-                'New native assignment did not preserve existing budget state')
-        account_proof = await provider_refusal_recovery(state, session, client, user_id, created, secret)
+        require(MODELS[1] in catalog(MODELS), "Model preparation lost effective ACL")
+
+    direct = {"principal_type": "user", "principal_id": user_id, "permission": "read"}
+    parent = webui.ok("POST", "/api/v1/groups/create", token=admin,
+        body={"name": "Proof inherited models", "description": "Disposable budget proof"})["id"]
+    child = webui.ok("POST", "/api/v1/groups/create", token=admin,
+        body={"name": "Proof inherited employee", "description": "Disposable budget proof",
+              "parent_group_id": parent})["id"]
+    state["model_expansion_fixture"].update(parent_group_id=parent, child_group_id=child)
+    write_private(path, state)
+    group = {"principal_type": "group", "principal_id": parent, "permission": "read"}
+    joined = False
+    def membership(add):
+        nonlocal joined
+        webui.ok("POST", "/api/v1/groups/id/" + child + "/users/" + ("add" if add else "remove"),
+                 token=admin, body={"user_ids": [user_id]})
+        joined = add
+
+    try:
+        set_grants(MODELS[0], [direct])
+        catalog((MODELS[0],))
+        async with ClientSession(trust_env=False) as session:
+            client = BudgetAdminClient(session, PROXY_URL, key)
+            service_before = await client.read_service(service_payer) if service_payer else None
+            async def direct_guard():
+                require(await actual_states(state) == before, "Model initialization changed an existing employee")
+                catalog((MODELS[0],))
+            await client.initialize_employee(user_id, (MODELS[0],), Decimal(20),
+                                             secret, before_write=direct_guard)
+            proof_provider(native, "/__proof/control", {"response_status": 200, "admin_mode": False, "tool_round": False,
+                                                        "prompt_tokens": 10, "completion_tokens": 5})
+            first = await expansion_chat_call(webui, native, client, account, MODELS[0])
+            initial = await client.read_employee(user_id, (MODELS[0],))
+
+            set_grants(MODELS[0], [direct, group])
+            set_grants(MODELS[1], [group])
+            membership(True)
+            catalog(MODELS)
+            # Removing one grant still leaves A accessible via the parent group.
+            set_grants(MODELS[0], [group])
+            allowed = catalog(MODELS)
+            pending = await client.read_employee(user_id, allowed)
+            require(pending.max_budget == 20 and pending.spend == Decimal(".20")
+                    and pending.models[0] == initial.models[0] and pending.models[1].pending
+                    and pending.models[1].spend is None, "New model read projection changed native values")
+            missing = await expansion_chat_call(webui, native, client, account, MODELS[1],
+                chat_id=first["chat_id"], prior=first, missing_assignment=True)
+            created = await client.create_model_assignment(user_id, MODELS[1], secret, before_write=before_write)
+            actual = await client.read_employee(user_id, allowed)
+            require(actual.max_budget == initial.max_budget and actual.spend == initial.spend
+                    and actual.budget_reset_at == initial.budget_reset_at
+                    and actual.models[0] == initial.models[0] and actual.models[1] == created
+                    and created.max_budget is None and created.spend == 0 and created.ready,
+                    "New native assignment did not preserve existing budget state")
+
+            membership(False)
+            revoked = await client.read_employee(user_id, catalog(()))
+            require(revoked.max_budget == actual.max_budget and revoked.spend == actual.spend
+                    and revoked.models == tuple(replace(key, allowed=False) for key in actual.models),
+                    "Last-access revocation lost canonical history")
+            denial = await expansion_chat_call(webui, native, client, account, MODELS[0],
+                                               chat_id=first["chat_id"], prior=first, denied=True)
+            physical = proof_provider(native, "/__proof/requests")["requests"]
+            api_denial = webui_acl_denial(webui, account,
+                {"model": MODELS[1], "messages": [{"role": "user", "content": "Hi"}], "stream": False})
+            require(proof_provider(native, "/__proof/requests")["requests"] == physical
+                    and await client.read_employee(user_id, ()) == revoked,
+                    "Revoked WebUI API request reached the provider or changed native state")
+            membership(True)
+            catalog(MODELS)
+            reused = await client.create_model_assignment(user_id, MODELS[1], secret, before_write=before_write)
+            require(reused == created and await client.read_employee(user_id, tuple(MODELS)) == actual,
+                    "Regrant duplicated or rewrote a canonical assignment")
+            resumed = await expansion_chat_call(webui, native, client, account, MODELS[0],
+                                                chat_id=first["chat_id"], prior=first)
+            after = await client.read_employee(user_id, tuple(MODELS))
+            require(after == replace(actual, spend=Decimal(".40"),
+                        models=(replace(actual.models[0], spend=Decimal(".40")), actual.models[1])),
+                    "Regrant changed native identity or counted the resumed call incorrectly")
+            account_proof = await provider_refusal_recovery(state, session, client, user_id, secret)
+            if service_before is not None:
+                require(await client.read_service(service_payer) == service_before,
+                        "Expansion changed separate service payer state")
+    finally:
+        try:
+            for model in MODELS:
+                set_grants(model, [])
+        finally:
+            if joined:
+                membership(False)
+        catalog(())
     require(await actual_states(state) == before, 'Expansion changed primary fixture finances')
-    return {'pending_model_visible_without_native_amount': True, 'created_native_cap_usd': '0',
+    if bootstrap_before is not None:
+        require(await bootstrap_inspection(state) == bootstrap_before, "Expansion changed initialized employee finances")
+    state["model_expansion_fixture"].update(chat_id=first["chat_id"], last_answer_id=resumed["answer_id"])
+    write_private(path, state)
+    return {'user_id': user_id, 'pending_model_visible_without_native_amount': True, 'created_native_cap_usd': None,
+            'missing_assignment': missing,
+            'revoked_history_preserved': True, 'existing_assignment_reused': True,
+            'direct_and_inherited_grants_verified': True, 'last_access_revoked': True,
+            'revoked_api_http_status': api_denial, 'revoked_api_provider_calls': 0,
+            'saved_chat_denial': denial, 'same_chat_regranted': first["chat_id"] == resumed["chat_id"],
+            'first_chat': {k: v for k, v in first.items() if k != "messages"},
+            'resumed_chat': {k: v for k, v in resumed.items() if k != "messages"},
             'existing_assignment_and_user_unchanged': True, 'primary_fixture_unchanged': True,
-            'inference_calls': 2, 'provider_account_observations': account_proof}
+            'inference_calls': 4, 'provider_account_observations': account_proof}
 
 
 def refresh_login(webui, account, role):
@@ -1036,7 +1397,7 @@ def main():
         elif args.phase in ('public-prices-up', 'public-prices-restore'):
             receipt['public_prices'] = public_prices(state, restore=args.phase.endswith('restore'))
         elif args.phase == 'model-expansion':
-            receipt['model_expansion'] = asyncio.run(model_expansion(state))
+            receipt['model_expansion'] = asyncio.run(model_expansion(webui, state, args.private_state))
         elif args.phase == "bootstrap-setup":
             bootstrap_setup(webui, state, args.private_state, args.browser_accounts)
         if not unknown_phase:

@@ -25,7 +25,7 @@ from urllib.request import Request
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from prove_native_budgets import CALL_COST, NativeProof, ProofError, close_amount, require
+from prove_native_budgets import CALL_COST, NativeProof, ProofError, close_amount, require, expected_budget_message
 from prove_gateway_auth import read_private, write_private
 
 sys.path.append(str(Path(__file__).resolve().parent.parent.parent / "deploy/litellm-patches/positive-floor-v1.105.1"))
@@ -122,46 +122,74 @@ def population(counts, snapshot, payer=None, key_hash=None):
             "Calendar global population read is incomplete")
     require(all(counts[name] == 0 for name in OTHER_TABLES), "Calendar job would sweep unrelated budget owners")
     expected = 0 if payer is None else 1
-    require(counts[TABLES[0]] == counts[TABLES[1]] == expected and counts[TABLES[2]] <= (0 if payer is None else 2),
+    hashes = key_hash if isinstance(key_hash, dict) else {"goal584-a": key_hash}
+    if isinstance(key_hash, dict):
+        require(list(hashes) == ["goal584-a","goal584-b"] and len(set(hashes.values())) == 2,
+                "Calendar single-budget fixture requires exactly two distinct keys")
+    require(counts[TABLES[0]] == expected and counts[TABLES[1]] == expected * len(hashes)
+            and counts[TABLES[2]] <= (0 if payer is None else 3 * len(hashes) if len(hashes) == 2 else 2),
             "Calendar requires only its own payer/key/journal population")
     if payer is not None:
-        require(len(snapshot["users"]) == len(snapshot["keys"]) == 1
-                and snapshot["users"][0]["user_id"] == snapshot["keys"][0]["user_id"] == payer
-                and snapshot["keys"][0]["token"] == key_hash
-                and snapshot["users"][0].get("models") == snapshot["keys"][0].get("models") == ["goal584-a"]
+        require(len(snapshot["users"]) == 1 and len(snapshot["keys"]) == len(hashes)
+                and snapshot["users"][0]["user_id"] == payer
+                and {row["token"] for row in snapshot["keys"]} == set(hashes.values())
+                and snapshot["users"][0].get("models") == list(hashes)
                 and not snapshot["users"][0].get("teams")
-                and all(snapshot["keys"][0].get(field) is None for field in ("team_id","project_id","organization_id","budget_id","expires"))
-                and all(row.get("user") == payer and row.get("api_key") == key_hash for row in snapshot["journal"]),
+                and all(row["user_id"] == payer and row["models"] in [[model] for model in hashes]
+                        and row["token"] == hashes[row["models"][0]]
+                        and all(row.get(field) is None for field in ("team_id","project_id","organization_id","budget_id","expires"))
+                        for row in snapshot["keys"])
+                and all(row.get("user") == payer and row.get("api_key") in hashes.values() for row in snapshot["journal"]),
                 "Calendar native population contains a foreign identity")
+        if isinstance(key_hash, dict):
+            from employee_budget_assignment import assignment_matches
+            from types import SimpleNamespace
+            require(all(assignment_matches(SimpleNamespace(**row), payer, row["models"][0])
+                        and row["max_budget"] is None for row in snapshot["keys"]),
+                    "Calendar canonical null-cap assignments differ")
 
 
 async def read_db(db, payer=None, key_hash=None):
     rows = await db.writer_db.query_raw(COUNTS_SQL)
     counts = {row["name"]: row["n"] for row in rows}
     # Reject a foreign population before loading any full rows into this proof.
+    key_count = len(key_hash) if isinstance(key_hash, dict) else 1
     population(counts, {"users": [], "keys": [], "journal": []}) if payer is None else require(
-        all(counts.get(name) == 0 for name in OTHER_TABLES) and counts.get(TABLES[0]) == counts.get(TABLES[1]) == 1
-        and counts.get(TABLES[2], 3) <= 2, "Calendar native population is not isolated")
+        all(counts.get(name) == 0 for name in OTHER_TABLES) and counts.get(TABLES[0]) == 1
+        and counts.get(TABLES[1]) == key_count and counts.get(TABLES[2], 7) <= (6 if key_count == 2 else 2),
+        "Calendar native population is not isolated")
     raw = await db.writer_db.query_raw(ROWS_SQL)
     snapshot = raw[0]["payload"]
     snapshot = json.loads(snapshot) if isinstance(snapshot, str) else snapshot
     population(counts, snapshot, payer, key_hash)
+    snapshot["keys"].sort(key=lambda row: row["token"])
+    if isinstance(key_hash, dict):
+        snapshot["journal"].sort(key=lambda row: row["request_id"])
     return snapshot
 
 
 def money_snapshot(snapshot, spend, reset_at, *, journal_count):
-    require(len(snapshot["journal"]) == journal_count, "Calendar native financial journal count differs")
-    for row in (*snapshot["users"], *snapshot["keys"]):
-        require(close_amount(row["spend"], spend) and Decimal(str(row["max_budget"])) == Decimal(".20")
+    key_count = len(snapshot["keys"])
+    require((sum(row.get("status", "success") == "success" for row in snapshot["journal"])
+             if key_count == 2 else len(snapshot["journal"])) == journal_count,
+            "Calendar native financial journal count differs")
+    for row in snapshot["users"]:
+        require(close_amount(row["spend"], spend * key_count) and Decimal(str(row["max_budget"])) == CALL_COST * key_count
                 and row["budget_duration"] == "1mo" and timestamp(row["budget_reset_at"]) == reset_at,
                 "Calendar native cap/spend/period/reset differs")
+    for row in snapshot["keys"]:
+        require(close_amount(row["spend"], spend)
+                and (row["max_budget"] is None if key_count == 2 else Decimal(str(row["max_budget"])) == CALL_COST)
+                and row["budget_duration"] == "1mo" and timestamp(row["budget_reset_at"]) == reset_at,
+                "Calendar native key spend/period differs")
 
 
 def reset_delta(before, after, new_reset):
     require(before["journal"] == after["journal"], "Native calendar reset changed financial history")
     for kind in ("users", "keys"):
-        old, new = before[kind][0], after[kind][0]
-        require(Decimal(str(new["spend"])) == 0 and timestamp(new["budget_reset_at"]) == new_reset
+        require(len(before[kind]) == len(after[kind]), "Calendar owner count changed")
+        for old, new in zip(before[kind], after[kind]):
+            require(Decimal(str(new["spend"])) == 0 and timestamp(new["budget_reset_at"]) == new_reset
                 and {key:value for key,value in old.items() if key not in ("spend", "budget_reset_at", "updated_at", "last_active")}
                 == {key:value for key,value in new.items() if key not in ("spend", "budget_reset_at", "updated_at", "last_active")},
                 "Native calendar reset changed unrelated identity/cap/lifetime state")
@@ -177,27 +205,43 @@ class CalendarProof(NativeProof):
     """Reuse native inference transport with this fixture's calendar readback."""
 
     reset_at = None
+    denials = None
 
     def persisted(self):
-        require(len(self.users) == 1 and set(self.keys) == {(self.users[0], "goal584-a")}
-                and self.reset_at is not None and len(self.expected) in (1, 2),
+        require(len(self.users) == 1 and set(self.keys) in (
+                    {(self.users[0], "goal584-a")},
+                    {(self.users[0], "goal584-a"), (self.users[0], "goal584-b")})
+                and self.reset_at is not None and 1 <= len(self.expected) <= 2 * len(self.keys),
                 "Calendar inference readback requires its one payer/model/period")
         user = self.users[0]
-        key = self.keys[user, "goal584-a"]
 
         def journal_ready():
             rows = self.logs(user)
-            require(len(rows) <= len(self.expected), "Calendar native journal contains unexpected rows")
+            denials = self.denials or {}
+            require(len(rows) <= len(self.expected) + len(denials), "Calendar native journal contains unexpected rows")
             found = set()
+            failed = set()
             for row in rows:
                 meta = row.get("metadata") or {}
                 meta = json.loads(meta) if isinstance(meta, str) else meta
                 lineage = meta.get("spend_logs_metadata") or {}
                 root = lineage.get("root_answer_id")
+                if root in denials:
+                    model = denials[root]
+                    require(root not in failed and row.get("status") == "failure"
+                            and row.get("model_group") == model and row.get("api_key") == self.keys[user, model]["hash"]
+                            and row.get("user") == user and lineage.get("chat_id") == user + "-chat"
+                            and close_amount(row.get("spend"), Decimal(0))
+                            and all(row.get(n) == 0 for n in ("prompt_tokens", "completion_tokens", "total_tokens"))
+                            and (meta.get("error_information") or {}).get("error_class") == "BudgetExceededError",
+                            "Calendar denied request audit differs")
+                    failed.add(root)
+                    continue
                 require(root in self.expected and root not in found, "Calendar journal root is foreign or duplicated")
                 expected = self.expected[root]
+                key = self.keys[user, expected["model"]]
                 require(expected["user"] == row.get("user") == user
-                        and expected["model"] == row.get("model_group") == "goal584-a"
+                        and expected["model"] == row.get("model_group")
                         and row.get("api_key") == key["hash"]
                         and lineage.get("chat_id") == expected["chat_id"]
                         and lineage.get("call_kind") == "synthetic_chat"
@@ -206,15 +250,44 @@ class CalendarProof(NativeProof):
                         and close_amount(row.get("spend"), CALL_COST),
                         "Calendar native journal identity/lineage/usage/cost differs")
                 found.add(root)
-            return rows if len(found) == len(self.expected) else None
+            return rows if len(found) == len(self.expected) and failed == set(denials) else None
 
         rows = self.poll("calendar native journal", journal_ready)
-        self.receipt["calendar_journal_count"] = len(rows)
+        self.receipt["calendar_journal_count"] = len(self.expected)
 
     def calendar_api_readback(self):
         # Call once after the existing DB/Redis settlement, never poll an API
         # cache until it expires. Journal persistence alone precedes settlement.
         user = self.users[0]
+        if len(self.keys) == 2:
+            models = ["goal584-a", "goal584-b"]
+            api_user = self.user_info(user)
+            require(api_user.get("user_id") == user and api_user.get("models") == models
+                    and close_amount(api_user.get("max_budget"), 2 * CALL_COST)
+                    and close_amount(api_user.get("spend"), 2 * CALL_COST)
+                    and api_user.get("budget_duration") == "1mo" and not api_user.get("teams")
+                    and timestamp(api_user.get("budget_reset_at")) == self.reset_at,
+                    "Calendar aggregate native user readback differs")
+            hashes = []
+            for model in models:
+                key_hash = self.keys[user, model]["hash"]
+                info = self.ok("GET", "/key/info", query={"key": key_hash})["info"]
+                count = sum(item["model"] == model for item in self.expected.values())
+                require(info.get("user_id") == user and info.get("models") == [model]
+                        and info.get("max_budget") is None and close_amount(info.get("spend"), CALL_COST)
+                        and close_amount(info.get("total_spend"), count * CALL_COST)
+                        and info.get("budget_duration") == "1mo"
+                        and timestamp(info.get("budget_reset_at")) == self.reset_at
+                        and all(info.get(field) is None for field in
+                                ("team_id", "project_id", "organization_id", "budget_id", "expires")),
+                        "Calendar null-cap native key readback differs")
+                hashes.append(key_hash)
+            self.receipt["calendar_inference_readback"] = {
+                "journal_count": self.receipt["calendar_journal_count"], "period_spend_usd": str(2 * CALL_COST),
+                "lifetime_spend_usd": str(len(self.expected) * CALL_COST),
+                "budget_duration": "1mo", "budget_reset_at": self.reset_at.isoformat(),
+                "user_id": user, "key_hashes": hashes, "models": models}
+            return
         key = self.keys[user, "goal584-a"]
         api_user = self.user_info(user)
         api_key = self.ok("GET", "/key/info", query={"key": key["hash"]})["info"]
@@ -266,6 +339,9 @@ async def qualify(args, attest, receipt, secrets):
     require(ps.spend_counter_cache.redis_cache is redis and lock.redis_cache is redis, "Native reset cache/lease wiring differs")
     db = PrismaClient(database_url=config["general_settings"]["database_url"], proxy_logging_obj=ps.proxy_logging_obj)
     payer, key_hash = str(uuid4()), None
+    single_budget = getattr(args, "single_budget", False)
+    models = ["goal584-a", "goal584-b"] if single_budget else ["goal584-a"]
+    user_cap = CALL_COST * len(models)
     proof = CalendarProof("http://127.0.0.1:4000", secrets[0], 60, receipt)
     proof.users = [payer]
     receipt.update(users=[payer],project=args.project,auth_route="native_stock_virtual_key")
@@ -287,16 +363,30 @@ async def qualify(args, attest, receipt, secrets):
         receipt["phase"]="native_schema"
         proof.schema()
         receipt["phase"]="native_user_create"
-        proof.ok("POST", "/user/new", body={"user_id":payer,"user_role":"internal_user","models":["goal584-a"],
-            "max_budget":.20,"budget_duration":"1mo","auto_create_key":False,"send_invite_email":False})
+        proof.ok("POST", "/user/new", body={"user_id":payer,"user_role":"internal_user","models":models,
+            "max_budget":float(user_cap),"budget_duration":"1mo","auto_create_key":False,"send_invite_email":False})
         state={"schema":1,"proof":"goal584-calendar","project":args.project,"payer_id":payer,"stage":"user_created"}
         write_private(args.private_state,state)
         receipt["phase"]="native_key_create"
-        created=proof.ok("POST","/key/generate",body={"user_id":payer,"models":["goal584-a"],"max_budget":.20,
-            "budget_duration":"1mo","duration":None,"key_alias":args.project,"allowed_routes":["llm_api_routes"]})
-        token=created["key"]; secrets.append(token); key_hash=hashlib.sha256(token.encode()).hexdigest()
-        state.update(key=token,key_hash=key_hash,stage="key_created");write_private(args.private_state,state)
-        proof.keys[payer,"goal584-a"]={"token":token,"alias":args.project,"hash":key_hash,"cap":Decimal(".20")}
+        hashes = {}
+        for model in models:
+            fields = {"key_alias": args.project, "max_budget": float(CALL_COST)}
+            if single_budget:
+                from employee_budget_assignment import assignment_alias, assignment_metadata
+                fields = {"key_alias": assignment_alias(payer, model), "metadata": assignment_metadata(model),
+                          "max_budget": None}
+            created=proof.ok("POST","/key/generate",body={"user_id":payer,"models":[model],
+                "budget_duration":"1mo","duration":None,"allowed_routes":["llm_api_routes"], **fields})
+            token=created["key"]; secrets.append(token)
+            hashes[model] = hashlib.sha256(token.encode()).hexdigest()
+            proof.keys[payer,model]={"token":token,"alias":fields["key_alias"],"hash":hashes[model],
+                                      "cap":None if single_budget else CALL_COST}
+            state.update(keys={m: proof.keys[payer,m]["token"] for m in hashes}, stage="key_created")
+            write_private(args.private_state,state)
+        key_hash = hashes if single_budget else hashes["goal584-a"]
+        if not single_budget:
+            state["key"] = proof.keys[payer,"goal584-a"]["token"]
+        state.update(key_hash=key_hash);write_private(args.private_state,state)
         receipt["phase"]="created_profile_readback"
         initial=await read_db(db,payer,key_hash)
         receipt["created_profile"]=public_snapshot(initial)
@@ -310,26 +400,49 @@ async def qualify(args, attest, receipt, secrets):
         proof.reset_at=boundary
         old_request_started=time.monotonic()
         receipt["phase"]="old_period_inference"
-        proof.infer(payer,"goal584-a")
-        counter_keys=("spend:user:"+payer,"spend:key:"+key_hash)
+        for model in models:
+            proof.infer(payer,model)
+        counter_keys=("spend:user:"+payer, *("spend:key:"+h for h in hashes.values()))
         async def settled(expected_count):
             deadline=time.monotonic()+60
             while True:
                 current=await read_db(db,payer,key_hash)
                 values=[await redis.async_get_cache(key=name) for name in counter_keys]
-                if (len(current["journal"])==expected_count and all(close_amount(row["spend"],Decimal(".20"))
-                        for row in (*current["users"],*current["keys"])) and all(value is not None and close_amount(value,Decimal(".20")) for value in values)):
+                if (len(current["journal"])==expected_count + len(proof.denials or {})
+                        and close_amount(current["users"][0]["spend"], user_cap)
+                        and all(close_amount(row["spend"],CALL_COST) for row in current["keys"])
+                        and all(value is not None and close_amount(value, amount)
+                                for value, amount in zip(values, (user_cap, *(CALL_COST for _ in models))))):
                     return current
                 require(time.monotonic()<deadline,"Calendar native DB/cache counters did not settle")
                 await asyncio.sleep(.1)
         receipt["phase"]="old_period_settlement"
-        before=await settled(1)
+        before=await settled(len(models))
+        if single_budget:
+            proof.denials = {}
+            for model in models:
+                root = proof.run_id + "-denied-" + uuid4().hex[:12]
+                body = {"model": model, "messages": [{"role":"user","content":"Hi"}],
+                    "max_tokens": 5, "stream": False, "metadata": {"session_id": payer + "-chat",
+                        "spend_logs_metadata": {"chat_id": payer + "-chat", "root_answer_id": root,
+                                                "call_kind":"synthetic_chat"}}}
+                status, payload, _ = proof.request("POST", "/v1/chat/completions",
+                    token=proof.keys[payer, model]["token"], body=body)
+                require(status == 422 and payload.get("error", {}).get("type") == "budget_exceeded",
+                        "Calendar exhausted user did not receive native budget denial")
+                expected_budget_message(payload, scope="user")
+                proof.denials[root] = model
+            proof.persisted()
+            before = await settled(len(models))
+            require(len(provider_rows()) == len(models), "Calendar denied request reached provider")
+            receipt["exhausted_models_denied"] = models
         receipt["phase"]="old_period_api_readback"
         proof.calendar_api_readback()
         receipt["before_reset"]=public_snapshot(before)
         receipt["phase"]="old_period_financial_assertions"
-        money_snapshot(before,Decimal(".20"),boundary,journal_count=1)
-        require(Decimal(str(before["journal"][0]["spend"]))==Decimal(".20"),"Native old-period event cost differs")
+        money_snapshot(before,CALL_COST,boundary,journal_count=len(models))
+        require(sum(Decimal(str(row["spend"])) for row in before["journal"])==user_cap,
+                "Native old-period event cost differs")
         next_local=local.replace(year=local.year+(local.month==12),month=1 if local.month==12 else local.month+1)
         next_boundary=next_local.astimezone(timezone.utc)
         receipt["phase"]="job_configuration"
@@ -350,7 +463,8 @@ async def qualify(args, attest, receipt, secrets):
             if label in ("before","exact"):
                 require(observed==before,"Native scalar budget reset ran before strict due cutoff")
                 values=[await redis.async_get_cache(key=name) for name in counter_keys]
-                require(all(value is not None and close_amount(value,Decimal(".20")) for value in values),
+                require(all(value is not None and close_amount(value,amount)
+                            for value, amount in zip(values, (user_cap, *(CALL_COST for _ in models)))),
                         "Native cache counter changed before strict due cutoff")
             else:
                 reset_delta(before,observed,next_boundary)
@@ -364,30 +478,36 @@ async def qualify(args, attest, receipt, secrets):
         receipt["phase"]="warm_worker_admission"
         require(time.monotonic()-old_request_started<native_cache_ttl,"Calendar observation outlived native auth TTL before next admission")
         proof.reset_at=next_boundary
-        proof.infer(payer,"goal584-a")
+        for model in models:
+            proof.infer(payer,model)
         admitted_after=time.monotonic()-old_request_started
         require(admitted_after<native_cache_ttl,"Calendar next admission cannot be attributed before native auth TTL expiry")
         receipt["phase"]="new_period_settlement"
-        final=await settled(2)
+        final=await settled(2 * len(models))
         receipt["phase"]="new_period_api_readback"
         proof.calendar_api_readback()
         receipt["after_admission"]=public_snapshot(final)
         receipt["phase"]="final_financial_assertions"
-        money_snapshot(final,Decimal(".20"),next_boundary,journal_count=2)
-        require(before["journal"][0] in final["journal"] and all(Decimal(str(row["spend"]))==Decimal(".20") for row in final["journal"])
-                and close_amount(final["keys"][0]["total_spend"],Decimal(".40")), "Calendar next call lost historical/lifetime native cost")
-        require(len({row["request_id"] for row in final["journal"]})==2
-                and {row["request_id"] for row in final["journal"]}=={row["provider_response_id"] for row in receipt["calls"]},
+        money_snapshot(final,CALL_COST,next_boundary,journal_count=2 * len(models))
+        successes = [row for row in final["journal"] if row.get("status","success") == "success"]
+        require(all(row in final["journal"] for row in before["journal"])
+                and all(Decimal(str(row["spend"]))==CALL_COST for row in successes)
+                and all(close_amount(row["total_spend"],2*CALL_COST) for row in final["keys"]),
+                "Calendar next call lost historical/lifetime native cost")
+        require(len({row["request_id"] for row in successes})==2*len(models)
+                and {row["request_id"] for row in successes}=={row["provider_response_id"] for row in receipt["calls"]},
                 "Calendar actual response/native journal identities differ")
         physical=provider_rows()
-        require(len(physical)==2 and {row["id"] for row in physical}=={row["request_id"] for row in final["journal"]}
-                and all(row.get("body",{}).get("model")=="goal584-fake-a"
+        require(len(physical)==2*len(models) and {row["id"] for row in physical}=={row["request_id"] for row in successes}
+                and all(row.get("body",{}).get("model")=="goal584-fake-"+next(record["model_group"][-1]
+                            for record in successes if record["request_id"]==row["id"])
                         and row.get("usage")=={"prompt_tokens":10,"completion_tokens":5,"total_tokens":15} for row in physical),
                 "Calendar actual provider calls/usage differ from native events")
         require(time.monotonic()-old_request_started<native_cache_ttl,"Calendar readback outlived unchanged native auth TTL")
         receipt.update(payer_id=payer,key_hash=key_hash,boundary_utc=boundary.isoformat(),next_boundary_utc=next_boundary.isoformat(),
             old_journal_sha256=fingerprint(before["journal"]),new_journal_sha256=fingerprint(final["journal"]),
-            physical_successful_calls=2,actual_warm_worker_admission_after_reset=True,native_total_spend_usd=str(final["keys"][0]["total_spend"]))
+            physical_successful_calls=2*len(models),actual_warm_worker_admission_after_reset=True,
+            native_total_spend_usd=str(sum(Decimal(str(row["total_spend"])) for row in final["keys"])))
         receipt.update(native_api_readback_observations=2,old_call_to_next_response_seconds=admitted_after,
                        unchanged_native_auth_ttl_seconds=native_cache_ttl,bare_auth_invalidation_claimed=False)
         state.update(stage="qualified_job_only",boundary=boundary.isoformat(),next_boundary=next_boundary.isoformat());write_private(args.private_state,state)
@@ -401,6 +521,7 @@ async def qualify(args, attest, receipt, secrets):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project",required=True)
+    parser.add_argument("--single-budget", action="store_true", help="Use two canonical null-cap keys and one user cap")
     for name in ("attestation","private-state","receipt"):parser.add_argument("--"+name,type=Path,required=True)
     args=parser.parse_args()
     receipt={"schema":1,"proof":"goal584-native-calendar-reset","passed":False,"native_revision":REVISION,

@@ -127,7 +127,7 @@ def tool_schemas(body):
     return resolved
 
 
-def compare_provider(capture, provider, model):
+def compare_provider(capture, provider, model, *, prompt_tokens=10):
     before, after = capture["body"], capture["body_after_auth"]
     require(before == after and capture.get("attestation_present_before") is True
             and capture.get("provenance_removed_after") is True, "Auth changed model context or failed to remove attestation")
@@ -149,7 +149,7 @@ def compare_provider(capture, provider, model):
             and physical.get("stream") is True, "Actual model mapping/stream differs")
     require(not any(field in physical for field in ("metadata", "litellm_metadata", "owui_budget_provenance")),
             "Log-only metadata reached provider")
-    require(provider["usage"] == {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+    require(provider["usage"] == {"prompt_tokens": prompt_tokens, "completion_tokens": 5, "total_tokens": prompt_tokens + 5},
             "Actual provider usage differs")
 
 
@@ -212,13 +212,17 @@ def verify(browser, provider, context, native):
             "Native admin/employee identities differ")
     skill, intent, results = source_contract()
     manual = "balance_saved" in browser
-    require(not browser.get("monthly_seed") or manual, "GUI monthly profile omitted manual provider balance acceptance")
     labels = ("opened", "canceled", "applied", "recovered") + (("balance_saved",) if manual else ())
     turns = [browser[label] for label in labels]
     turn_texts = [turn["stored_parent_text"] for turn in turns]
     require(turn_texts[0] == intent and turn_texts[1] == turn_texts[2]
             and json.loads(turn_texts[1]) == browser["original_proposal"]
             and json.loads(turn_texts[3]) == browser["recovery_proposal"], "Stored original/recovery proposal changed")
+    for plan in (browser["original_proposal"], browser["recovery_proposal"]):
+        require(set(plan) == {"schema", "type", "changes"} and plan["schema"] == 2
+                and plan["type"] == "employee_budget_plan" and bool(plan["changes"])
+                and all(set(change) == {"user_id", "expected_revision", "budget_usd"}
+                        for change in plan["changes"]), "Legacy allocation reached the confirmed budget plan")
     if manual:
         plan = browser.get("manual_balance_proposal")
         require(isinstance(plan, dict) and set(plan) == {"schema", "type", "account_id", "expected_revision",
@@ -260,20 +264,42 @@ def verify(browser, provider, context, native):
                 "Browser parent/model/actor evidence differs")
         expected[turn["assistant_id"]] = (admin, MODELS[0], turn["chat_id"], 2, index)
     calls = browser["calls"]
-    wanted = [(staff[0], MODELS[1], "budget_blocked"), (staff[0], MODELS[0], "success"),
-              (staff[1], MODELS[0], "budget_blocked"), (staff[1], MODELS[1], "success"),
-              (staff[1], MODELS[1], "budget_blocked"), (staff[1], MODELS[1], "success")]
+    wanted = [(staff[0], MODELS[0], "success"), (staff[0], MODELS[1], "success"),
+              (staff[0], MODELS[0], "budget_blocked"), (staff[0], MODELS[1], "budget_blocked"),
+              (staff[1], MODELS[0], "success"), (staff[0], MODELS[1], "success")]
     require([(c["user_id"], c["model"], c["outcome"]) for c in calls] == wanted
-            and len({c["chat_id"] for c in calls}) == 6, "Employee quota/recovery browser scenario differs")
+            and len({c["chat_id"] for c in calls if c["user_id"] == staff[0]}) == 1
+            and calls[4]["chat_id"] != calls[0]["chat_id"], "Employee common budget/same-chat recovery differs")
+    reopened = browser["reopened_history"]
+    require(reopened["chat_id"] == calls[0]["chat_id"]
+            and reopened["message_ids"] == [c["message_id"] for c in calls if c["user_id"] == staff[0]]
+            and reopened["native_outcomes_and_visible_costs_preserved"] is True,
+            "Existing native chat did not preserve outcomes and displayed costs")
+    if browser.get("monthly_seed"):
+        migration = native["migration_fixture"]
+        old = {key["model"]: Decimal(key["max_budget_usd"]) for key in native["legacy_staff_caps"]["keys"]
+               if key["user_id"] == staff[0]}
+        require(old == {MODELS[0]: Decimal(".10"), MODELS[1]: Decimal(0)},
+                "Missing legacy positive and zero assignment caps")
+        require(all(migration.get(field) is True for field in
+                    ("omitted_cap_preserved", "null_caps_readback", "key_identity_spend_reset_blocked_unchanged",
+                     "native_ledger_unchanged")), "Native mid-month migration evidence missing")
+        require(all(key["max_budget_usd"] is None for key in native["keys"] + native["admin_accounting"]["keys"])
+                and native["admin_accounting"]["users"][0]["max_budget_usd"] is None,
+                "Native personal key caps or unlimited admin policy differ")
+        require(browser["browser_role_header_probe"] == {"submitted": "admin", "message_id": calls[0]["message_id"]}
+                and calls[0]["client_role_header"] == "admin", "Browser role spoof witness missing")
     for call in calls:
         uuid(call["message_id"])
         uuid(call["chat_id"])
-        require(call["message_id"] not in expected and call["terminal_persisted"] is True, "Duplicate/nonterminal browser attempt")
+        require(call["message_id"] not in expected and call["terminal_persisted"] is True
+                and call["stored_parent_history_verified"] is True
+                and call["history_source"] == "native_db_replay", "Duplicate/nonterminal/unbound browser attempt")
         expected[call["message_id"]] = (call["user_id"], call["model"], call["chat_id"], int(call["outcome"] == "success"), None)
     require(len(expected) == len(labels) + 6, "Admin/employee assistant IDs collided")
     requests = provider["requests"]
     physical = {r["id"]: r for r in requests}
-    physical_count, signed_count, admin_count = (13, 16, 10) if manual else (11, 14, 8)
+    physical_count, signed_count, admin_count = (14, 16, 10) if manual else (12, 14, 8)
     require(len(physical) == len(requests) == physical_count, "Unexpected physical call count after reset")
     rows = native["attributed_spend_logs"]
     ledger = {r["request_id"]: r for r in rows}
@@ -296,6 +322,9 @@ def verify(browser, provider, context, native):
         require(scope["call_id"] not in nonces, "Signed attempt nonce repeated")
         nonces.add(scope["call_id"])
         owner, model, chat_id, count, turn_index = expected[scope["answer_id"]]
+        if browser.get("monthly_seed"):
+            require(observation.get("authenticated_role_header") == ("admin" if owner == admin else "user"),
+                    "Native authenticated role differs from actual WebUI account")
         require(scope["user_id"] == observation["user_id"] == owner and scope["model"] == model
                 and scope["chat_id"] == scope["root_chat_id"] == chat_id
                 and scope["answer_id"] == scope["root_answer_id"] and observation.get("task") == ""
@@ -307,21 +336,28 @@ def verify(browser, provider, context, native):
                     "Denied nonce overlaps existing positive ledger history")
         provider_row = None
         if row is not None:
-            expected_cost = Decimal(".40") if manual and turn_index == 4 else Decimal(".20")
+            prompt_tokens = 10 if owner == admin else 25
+            expected_cost = Decimal(".35") if owner != admin else (
+                Decimal(".40") if manual and turn_index == 4 else Decimal(".20"))
             require(row["owui_budget"] == scope and row["user_id"] == owner and row["session_id"] == chat_id
                     and row["model_group"] == model and Decimal(row["spend_usd"]) == expected_cost
-                    and [row[f] for f in ("prompt_tokens", "completion_tokens", "total_tokens")] == [10, 5, 15],
+                    and [row[f] for f in ("prompt_tokens", "completion_tokens", "total_tokens")] == [prompt_tokens, 5, prompt_tokens + 5],
                     "Native row differs from signed attribution/cost/usage")
             provider_row = physical[row["request_id"]]
-        compare_provider(observation, provider_row, model)
+        compare_provider(observation, provider_row, model, prompt_tokens=10 if owner == admin else 25)
         grouped.setdefault(scope["answer_id"], []).append(observation)
     for answer_id, (owner, model, chat_id, count, turn_index) in expected.items():
         group = grouped.get(answer_id, [])
         require(len(group) == (2 if owner == admin else 1), "Logical browser attempt has unexpected model rounds")
         if owner != admin:
             messages = group[0]["body"].get("messages")
-            require(isinstance(messages, list) and len(messages) == 1 and messages[0].get("role") == "user"
-                    and text(messages[0].get("content")) == "Hi", "Employee provider context differs from actual fresh Hi")
+            submitted = next(call["expected_model_messages"] for call in calls if call["message_id"] == answer_id)
+            require(isinstance(messages, list) and isinstance(submitted, list) and bool(messages)
+                    and messages[-1].get("role") == "user" and text(messages[-1].get("content")) == "Hi",
+                    "Employee provider context lacks actual current input")
+            require([(m["role"], text(m.get("content", ""))) for m in messages]
+                    == [(m["role"], text(m.get("content", ""))) for m in submitted],
+                    "Employee signed provider context differs from submitted chat history")
             continue
         for round_index, observation in enumerate(group):
             body = observation["body"]
@@ -351,9 +387,9 @@ def verify(browser, provider, context, native):
     admin_rows = [r for r in rows if r["user_id"] == admin]
     require(len(admin_rows) == admin_count and all(r["model_group"] == MODELS[0] and r["request_id"] in physical for r in admin_rows),
             "Admin inference was billed to a staff identity, wrong model or extra history")
-    return {"passed": True, "admin_logical_turns": len(labels), "admin_physical_calls": admin_count, "staff_successes": 3,
-            "staff_budget_denials": 3, "signed_attempts": signed_count, "physical_calls": physical_count, "extra_provider_calls": 0,
-            "phase_cost_usd": "3.00" if manual else "2.20", "admin_cost_usd": "2.40" if manual else "1.60", "staff_cost_usd": "0.60",
+    return {"passed": True, "admin_logical_turns": len(labels), "admin_physical_calls": admin_count, "staff_successes": 4,
+            "staff_budget_denials": 2, "signed_attempts": signed_count, "physical_calls": physical_count, "extra_provider_calls": 0,
+            "phase_cost_usd": "3.80" if manual else "3.00", "admin_cost_usd": "2.40" if manual else "1.60", "staff_cost_usd": "1.40",
             "native_public_tariff_change": manual, "native_public_schedule_restored": manual,
             "exact_stored_json_to_provider": True, "native_apply_arguments_empty": True,
             "short_owner_tool_results": True, "html_excluded": True, "full_skill_in_system_context": True,

@@ -322,7 +322,7 @@ async def stream_ledger(args, state, gateway, receipt):
                 native.schema();routing()
                 require(native.user_info(state["operator_user"]).get("user_role") == "proxy_admin", "stream_ledger_operator")
                 admin = BudgetAdminClient(session, args.base_url, state["operator_token"])
-                budget = await admin.initialize_employee(user, tuple((m, Decimal(1)) for m in MODELS), Decimal(2), gateway, before_write=before_write)
+                budget = await admin.initialize_employee(user, tuple(MODELS), Decimal(2), gateway, before_write=before_write)
                 before_user, before_keys = snapshot()
                 require(not native.logs(user), "stream_ledger_fresh_history")
                 viewer = str(uuid4())
@@ -453,11 +453,17 @@ async def file_service(args, state, gateway, receipt):
     aliases = ("goal584-usage", "goal584-usage-absent")
     wires = ("goal584-fake-usage", "goal584-fake-usage-absent")
     cost = Decimal(".166")
+    native_common = getattr(args, "native_common", False)
+    if native_common:
+        require(os.environ.get("PROOF_NATIVE_VARIANT") == "positive-floor-v1.105.1",
+                "file_service_native_requires_production_floor_variant")
+    employee_models = (*aliases, MODELS[0]) if native_common else aliases
     native = NativeProof(args.base_url, state["operator_token"], 5, receipt)
     actor, payer, file_id = (str(uuid4()) for _ in range(3))
     deadline = time.monotonic() + 90
     receipt.update(stage="preflight", users=[actor, payer],
-        scope="actual_native_signed_file_service_finance_no_WebUI_or_OCR_recognition",
+        scope=("actual_native_signed_file_service_and_personal_routes"
+               if native_common else "actual_native_signed_file_service_finance_no_WebUI_or_OCR_recognition"),
         not_qualified=["actual_WebUI_File_ownership", "OCR_recognition", "full_PDF", "GUI", "production"],
         provider_boundary="finite_nonstream_Hi_existing_synthetic_Responses_provider")
     baseline = None
@@ -543,9 +549,11 @@ async def file_service(args, state, gateway, receipt):
                 and row.get("model_group") == alias and row.get("model_id") == alias + "-v1"
                 and row.get("session_id") == "owui-service:file:" + file_id,
                 "file_service_native_row_binding")
-            own = [g for g in metadata.get("guardrail_information", []) if isinstance(g, dict)
-                   and g.get("guardrail_name") == "owui_budget_usage"]
             if unknown:
+                guardrails = metadata.get("guardrail_information")
+                require(isinstance(guardrails, list), "file_service_unknown_guardrail_information")
+                own = [g for g in guardrails if isinstance(g, dict)
+                       and g.get("guardrail_name") == "owui_budget_usage"]
                 require(len(own) == 1 and own[0].get("guardrail_action") == "block"
                     and own[0].get("violation_categories") == ["usage_unavailable"], "file_service_unknown_marker")
             else:
@@ -556,6 +564,164 @@ async def file_service(args, state, gateway, receipt):
                 "full_row_sha256": hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest(),
                 "outcome": "usage_unavailable" if unknown else "known_usage", **({} if unknown else {"spend_usd": str(cost)})})
             return observed
+
+        async def personal_routes(employee):
+            from provenance import (encode_api_call, decode_api_call, validate_persisted_api_scope,
+                encode_call, decode_call, validate_persisted_scope)
+            from litellm_auth import TASK_HEADER, USER_ROLE_HEADER
+            employee_user, employee_keys = snapshot(actor, employee)
+            require(all(value["max_budget"] is None for value in employee_keys.values())
+                    and employee_user["max_budget"] == 2, "native_personal_null_key_caps")
+            expected = {}
+            results = []
+            for kind, alias in (("api",aliases[0]),("personal",aliases[0]),("worker",MODELS[0])):
+                receipt["personal_route_in_progress"] = kind
+                responses = kind != "worker"
+                route = "/v1/responses" if responses else "/v1/chat/completions"
+                wire = wires[0] if responses else "goal584-fake-a"
+                amount = cost if responses else CALL_COST
+                if kind == "api":
+                    operation = str(uuid4())
+                    token = encode_api_call(gateway, user_id=actor, operation_id=operation, model=alias)
+                    claims = decode_api_call(token, gateway, user_id=actor, model=alias)
+                    scope = {"schema":1, "category":"api", "user_id":actor, "model":alias,
+                             "operation_id":operation, "call_id":claims["jti"]}
+                else:
+                    chat, answer = str(uuid4()), str(uuid4())
+                    token = encode_call(gateway, user_id=actor, chat_id=chat, answer_id=answer,
+                        root_chat_id=chat, root_answer_id=answer, model=alias)
+                    claims = decode_call(token, gateway, user_id=actor, model=alias)
+                    scope = {"schema":1, "category":"personal", "user_id":actor, "model":alias,
+                        "chat_id":chat, "answer_id":answer, "root_chat_id":chat, "root_answer_id":answer,
+                        "call_id":claims["jti"]}
+                body = ({"model": alias, "input":"Hi", "max_output_tokens":16, "store":False, "stream":False}
+                        if responses else {"model":alias,"messages":[{"role":"user","content":"Hi"}],
+                                           "max_tokens":COMPLETION_TOKENS,"stream":False})
+                body["litellm_metadata"] = {PROVENANCE_FIELD:token}
+                before = (await provider())["requests"]
+                native_window()
+                status, result, _ = native.request("POST", route, token=gateway, body=body,
+                    extra_headers={USER_ID_HEADER: actor, TASK_HEADER:"sub_agent" if kind=="worker" else "",
+                                   USER_ROLE_HEADER:"user"})
+                usage = result.get("usage") or {}
+                require(status == 200 and (usage.get("input_tokens" if responses else "prompt_tokens"),
+                    usage.get("output_tokens" if responses else "completion_tokens"),usage.get("total_tokens")) == (10,5,15),
+                    "native_personal_route_usage")
+                if responses:
+                    require(usage.get("input_tokens_details",{}).get("cached_tokens") == 6
+                            and usage.get("output_tokens_details",{}).get("reasoning_tokens") == 2,
+                            "native_personal_responses_detailed_usage")
+                physical = (await provider())["requests"]
+                require(len(physical) == len(before)+1 and physical[:-1] == before,
+                        "native_personal_serial_provider_dispatch")
+                record = physical[-1]
+                provider_id = record.get("id")
+                # Native ResponsesIDSecurity owns an opaque advertised response
+                # ID. As in the existing pricing-usage proof, bind the one serial
+                # physical record to its own raw response and its client ID to
+                # the native SpendLogs row below. ChatCompletion IDs are direct.
+                if responses:
+                    require(isinstance(provider_id,str) and provider_id.startswith("resp_goal584_")
+                            and isinstance(result.get("id"),str) and result["id"].startswith("resp_")
+                            and (record.get("response") or {}).get("id")==provider_id,
+                            "native_personal_responses_id_boundary")
+                else:
+                    require(isinstance(provider_id,str) and provider_id==result.get("id")
+                            and provider_id.startswith("chatcmpl-goal584-"), "native_personal_cc_id_boundary")
+                require(record.get("route","/v1/chat/completions") == route
+                    and record.get("body",{}).get("model") == wire
+                    and PROVENANCE_FIELD not in json.dumps(record["body"])
+                    and (record["body"].get("input") == "Hi" if responses
+                         else record["body"].get("messages") == body["messages"]),
+                    "native_personal_physical_route_or_context")
+                key_hash = next(m.key_hash for m in employee.models if m.model == alias)
+                require(result["id"] not in expected, "native_personal_duplicate_response")
+                expected[result["id"]] = (scope, key_hash, amount)
+                results.append({"kind":kind,"route":route,"native_model":alias,"scope":scope,
+                    "response_id":result["id"],"provider_response_id":provider_id,"native_spend_usd":str(amount)})
+
+            async with asyncio.timeout(min(args.timeout,30)):
+                while True:
+                    observed = await admin.read_employee(actor, tuple(employee_models))
+                    native_window()
+                    rows = native.logs(actor)
+                    if len(rows) == len(expected) and close_amount(observed.spend,
+                            sum((v[2] for v in expected.values()), Decimal(0))):
+                        break
+                    await asyncio.sleep(.2)
+            require(set(row["request_id"] for row in rows)==set(expected), "native_personal_unexpected_or_duplicate_rows")
+            for row in rows:
+                scope, key_hash, amount = expected[row["request_id"]]
+                metadata = row.get("metadata") or {}
+                metadata = json.loads(metadata) if isinstance(metadata,str) else metadata
+                persisted = (metadata.get("spend_logs_metadata") or {}).get("owui_budget")
+                validate = validate_persisted_api_scope if scope["category"]=="api" else validate_persisted_scope
+                require(validate(persisted)==scope and row["user"]==actor and row["api_key"]==key_hash
+                        and row["model_group"]==scope["model"] and row["status"]=="success"
+                        and row["model_id"]==(aliases[0]+"-v1" if scope["model"]==aliases[0] else "goal584-deployment-a")
+                        and row["session_id"]==("owui-api:"+scope["operation_id"] if scope["category"]=="api"
+                                               else scope["root_chat_id"])
+                        and close_amount(row["spend"],amount) and (row["prompt_tokens"],row["completion_tokens"],
+                            row["total_tokens"])==(10,5,15), "native_personal_scope_cost_or_usage")
+            user, keys = snapshot(actor, observed)
+            require(all(protected_r(user,keys[alias])==protected_r(employee_user,employee_keys[alias])
+                    and keys[alias]["max_budget"] is None for alias in employee_keys)
+                    and all(close_amount(keys[alias]["spend"],sum(
+                        (amount for scope,_,amount in expected.values() if scope["model"]==alias),Decimal(0)))
+                        for alias in employee_keys), "native_personal_caps_periods_or_counter_drift")
+            # The personal Responses assignment remains null-cap even when its
+            # aggregate user budget is exhausted. Native user denial owns the
+            # decision and no synthetic provider observation may be added.
+            from prove_native_budgets import expected_budget_message
+            before = await provider()
+            receipt["personal_route_in_progress"] = "zero_user_budget"
+            try:
+                await admin.set_user_cap(actor, Decimal(0))
+                op = str(uuid4())
+                token = encode_api_call(gateway, user_id=actor, operation_id=op, model=aliases[0])
+                native_window()
+                status, denied, _ = native.request("POST","/v1/responses",token=gateway,
+                    body={"model":aliases[0],"input":"Hi","max_output_tokens":16,"store":False,"stream":False,
+                          "litellm_metadata":{PROVENANCE_FIELD:token}},
+                    extra_headers={USER_ID_HEADER:actor,TASK_HEADER:"",USER_ROLE_HEADER:"user"})
+                require(status==BUDGET_EXCEEDED_STATUS and denied.get("error",{}).get("type")=="budget_exceeded",
+                        "native_personal_zero_user_denial")
+                expected_budget_message(denied,scope="user")
+                require(await provider()==before,"native_personal_zero_user_reached_provider")
+                zero_user, zero_keys = snapshot(actor,observed)
+                require(zero_user["max_budget"]==0 and close_amount(zero_user["spend"],observed.spend)
+                        and all(value["max_budget"] is None for value in zero_keys.values()),
+                        "native_personal_zero_cap_or_counter_drift")
+            finally:
+                await admin.set_user_cap(actor, Decimal(2))
+            final_user, final_keys = snapshot(actor,observed)
+            require(all(protected_r(final_user,final_keys[alias])==protected_r(user,keys[alias])
+                        and close_amount(final_keys[alias]["spend"],Decimal(str(keys[alias]["spend"])))
+                        for alias in keys) and close_amount(final_user["spend"],observed.spend),
+                    "native_personal_user_cap_restore_changed_periods_or_spend")
+            native_window()
+            final_rows = native.logs(actor)
+            positive = [r for r in final_rows if Decimal(str(r["spend"])) > 0]
+            zero = [r for r in final_rows if Decimal(str(r["spend"])) == 0]
+            require(sorted(positive,key=lambda r:r["request_id"])==sorted(rows,key=lambda r:r["request_id"])
+                    and len(zero)<=1 and all(r["status"]=="failure" and r["user"]==actor
+                        and r["api_key"]==next(m.key_hash for m in employee.models if m.model==aliases[0])
+                        and (r["prompt_tokens"],r["completion_tokens"],r["total_tokens"])==(0,0,0) for r in zero),
+                    "native_personal_zero_denial_changed_financial_history")
+            for row in zero:
+                metadata = row.get("metadata") or {}
+                metadata = json.loads(metadata) if isinstance(metadata,str) else metadata
+                error = metadata.get("error_information") or {}
+                require(error.get("error_class")=="BudgetExceededError" and error.get("error_code")=="422",
+                        "native_personal_zero_denial_audit_class")
+                scope = (metadata.get("spend_logs_metadata") or {}).get("owui_budget")
+                if scope is not None:
+                    require(validate_persisted_api_scope(scope)["operation_id"]==op
+                            and scope["user_id"]==actor and scope["model"]==aliases[0],
+                            "native_personal_zero_denial_audit_scope")
+            receipt.pop("personal_route_in_progress")
+            return {"calls":results,"physical_provider_calls":len(expected),"native_user_spend_usd":str(observed.spend),
+                    "user_zero_denied_without_dispatch":True,"user_cap_restored":True}
 
         try:
             async with asyncio.timeout(90):
@@ -569,9 +735,13 @@ async def file_service(args, state, gateway, receipt):
                          "before_first_chunk_delay_ms", "after_first_chunk_delay_ms")), "file_service_fresh_provider")
                 receipt["stage"] = "provisioning"
                 budget = await asyncio.wait_for(admin.initialize_employee(payer,
-                    tuple((a, Decimal(1)) for a in aliases), Decimal(2), gateway, before_write=routing), timeout=5)
+                    tuple(aliases), Decimal(2), gateway, before_write=routing), timeout=5)
                 employee = await asyncio.wait_for(admin.initialize_employee(actor,
-                    tuple((a, Decimal(1)) for a in aliases), Decimal(2), gateway, before_write=routing), timeout=5)
+                    tuple(employee_models), Decimal(2), gateway, before_write=routing), timeout=5)
+                for assignment in budget.models:
+                    await routing()
+                    await admin.set_model_cap(assignment.key_hash, Decimal(1))
+                budget = await admin.read_service(payer)
                 before_user, before_keys = snapshot(payer, budget)
                 employee_user, employee_keys = snapshot(actor, employee)
                 native_window();require(not native.logs(payer) and not native.logs(actor), "file_service_fresh_history")
@@ -598,6 +768,46 @@ async def file_service(args, state, gateway, receipt):
                 receipt["stage"] = "cap_restore"
                 await asyncio.wait_for(admin.set_user_cap(payer, Decimal(2)), timeout=5)
                 cap_changed = False
+                if native_common:
+                    receipt["stage"] = "service_preservation_readback"
+                    after_user, after_keys = snapshot(payer, budget)
+                    require(all(protected_r(after_user, after_keys[alias]) == protected_r(before_user, before_keys[alias])
+                            for alias in aliases) and await admin.read_service(payer) == known,
+                            "file_service_native_cap_or_control_changed")
+                    require(snapshot(actor, employee) == (employee_user, employee_keys),
+                            "file_service_native_employee_rows_changed")
+                    require(await admin.read_employee(actor, tuple(employee_models)) == employee,
+                            "file_service_native_employee_budget_changed")
+                    native_window()
+                    require(not native.logs(actor), "file_service_native_employee_charged")
+                    observations = (await provider())["requests"]
+                    require(len(observations)==1 and observations[0].get("route")=="/v1/responses"
+                            and observations[0].get("body",{}).get("model")==wires[0]
+                            and observations[0]["body"].get("input")=="Hi"
+                            and PROVENANCE_FIELD not in json.dumps(observations[0]["body"]),
+                            "file_service_native_provider_boundary")
+                    paid_service_rows = sorted((row for row in native.logs(payer) if Decimal(str(row["spend"]))>0),
+                                               key=lambda row: row["request_id"])
+                    receipt["stage"]="personal_signed_routes"
+                    receipt["personal_routes"] = await personal_routes(employee)
+                    receipt["stage"]="service_finance_after_personal_routes"
+                    final_user, final_keys = snapshot(payer, budget)
+                    require(all(protected_r(final_user,final_keys[alias])==protected_r(after_user,after_keys[alias])
+                                for alias in aliases),
+                            "personal_routes_changed_service_identity_cap_or_period")
+                    require(close_amount(final_user["spend"],Decimal(str(after_user["spend"])))
+                            and all(close_amount(final_keys[alias][field],Decimal(str(after_keys[alias][field])))
+                                    for alias in aliases for field in ("spend","total_spend")),
+                            "personal_routes_changed_service_period_or_lifetime_spend")
+                    require(await admin.read_service(payer)==known,"personal_routes_changed_service_budget")
+                    native_window()
+                    final_paid = sorted((row for row in native.logs(payer) if Decimal(str(row["spend"]))>0),
+                                        key=lambda row:row["request_id"])
+                    require(final_paid==paid_service_rows,"personal_routes_changed_service_paid_journal")
+                    receipt.update(stage="verified", known_call_cost_usd=str(cost), known_usage=[10,5,15],
+                        cap_denied_without_dispatch=True, employee_and_control_preserved=True,
+                        provider_dispatches=4, unknown_usage_variant="separate_legacy_file_service_profile")
+                    return
                 receipt["stage"] = "absent_call"
                 status, result, claims = request(aliases[1])
                 require(status == 200, "file_service_absent_response")
@@ -629,7 +839,7 @@ async def file_service(args, state, gateway, receipt):
                     if alias == aliases[1]: expected["key"]["blocked"] = True
                     require(protected_r(after_user, after_keys[alias]) == expected, "file_service_caps_or_control_changed")
                 require(snapshot(actor, employee) == (employee_user, employee_keys)
-                    and await asyncio.wait_for(admin.read_service(actor), timeout=5) == employee,
+                    and await asyncio.wait_for(admin.read_employee(actor, tuple(employee_models)), timeout=5) == employee,
                     "file_service_employee_changed")
                 native_window();require(not native.logs(actor), "file_service_employee_charged")
                 receipt.update(stage="verified", known_call_cost_usd=str(cost), known_usage=[10, 5, 15],
@@ -651,6 +861,8 @@ async def file_service(args, state, gateway, receipt):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--phase", required=True, choices=("bootstrap", "run", "restart", "stream-ledger", "file-service"))
+    parser.add_argument("--native-common", action="store_true",
+                        help="Qualify known service and personal scopes on the production positive-floor image")
     parser.add_argument("--private-state", required=True, type=Path)
     parser.add_argument("--receipt", required=True, type=Path)
     parser.add_argument("--base-url", default="http://127.0.0.1:4000")
@@ -666,6 +878,7 @@ def main():
                "started_at_utc": datetime.now(timezone.utc).isoformat()}
     try:
         require(math.isfinite(args.timeout) and 1 <= args.timeout <= 120, "Invalid persistence timeout")
+        require(not args.native_common or args.phase == "file-service", "Native-common flag requires file-service phase")
         require(args.private_state.resolve() != args.receipt.resolve(), "Private state and safe receipt must differ")
         master = os.environ.get("PROOF_MASTER_KEY")
         require(bool(master) or args.phase in ("stream-ledger", "file-service"), "PROOF_MASTER_KEY is required")

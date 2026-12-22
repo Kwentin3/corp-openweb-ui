@@ -6,6 +6,7 @@ import ast
 import asyncio
 from collections.abc import Mapping
 import copy
+from datetime import datetime, timezone
 import enum
 import importlib.util
 import logging
@@ -173,6 +174,68 @@ class BudgetErrorTests(unittest.TestCase):
             error = self.error()
             self.apply(error, SimpleNamespace(), data)
             self.assertEqual(error.message, self.adapter.GENERIC_MESSAGE)
+
+    def test_managed_scope_requires_final_native_snapshot(self):
+        boundary = datetime(2027, 1, 1, tzinfo=timezone.utc)
+        cases = [
+            (False, None, False), (True, None, False),
+            (False, SimpleNamespace(max_budget=None, budget_reset_at=boundary), False),
+            (True, SimpleNamespace(max_budget=None, budget_reset_at=None), True),
+            (False, SimpleNamespace(max_budget=10, budget_reset_at=boundary), True),
+            (False, SimpleNamespace(max_budget=10, budget_reset_at=None), False),
+            (False, SimpleNamespace(max_budget=-1, budget_reset_at=boundary), False),
+            (False, SimpleNamespace(max_budget=float("inf"), budget_reset_at=boundary), False),
+        ]
+        for unlimited, snapshot, allowed in cases:
+            identity = self.identity(user_budget_snapshot=snapshot)
+            identity.metadata["owui_budget_required_user_scope"] = {
+                "payer_id": identity.user_id, "unlimited": unlimited, "service": False,
+            }
+            request = {"metadata": {"owui_budget_required_user_scope": {"unlimited": True}}}
+            reservation = identity.budget_reservation
+            with self.subTest(unlimited=unlimited, snapshot=snapshot):
+                invocation = self.adapter.handler.async_pre_call_hook(identity, None, request, "acompletion")
+                if allowed:
+                    self.assertIsNone(asyncio.run(invocation))
+                else:
+                    with self.assertRaises(HTTPException) as error:
+                        asyncio.run(invocation)
+                    self.assertEqual(error.exception.status_code, 503)
+                self.assertIs(identity.budget_reservation, reservation)
+        identity.metadata["owui_budget_required_user_scope"]["payer_id"] = "another-payer"
+        identity.user_budget_snapshot = SimpleNamespace(max_budget=20,budget_reset_at=boundary)
+        with self.assertRaises(HTTPException):
+            asyncio.run(self.adapter.handler.async_pre_call_hook(identity, None, {}, "aresponses"))
+        # Stock identity remains unaffected by client body metadata.
+        self.assertIsNone(asyncio.run(self.adapter.handler.async_pre_call_hook(
+            self.identity(), None, request, "acompletion")))
+
+    def test_managed_zero_cap_denied_even_after_negative_native_reset_residue(self):
+        boundary = datetime(2027, 2, 1, tzinfo=timezone.utc)
+        snapshot = SimpleNamespace(max_budget=0, spend=-2.220446049250313e-16,
+                                   budget_reset_at=boundary)
+        for service in (False, True):
+            identity = self.identity(user_budget_snapshot=snapshot)
+            identity.metadata["owui_budget_required_user_scope"] = {
+                "payer_id": identity.user_id, "unlimited": False, "service": service,
+            }
+            reservation = identity.budget_reservation
+            with self.subTest(service=service), self.assertRaises(self.error_type) as error:
+                asyncio.run(self.adapter.handler.async_pre_call_hook(identity, None, {}, "acompletion"))
+            self.assertEqual((error.exception.status_code, error.exception.entity_type,
+                              error.exception.entity_id, error.exception.max_budget),
+                             (422, "user", identity.user_id, 0))
+            self.assertEqual(error.exception.message, self.adapter.USER_MESSAGE)
+            self.assertIs(identity.budget_reservation, reservation)
+
+    def test_managed_personal_key_message_has_no_switch_model_advice(self):
+        for service, expected in ((False,self.adapter.GENERIC_MESSAGE),(True,self.adapter.MODEL_MESSAGE)):
+            identity = self.identity()
+            identity.metadata["owui_budget_required_user_scope"] = {
+                "payer_id": identity.user_id, "unlimited": False, "service": service}
+            error = self.error("key")
+            self.apply(error, identity)
+            self.assertEqual(error.message, expected)
 
     def test_other_native_entities_and_non_native_errors_remain_unchanged(self):
         for error in [self.error("team"), self.error("project"), self.error(None),

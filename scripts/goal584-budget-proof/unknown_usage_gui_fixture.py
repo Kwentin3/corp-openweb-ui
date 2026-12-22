@@ -141,10 +141,10 @@ async def setup_unknown_usage_gui(webui, common: dict, office: dict, path: Path)
             nonlocal pending
             if pending is not None: pending['readback_confirmed'] = True; save()
             pending = journal('native-budget-initialize-post', {'user_id': actor['id'], 'models': list(ALIASES),
-                                                               'model_cap': '2', 'total_cap': '6'})
+                                                               'model_cap': None, 'total_cap': '6'})
         async with ClientSession(trust_env=False) as session:
             client = BudgetAdminClient(session, fixture.PROXY_URL, operator)
-            budget = await client.initialize_employee(actor['id'], tuple((a, Decimal(2)) for a in ALIASES),
+            budget = await client.initialize_employee(actor['id'], tuple(ALIASES),
                                                        Decimal(6), gateway, before_write=before_write)
             require(await client.read_employee(actor['id'], ALIASES) == budget, 'Unknown GUI native budget readback changed')
         pending['readback_confirmed'] = True

@@ -107,7 +107,7 @@ async def monthly_balance_text(request, actor, metadata, scope):
                 and snapshot["user_id"] == user_id and snapshot["budget_duration"] == "1mo", "monthly_snapshot")
         cap, remaining = snapshot["budget_usd"], snapshot["remaining_usd"]
         if cap is None:
-            require(remaining is None, "monthly_unlimited")
+            require(remaining is None and user.role == "admin", "monthly_unlimited")
             value = "Без лимита"
         else:
             require(isinstance(cap, str) and isinstance(remaining, str), "monthly_amount")
@@ -171,7 +171,7 @@ class Filter:
         ledger_admin_key: str = Field(default="", description="Native budget management key; current administrators only.",
                                       json_schema_extra={"format": "password", "writeOnly": True})
         default_budget_template: dict | None = Field(default=None,
-            description="Explicit monthly budget/share template for new employees; never rewrites existing budgets.")
+            description="Explicit common monthly budget template for new employees; never rewrites existing budgets.")
         provider_balance_snapshots: dict = Field(default_factory=dict,
             description="Last manually checked provider balances; informational only, never spend or budget state.")
         service_payer_id: str = Field(default="",

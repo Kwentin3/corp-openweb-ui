@@ -39,14 +39,14 @@ PRIVATE_ROOT = Path("/proof-private")
 IMAGE = "ghcr.io/berriai/litellm:v1.105.1@sha256:b7b9e2c306343721802253d0dd9436b9634a2eb4e14da7c7cf06c5c7b7530802"
 COMMAND = ["--config", "/proof/config.yaml", "--host", "0.0.0.0", "--port", "4000", "--num_workers", "1", "--telemetry", "false"]
 HELPERS = {
-    "prove_calendar_reset.py": "62589e0bf96e3df7673332e28b6a863aa1236b71cd3fee0638e42e7786ee0271",
-    "prove_native_budgets.py": "b31b13400683770aa5366d92e76e5dac8596a6a7f47ad104c001ed5f1689e331",
-    "prove_gateway_auth.py": "aec065251e8c5164ff4d10f33e4b27a76f7647a2f0e026aea0d0908a6e8f7f09",
-    "prove_budget_overlap.py": "d44cdeaf6cef9d29d0458339d897d35810f7cc0a7d9efc500635c695d223c1cb",
-    "budget_errors.py": "30a86a662f0320482761a2f52310456c328e112954cf5d0557df09cb20db4abe",
-    "pricing_snapshot.py": "64f67133962c780cbf6ae743863a7250fa6a427217c6f4981eaf860a799bad81",
+    "prove_calendar_reset.py": "8e4f223ef758806175837ed65e639d71d8fb576dfba61ed1e43d4192f8f5e8d0",
+    "prove_native_budgets.py": "c74d62c2991658d575024708e68b51e1bea1653bee691f58d3536edddaceff4d",
+    "prove_gateway_auth.py": "28ada2522a6a2c4023658dde754728725bd1429fbd28360ff272148dd808a701",
+    "prove_budget_overlap.py": "f2d5492153444edeb84b8c2b617f2cc77e693823045ca174a54611fbed9fa329",
+    "budget_errors.py": "3388e25920fef797257c9d5f4a98786fa28fe2e5941d742cdd58f86c5797fa64",
+    "pricing_snapshot.py": "f91a0341cc02765bc0b378ec8d78e9364f96fe0bc59ff862e5127fc99d949613",
     "employee_budget_assignment.py": "72b0026c862cc21adabd32a86e134dfc0cbe9ebf7e5b6ca02e7e088689315b70",
-    "native_floor_identity.py": "39d28b28e3d60fb6e5989cdd4b23a2a1341277bc569f2bf3ef0eb9e32deac839",
+    "native_floor_identity.py": "92551c815057db87b4ad133cc462d8e47a9cce719f2436d1d20f7a489a322645",
     "manifest.json": "1695ef5f07b8662e8c8a0bc031c01debb74266f92873bac12cc5f2edac93b99b",
 }
 EXTRA_NATIVE = {
@@ -384,10 +384,11 @@ async def retain_failed_observation(label, snapshot, counters, read_provider, ex
         receipt["boundary_observation_capture_failed"] = True
 
 
-def money(snapshot, spend, lifetime, boundary, count):
+def money(snapshot, spend, lifetime, boundary, count, *, single_budget=False):
     check(sum(row.get("status") == "success" for row in snapshot["journal"]) == count, "successful_journal_count")
     for row in snapshot["users"] + snapshot["keys"]:
-        check(amount(row.get("max_budget")) == CAP and close_amount(row.get("spend"), spend)
+        cap_ok = row.get("max_budget") is None if single_budget and "token" in row else amount(row.get("max_budget")) == CAP
+        check(cap_ok and close_amount(row.get("spend"), spend)
               and row.get("budget_duration") == "1mo" and calendar.timestamp(row.get("budget_reset_at")) == boundary, "native_money_period")
     check(close_amount(snapshot["keys"][0].get("total_spend"), lifetime), "native_lifetime")
 
@@ -480,9 +481,10 @@ def request_call(proof, token, payer, label, expected, state, receipt, path, *, 
                     usage={k: usage[k] for k in ("prompt_tokens", "completion_tokens", "total_tokens")})
     elif status == 422:
         check(isinstance(response.get("error"), dict) and response["error"].get("type") == "budget_exceeded", "native_budget_error")
-        expected_budget_message(response, scope="key")
+        scope = "user" if state.get("single_budget") else "key"
+        expected_budget_message(response, scope=scope)
         state["http"][label]["validated_budget_denial"] = True
-        safe.update(outcome="budget_exceeded", scope="key", error_type="budget_exceeded")
+        safe.update(outcome="budget_exceeded", scope=scope, error_type="budget_exceeded")
     else:
         raise FloorError("unexpected_http_status")
     receipt.setdefault("attempts", []).append(safe)
@@ -491,13 +493,15 @@ def request_call(proof, token, payer, label, expected, state, receipt, path, *, 
     return safe
 
 
-def outcome(first_counters, final_status, final_counters):
-    healthy = all(close_amount(v, COST) for v in first_counters)
-    phantom = all(close_amount(v, CAP) for v in first_counters)
+def outcome(first_counters, final_status, final_counters, *, single_budget=False):
     check(len(first_counters) == len(final_counters) == 2, "counter_shape")
+    healthy = all(close_amount(v, COST) for v in first_counters)
+    phantom = (close_amount(first_counters[0], COST) and close_amount(first_counters[1], CAP)
+               if single_budget else all(close_amount(v, CAP) for v in first_counters))
     if healthy and final_status == 200 and all(close_amount(v, CAP) for v in final_counters):
         return "PASS_SELECTED_PROFILE"
-    if phantom and final_status == 422 and all(close_amount(v, CAP) for v in final_counters):
+    if phantom and final_status == 422 and (close_amount(final_counters[0], COST if single_budget else CAP)
+                                         and close_amount(final_counters[1], CAP)):
         return "FAIL_STALE_POSITIVE_FLOOR"
     raise FloorError("other_counter_or_admission_outcome")
 
@@ -527,7 +531,8 @@ async def qualify(args, attest, receipt, secrets):
     receipt["phase"] = "native_owner_wiring"
     redis = ps.proxy_config._init_coordination_redis(config=config)
     db = None
-    state = {"schema": 1, "proof": PROOF, "stage": "owner_wiring", "snapshots": {}, "expected": {}}
+    state = {"schema": 1, "proof": PROOF, "stage": "owner_wiring", "snapshots": {}, "expected": {},
+             "single_budget": getattr(args, "single_budget", False)}
     payer, key_hash = str(uuid4()), None
     try:
         check(redis is not None and redis.namespace is None, "native_coordination_redis")
@@ -550,8 +555,12 @@ async def qualify(args, attest, receipt, secrets):
             "max_budget": float(CAP), "budget_duration": "1mo", "auto_create_key": False, "send_invite_email": False})
         state.update(payer_id=payer, stage="user_created")
         private_save(args.private_state, state)
-        created = local.ok("POST", "/key/generate", body={"user_id": payer, "models": [MODEL], "max_budget": float(CAP),
-            "budget_duration": "1mo", "duration": None, "key_alias": args.project, "allowed_routes": ["llm_api_routes"]})
+        fields = {"key_alias": args.project, "max_budget": float(CAP)}
+        if state["single_budget"]:
+            from employee_budget_assignment import assignment_alias, assignment_metadata
+            fields = {"key_alias": assignment_alias(payer, MODEL), "metadata": assignment_metadata(MODEL), "max_budget": None}
+        created = local.ok("POST", "/key/generate", body={"user_id": payer, "models": [MODEL],
+            "budget_duration": "1mo", "duration": None, "allowed_routes": ["llm_api_routes"], **fields})
         token = created["key"]
         if isinstance(token, str): secrets.append(token)
         check(isinstance(token, str) and token.startswith("sk-") and len(token) >= 20, "created_key_secret")
@@ -563,11 +572,13 @@ async def qualify(args, attest, receipt, secrets):
         receipt["created_profile"] = calendar.public_snapshot(initial)
         state["snapshots"]["created"] = initial
         private_save(args.private_state, state)
-        check(initial["keys"][0].get("key_alias") == args.project, "native_key_alias")
+        check(initial["keys"][0].get("key_alias") == fields["key_alias"]
+              and all((initial["keys"][0].get("metadata") or {}).get(k) == v
+                      for k, v in fields.get("metadata", {}).items()), "native_key_alias")
         boundary = calendar.timestamp(initial["users"][0]["budget_reset_at"])
         wall = boundary.astimezone(ZoneInfo("Europe/Moscow"))
         check((wall.day, wall.hour, wall.minute, wall.second, wall.microsecond) == (1, 0, 0, 0, 0), "created_moscow_boundary")
-        money(initial, Decimal(0), Decimal(0), boundary, 0)
+        money(initial, Decimal(0), Decimal(0), boundary, 0, single_budget=state["single_budget"])
         next_wall = wall.replace(year=wall.year + (wall.month == 12), month=1 if wall.month == 12 else wall.month + 1)
         next_boundary = next_wall.astimezone(timezone.utc)
         settings = tz.BudgetResetSettings(timezone="Europe/Moscow", reset_time_of_day=tz.parse_budget_reset_time("00:00"))
@@ -613,11 +624,14 @@ async def qualify(args, attest, receipt, secrets):
                 ready = (len(audit["success_ids"]) == count
                     and (label != "final" or audit["denial_roots"] == set(denials))
                     and all(close_amount(r.get("spend"), spend) for r in snapshot["users"] + snapshot["keys"]))
-                cache_ready = not allowed_counters or any(all(v is not None and close_amount(v, a) for v in values) for a in allowed_counters)
+                cache_ready = not allowed_counters or any(
+                    all(v is not None and close_amount(v, target) for v, target in zip(values,
+                        (spend, a) if state.get("single_budget") else (a, a)))
+                    for a in allowed_counters)
                 if cache_ready and (ready or admission_only):
                     check(label != "final" or time.monotonic() < deadline, "native_settlement")
                     if not admission_only:
-                        money(snapshot, spend, lifetime, period, count)
+                        money(snapshot, spend, lifetime, period, count, single_budget=state.get("single_budget", False))
                         journal(snapshot, expected, payer, key_hash, denials=denials, terminal=label == "final")
                     provider_evidence(physical, expected)
                     state["snapshots"][label] = snapshot
@@ -680,7 +694,7 @@ async def qualify(args, attest, receipt, secrets):
         spend = CAP if count == 3 else COST
         final, final_counters = await observe("final", spend, count * COST, next_boundary, count, settled=True, allowed_counters=(CAP,))
         unchanged_identity(post_snapshot, final)
-        result = outcome(post_counters, final_call["status"], final_counters)
+        result = outcome(post_counters, final_call["status"], final_counters, single_budget=state.get("single_budget", False))
         receipt.update(outcome=result, passed=result == "PASS_SELECTED_PROFILE", payer_id=payer, key_hash=key_hash,
             successful_calls=count, legitimate_reservation_denials=1, final_probe_status=final_call["status"],
             recorded_budget_denials=len(denial_attempts(state)), raw_journal_rows=len(final["journal"]),
@@ -714,6 +728,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", required=True)
     parser.add_argument("--peer-url", required=True)
+    parser.add_argument("--single-budget", action="store_true", help="Prime the user counter through a canonical null-cap key")
     for name in ("attestation", "private-state", "receipt"):
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()

@@ -130,6 +130,8 @@ class NoRedirects(HTTPRedirectHandler):
 
 
 class NativeProof:
+    key_budget_duration = "30d"
+
     def __init__(self, base_url: str, master_key: str, timeout: float, receipt: dict):
         self.base_url = loopback_url(base_url)
         self.master_key = master_key
@@ -276,7 +278,7 @@ class NativeProof:
                 "Native key owner or model allowlist mismatch")
         require(info.get("team_id") is None, "Synthetic key unexpectedly belongs to a team")
         require(not info.get("model_max_budget"), "Proof unexpectedly uses premium model_max_budget")
-        require(info.get("budget_duration") == "30d" and info.get("budget_reset_at"),
+        require(info.get("budget_duration") == self.key_budget_duration and info.get("budget_reset_at"),
                 "Native key monthly reset was not persisted")
         return info
 

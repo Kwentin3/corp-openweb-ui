@@ -5,6 +5,7 @@ import importlib.util
 import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -24,7 +25,7 @@ ANSWER = '66666666-6666-4666-8666-666666666666'
 def snapshot():
     return {'users': [{'user_id': uid, 'max_budget_usd': '20', 'spend_usd': '2.6' if i == 0 else '.2',
                       'budget_duration': '30d', 'budget_reset_at': '2026-12-01T00:00:00Z'} for i, uid in enumerate(IDS)],
-            'keys': [{'user_id': uid, 'model': model, 'key_alias': f'synthetic-{i}-{j}', 'max_budget_usd': '10',
+            'keys': [{'user_id': uid, 'model': model, 'key_alias': f'synthetic-{i}-{j}', 'max_budget_usd': None,
                       'spend_usd': ('1.4' if j == 0 else '1.2') if i == 0 else ('.2' if j == 0 else '0'),
                       'budget_duration': '30d', 'budget_reset_at': '2026-12-01T00:00:00Z'}
                      for i, uid in enumerate(IDS) for j, model in enumerate(DRIVER.MODELS)]}
@@ -37,9 +38,7 @@ def public_rows(state):
         models = []
         for key in state['keys']:
             if key['user_id'] == uid:
-                share = str(DRIVER.Decimal(key['max_budget_usd']) * 100 / DRIVER.Decimal(user['max_budget_usd']))
-                models.append({'id': key['model'], 'label': key['model'], 'cap_usd': key['max_budget_usd'],
-                               'spend_usd': key['spend_usd'], 'share_percent': str(DRIVER.Decimal(share).normalize())})
+                models.append({'id': key['model'], 'label': key['model'], 'spend_usd': key['spend_usd']})
         rows.append({'user_id': uid, 'name': 'Synthetic', 'email': 'synthetic@example.invalid', 'department': '',
                      'revision': 'a' * 64, 'budget_usd': user['max_budget_usd'], 'spend_usd': user['spend_usd'],
                      'remaining_usd': str(DRIVER.Decimal(user['max_budget_usd']) - DRIVER.Decimal(user['spend_usd'])),
@@ -47,16 +46,41 @@ def public_rows(state):
     return rows
 
 
-def changed_state(before, second='.4'):
+def changed_state(before, first='0.7'):
     result = copy.deepcopy(before)
     for user in result['users']:
-        user['max_budget_usd'] = '40' if user['user_id'] == IDS[0] else second
-    for key in result['keys']:
-        key['max_budget_usd'] = ('40' if key['model'] == DRIVER.MODELS[0] else '0') if key['user_id'] == IDS[0] else str(DRIVER.Decimal(second) / 2)
+        user['max_budget_usd'] = first if user['user_id'] == IDS[0] else '40'
     return result
 
 
 class AdminVerifierTests(unittest.TestCase):
+    def test_saved_chat_request_without_messages_uses_persisted_native_replay(self):
+        messages = {}
+        parent_id = None
+        for message_id, role, content in (
+                ("first-user", "user", "Hi"), ("first-answer", "assistant", "Proof"),
+                ("denied-user", "user", "Hi"), ("denied-answer", "assistant", ""),
+                (PARENT, "user", "Hi"), (ANSWER, "assistant", "Proof")):
+            messages[message_id] = {"id": message_id, "parentId": parent_id, "role": role, "content": content}
+            parent_id = message_id
+        messages["denied-answer"]["error"] = {"message": "budget_exceeded"}
+        submission = {"model": DRIVER.MODELS[0], "id": ANSWER, "user_message": messages[PARENT]}
+        stored = {"id": CHAT, "user_id": IDS[0], "chat": {"history": {"messages": messages}}}
+        call = {"chat_id": CHAT, "message_id": ANSWER}
+        with TemporaryDirectory() as directory:
+            fixture = SimpleNamespace(output=Path(directory))
+            (fixture.output / "actual-submit.json").write_text(json.dumps(submission), encoding="utf-8")
+            with patch.object(DRIVER, "chat_read", return_value=stored):
+                DRIVER.remember_submission(call, fixture, "actual", None, "", "", IDS[0])
+        self.assertEqual(call["history_source"], "native_db_replay")
+        self.assertNotIn("submitted_messages", call)
+        self.assertEqual(call["submitted_user_message"], {"id": PARENT, "role": "user", "content": "Hi"})
+        self.assertEqual(call["expected_model_messages"], [
+            {"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Proof"},
+            {"role": "user", "content": "Hi"}, {"role": "user", "content": "Hi"},
+        ])
+        self.assertTrue(call["stored_parent_history_verified"])
+
     def test_editor_diagnostic_source_binds_program_without_retaining_form_data(self):
         program = '<script>(()=>{window.fixture=true;})();</script>'
         first = '<main>PRIVATE_EMPLOYEE</main>' + program
@@ -88,6 +112,7 @@ class AdminVerifierTests(unittest.TestCase):
             def save(path, value): written.append(copy.deepcopy(value))
             with self.subTest(capture_error=capture_error), patch.object(DRIVER, 'expect', return_value=assertion), \
                     patch.object(DRIVER, 'fill_plan') as fill, patch.object(DRIVER, 'diff_lines', return_value=[]), \
+                    patch.object(DRIVER, 'review_plan'), patch.object(DRIVER, 'capture_editor'), \
                     patch.object(DRIVER, 'admin_editor_diagnostic', side_effect=RuntimeError('PRIVATE_CAPTURE_BODY') if capture_error else None,
                                  return_value={'observation_only': True}), patch.object(DRIVER, 'write_json', side_effect=save):
                 with self.assertRaises(AssertionError) as raised:
@@ -102,18 +127,15 @@ class AdminVerifierTests(unittest.TestCase):
 
     def test_exact_plan_and_changed_rows_only_recovery(self):
         plan = DRIVER.planned_changes(public_rows(snapshot()), IDS)
-        self.assertEqual(plan['changes'][0]['budget_usd'], '40')
-        self.assertEqual(plan['changes'][1]['budget_usd'], '0.4')
-        self.assertEqual(plan['changes'][0]['shares'], {'goal584-a': '100', 'goal584-b': '0'})
+        self.assertEqual(plan['changes'][0]['budget_usd'], '0.7')
+        self.assertEqual(plan['changes'][1]['budget_usd'], '40')
+        self.assertEqual(set(plan['changes'][0]), {'user_id', 'expected_revision', 'budget_usd'})
+        self.assertEqual(plan['schema'], 2)
         applied = changed_state(snapshot())
         rows = public_rows(applied)
-        # Native public policy emits plain money strings, not Decimal exponent notation.
-        for row in rows:
-            for model in row['models']:
-                model['share_percent'] = format(DRIVER.Decimal(model['share_percent']), 'f')
-        recovery = DRIVER.planned_changes(rows, IDS, second_budget='0.8')
+        recovery = DRIVER.planned_changes(rows, IDS, first_budget='2')
         self.assertEqual(len(recovery['changes']), 1)
-        self.assertEqual(recovery['changes'][0]['user_id'], IDS[1])
+        self.assertEqual(recovery['changes'][0]['user_id'], IDS[0])
         with self.assertRaises(AssertionError):
             DRIVER.planned_changes(rows, (IDS[0], ADMIN))
 
@@ -184,8 +206,7 @@ class AdminVerifierTests(unittest.TestCase):
     def test_server_diff_expected_from_original_native_fields(self):
         rows = public_rows(snapshot())
         lines = DRIVER.diff_lines(rows, DRIVER.planned_changes(rows, IDS))
-        self.assertEqual(lines, ['Бюджет USD: 20 → 40', 'goal584-a: 10 → 40 USD', 'goal584-b: 10 → 0 USD',
-                                 'Бюджет USD: 20 → 0.4', 'goal584-a: 10 → 0.2 USD', 'goal584-b: 10 → 0.2 USD'])
+        self.assertEqual(lines, ['Бюджет USD: 20 → 0.7', 'Бюджет USD: 20 → 40'])
 
     def test_editor_belongs_to_completed_correlated_native_tool_result(self):
         html = '<main data-budget-editor="v1">Actual native editor</main>'

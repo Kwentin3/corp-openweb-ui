@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import operator
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -23,7 +24,7 @@ from zoneinfo import ZoneInfo
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE))
 import prove_calendar_reset as P
-UPSTREAM=HERE.parents[1]/"local/goal584/litellm/upstream"
+UPSTREAM=Path(os.environ.get("GOAL584_LITELLM_SOURCE", HERE.parents[1]/"local/goal584/litellm/upstream"))
 
 
 def native_tree(relative):
@@ -256,6 +257,24 @@ class IsolationTests(unittest.TestCase):
                        lambda s:s["users"][0].update(spend=.000000000001)):
             bad=copy.deepcopy(after);mutate(bad)
             with self.subTest(mutation=mutate),self.assertRaises(P.ProofError):P.reset_delta(before,bad,next_boundary)
+
+    def test_single_user_budget_resets_both_null_keys_and_retains_each_lifetime(self):
+        before, after = packet()
+        for snapshot in (before, after):
+            snapshot["users"][0]["max_budget"] = .4
+            snapshot["users"][0]["spend"] *= 2
+            snapshot["keys"][0]["max_budget"] = None
+            second = copy.deepcopy(snapshot["keys"][0])
+            second["token"] = "b"*64
+            snapshot["keys"].append(second)
+            second_journal = copy.deepcopy(snapshot["journal"][0])
+            second_journal["request_id"] = "second-native-row"
+            snapshot["journal"].append(second_journal)
+        P.money_snapshot(before, P.CALL_COST, P.timestamp(before["users"][0]["budget_reset_at"]),journal_count=2)
+        P.reset_delta(before,after,P.timestamp(after["users"][0]["budget_reset_at"]))
+        after["keys"][1]["total_spend"] = 0
+        with self.assertRaises(P.ProofError):
+            P.reset_delta(before,after,P.timestamp(after["users"][0]["budget_reset_at"]))
 
 
 class CalendarHTTP:

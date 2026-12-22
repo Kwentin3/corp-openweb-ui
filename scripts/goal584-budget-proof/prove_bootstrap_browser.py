@@ -35,8 +35,8 @@ def bootstrap_data(html):
 def template_plan(data):
     revision = data["template"].get("revision")
     require(isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{64}", revision), "Missing native template revision")
-    return {"schema": 1, "type": "employee_budget_template", "expected_revision": revision,
-            "budget_usd": "0.8", "shares": {MODELS[0]: "100", MODELS[1]: "0"}, "budget_duration": "1mo"}
+    return {"schema": 2, "type": "employee_budget_template", "expected_revision": revision,
+            "budget_usd": "0.8", "budget_duration": "1mo"}
 
 
 def initialize_plan(data, user_id):
@@ -46,9 +46,8 @@ def initialize_plan(data, user_id):
     require({model["id"] for model in row["models"]} == set(MODELS)
             and isinstance(row.get("revision"), str) and re.fullmatch(r"[0-9a-f]{64}", row["revision"]),
             "Pending employee model ACL/revision is incomplete")
-    return {"schema": 1, "type": "employee_budget_initialize", "changes": [{
-        "user_id": user_id, "expected_revision": row["revision"], "budget_usd": "0.8",
-        "shares": {MODELS[0]: "100", MODELS[1]: "0"}}]}
+    return {"schema": 2, "type": "employee_budget_initialize", "changes": [{
+        "user_id": user_id, "expected_revision": row["revision"], "budget_usd": "0.8"}]}
 
 
 def verify_newhire(snapshot, user_id, *, spend):
@@ -63,9 +62,8 @@ def verify_newhire(snapshot, user_id, *, spend):
     require(same_money(user["max_budget_usd"], Decimal(".8")) and same_money(user["spend_usd"], spend)
             and user["budget_duration"] == "1mo" and user["budget_reset_at"], "Native personal cap/spend/period differs")
     for key in keys:
-        expected = Decimal(".8") if key["model"] == MODELS[0] else Decimal(0)
-        require(key["user_id"] == user_id and same_money(key["max_budget_usd"], expected)
-                and same_money(key["spend_usd"], spend if key["model"] == MODELS[0] else Decimal(0))
+        require(key["user_id"] == user_id and key["max_budget_usd"] is None
+                and same_money(key["spend_usd"], spend / 2)
                 and key["budget_duration"] == "1mo" and key["budget_reset_at"] == user["budget_reset_at"],
                 "Native model cap/spend/reset differs from the confirmed initialization")
 
@@ -73,7 +71,7 @@ def verify_newhire(snapshot, user_id, *, spend):
 def wait_newhire_settlement(fixture, created, user_id, *, spend, timeout=60):
     """Adapt the bootstrap read shape to the common inference settlement owner."""
     verify_newhire(created, user_id, spend=Decimal(0))
-    require(spend == Decimal(".20"), "New-hire settlement expects its single completed native call")
+    require(spend == Decimal(".40"), "New-hire settlement expects its two completed native calls")
     envelope = {key:value for key,value in created["bootstrap"].items() if key not in ("users", "keys")}
     def adapt(snapshot):
         bootstrap = snapshot["bootstrap"]
@@ -87,7 +85,7 @@ def wait_newhire_settlement(fixture, created, user_id, *, spend, timeout=60):
             self.latest = fixture.snapshot()
             return adapt(self.latest)
     reader = Reader()
-    _, evidence = wait_inference_delta(reader, adapt(created), (user_id,), [(user_id, MODELS[0])],
+    _, evidence = wait_inference_delta(reader, adapt(created), (user_id,), [(user_id, model) for model in MODELS],
                                        timeout=timeout, label="new-hire")
     verify_newhire(reader.latest, user_id, spend=spend)
     return reader.latest, evidence
@@ -111,10 +109,9 @@ def form_data(frame):
 
 
 def submit(page, frame, plan, base, output, label, *, approve):
+    frame.locator(".optional").first.evaluate("el=>el.open=true")
     if plan["type"] == "employee_budget_template":
         frame.locator("#template-budget").fill(plan["budget_usd"])
-        for model, share in plan["shares"].items():
-            frame.locator('input[data-template-model="' + model + '"]').fill(share)
         frame.locator("#save-template").click()
     else:
         change = plan["changes"][0]
@@ -123,8 +120,6 @@ def submit(page, frame, plan, base, output, label, *, approve):
         article = frame.locator('article[data-pending-index="' + str(index) + '"]')
         article.locator('[data-initialize="' + str(index) + '"]').check()
         article.locator("[data-pending-budget]").fill(change["budget_usd"])
-        for model, share in change["shares"].items():
-            article.locator('input[data-pending-model="' + model + '"]').fill(share)
         frame.locator("#initialize-budgets").click()
     prompt = page.get_by_role("dialog", name="Confirm Prompt from Embed", exact=True)
     expect(prompt).to_be_visible()
@@ -140,8 +135,6 @@ def submit(page, frame, plan, base, output, label, *, approve):
     server = page.get_by_role("dialog").filter(has=page.get_by_role("button", name="Confirm", exact=True)).last
     expect(server).to_be_visible(timeout=60_000)
     expect(server).to_contain_text("0.8")
-    for model in MODELS:
-        expect(server).to_contain_text(model)
     visible = server.inner_text()
     page.screenshot(path=str(output / (label + "-server-confirm.png")))
     server.get_by_role("button", name="Confirm" if approve else "Cancel", exact=True).click()
@@ -201,7 +194,7 @@ def main():
                                       args.output, "bootstrap-template")
         after_template = fixture.snapshot()
         require(after_template["bootstrap"] == before["bootstrap"] and after_template["default_template"] == {
-            "budget_usd": "0.8", "shares": {MODELS[0]: "100", MODELS[1]: "0"}, "budget_duration": "1mo"},
+            "budget_usd": "0.8", "budget_duration": "1mo"},
             "Template save changed employee state or failed native configuration readback")
         initialization = initialize_plan(form_data(frame), employee["id"])
         sent, chat_id, text = submit(page, frame, initialization, args.base_url, args.output, "bootstrap-canceled", approve=False)
@@ -220,12 +213,12 @@ def main():
         require(len([row for row in rows if row["user_id"] == employee["id"]]) == 1,
                 "Initialized native employee is missing from the displayed ready rows")
         _, employee_page, employee_token = login(browser, args.base_url, employee)
-        for model, outcome in ((MODELS[0], "success"), (MODELS[1], "budget_blocked")):
-            call = chat(employee_page, args.base_url, employee_token, employee["id"], model, outcome,
-                        "bootstrap-employee-" + outcome, args.output)
+        for model in MODELS:
+            call = chat(employee_page, args.base_url, employee_token, employee["id"], model, "success",
+                        "bootstrap-employee-" + model + "-success", args.output)
             call["user_id"] = employee["id"]
             receipt["calls"].append(call)
-        final, settlement = wait_newhire_settlement(fixture, created, employee["id"], spend=Decimal(".20"))
+        final, settlement = wait_newhire_settlement(fixture, created, employee["id"], spend=Decimal(".40"))
         fixture.provider()
         fixture.context()
         receipt.update(passed=True, native_settlement=settlement,

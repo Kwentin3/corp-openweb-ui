@@ -382,7 +382,9 @@ def project_managed(source, models, inference_bearer, gateway_config):
             for key in lowered), label + ' headers may not override gateway credentials')
         projected = copy.deepcopy(config)
         projected['headers'] = dict(headers)
-        for name, template in (('X-OpenWebUI-User-Id', '{{USER_ID}}'), ('X-OpenWebUI-Task', '{{TASK}}')):
+        for name, template in (('X-OpenWebUI-User-Id', '{{USER_ID}}'),
+                               ('X-OpenWebUI-User-Role', '{{USER_ROLE}}'),
+                               ('X-OpenWebUI-Task', '{{TASK}}')):
             present = next((key for key in headers if key.lower() == name.lower()), name)
             require(present not in headers or headers[present] == template,
                     label + ' has conflicting native identity headers')

@@ -28,6 +28,10 @@ from verify_admin_calls import MARKER, FormParser, editor_rows
 
 INTENT = "Давай поработаем с лимитами"
 MODELS = ("goal584-a", "goal584-b")
+STAFF_CALL_COST = Decimal(".35")
+STAFF_PROMPT_TOKENS = 25
+STAFF_INITIAL_ALLOWANCE = 2 * STAFF_CALL_COST
+STAFF_RECOVERY_ALLOWANCE = Decimal("2")
 SERVER_TITLE = "Изменение бюджетов сотрудников"
 def same_editor_state(before, after):
     """Cancellation preserves all fields except fresh expense observation times."""
@@ -38,7 +42,7 @@ def same_editor_state(before, after):
     return state(before) == state(after)
 
 
-def planned_changes(rows, staff_ids, *, second_budget="0.4"):
+def planned_changes(rows, staff_ids, *, first_budget="0.7"):
     require({row["user_id"] for row in rows} == set(staff_ids), "Native editor differs from fixture employees")
     changes = []
     for row in rows:
@@ -47,14 +51,11 @@ def planned_changes(rows, staff_ids, *, second_budget="0.4"):
                 "Native editor lacks a canonical current revision")
         first = row["user_id"] == staff_ids[0]
         change = {"user_id": row["user_id"], "expected_revision": row["revision"],
-                  "budget_usd": "40" if first else second_budget,
-                  "shares": {model["id"]: ("100" if model["id"] == MODELS[0] else "0")
-                             if first else "50" for model in row["models"]}}
-        if (change["budget_usd"] != row["budget_usd"] or any(
-                change["shares"][m["id"]] != m["share_percent"] for m in row["models"])):
+                  "budget_usd": first_budget if first else "40"}
+        if change["budget_usd"] != row["budget_usd"]:
             changes.append(change)
     require(bool(changes), "Admin browser plan has no actual field changes")
-    return {"schema": 1, "type": "employee_budget_plan", "changes": changes}
+    return {"schema": 2, "type": "employee_budget_plan", "changes": changes}
 
 
 def verify_parent(stored, sent, admin_id, model_id, *, expected_text):
@@ -90,13 +91,13 @@ def staff_projection(snapshot, staff_ids):
             "keys": sorted(keys, key=lambda r: (r["user_id"], r["model"]))}
 
 
-def verify_saved(before, after, rows, staff_ids, *, second_budget="0.4"):
+def verify_saved(before, after, rows, staff_ids, *, first_budget="0.7"):
     old, new = staff_projection(before, staff_ids), staff_projection(after, staff_ids)
     by_id = {row["user_id"]: row for row in rows}
     require(set(by_id) == set(staff_ids), "Saved editor employee ownership differs")
     for old_user, user in zip(old["users"], new["users"]):
         first = user["user_id"] == staff_ids[0]
-        cap = Decimal("40") if first else Decimal(second_budget)
+        cap = Decimal(first_budget) if first else Decimal("40")
         require(same_money(user["max_budget_usd"], cap)
                 and {k: v for k, v in old_user.items() if k != "max_budget_usd"}
                 == {k: v for k, v in user.items() if k != "max_budget_usd"}, "Admin apply changed user spend/reset/identity")
@@ -105,32 +106,28 @@ def verify_saved(before, after, rows, staff_ids, *, second_budget="0.4"):
                 and same_money(row["remaining_usd"], cap - Decimal(user["spend_usd"])),
                 "Saved HTML budget/spend differs from native state")
     for old_key, key in zip(old["keys"], new["keys"]):
-        first = key["user_id"] == staff_ids[0]
-        cap = Decimal("40") if first and key["model"] == MODELS[0] else Decimal("0") if first else Decimal(second_budget) / 2
-        require(same_money(key["max_budget_usd"], cap)
-                and {k: v for k, v in old_key.items() if k != "max_budget_usd"}
-                == {k: v for k, v in key.items() if k != "max_budget_usd"}, "Admin apply changed key spend/reset/identity")
+        require(key["max_budget_usd"] is None and old_key == key,
+                "Admin amount update changed native key state")
         model = next(m for m in by_id[key["user_id"]]["models"] if m["id"] == key["model"])
-        share = Decimal("100") if first and key["model"] == MODELS[0] else Decimal("0") if first else Decimal("50")
-        require(Decimal(model["cap_usd"]) == cap and Decimal(model["share_percent"]) == share
+        require({"cap_usd", "share_percent", "remaining_usd"}.isdisjoint(model)
                 and same_money(model["spend_usd"], Decimal(key["spend_usd"])),
-                "Saved HTML model cap/share differs from native state")
+                "Saved HTML model spend differs from native state")
 
 
-def verify_inference_delta(before, after, staff_ids, successful_pairs):
+def verify_inference_delta(before, after, staff_ids, successful_pairs, *, call_cost=Decimal(".20")):
     old, new = staff_projection(before, staff_ids), staff_projection(after, staff_ids)
     counts = Counter(successful_pairs)
     for kind in ("users", "keys"):
         for previous, current in zip(old[kind], new[kind]):
             count = (sum(n for (uid, _), n in counts.items() if uid == current["user_id"])
                      if kind == "users" else counts[(current["user_id"], current["model"])])
-            require(same_money(current["spend_usd"], Decimal(previous["spend_usd"]) + Decimal(".20") * count)
+            require(same_money(current["spend_usd"], Decimal(previous["spend_usd"]) + call_cost * count)
                     and {k: v for k, v in previous.items() if k != "spend_usd"}
                     == {k: v for k, v in current.items() if k != "spend_usd"},
                     "Employee inference changed cap/reset/identity or unexpected native spend")
 
 
-def wait_inference_delta(fixture, before, staff_ids, successful_pairs, *, timeout=60, label="employee"):
+def wait_inference_delta(fixture, before, staff_ids, successful_pairs, *, timeout=60, label="employee", call_cost=Decimal(".20")):
     """Observe counters and exact new ledger rows; never repeat model work.
 
     Every snapshot is retained by its existing owner. Timeout is a nominal
@@ -162,7 +159,7 @@ def wait_inference_delta(fixture, before, staff_ids, successful_pairs, *, timeou
                         "Native settlement counter is negative or nonfinite")
                 count = (sum(number for (uid, _), number in counts.items() if uid == new["user_id"])
                          if kind == "users" else counts[(new["user_id"], new["model"])])
-                expected = prior + Decimal(".20") * count
+                expected = prior + call_cost * count
                 if count == 0:
                     require(actual == prior, "Native settlement changed an unchanged employee/model counter")
                 else:
@@ -177,7 +174,7 @@ def wait_inference_delta(fixture, before, staff_ids, successful_pairs, *, timeou
         actual_counts = Counter()
         for row in added:
             pair = (row["user_id"], row.get("model_group"))
-            require(pair in counts and Decimal(row["spend_usd"]) == Decimal(".20"),
+            require(pair in counts and Decimal(row["spend_usd"]) == call_cost,
                     "Native settlement added an unexpected employee/model/cost row")
             actual_counts[pair] += 1
         require(all(number <= counts[pair] for pair,number in actual_counts.items()),
@@ -336,12 +333,6 @@ def fill_plan(frame, plan):
     for change in plan["changes"]:
         section = frame.locator('tr[data-employee-id="' + change["user_id"] + '"]')
         section.locator('[data-field="budget_usd"]').fill(change["budget_usd"])
-        exact = section.locator("details.exact-shares")
-        if exact.get_attribute("open") is None:
-            exact.locator("summary").click()
-        for model, amount in change["shares"].items():
-            section.locator('input[data-model-id="' + model + '"]:not([type="range"])').fill(amount)
-        exact.locator("summary").click()
 
 
 def review_plan(frame):
@@ -375,10 +366,6 @@ def diff_lines(rows, plan):
     for change in plan["changes"]:
         row = by_id[change["user_id"]]
         lines.append("Бюджет USD: " + money(row["budget_usd"]) + " → " + money(change["budget_usd"]))
-        for model in sorted(row["models"], key=lambda value: value["id"]):
-            proposed = Decimal(change["budget_usd"]) * Decimal(change["shares"][model["id"]]) / 100
-            label = " ".join(model["label"].split())[:256]
-            lines.append(label + ": " + money(model["cap_usd"]) + " → " + money(proposed) + " USD")
     return lines
 
 
@@ -434,7 +421,7 @@ def qualify_table(page, frame, rows, plan, fixture, source, browser_codes):
         return row(uid).locator('input:not([type="range"])').evaluate_all("els=>els.map(el=>el.value)")
     def clear_filters():
         frame.locator("#search").fill("")
-        frame.locator("#department").select_option("")
+        frame.locator("#group").select_option("")
         frame.locator("#remaining-filter").select_option("all")
         frame.locator("#only-changed").uncheck()
     try:
@@ -456,8 +443,10 @@ def qualify_table(page, frame, rows, plan, fixture, source, browser_codes):
                 "Readable money lost its exact native amount")
         for item in rows:
             raw = row(item["user_id"]).locator("[data-money]").evaluate_all("els=>els.map(el=>el.dataset.money)")
-            expected_caps = [model["cap_usd"] for model in item["models"] if model["cap_usd"] is not None]
-            require(all(amount in raw for amount in expected_caps), "Readable model cap differs from exact native data")
+            expected_spend = [model["spend_usd"] for model in item["models"] if model["spend_usd"] is not None]
+            require(all(amount in raw for amount in expected_spend), "Readable model spend differs from exact native data")
+            require(row(item["user_id"]).locator('input').count() == 1,
+                    "Employee row does not have exactly one editable budget")
         stage("general", single_table=True, employee_count=len(rows), visible_money=money, sticky_header=sticky)
         first, second = rows[:2]
         frame.locator("#search").fill(first["email"])
@@ -468,11 +457,11 @@ def qualify_table(page, frame, rows, plan, fixture, source, browser_codes):
         expect(frame.locator("#empty-result")).to_be_visible()
         stage("empty", no_matching_rows=True)
         clear_filters()
-        require(first.get("department") and second.get("department") and first["department"] != second["department"],
-                "Finite table fixture requires two distinct native employee departments")
-        frame.locator("#department").select_option(first["department"])
-        require(set(ids()) == {item["user_id"] for item in rows if item.get("department") == first["department"]},
-                "Department filter selected wrong employees")
+        if first["groups"]:
+            group = first["groups"][0]["id"]
+            frame.locator("#group").select_option(group)
+            require(set(ids()) == {item["user_id"] for item in rows
+                    if any(m["id"] == group for m in item["groups"])}, "Group filter selected wrong employees")
         clear_filters()
         statuses = ("low", "exhausted")
         for status in statuses:
@@ -499,15 +488,6 @@ def qualify_table(page, frame, rows, plan, fixture, source, browser_codes):
         frame.locator('[data-sort="name"]').click()
         require(ids() == [item["user_id"] for item in sorted(rows, key=lambda item: item["name"])],
                 "Name sorting differs from the fixture employee order")
-        slider = row(first["user_id"]).locator("input[data-share-slider]").first
-        slider.focus()
-        slider.press("Home")
-        slider.press("ArrowRight")
-        exact = row(first["user_id"]).locator('input[data-model-id]:not([type="range"])')
-        require(exact.count() == 2 and [Decimal(value) for value in exact.evaluate_all("els=>els.map(el=>el.value)")] == [Decimal(1), Decimal(99)]
-                and slider.evaluate("el=>document.activeElement===el"),
-                "Two-model keyboard slider did not maintain an exact complementary share")
-        frame.locator("#reset-drafts").click()
         original = {item["user_id"]: values(item["user_id"]) for item in rows}
         fill_plan(frame, plan)
         draft = {item["user_id"]: values(item["user_id"]) for item in rows}
@@ -515,8 +495,6 @@ def qualify_table(page, frame, rows, plan, fixture, source, browser_codes):
                 "Individual employee drafts did not change")
         for change in plan["changes"]:
             expect(row(change["user_id"]).locator('[data-field="budget_usd"]')).to_have_value(change["budget_usd"])
-            for model, share in change["shares"].items():
-                expect(row(change["user_id"]).locator('input[data-model-id="' + model + '"]')).to_have_value(share)
         expect(frame.locator("#changed-count")).to_contain_text(str(len(plan["changes"])))
         frame.locator("#search").fill(first["email"])
         require(ids() == [first["user_id"]] and values(second["user_id"]) == draft[second["user_id"]],
@@ -529,8 +507,8 @@ def qualify_table(page, frame, rows, plan, fixture, source, browser_codes):
         frame.locator("#only-changed").check()
         require(set(ids()) == {item["user_id"] for item in plan["changes"]}, "Changed-only view lost drafts")
         stage("draft", changed_count=len(plan["changes"]), hidden_draft_preserved=True,
-              exact_percent=True, keyboard_slider_complement=True, sort_orders=orders, status_options=statuses,
-              department_scoped=True)
+              exact_amount=True, sort_orders=orders, status_options=statuses,
+              group_scoped=bool(first["groups"]))
         frame.locator("#reset-drafts").click()
         expect(visible).to_have_count(0)
         require(all(values(uid) == value for uid, value in original.items()), "Reset did not restore original row inputs")
@@ -549,9 +527,6 @@ def qualify_table(page, frame, rows, plan, fixture, source, browser_codes):
             original_row = next(item for item in rows if item["user_id"] == change["user_id"])
             old_budget = "не установлен" if original_row["budget_usd"] is None else original_row["budget_usd"]
             expect(preview).to_contain_text(original_row["name"] + ": бюджет " + old_budget + " → " + change["budget_usd"] + " USD")
-            for model in original_row["models"]:
-                old_share = "нет данных" if model["share_percent"] is None else model["share_percent"]
-                expect(preview).to_contain_text(model["label"] + ": " + old_share + " → " + change["shares"][model["id"]] + "%")
         stage("preview", live_diff_before_submit=True, original_schema=plan["schema"], revisions_preserved=True)
         after = fixture.snapshot()
         require(all(before[field] == after[field] for field in ("users", "keys", "admin_accounting", "attributed_spend_logs")),
@@ -685,50 +660,6 @@ def submit_plan(page, frame, plan, base, output, label, *, approve, source=None,
     return sent, chat_id, text
 
 
-def submit_balance(page, frame, output, *, source):
-    """One visible manual snapshot through both existing native confirmations."""
-    accounts = json.loads(frame.locator("#budget-account-data").text_content())
-    require(isinstance(accounts, list) and bool(accounts), "Native provider account overview is missing")
-    account = accounts[0]
-    require(isinstance(account.get("id"), str) and re.fullmatch(r"[0-9a-f]{64}", account.get("revision", "")),
-            "Native provider account identity/revision is missing")
-    editor = frame.locator('[data-account-index="0"]')
-    if editor.get_attribute("open") is None:
-        editor.locator(":scope > summary").click()
-    balance_editor = editor.locator("details.balance-editor")
-    if balance_editor.get_attribute("open") is None:
-        balance_editor.locator("summary").click()
-    editor.locator('[data-balance-field="amount"]').fill("123.45")
-    editor.locator('[data-balance-field="currency"]').fill("USD")
-    observed = editor.locator('[data-balance-field="observed_at"]').evaluate("el=>new Date(el.value).toISOString()")
-    plan = {"schema": 1, "type": "provider_balance_snapshot", "account_id": account["id"],
-            "expected_revision": account["revision"], "amount": "123.45", "currency": "USD", "observed_at": observed}
-    text = json.dumps(plan, ensure_ascii=False, separators=(",", ":"))
-    preview = capture_editor(page, frame, output, "admin-balance-preview", source)
-    editor.locator("[data-submit-balance]").click()
-    prompt = page.get_by_role("dialog", name="Confirm Prompt from Embed", exact=True)
-    expect(prompt).to_be_visible()
-    for value in ("provider_balance_snapshot", account["id"], account["revision"], "123.45", observed):
-        expect(prompt).to_contain_text(value)
-    embed = capture_editor(page, frame, output, "admin-balance-embed-confirm", source, dialog=prompt)
-    with page.expect_response(lambda r: urlsplit(r.url).path == "/api/chat/completions" and r.request.method == "POST",
-                              timeout=45_000) as pending:
-        prompt.get_by_role("button", name="Confirm", exact=True).click()
-    sent, chat_id = acknowledgement(pending.value)
-    require(text_content(sent["user_message"]["content"]) == text, "Balance JSON changed before native submission")
-    server = page.get_by_role("dialog", name="Последний известный баланс провайдера", exact=True)
-    expect(server).to_be_visible(timeout=60_000)
-    expect(server).to_contain_text("123.45 USD")
-    expect(server).to_contain_text("Проверено в ЛК")
-    confirmation = capture_editor(page, frame, output, "admin-balance-server-confirm", source, dialog=server)
-    server.get_by_role("button", name="Confirm", exact=True).click()
-    write_json(output / "admin-balance-submitted-plan.json", {"model": sent["model"], "assistant_id": sent["id"],
-        "chat_id": chat_id, "parent_user_id": sent["user_message"]["id"], "text": text,
-        "native_embed_confirmation": True, "native_server_confirmation": True,
-        "images": {"preview": preview, "embed_confirmation": embed, "server_confirmation": confirmation}})
-    return sent, chat_id, text, plan
-
-
 def monthly_readback(page, token, foreign_page, foreign_token, base, call, fixture, staff_ids, label):
     """Compare the existing authenticated monthly GET with native finance."""
     from verify_admin_calls import accounting_totals_ready
@@ -765,11 +696,11 @@ def monthly_readback(page, token, foreign_page, foreign_token, base, call, fixtu
     require({row["id"] for row in monthly["models"]} == set(MODELS), "Monthly model scope differs")
     for item in monthly["models"]:
         key = next(row for row in before["keys"] if row["user_id"] == uid and row["model"] == item["id"])
-        for public, source in (("cap_usd", "max_budget_usd"), ("spend_usd", "spend_usd")):
-            require(same_money(item[public], Decimal(key[source])), "Monthly model counter differs from native")
-        require(same_money(item["remaining_usd"], Decimal(key["max_budget_usd"]) - Decimal(key["spend_usd"]))
+        require({"cap_usd", "share_percent", "remaining_usd"}.isdisjoint(item)
+                and same_money(item["spend_usd"], Decimal(key["spend_usd"]))
+                and key["max_budget_usd"] is None
                 and all(item[field] == key[field] for field in ("budget_duration", "budget_reset_at")),
-                "Monthly model remaining/period differs")
+                "Monthly model spend/period differs")
         require(item["blocked"] is None or type(item["blocked"]) is bool,
                 "Monthly native model block is unavailable or boolean")
     denied = foreign_page.context.request.get(path + "?" + urlencode({"user_id": uid}),
@@ -834,6 +765,45 @@ def seed_monthly(browser, base, staff, fixture, receipt):
     return session, call
 
 
+def remember_submission(call, fixture, label, page, base, token, user_id):
+    """Bind the actual visible submission to the persisted native message chain."""
+    submitted = json.loads((fixture.output / (label + "-submit.json")).read_text(encoding="utf-8"))
+    stored = chat_read(page, base, token, call["chat_id"])
+    history = stored["chat"]["history"]["messages"]
+    answer = history[call["message_id"]]
+    parent = history[answer["parentId"]]
+    require(stored["user_id"] == user_id and parent["id"] == submitted["user_message"]["id"]
+            and text_content(parent["content"]) == "Hi", "Employee submitted/parent history differs")
+    call["submitted_user_message"] = {key: submitted["user_message"][key] for key in ("id", "role", "content")}
+    chain, seen = [], set()
+    node = parent
+    while node is not None:
+        require(node["id"] not in seen, "Stored native history contains a cycle")
+        seen.add(node["id"])
+        chain.append(node)
+        node = history[node["parentId"]] if node.get("parentId") else None
+    chain.reverse()
+    def contents(messages):
+        return [(message["role"], text_content(message.get("content", ""))) for message in messages]
+    # Pinned WebUI middleware.load_messages_from_db omits assistant rows
+    # that have neither content nor output before constructing model context.
+    model_history = [message for message in chain if not (
+        message["role"] == "assistant" and not message.get("content") and not message.get("output"))]
+    if "messages" in submitted:
+        call["submitted_messages"] = [{key: message[key] for key in ("role", "content")}
+                                      for message in submitted["messages"]]
+        require(contents(call["submitted_messages"]) in (contents(chain), contents(model_history)),
+                "Submitted model history differs from persisted native parents")
+        call["history_source"] = "browser_messages"
+    else:
+        # Native saved-chat entry submits only user_message; the server owns
+        # replay from the stored chain. Record the actual boundary explicitly.
+        call["history_source"] = "native_db_replay"
+    call["expected_model_messages"] = [{"role": message["role"], "content": message.get("content", "")}
+                                       for message in model_history]
+    call["stored_parent_history_verified"] = True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", required=True)
@@ -866,7 +836,7 @@ def main():
                "not_qualified": ["production", "paid_provider",
                                  "concurrency", "calendar_rollover", "tariff_versions", "full_route_coverage"]}
     browser = page = None
-    public_prices_touched = False
+    staff_usage_active = False
     playwright = sync_playwright().start()
     if args.monthly:
         def interrupted(signum, frame):
@@ -881,6 +851,11 @@ def main():
         if args.monthly:
             seed_session, seed_call = seed_monthly(browser, args.base_url, staff, fixture, receipt)
         before = fixture.snapshot()
+        first_native = next(user for user in before["users"] if user["user_id"] == staff_ids[0])
+        initial_spend = Decimal(first_native["spend_usd"]).quantize(Decimal(".01"))
+        require(same_money(first_native["spend_usd"], initial_spend), "Fixture baseline is not the synthetic tariff")
+        initial_cap = format((initial_spend + STAFF_INITIAL_ALLOWANCE).normalize(), "f")
+        recovery_cap = format((initial_spend + STAFF_RECOVERY_ALLOWANCE).normalize(), "f")
         receipt["baseline_positive_request_ids"] = sorted(row["request_id"] for row in before["attributed_spend_logs"])
         page, token = admin_login(browser, args.base_url, admin)
         browser_codes = observe_admin_browser(page)
@@ -893,7 +868,7 @@ def main():
         sent, chat_id = acknowledgement(pending.value)
         frame, rows, opened = wait_editor(page, args.base_url, token, chat_id, sent, admin["id"], model_id,
                                          INTENT, args.output, "admin-opened")
-        plan = planned_changes(rows, staff_ids)
+        plan = planned_changes(rows, staff_ids, first_budget=initial_cap)
         if args.monthly:
             receipt["admin_table"] = qualify_table(page, frame, rows, plan, fixture,
                 opened["diagnostic_source"], browser_codes)
@@ -905,62 +880,139 @@ def main():
         require(staff_projection(before, staff_ids) == staff_projection(after_cancel, staff_ids),
                 "Canceled server confirmation changed native employee caps/spend/reset/identity")
         require(same_editor_state(rows, cancel_rows), "Canceled form no longer shows actual unchanged employee state")
-        retry = planned_changes(cancel_rows, staff_ids)
+        retry = planned_changes(cancel_rows, staff_ids, first_budget=initial_cap)
         require(retry == plan, "Canceled plan unexpectedly changed its original values/revisions")
         sent_apply, apply_chat, apply_text = submit_plan(page, frame, retry, args.base_url, args.output, "admin-applied", approve=True,
             source=canceled["diagnostic_source"], browser_codes=browser_codes)
         saved_frame, saved_rows, applied = wait_editor(page, args.base_url, token, apply_chat, sent_apply, admin["id"], model_id,
             apply_text, args.output, "admin-applied", status="Изменения применены.")
         after_apply = fixture.snapshot()
-        verify_saved(before, after_apply, saved_rows, staff_ids)
-        employee_contexts = [login(browser, args.base_url, staff[0]),
-            seed_session if seed_session is not None else login(browser, args.base_url, staff[1])]
+        verify_saved(before, after_apply, saved_rows, staff_ids, first_budget=initial_cap)
+        employee_contexts = [login(browser, args.base_url, staff[0]), seed_session]
         if args.monthly:
             receipt["monthly_reads"] = {"after_apply": monthly_readback(seed_session[1], seed_session[2],
                 employee_contexts[0][1], employee_contexts[0][2], args.base_url, seed_call, fixture, staff_ids, "monthly-after-apply")}
         # The fixture retains admin_mode=true: ordinary Hi gets one physical
         # completion, even when model A exposes the already-qualified echo Tool.
-        sequence = [(0, 1, "budget_blocked"), (0, 0, "success"), (1, 0, "budget_blocked"),
-                    (1, 1, "success"), (1, 1, "budget_blocked")]
+        # The provider reports a larger actual usage so the longer second
+        # chat request fits its native reservation and consumes the last funds.
+        staff_usage_active = True
+        control = fixture.provider_control({"prompt_tokens": STAFF_PROMPT_TOKENS, "completion_tokens": 5})
+        require(control["prompt_tokens"] == STAFF_PROMPT_TOKENS and control["completion_tokens"] == 5,
+                "Staff synthetic usage control did not persist")
+        sequence = [(0, 0, "success"), (0, 1, "success"), (0, 0, "budget_blocked"),
+                    (0, 1, "budget_blocked"), (1, 0, "success")]
+        staff_chat = None
         for index, (owner, model, outcome) in enumerate(sequence, 1):
-            _, employee_page, employee_token = employee_contexts[owner]
-            call = chat(employee_page, args.base_url, employee_token, staff_ids[owner], MODELS[model], outcome,
-                        "admin-staff-%02d-%s" % (index, outcome), args.output)
+            if owner == 1:
+                # The seed session was used for historical reads and reload.
+                # The independent employee starts with a fresh ordinary login.
+                if employee_contexts[1] is not None:
+                    employee_contexts[1][0].close()
+                employee_contexts[1] = login(browser, args.base_url, staff[1])
+            context, employee_page, employee_token = employee_contexts[owner]
+            label = "admin-staff-%02d-%s" % (index, outcome)
+            role_headers = []
+            def observe_role(request):
+                if request.method == "POST" and urlsplit(request.url).path == "/api/chat/completions":
+                    role_headers.append(request.headers.get("x-openwebui-user-role"))
+            if index == 1:
+                context.set_extra_http_headers({"X-OpenWebUI-User-Role": "admin"})
+                employee_page.on("request", observe_role)
+            try:
+                call = chat(employee_page, args.base_url, employee_token, staff_ids[owner], MODELS[model], outcome,
+                            label, args.output, start_new=owner == 0 and staff_chat is None,
+                            expected_costs=("0.35", "0.70" if index == 2 else "0.35"))
+            finally:
+                if index == 1:
+                    context.set_extra_http_headers({})
+                    employee_page.remove_listener("request", observe_role)
+            if index == 1:
+                require(role_headers == ["admin"], "Ordinary browser ingress did not send the role spoof probe")
+                call["client_role_header"] = "admin"
+                receipt["browser_role_header_probe"] = {"submitted": "admin", "message_id": call["message_id"]}
+            if owner == 0:
+                staff_chat = staff_chat or call["chat_id"]
+                require(call["chat_id"] == staff_chat, "Model change did not continue the original employee chat")
             call.update(user_id=staff_ids[owner], phase="after_admin_apply")
+            remember_submission(call, fixture, label, employee_page, args.base_url, employee_token, staff_ids[owner])
+            if owner == 1:
+                require(call["expected_model_messages"] == [{"role": "user", "content": "Hi"}]
+                        and call["chat_id"] != staff_chat, "Independent employee did not start a fresh chat")
             receipt["calls"].append(call)
-        quota_pairs = [(staff_ids[0], MODELS[0]), (staff_ids[1], MODELS[1])]
-        after_quota, quota_settlement = wait_inference_delta(fixture, after_apply, staff_ids, quota_pairs)
+        quota_pairs = [(staff_ids[0], MODELS[0]), (staff_ids[0], MODELS[1]), (staff_ids[1], MODELS[0])]
+        after_quota, quota_settlement = wait_inference_delta(fixture, after_apply, staff_ids, quota_pairs,
+                                                            call_cost=STAFF_CALL_COST)
         receipt.setdefault("native_settlements", {})["after_quota"] = quota_settlement
         quota_after = staff_projection(after_quota, staff_ids)
-        verify_inference_delta(after_apply, after_quota, staff_ids, quota_pairs)
+        verify_inference_delta(after_apply, after_quota, staff_ids, quota_pairs, call_cost=STAFF_CALL_COST)
+        quota_user = next(row for row in after_quota["users"] if row["user_id"] == staff_ids[0])
+        require(same_money(quota_user["spend_usd"], Decimal(quota_user["max_budget_usd"])),
+                "Common budget was not fully consumed by both actual completions")
         if args.monthly:
-            own = next(call for call in receipt["calls"] if call["user_id"] == staff_ids[1] and call["outcome"] == "success")
-            receipt["monthly_reads"]["at_quota"] = monthly_readback(employee_contexts[1][1], employee_contexts[1][2],
-                employee_contexts[0][1], employee_contexts[0][2], args.base_url, own, fixture, staff_ids, "monthly-at-quota")
-        recovery = planned_changes(saved_rows, staff_ids, second_budget="0.8")
-        require(len(recovery["changes"]) == 1 and recovery["changes"][0]["user_id"] == staff_ids[1],
-                "Recovery form must change only employee two")
+            own = next(call for call in receipt["calls"] if call["user_id"] == staff_ids[0] and call["outcome"] == "success")
+            receipt["monthly_reads"]["at_quota"] = monthly_readback(employee_contexts[0][1], employee_contexts[0][2],
+                employee_contexts[1][1], employee_contexts[1][2], args.base_url, own, fixture, staff_ids, "monthly-at-quota")
+        recovery = planned_changes(saved_rows, staff_ids, first_budget=recovery_cap)
+        require(len(recovery["changes"]) == 1 and recovery["changes"][0]["user_id"] == staff_ids[0],
+                "Recovery form must change only employee one")
+        control = fixture.provider_control({"prompt_tokens": 10, "completion_tokens": 5})
+        require(control["prompt_tokens"] == 10 and control["completion_tokens"] == 5,
+                "Admin synthetic usage control did not restore")
+        staff_usage_active = False
         sent_recovery, recovery_chat, recovery_text = submit_plan(page, saved_frame, recovery, args.base_url,
             args.output, "admin-recovered", approve=True, source=applied["diagnostic_source"], browser_codes=browser_codes)
         recovered_frame, recovered_rows, recovered = wait_editor(page, args.base_url, token, recovery_chat, sent_recovery,
             admin["id"], model_id, recovery_text, args.output, "admin-recovered", status="Изменения применены.")
         after_recovery = fixture.snapshot()
-        verify_saved(after_quota, after_recovery, recovered_rows, staff_ids, second_budget="0.8")
-        _, employee_page, employee_token = employee_contexts[1]
-        resumed = chat(employee_page, args.base_url, employee_token, staff_ids[1], MODELS[1], "success",
-                       "admin-staff-recovered", args.output)
-        resumed.update(user_id=staff_ids[1], phase="after_admin_recovery")
+        verify_saved(after_quota, after_recovery, recovered_rows, staff_ids, first_budget=recovery_cap)
+        _, employee_page, employee_token = employee_contexts[0]
+        employee_page.goto(args.base_url + "/c/" + staff_chat, wait_until="domcontentloaded")
+        staff_usage_active = True
+        control = fixture.provider_control({"prompt_tokens": STAFF_PROMPT_TOKENS, "completion_tokens": 5})
+        require(control["prompt_tokens"] == STAFF_PROMPT_TOKENS and control["completion_tokens"] == 5,
+                "Staff recovery synthetic usage control did not persist")
+        resumed = chat(employee_page, args.base_url, employee_token, staff_ids[0], MODELS[1], "success",
+                       "admin-staff-recovered", args.output, start_new=False, expected_costs=("0.35", "1.05"))
+        require(resumed["chat_id"] == staff_chat, "Recovery opened another chat")
+        resumed.update(user_id=staff_ids[0], phase="after_admin_recovery")
+        remember_submission(resumed, fixture, "admin-staff-recovered", employee_page, args.base_url, employee_token, staff_ids[0])
         receipt["calls"].append(resumed)
-        recovery_pairs = [(staff_ids[1], MODELS[1])]
-        final, recovery_settlement = wait_inference_delta(fixture, after_recovery, staff_ids, recovery_pairs)
+        employee_page.reload(wait_until="domcontentloaded")
+        history = chat_read(employee_page, args.base_url, employee_token, staff_chat)["chat"]["history"]["messages"]
+        history_calls = [call for call in receipt["calls"] if call["user_id"] == staff_ids[0]]
+        accrued = Decimal(0)
+        for call in history_calls:
+            message = history[call["message_id"]]
+            require(message["model"] == call["model"] and message["done"] is True
+                    and (message.get("content") == "Proof" if call["outcome"] == "success" else bool(message.get("error"))),
+                    "Reopened history lost a prior outcome")
+            card = employee_page.locator("#message-" + call["message_id"])
+            if call["outcome"] == "success":
+                accrued += STAFF_CALL_COST
+                expect(card).to_contain_text("Proof")
+                expect(card).to_contain_text("Ответ: $0.35 · Чат: $" + format(accrued, ".2f"))
+            else:
+                expect(card).to_contain_text(call["budget_message"])
+        receipt["reopened_history"] = {"chat_id": staff_chat,
+            "message_ids": [call["message_id"] for call in history_calls],
+            "native_outcomes_and_visible_costs_preserved": True}
+        recovery_pairs = [(staff_ids[0], MODELS[1])]
+        final, recovery_settlement = wait_inference_delta(fixture, after_recovery, staff_ids, recovery_pairs,
+                                                         call_cost=STAFF_CALL_COST)
         receipt["native_settlements"]["after_recovery"] = recovery_settlement
         receipt["final_native_receipt"] = "admin-native-%02d.json" % fixture.sequence
-        verify_inference_delta(after_recovery, final, staff_ids, recovery_pairs)
-        recovered_user = next(u for u in final["users"] if u["user_id"] == staff_ids[1])
-        require(same_money(recovered_user["spend_usd"], Decimal(".60")), "Recovered employee native spend differs")
+        verify_inference_delta(after_recovery, final, staff_ids, recovery_pairs, call_cost=STAFF_CALL_COST)
+        recovered_user = next(u for u in final["users"] if u["user_id"] == staff_ids[0])
+        require(same_money(recovered_user["spend_usd"], initial_spend + 3 * STAFF_CALL_COST),
+                "Recovered employee native spend differs")
+        control = fixture.provider_control({"prompt_tokens": 10, "completion_tokens": 5})
+        require(control["prompt_tokens"] == 10 and control["completion_tokens"] == 5,
+                "Synthetic provider usage did not restore")
+        staff_usage_active = False
         if args.monthly:
-            receipt["monthly_reads"]["after_recovery"] = monthly_readback(employee_contexts[1][1], employee_contexts[1][2],
-                employee_contexts[0][1], employee_contexts[0][2], args.base_url, resumed, fixture, staff_ids, "monthly-after-recovery")
+            receipt["monthly_reads"]["after_recovery"] = monthly_readback(employee_contexts[0][1], employee_contexts[0][2],
+                employee_contexts[1][1], employee_contexts[1][2], args.base_url, resumed, fixture, staff_ids, "monthly-after-recovery")
             final = fixture.snapshot()
             receipt["final_native_receipt"] = "admin-native-%02d.json" % fixture.sequence
             legends = recovered_frame.locator("details.legend-price")
@@ -972,71 +1024,7 @@ def main():
                     expect(amount).to_be_visible()
                 require([Decimal(value) for value in amounts.evaluate_all("els=>els.map(el=>el.dataset.money)")]
                         == [Decimal("10000"), Decimal("20000")], "Initial visible rates differ from native S1")
-                expect(legend).to_contain_text("$/1M")
-            before_balance = staff_projection(final, staff_ids)
-            public_prices_touched = True
-            receipt["public_prices_up"] = fixture.public_prices()
-            sent_balance, balance_chat, balance_text, balance_plan = submit_balance(page, recovered_frame,
-                args.output, source=recovered["diagnostic_source"])
-            balance_frame, _, balance_saved = wait_editor(page, args.base_url, token, balance_chat, sent_balance,
-                admin["id"], model_id, balance_text, args.output, "admin-balance-saved", status="Ручной снимок баланса сохранён.")
-            after_accounts = json.loads(balance_frame.locator("#budget-account-data").text_content())
-            selected = [entry for entry in after_accounts if entry["id"] == balance_plan["account_id"]]
-            require(len(selected) == 1 and selected[0]["revision"] != balance_plan["expected_revision"],
-                    "Saved manual balance did not advance its native account revision")
-            account_view = balance_frame.locator('[data-account-index="' + str(after_accounts.index(selected[0])) + '"]')
-            account_view.locator(":scope > summary").click()
-            expect(account_view).to_contain_text("Последний известный баланс: 123.45 USD")
-            expect(account_view).to_contain_text("Источник: вручную")
-            expect(account_view).to_contain_text("Автор: " + admin["name"])
-            for wire, rates in receipt["public_prices_up"]["applied_rates"].items():
-                legend = balance_frame.locator("details.legend-price").filter(
-                    has=balance_frame.locator('[data-color-model="' + wire + '"]'))
-                expect(legend).to_have_count(1)
-                amounts = legend.locator("summary [data-money]")
-                expect(amounts).to_have_count(2)
-                for amount in amounts.all():
-                    expect(amount).to_be_visible()
-                require([Decimal(value) for value in amounts.evaluate_all("els=>els.map(el=>el.dataset.money)")]
-                        == [Decimal(rates[field]) * 1_000_000 for field in
-                            ("input_cost_per_token", "output_cost_per_token")],
-                        "Visible applied rates differ from native public source")
-                expect(legend).to_contain_text("$/1M")
-                if wire == MODELS[0]:
-                    expect(legend).to_contain_text("цена изменена")
-            saved_html = (args.output / "admin-balance-saved.html").read_text(encoding="utf-8")
-            require(receipt["public_prices_up"]["loaded_at"] in saved_html,
-                    "Visible price timestamp differs from native public map load time")
-            balance_saved["images"] = capture_editor(page, balance_frame, args.output, "admin-balance-visible",
-                                                       balance_saved["diagnostic_source"])
-            # Native cost writes are asynchronous. Observe the two actual S2
-            # calls before restoring the catalog; never repeat inference.
-            from verify_admin_calls import accounting_totals_ready
-            old_rows = {row["request_id"]: row for row in final["attributed_spend_logs"]}
-            deadline = time.monotonic() + 20
-            while True:
-                final = fixture.snapshot()
-                current = {row["request_id"]: row for row in final["attributed_spend_logs"]}
-                require(old_rows.keys() <= current.keys() and all(current[k] == v for k, v in old_rows.items()),
-                        "Public price update changed earlier native financial rows")
-                added = [row for key, row in current.items() if key not in old_rows]
-                require(len(added) <= 2 and all(row["user_id"] == admin["id"] and row["model_group"] == MODELS[0]
-                        and Decimal(row["spend_usd"]) == Decimal(".40") for row in added),
-                        "Public S2 manual turn has unexpected native charges")
-                settled = accounting_totals_ready(final["users"] + final["admin_accounting"]["users"],
-                    final["keys"] + final["admin_accounting"]["keys"], final["attributed_spend_logs"],
-                    {admin["id"], *staff_ids}, history_complete=len(added) == 2)
-                if len(added) == 2 and settled:
-                    break
-                require(time.monotonic() < deadline, "Public S2 manual turn did not settle in native accounting")
-                page.wait_for_timeout(250)
-            require(staff_projection(final, staff_ids) == before_balance,
-                    "Manual provider balance changed employee financial state")
-            balance_saved.update(manual_snapshot_visible=True, native_staff_state_unchanged=True,
-                                 provider_overview_visible=True, public_price_change_visible=True,
-                                 public_native_source_load_matches=True, old_native_rows_unchanged=True)
-            receipt.update(balance_saved=balance_saved, manual_balance_proposal=balance_plan)
-            receipt["final_native_receipt"] = "admin-native-%02d.json" % fixture.sequence
+                expect(recovered_frame.locator(".tariffs")).to_contain_text("USD / 1M")
         fixture.provider()
         fixture.context()
         receipt.update(passed=True, model_id=model_id, admin_id=admin["id"], staff_ids=staff_ids,
@@ -1062,13 +1050,15 @@ def main():
             except Exception:
                 pass
     finally:
+        if staff_usage_active:
+            try:
+                control = fixture.provider_control({"prompt_tokens": 10, "completion_tokens": 5})
+                require(control["prompt_tokens"] == 10 and control["completion_tokens"] == 5,
+                        "Synthetic provider usage did not restore")
+            except Exception:
+                receipt.update(passed=False, provider_usage_restore_failed=True)
         if args.monthly:
             signal.alarm(0)
-        if public_prices_touched:
-            try:
-                receipt["public_prices_restore"] = fixture.public_prices(restore=True)
-            except Exception:
-                receipt.update(passed=False, public_price_restore_failed=True)
         if browser is not None:
             browser.close()
         playwright.stop()

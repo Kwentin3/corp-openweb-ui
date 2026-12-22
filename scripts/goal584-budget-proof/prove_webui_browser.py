@@ -163,6 +163,16 @@ class Fixture:
         write_json(self.output / "webui-provider-calls.json", data)
         return data
 
+    def provider_control(self, control):
+        script = ('import urllib.request; request=urllib.request.Request('
+            '"http://127.0.0.1:8000/__proof/control", data=' + repr(json.dumps(control).encode()) +
+            ', headers={"Content-Type":"application/json"}); '
+            'print(urllib.request.urlopen(request,timeout=3).read().decode())')
+        result = subprocess.run(self.command + ["exec", "-T", "provider", "python", "-c", script],
+                                capture_output=True, text=True, timeout=15)
+        require(result.returncode == 0, "Synthetic provider control failed")
+        return json.loads(result.stdout)
+
     def context(self):
         result = subprocess.run(self.command + ["exec", "-T", "proxy", "python", "-c",
             'import json; print(json.dumps(json.load(open("/proof-private/webui-gateway-context.private.json"))))'],
@@ -209,7 +219,7 @@ def chat(page, base_url, token, user_id, model, expected_outcome, label, output,
          start_new=True, regenerate_message_id=None, expected_costs=("0.20", "0.20")):
     if start_new:
         page.goto(base_url + "/", wait_until="domcontentloaded")
-    expect(page.locator("#chat-input")).to_be_visible()
+    expect(page.locator("#chat-input")).to_be_visible(timeout=45_000)
     selector = page.locator('button[id^="model-selector-"][aria-haspopup="listbox"]').first
     selector.click()
     page.locator('button[data-value="%s"]' % model).click()
@@ -267,6 +277,12 @@ def chat(page, base_url, token, user_id, model, expected_outcome, label, output,
     card = page.locator("#message-" + message_id)
     budget_message = None
     if expected_outcome == "success":
+        if terminal.get("error"):
+            try:
+                refusal = expected_budget_message(terminal["error"])
+            except Exception:
+                refusal = "unclassified native terminal error"
+            raise AssertionError("Native chat was refused: " + refusal)
         require(not terminal.get("error") and terminal.get("content") == "Proof", "Native chat completion content/error differs")
         expect(card.locator("#response-content-container")).to_contain_text("Proof")
         expected_description = None if expected_costs is None else "Ответ: $" + expected_costs[0] + " · Чат: $" + expected_costs[1]

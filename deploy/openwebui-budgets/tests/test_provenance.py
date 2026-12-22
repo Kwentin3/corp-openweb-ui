@@ -815,6 +815,28 @@ class ServiceGatewayTests(unittest.TestCase):
                         self.assertEqual(data["messages"], [{"role": "user", "content": "actual task context"}])
                         self.assertIsNone(auth.personal_key_budget_denial(req, result))
 
+    def test_final_required_scope_marker_is_server_owned_and_admin_is_personal(self):
+        forged = {auth.USER_SCOPE_FIELD: {"payer_id": OTHER, "unlimited": True}}
+        for role in (None, "user", "pending", "admin"):
+            headers = [(auth.USER_ID_HEADER, USER), (auth.TASK_HEADER, "")]
+            if role is not None:
+                headers.append((auth.USER_ROLE_HEADER, role))
+            result, _, _ = self.run_gateway(token=call(), task="", assignment_user=USER,
+                required=True, actual_request=request(headers), validated_metadata=forged)
+            self.assertEqual(result.metadata[auth.USER_SCOPE_FIELD], {
+                "payer_id": USER, "unlimited": role == "admin", "service": False})
+            self.assertIsNone(result.user_budget_snapshot)
+        token = protocol.encode_service_call(SECRET, user_id=USER, payer_id=OTHER,
+            chat_id=CHAT, model=MODEL, task="title_generation")
+        result, _, _ = self.run_gateway(token=token, task="title_generation", assignment_user=OTHER,
+            required=True, actual_request=request([(auth.USER_ID_HEADER, USER), (auth.TASK_HEADER, "title_generation"),
+                                                   (auth.USER_ROLE_HEADER, "admin")]), validated_metadata=forged)
+        self.assertEqual(result.metadata[auth.USER_SCOPE_FIELD],
+            {"payer_id": OTHER, "unlimited": False, "service": True})
+        result, _, _ = self.run_gateway(task="", assignment_user=USER, api_key="sk-native-test",
+            validated_metadata=forged)
+        self.assertNotIn(auth.USER_SCOPE_FIELD, result.metadata)
+
     def test_managed_nonoptin_uses_exact_native_true_semantics_and_ignores_client_flag(self):
         for flag in (None, False, "true", 1):
             data = {"model": MODEL, "messages": [{"role": "user", "content": "actual task context"}],

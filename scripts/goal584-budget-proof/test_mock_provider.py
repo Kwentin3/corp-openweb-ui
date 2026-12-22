@@ -36,9 +36,9 @@ ADMIN_TOOLS = [
     {"type": "function", "function": {"name": APPLY_NAME, "parameters": {
         "type": "object", "properties": {}, "required": []}}},
 ]
-PLAN = {"schema": 1, "type": "employee_budget_plan", "changes": [{
+PLAN = {"schema": 2, "type": "employee_budget_plan", "changes": [{
     "user_id": "1296bad0-1491-4c19-b7f2-93e57d812864", "expected_revision": "a" * 64,
-    "budget_usd": "1.20", "shares": {"goal584-a": "0.5", "goal584-b": "0.5"},
+    "budget_usd": "1.20",
 }]}
 
 

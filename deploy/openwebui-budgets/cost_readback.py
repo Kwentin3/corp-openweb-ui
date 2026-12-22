@@ -10,7 +10,7 @@ No provider calls, local ledger, tariff calculation or application imports.
 Source: LiteLLM d665dc1a6315847fcad6cc2c1264ceb47c06abce,
 spend_management_endpoints.py4505..4617. The exact session endpoint
 returns uncapped counts plus rows, not session_total_spend. Admin-viewer sees
-all users in a session; every row is therefore checked here, never filtered out.
+all users in a session; every row is therefore checked here before projection.
 Use a native proxy_admin_viewer user and a key restricted to exactly this GET
 route (not key_type=read_only, which selects the info_routes preset).
 The separate admin presence reader uses native /spend/logs/v2 with exact current
@@ -135,6 +135,7 @@ class _Row:
     prompt_tokens: int | None
     completion_tokens: int | None
     total_tokens: int | None
+    denied: bool = False
 
 
 def _require(condition: bool, code: str) -> None:
@@ -253,9 +254,27 @@ def _usage_numbers(raw: dict) -> tuple[int | None, int | None, int | None, Decim
 def _row(raw: object, user_id: str, chat_id: str) -> _Row:
     scope = _attribution(raw, user_id, chat_id)
     metadata = raw["metadata"]
+    if raw.get("status") == "failure":
+        # Native user budget denial precedes provider dispatch. Keep its
+        # identity in the scan, without treating it as settled model usage.
+        error = metadata.get("error_information")
+        _require(metadata.get("status") in (None, "failure")
+                 and isinstance(error, dict)
+                 and error.get("error_class") == "BudgetExceededError"
+                 and error.get("error_code") == "422"
+                 and error.get("error_budget_entity_type") == "user"
+                 and error.get("error_budget_entity_id") == user_id
+                 and error.get("error_provider_request_id") is None
+                 and metadata.get("response_cost_failure_debug_info") is None
+                 and metadata.get("response_cost_failure_debug_information") is None
+                 and not _usage_unavailable(metadata), "accounting_unavailable")
+        prompt, completion, total, spend = _usage_numbers(raw)
+        _require((prompt, completion, total, spend) == (0, 0, 0, 0), "accounting_unavailable")
+        return _Row(_text(raw.get("request_id")), scope["call_id"], scope["root_answer_id"],
+                    scope["model"], spend, prompt, completion, total, denied=True)
     # The native ledger owns cost, without an application guardrail witness.
-    # Explicit failures remain unsuitable. Native default all-zero cost/usage
-    # is ambiguous; it must not turn unavailable accounting into a free answer.
+    # Native default all-zero cost/usage is ambiguous and must not turn
+    # unavailable accounting into a free answer.
     _require(raw.get("status") == "success"
              and metadata.get("status") in (None, "success")
              and metadata.get("error_information") is None
@@ -423,12 +442,13 @@ async def read_cost_snapshot(
                              for rid in expected_ids & by_id.keys()), "foreign_answer")
                 _require(all(row.root_answer_id == root_answer_id for row in rows
                              if row.call_id in expected_calls), "foreign_answer")
-                missing = tuple(sorted(expected_ids - by_id.keys()))
-                missing_calls = tuple(sorted(expected_calls - {row.call_id for row in rows}))
+                settled = [row for row in rows if not row.denied]
+                missing = tuple(sorted(expected_ids - {row.request_id for row in settled}))
+                missing_calls = tuple(sorted(expected_calls - {row.call_id for row in settled}))
                 covered = bool(expected_ids or expected_calls) and not missing and not missing_calls
                 latest = CostSnapshot(user_id, root_chat_id, root_answer_id,
-                                      _total([r for r in rows if r.root_answer_id == root_answer_id]),
-                                      _total(rows), datetime.now(timezone.utc), not covered, covered, missing,
+                                      _total([r for r in settled if r.root_answer_id == root_answer_id]),
+                                      _total(settled), datetime.now(timezone.utc), not covered, covered, missing,
                                       coverage=coverage, missing_call_ids=missing_calls)
                 if not (expected_ids or expected_calls) or covered or loop.time() >= wait_until:
                     return latest

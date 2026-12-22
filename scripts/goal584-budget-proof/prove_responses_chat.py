@@ -274,7 +274,8 @@ def connection_config(original, gateway):
     prior = original['OPENAI_API_CONFIGS']['0']
     require(prior.get('enable') is True and prior.get('auth_type') == 'bearer'
             and prior.get('model_ids') == ['goal584-a', 'goal584-b']
-            and prior.get('headers') == {'X-OpenWebUI-User-Id': '{{USER_ID}}', 'X-OpenWebUI-Task': '{{TASK}}'},
+            and prior.get('headers') == {'X-OpenWebUI-User-Id': '{{USER_ID}}',
+                                         'X-OpenWebUI-User-Role': '{{USER_ROLE}}', 'X-OpenWebUI-Task': '{{TASK}}'},
             'Responses native CC connection header/model contract differs')
     result = copy.deepcopy(original)
     result['OPENAI_API_BASE_URLS'].append('http://proxy:4000')

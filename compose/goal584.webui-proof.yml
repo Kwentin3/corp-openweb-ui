@@ -50,6 +50,18 @@ services:
         bind:
           create_host_path: false
       - type: bind
+        source: ../scripts/goal584-budget-proof/prove_calendar_reset.py
+        target: /proof/prove_calendar_reset.py
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ../scripts/goal584-budget-proof/prove_calendar_browser.py
+        target: /proof/prove_calendar_browser.py
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
         source: ../scripts/goal584-budget-proof/prove_service_tasks.py
         target: /proof/prove_service_tasks.py
         read_only: true

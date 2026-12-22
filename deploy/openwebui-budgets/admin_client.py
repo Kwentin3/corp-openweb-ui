@@ -34,6 +34,9 @@ MAX_PAGES = 100
 MAX_BYTES = 2 * 1024 * 1024
 REQUEST_TIMEOUT = 10.0
 READ_TIMEOUT = 20.0
+# Native Float accounting can leave a tiny negative residue after a completed
+# monthly reset. Use the same monetary tolerance as native accounting proofs.
+SPEND_ZERO_TOLERANCE = Decimal("0.00000001")
 
 # Only explicit native data validation failures become observations. HTTP,
 # transport, response bounds and incomplete enumeration remain raised errors.
@@ -68,13 +71,16 @@ def _optional_text(value: object) -> str | None:
     return None if value is None else _text(value)
 
 
-def _money(value: object) -> Decimal:
+def _money(value: object, *, spend=False) -> Decimal:
     _require(type(value) in (str, int, float, Decimal) and len(str(value)) <= 128, "invalid_native_amount")
     try:
         result = Decimal(str(value))
     except DecimalException:
         raise BudgetAdminError("invalid_native_amount") from None
-    _require(result.is_finite() and result >= 0, "invalid_native_amount")
+    _require(result.is_finite(), "invalid_native_amount")
+    if spend and -SPEND_ZERO_TOLERANCE <= result < 0:
+        return Decimal(0)
+    _require(result >= 0, "invalid_native_amount")
     return result
 
 
@@ -95,18 +101,18 @@ def _wire_cap(value: Decimal) -> float:
     return result
 
 
-def _models(models: tuple[str, ...]) -> tuple[str, ...]:
-    _require(isinstance(models, tuple) and 0 < len(models) <= 100, "invalid_models")
+def _models(models: tuple[str, ...], *, allow_empty=False) -> tuple[str, ...]:
+    _require(isinstance(models, tuple) and (allow_empty or models) and len(models) <= 100, "invalid_models")
     _require(all(isinstance(model, str) and 0 < len(model) <= 256 and model == model.strip()
                  and all(ord(char) >= 32 for char in model) for model in models), "invalid_models")
     _require(len(set(models)) == len(models), "invalid_models")
     return models
 
 
-def _service_models(user: dict) -> tuple[str, ...]:
+def _native_models(user: dict, *, allow_empty=False) -> tuple[str, ...]:
     value = user.get("models")
     _require(isinstance(value, list), "invalid_models")
-    models = _models(tuple(value))
+    models = _models(tuple(value), allow_empty=allow_empty)
     _require(all("*" not in model and model not in {
         "all-proxy-models", "all-team-models", "no-default-models",
     } for model in models), "invalid_models")
@@ -123,7 +129,7 @@ def _employee_user(payload: dict, user_id: str) -> dict:
 
 
 def _employee_budget(user: dict, user_id: str, models: tuple[ModelBudget, ...]) -> EmployeeBudget:
-    return EmployeeBudget(user_id, _cap(user.get("max_budget")), _money(user.get("spend")),
+    return EmployeeBudget(user_id, _cap(user.get("max_budget")), _money(user.get("spend"), spend=True),
                           _optional_text(user.get("budget_duration")), _optional_text(user.get("budget_reset_at")),
                           models)
 
@@ -140,18 +146,25 @@ def _initialization_key(user_id: str, model: str, gateway_secret: str) -> str:
                             b"employee-budget-bootstrap-key-v1\0" + identity, hashlib.sha256).hexdigest()
 
 
-def _assignment_body(user_id: str, model: str, key: str, cap: float) -> dict:
+def _assignment_body(user_id: str, model: str, key: str) -> dict:
     return {"key": key, "user_id": user_id, "models": [model],
             "key_alias": assignment_alias(user_id, model), "metadata": assignment_metadata(model),
-            "max_budget": cap, "budget_duration": "1mo", "spend": 0,
+            "max_budget": None, "budget_duration": "1mo", "spend": 0,
             "blocked": False, "allowed_routes": ["llm_api_routes"],
             "duration": None, "team_id": None, "budget_id": None, "send_invite_email": False}
 
 
-def _employee_models(selected: dict[str, ModelBudget], models: tuple[str, ...]) -> tuple[ModelBudget, ...]:
-    # A missing assignment is an explicit proposal state, never a native zero.
-    return tuple(selected.get(model) or ModelBudget(model, None, None, None, None, None, None, None,
-                                                   pending=True) for model in models)
+def _employee_models(selected: dict[str, ModelBudget], models: tuple[str, ...],
+                     native_models: tuple[str, ...]) -> tuple[ModelBudget, ...]:
+    # Current ACL is independent of the canonical assignment history.
+    result = []
+    for model in sorted(set(selected) | set(models)):
+        entry = selected.get(model)
+        if entry is None:
+            entry = ModelBudget(model, None, None, None, None, None, None, None, pending=True)
+        result.append(replace(entry, allowed=model in models,
+                              native_allowed=not native_models or model in native_models))
+    return tuple(result)
 
 
 def _reset_time(value: str | None) -> datetime:
@@ -177,14 +190,14 @@ def _initial_user(payload: dict, user_id: str, models: tuple[str, ...], cap: Dec
     return budget
 
 
-def _initial_models(selected: dict[str, ModelBudget], count: int, expected: dict[str, tuple[str, Decimal]],
+def _initial_models(selected: dict[str, ModelBudget], count: int, expected: dict[str, str],
                     reset_at: str) -> None:
     _require(set(selected) == set(expected) and count == len(expected), "initialization_unconfirmed")
     reset = _reset_time(reset_at)
-    for model, (key_hash, cap) in expected.items():
+    for model, key_hash in expected.items():
         entry = selected[model]
-        _require(entry.key_hash == key_hash and entry.max_budget == cap and entry.spend == 0
-                 and entry.budget_duration == "1mo" and entry.blocked is False
+        _require(entry.key_hash == key_hash and entry.max_budget is None and entry.spend == 0
+                 and entry.budget_duration == "1mo" and entry.blocked is not True
                  and _reset_time(entry.budget_reset_at) == reset, "initialization_unconfirmed")
 
 
@@ -225,7 +238,7 @@ class BudgetAdminClient:
             raise BudgetAdminError("native_transport") from None
 
     async def read_employee(self, user_id: str, models: tuple[str, ...]) -> EmployeeBudget:
-        user_id, models = _user_id(user_id), _models(models)
+        user_id, models = _user_id(user_id), _models(models, allow_empty=True)
         try:
             async with asyncio.timeout(READ_TIMEOUT):
                 return await self._read_employee(user_id, models)
@@ -236,7 +249,9 @@ class BudgetAdminClient:
         payload = await self._request("GET", "/user/info", params={"user_id": user_id})
         user = _employee_user(payload, user_id)
         selected, _ = await self._read_assignments(user_id, models, allow_inactive=True)
-        return _employee_budget(user, user_id, _employee_models(selected, models))
+        native_models = _native_models(user, allow_empty=True)
+        return replace(_employee_budget(user, user_id, _employee_models(selected, models, native_models)),
+                       native_models=native_models)
 
     async def read_service(self, user_id: str) -> EmployeeBudget:
         """Read explicit native service models and their canonical assignments.
@@ -255,11 +270,11 @@ class BudgetAdminClient:
     async def _read_service(self, user_id: str) -> EmployeeBudget:
         user = _employee_user(await self._request("GET", "/user/info", params={"user_id": user_id}), user_id)
         _employee_budget(user, user_id, ())  # Validate scalars before enumerating keys.
-        models = _service_models(user)
+        models = _native_models(user)
         selected, _ = await self._read_assignments(user_id, models)
         _require(set(selected) == set(models), "missing_assignment")
         latest = _employee_user(await self._request("GET", "/user/info", params={"user_id": user_id}), user_id)
-        _require(_service_models(latest) == models, "service_configuration_changed")
+        _require(_native_models(latest) == models, "service_configuration_changed")
         return _employee_budget(latest, user_id, tuple(selected[model] for model in models))
 
     async def inspect_employee(self, user_id: str, models: tuple[str, ...]) -> EmployeeBudgetInspection:
@@ -268,7 +283,7 @@ class BudgetAdminClient:
         Unavailable reads raise BudgetAdminError; no observation substitutes
         defaults, authorizes mutation, retries or repairs the native objects.
         """
-        user_id, models = _user_id(user_id), _models(models)
+        user_id, models = _user_id(user_id), _models(models, allow_empty=True)
         try:
             async with asyncio.timeout(READ_TIMEOUT):
                 return await self._inspect_employee(user_id, models)
@@ -293,9 +308,12 @@ class BudgetAdminClient:
         # Validate all user scalar fields even when assignments are missing.
         budget = _employee_budget(user, user_id, ())
         selected, _ = await self._read_assignments(user_id, models, allow_inactive=True)
-        if not selected:
-            return EmployeeBudgetInspection(user_id, models, "incomplete", code="missing_assignment")
-        budget = replace(budget, models=_employee_models(selected, models))
+        native_models = _native_models(user, allow_empty=True)
+        budget = replace(budget, models=_employee_models(selected, models, native_models),
+                         native_models=native_models)
+        if budget.max_budget is None or any(not entry.ready for entry in budget.models if entry.allowed):
+            return EmployeeBudgetInspection(user_id, models, "incomplete", employee_budget=budget,
+                code="missing_user_cap" if budget.max_budget is None else "assignments_not_ready")
         return EmployeeBudgetInspection(user_id, models, "ready", employee_budget=budget)
 
     async def _read_assignments(self, user_id: str, models: tuple[str, ...], *,
@@ -357,7 +375,7 @@ class BudgetAdminClient:
                 blocked = row.get("blocked")
                 _require(blocked is None or type(blocked) is bool, "invalid_assignment")
                 selected[model] = ModelBudget(model, key_hash, row["key_alias"], _cap(row.get("max_budget")),
-                                              _money(row.get("spend")), _optional_text(row.get("budget_duration")),
+                                              _money(row.get("spend"), spend=True), _optional_text(row.get("budget_duration")),
                                               _optional_text(row.get("budget_reset_at")), blocked)
             if page >= pages:
                 break
@@ -365,25 +383,21 @@ class BudgetAdminClient:
         _require(len(seen) == counts[0], "incomplete_pagination")
         return selected, len(seen)
 
-    async def initialize_employee(self, user_id: str, models_caps: tuple[tuple[str, Decimal], ...],
+    async def initialize_employee(self, user_id: str, models: tuple[str, ...],
                                   total_cap: Decimal, gateway_secret: str, *,
                                   before_write: Callable[[], Awaitable[None]]) -> EmployeeBudget:
         """Create only a fully absent native user and its explicit assignments.
 
-        The caller owns allocation, fresh WebUI authority/config/source guards,
+        The caller owns the common cap, fresh WebUI authority/config/source guards,
         and user confirmation. The callback must guard every individual POST.
         No retries/repair/rollback; a failure can leave actual partial native
         state, which the caller must inspect and report. Native public APIs do
         not make this sequence an atomic transaction.
         """
         user_id = _user_id(user_id)
-        _require(isinstance(models_caps, tuple) and 0 < len(models_caps) <= 100
-                 and all(isinstance(entry, tuple) and len(entry) == 2 for entry in models_caps), "invalid_models")
-        models = _models(tuple(model for model, _ in models_caps))
+        models = _models(models, allow_empty=True)
         user_cap = _initial_cap(total_cap)
-        caps = dict(models_caps)
-        wire_caps = {model: _initial_cap(cap) for model, cap in models_caps}
-        _require(isinstance(gateway_secret, str) and 0 < len(gateway_secret) <= 4096
+        _require(isinstance(gateway_secret, str) and len(gateway_secret) <= 4096 and (not models or gateway_secret)
                  and not any(char.isspace() for char in gateway_secret), "invalid_configuration")
         _require(callable(before_write), "invalid_configuration")
         observation = await self.inspect_employee(user_id, models)
@@ -397,13 +411,13 @@ class BudgetAdminClient:
         payload = await self._request("GET", "/user/info", params={"user_id": user_id})
         user = _initial_user(payload, user_id, models, total_cap)
         selected, count = await self._read_assignments(user_id, models, initializing=True)
-        expected: dict[str, tuple[str, Decimal]] = {}
+        expected: dict[str, str] = {}
         _initial_models(selected, count, expected, user.budget_reset_at)
         for model in sorted(models):
             key = _initialization_key(user_id, model, gateway_secret)
             await before_write()
-            await self._request("POST", "/key/generate", body=_assignment_body(user_id, model, key, wire_caps[model]))
-            expected[model] = (hashlib.sha256(key.encode("utf-8")).hexdigest(), caps[model])
+            await self._request("POST", "/key/generate", body=_assignment_body(user_id, model, key))
+            expected[model] = hashlib.sha256(key.encode("utf-8")).hexdigest()
             selected, count = await self._read_assignments(user_id, models, initializing=True)
             _initial_models(selected, count, expected, user.budget_reset_at)
         result = await self.read_employee(user_id, models)
@@ -416,52 +430,60 @@ class BudgetAdminClient:
 
     async def create_model_assignment(self, user_id: str, model: str, gateway_secret: str, *,
                                       before_write: Callable[[], Awaitable[None]]) -> ModelBudget:
-        """Confirmed expansion only: create a missing native key at hard zero.
+        """Prepare one allowed model, reusing its canonical assignment if present.
 
         The caller freshly checks WebUI access and source before each POST.
         Existing user/key scalar budgets, spend and periods are never rewritten.
-        An API failure may leave a zero-cap key; no retry or automatic repair.
+        A later confirmed preparation may finish an interrupted native ACL append.
         """
         user_id, models = _user_id(user_id), _models((model,))
         _require(isinstance(gateway_secret, str) and 0 < len(gateway_secret) <= 4096
                  and not any(char.isspace() for char in gateway_secret) and callable(before_write),
                  "invalid_configuration")
         user = _employee_user(await self._request("GET", "/user/info", params={"user_id": user_id}), user_id)
-        _employee_budget(user, user_id, ())
-        # Append to a finite explicit native ACL. Wildcards/unrestricted lists
-        # cannot be narrowed or reinterpreted as part of this operation.
-        native_models = _service_models(user)
+        budget = _employee_budget(user, user_id, ())
+        _require(budget.max_budget is not None and budget.budget_duration in {"1mo", "30d", "monthly"}
+                 and budget.budget_reset_at is not None, "invalid_employee_budget")
+        native_models = _native_models(user, allow_empty=True)
         _require(model in native_models or len(native_models) < 100, "invalid_models")
         selected, _ = await self._read_assignments(user_id, models, allow_inactive=True)
-        _require(model not in selected, "assignment_already_exists")
-        key = _initialization_key(user_id, model, gateway_secret)
-        await before_write()
-        await self._request("POST", "/key/generate", body=_assignment_body(user_id, model, key, 0.0))
-        selected, _ = await self._read_assignments(user_id, models, allow_inactive=True)
         entry = selected.get(model)
-        _require(entry is not None and entry.key_hash == hashlib.sha256(key.encode("utf-8")).hexdigest()
-                 and entry.max_budget == 0 and entry.spend == 0 and entry.budget_duration == "1mo"
-                 and entry.blocked is False, "assignment_creation_unconfirmed")
+        if entry is None:
+            key = _initialization_key(user_id, model, gateway_secret)
+            await before_write()
+            await self._request("POST", "/key/generate", body=_assignment_body(user_id, model, key))
+            selected, _ = await self._read_assignments(user_id, models, allow_inactive=True)
+            entry = selected.get(model)
+            _require(entry is not None and entry.key_hash == hashlib.sha256(key.encode("utf-8")).hexdigest(),
+                     "assignment_creation_unconfirmed")
+        _require(entry.max_budget is None and entry.budget_duration in {"1mo", "30d", "monthly"}
+                 and entry.blocked is not True, "assignment_creation_unconfirmed")
         _reset_time(entry.budget_reset_at)
-        if model not in native_models:
+        if native_models and model not in native_models:
             latest = _employee_user(await self._request("GET", "/user/info", params={"user_id": user_id}), user_id)
-            _require(_service_models(latest) == native_models, "native_models_changed")
+            _require(_native_models(latest, allow_empty=True) == native_models, "native_models_changed")
             await before_write()
             await self._request("POST", "/user/update", body={"user_id": user_id,
                                                                 "models": [*latest["models"], model]})
+            native_models = tuple(sorted((*native_models, model)))
         latest = _employee_user(await self._request("GET", "/user/info", params={"user_id": user_id}), user_id)
-        _require(set(_service_models(latest)) == set(native_models) | {model}, "assignment_creation_unconfirmed")
+        _require(_native_models(latest, allow_empty=True) == native_models, "assignment_creation_unconfirmed")
         # Spend can progress independently; the operation must preserve these
         # configuration fields. Public readback owns the final assignment state.
         _require(all(latest.get(field) == user.get(field) for field in (
             "max_budget", "budget_duration", "budget_reset_at")), "assignment_creation_unconfirmed")
-        return entry
+        after, _ = await self._read_assignments(user_id, models, allow_inactive=True)
+        actual = after.get(model)
+        _require(actual is not None and replace(actual, spend=entry.spend) == entry,
+                 "assignment_creation_unconfirmed")
+        return actual
 
     async def set_user_cap(self, user_id: str, cap: Decimal) -> None:
         await self._request("POST", "/user/update", body={"user_id": _user_id(user_id), "max_budget": _wire_cap(cap)})
 
-    async def set_model_cap(self, key_hash: str, cap: Decimal) -> None:
-        await self._request("POST", "/key/update", body={"key": _key_hash(key_hash), "max_budget": _wire_cap(cap)})
+    async def set_model_cap(self, key_hash: str, cap: Decimal | None) -> None:
+        await self._request("POST", "/key/update", body={"key": _key_hash(key_hash),
+                                                        "max_budget": None if cap is None else _wire_cap(cap)})
 
     async def block_model_key(self, key_hash: str) -> None:
         """Use native management authority; caller owns assignment/policy checks.

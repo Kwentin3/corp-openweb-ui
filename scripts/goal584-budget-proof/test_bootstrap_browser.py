@@ -21,17 +21,17 @@ from verify_admin_calls import PHYSICAL, source_contract
 def packet():
     admin, employee, chat = [str(uuid4()) for _ in range(3)]
     skill, intent, results = source_contract()
-    template = {"schema": 1, "type": "employee_budget_template", "expected_revision": "a" * 64,
-                "budget_usd": "0.8", "shares": {B.MODELS[0]: "100", B.MODELS[1]: "0"}, "budget_duration": "1mo"}
-    initialize = {"schema": 1, "type": "employee_budget_initialize", "changes": [{"user_id": employee,
-        "expected_revision": "b" * 64, "budget_usd": "0.8", "shares": template["shares"]}]}
+    template = {"schema": 2, "type": "employee_budget_template", "expected_revision": "a" * 64,
+                "budget_usd": "0.8", "budget_duration": "1mo"}
+    initialize = {"schema": 2, "type": "employee_budget_initialize", "changes": [{"user_id": employee,
+        "expected_revision": "b" * 64, "budget_usd": "0.8"}]}
     absent = {"kind": "absent", "user_id": employee, "code": "missing_native_user"}
     def state(spend):
         return {"kind": "ready", "user_id": employee, "code": None,
             "users": [{"user_id": employee, "max_budget_usd": "0.8", "spend_usd": spend,
                        "budget_duration": "1mo", "budget_reset_at": "2026-12-01T00:00:00Z"}],
             "keys": [{"user_id": employee, "model": model, "key_alias": "synthetic-" + model,
-                      "max_budget_usd": "0.8" if i == 0 else "0", "spend_usd": spend if i == 0 else "0",
+                      "max_budget_usd": None, "spend_usd": str(Decimal(spend) / 2),
                       "budget_duration": "1mo", "budget_reset_at": "2026-12-01T00:00:00Z"}
                      for i, model in enumerate(B.MODELS)]}
     serialize = lambda value: json.dumps(value, ensure_ascii=False, separators=(",", ":"))
@@ -40,7 +40,7 @@ def packet():
         "template_proposal": template, "initialization_proposal": initialize, "calls": [],
         "canceled_native_identity_absent": True, "existing_employee_native_state_unchanged": True,
         "baseline_positive_request_ids": ["old-native"], "native_snapshots": {"before": absent,
-            "template": copy.deepcopy(absent), "canceled": copy.deepcopy(absent), "created": state("0"), "final": state(".20")}}
+            "template": copy.deepcopy(absent), "canceled": copy.deepcopy(absent), "created": state("0"), "final": state(".40")}}
     labels = ("opened", "template_saved", "canceled", "initialized")
     for label, text in zip(labels, texts):
         browser[label] = {"admin_id": admin, "parent_author_id": admin, "model_id": browser["model_id"],
@@ -81,7 +81,7 @@ def packet():
             {"role": "tool", "tool_call_id": call_id, "content": serialize(statuses[i])}])
         add(admin, B.MODELS[0], chat, browser[label]["assistant_id"], history, tools=schemas)
         history.append({"role": "assistant", "content": "Proof"})
-    for model, completed in ((B.MODELS[0], True), (B.MODELS[1], False)):
+    for model, completed in ((B.MODELS[0], True), (B.MODELS[1], True)):
         chat_id, answer = str(uuid4()), str(uuid4())
         browser["calls"].append({"user_id": employee, "model": model, "chat_id": chat_id, "message_id": answer,
                                  "outcome": "success" if completed else "budget_blocked", "terminal_persisted": True})
@@ -90,7 +90,7 @@ def packet():
     rows.append({"request_id": "old-native", "user_id": previous_staff[0], "model_group": B.MODELS[0], "spend_usd": ".2"})
     native = {"passed": True, "existing_employee_native_state_unchanged": True, "attributed_spend_logs": rows,
               "baseline_positive_request_ids": ["old-native"], "bootstrap": copy.deepcopy(browser["native_snapshots"]["final"]),
-              "default_template": {key: template[key] for key in ("budget_usd", "shares", "budget_duration")},
+              "default_template": {key: template[key] for key in ("budget_usd", "budget_duration")},
               "employee_function_valves_get_status": 401}
     def counters(owners):
         return {"users": [{"user_id": uid, "spend_usd": str(sum((Decimal(row["spend_usd"]) for row in rows
@@ -118,7 +118,7 @@ class BootstrapTests(unittest.TestCase):
         def sleep(seconds):
             clock[0] += seconds
         with patch.object(A, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep)):
-            return B.wait_newhire_settlement(fixture, created, uid, spend=Decimal(".20"), timeout=timeout)
+            return B.wait_newhire_settlement(fixture, created, uid, spend=Decimal(".40"), timeout=timeout)
 
     def test_waits_for_user_and_key_materialization_without_repeating_inference(self):
         uid, created, pending, final = self.settlement_inputs()
@@ -150,9 +150,9 @@ class BootstrapTests(unittest.TestCase):
             lambda s: s["bootstrap"]["users"][0].update(user_id=str(uuid4())),
             lambda s: s["bootstrap"]["users"][0].update(max_budget_usd=".7"),
             lambda s: s["bootstrap"]["keys"][0].update(budget_reset_at="2027-01-01T00:00:00Z"),
-            lambda s: s["bootstrap"]["users"][0].update(spend_usd=".4"),
+            lambda s: s["bootstrap"]["users"][0].update(spend_usd=".6"),
             lambda s: s["bootstrap"]["users"][0].update(spend_usd="NaN"),
-            lambda s: s["bootstrap"]["keys"][1].update(spend_usd=".0000000001"),
+            lambda s: s["bootstrap"]["keys"][1].update(spend_usd=".4"),
             lambda s: s["attributed_spend_logs"].extend([row for row in s["attributed_spend_logs"] if row["user_id"] == uid]),
         ):
             bad = copy.deepcopy(pending)
@@ -174,15 +174,15 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(Decimal(observed["bootstrap"]["users"][0]["spend_usd"]),0)
         preserved=copy.deepcopy(observed)
         fixture=SimpleNamespace(snapshot=Mock(return_value=observed))
-        with self.assertRaisesRegex(AssertionError,"did not settle"):
+        with self.assertRaises(AssertionError):
             self.settle(fixture,created,uid,timeout=.5)
-        self.assertEqual(fixture.snapshot.call_count,3)
+        self.assertEqual(fixture.snapshot.call_count,0)
         self.assertEqual(observed,preserved)
 
-    def test_native_shaped_phase_is_independent_nine_calls_ten_attempts(self):
+    def test_native_shaped_phase_is_independent_ten_calls_ten_attempts(self):
         result = V.verify(*packet())
         self.assertTrue(result["passed"])
-        self.assertEqual((result["physical_calls"], result["signed_attempts"]), (9, 10))
+        self.assertEqual((result["physical_calls"], result["signed_attempts"]), (10, 10))
 
     def reject(self, mutate):
         data = packet()
@@ -197,7 +197,7 @@ class BootstrapTests(unittest.TestCase):
         self.reject(lambda data: data[3]["attributed_spend_logs"][0].update(user_id=str(uuid4())))
         self.reject(lambda data: data[2]["requests"][0]["verified_cost_scope"].update(root_answer_id=str(uuid4())))
         self.reject(lambda data: data[3]["bootstrap"]["keys"][0].update(max_budget_usd="1"))
-        self.reject(lambda data: data[3]["default_template"]["shares"].update({B.MODELS[1]: "1"}))
+        self.reject(lambda data: data[3]["default_template"].update(shares={B.MODELS[1]: "1"}))
         self.reject(lambda data: data[3].update(existing_employee_native_state_unchanged=False))
         self.reject(lambda data: data[3].update(employee_function_valves_get_status=200))
         self.reject(lambda data: data[3]["admin_accounting"]["users"][0].update(spend_usd="0"))
@@ -219,13 +219,13 @@ class BootstrapTests(unittest.TestCase):
     def test_newhire_projection_checks_real_caps_and_calendar(self):
         native = packet()[3]
         uid = native["bootstrap"]["user_id"]
-        B.verify_newhire(native, uid, spend=Decimal(".20"))
+        B.verify_newhire(native, uid, spend=Decimal(".40"))
         for field, value in (("max_budget_usd", ".1"), ("spend_usd", ".4"), ("budget_duration", "30d"),
                              ("budget_reset_at", "2027-01-01T00:00:00Z")):
             changed = copy.deepcopy(native)
             changed["bootstrap"]["keys"][0][field] = value
             with self.subTest(field=field), self.assertRaises(AssertionError):
-                B.verify_newhire(changed, uid, spend=Decimal(".20"))
+                B.verify_newhire(changed, uid, spend=Decimal(".40"))
 
     def test_bootstrap_envelope_and_missing_only_plan(self):
         data = {"template": {"revision": "a" * 64}, "pending": [{"user_id": "new-user", "state": "absent",

@@ -388,6 +388,45 @@ class ProvisionAdminTests(unittest.TestCase):
         self.probe(denial_type="auth_error", expect_failure=True)
 
 
+class ExpansionProofTests(unittest.IsolatedAsyncioTestCase):
+    async def test_missing_assignment_probes_native_saved_chat_and_rejects_earlier_context_error(self):
+        _, employees = fixture()
+        account = {"id": IDS[0], "token": "synthetic-session"}
+        chat, previous_answer = IDS[3:5]
+        prior = {"answer_id": previous_answer, "messages": [
+            {"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Synthetic"}]}
+        budget = replace(employees[0], models=(replace(employees[0].models[0], max_budget=None),
+            contract.ModelBudget(p.MODELS[1], None, None, None, None, None, None, None, pending=True)))
+        for reason, accepted in (("Exactly one native user/model assignment is required", True),
+                                 ("Budget context could not be verified (chat_id)", False)):
+            with self.subTest(reason=reason):
+                calls = []
+                def webui_ok(method, route, *, token, body=None):
+                    self.assertEqual(token, account["token"])
+                    if method == "POST":
+                        self.assertEqual(route, "/api/chat/completions")
+                        self.assertEqual((body["chat_id"], body["parent_id"], body["model"]),
+                                         (chat, previous_answer, p.MODELS[1]))
+                        calls.append(body)
+                        return {"chat_id": chat}
+                    self.assertEqual(route, "/api/v1/chats/" + chat)
+                    return {"chat": {"history": {"messages": {calls[0]["id"]: {
+                        "done": True, "error": {"content": reason}}}}}}
+                client = SimpleNamespace(read_employee=AsyncMock(return_value=budget))
+                webui = SimpleNamespace(ok=webui_ok)
+                with patch.object(p, "proof_provider", return_value={"requests": []}):
+                    if accepted:
+                        receipt = await p.expansion_chat_call(webui, None, client, account, p.MODELS[1],
+                            chat_id=chat, prior=prior, missing_assignment=True)
+                        self.assertEqual(receipt["outcome"], "native_assignment_required")
+                        self.assertEqual(receipt["provider_calls"], 0)
+                    else:
+                        with self.assertRaisesRegex(p.ProofError, "native identity denial"):
+                            await p.expansion_chat_call(webui, None, client, account, p.MODELS[1],
+                                chat_id=chat, prior=prior, missing_assignment=True)
+                self.assertEqual(len(calls), 1)
+
+
 class UnknownAdminProvisionTests(unittest.TestCase):
     """Actual installer/readback/client over reused finite native HTTP leaves."""
     def setUp(self):
@@ -445,7 +484,7 @@ class UnknownAdminProvisionTests(unittest.TestCase):
                 async def guard(): pass
                 for actor in [*self.common['users'], *self.office['users'], *self.unknown['users']]:
                     models = self.U.ALIASES if actor['id'] == IDS[4] else (self.U.ALIASES[0],)
-                    budget = await client.initialize_employee(actor['id'], tuple((m, Decimal(2)) for m in models),
+                    budget = await client.initialize_employee(actor['id'], tuple(models),
                         Decimal(2 * len(models)), self.wire.gateway, before_write=guard)
             native = p.native_client(); native.started_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
             return self.U.snapshot(native, budget)
@@ -532,7 +571,7 @@ class UnknownAdminProvisionTests(unittest.TestCase):
         self.assertEqual(set(accounts['admin']), {'id', 'email', 'password'})
         self.assertEqual(self.wire.users[self.new_id]['models'], [self.U.ALIASES[0]])
         self.assertEqual(self.wire.users[self.new_id]['max_budget'], 10)
-        self.assertEqual([row['max_budget'] for row in self.wire.keys.values() if row['user_id'] == self.new_id], [10])
+        self.assertEqual([row['max_budget'] for row in self.wire.keys.values() if row['user_id'] == self.new_id], [None])
         self.assertEqual(self.tools[p.TOOL_ID]['valves']['managed_model_ids'], list(self.U.ALIASES))
         self.assertEqual(self.workspace[p.MODEL_ID]['base_model_id'], self.U.ALIASES[0])
         self.assertEqual(self.valves['default_budget_template'], None)
@@ -679,7 +718,7 @@ class UnknownAdminProvisionTests(unittest.TestCase):
             async with self.wire.session(trust_env=False) as session:
                 client = p.BudgetAdminClient(session, p.PROXY_URL, self.wire.operator)
                 async def guard(): pass
-                await client.initialize_employee(service_id, ((self.U.ALIASES[0], Decimal(2)),),
+                await client.initialize_employee(service_id, (self.U.ALIASES[0],),
                     Decimal(2), self.wire.gateway, before_write=guard)
         self.loop.run_until_complete(seed_service())
         self.valves['service_payer_id'] = service_id

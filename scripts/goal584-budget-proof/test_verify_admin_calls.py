@@ -19,11 +19,11 @@ def packet(*, manual_balance=True):
     admin, u1, u2 = [str(uuid4()) for _ in range(3)]
     staff, chat_id = [u1, u2], str(uuid4())
     skill, intent, results = V.source_contract()
-    original = {'schema': 1, 'type': 'employee_budget_plan', 'changes': [
-        {'user_id': u1, 'expected_revision': 'a' * 64, 'budget_usd': '40', 'shares': {'goal584-a': '100', 'goal584-b': '0'}},
-        {'user_id': u2, 'expected_revision': 'b' * 64, 'budget_usd': '0.4', 'shares': {'goal584-a': '50', 'goal584-b': '50'}}]}
-    recovery = {'schema': 1, 'type': 'employee_budget_plan', 'changes': [
-        {'user_id': u2, 'expected_revision': 'c' * 64, 'budget_usd': '0.8', 'shares': {'goal584-a': '50', 'goal584-b': '50'}}]}
+    original = {'schema': 2, 'type': 'employee_budget_plan', 'changes': [
+        {'user_id': u1, 'expected_revision': 'a' * 64, 'budget_usd': '0.7'},
+        {'user_id': u2, 'expected_revision': 'b' * 64, 'budget_usd': '40'}]}
+    recovery = {'schema': 2, 'type': 'employee_budget_plan', 'changes': [
+        {'user_id': u1, 'expected_revision': 'c' * 64, 'budget_usd': '2'}]}
     serialize = lambda value: json.dumps(value, ensure_ascii=False, separators=(',', ':'))
     texts = [intent, serialize(original), serialize(original), serialize(recovery)]
     labels = ('opened', 'canceled', 'applied', 'recovered')
@@ -56,7 +56,7 @@ def packet(*, manual_balance=True):
     schemas = [{'type': 'function', 'function': {'name': name, 'description': 'Native source description',
                 'parameters': {'type': 'object', 'properties': properties}}} for name, properties in (
         ('open_budget_form', {'view_json': {'type': 'string', 'default': '{}'}}), ('apply_budget_form', {}))]
-    def add(owner, model, chat, answer, messages, *, completed=True, tools=None, spend='.2'):
+    def add(owner, model, chat, answer, messages, *, completed=True, tools=None, spend='.2', prompt_tokens=10):
         scope = {'schema': 1, 'user_id': owner, 'chat_id': chat, 'answer_id': answer, 'root_chat_id': chat,
                  'root_answer_id': answer, 'model': model, 'call_id': str(uuid4()), 'category': 'personal'}
         body = {'model': model, 'messages': copy.deepcopy(messages), 'stream': True, 'max_tokens': 5}
@@ -71,9 +71,10 @@ def packet(*, manual_balance=True):
             physical = copy.deepcopy(body)
             physical.update(model=V.PHYSICAL[model], stream_options={'include_usage': True})
             provider['requests'].append({'id': identifier, 'body': physical,
-                'usage': {'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15}})
+                'usage': {'prompt_tokens': prompt_tokens, 'completion_tokens': 5, 'total_tokens': prompt_tokens+5}})
             rows.append({'request_id': identifier, 'user_id': owner, 'model_group': model, 'session_id': chat,
-                'owui_budget': scope, 'spend_usd': spend, 'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15})
+                'owui_budget': scope, 'spend_usd': spend, 'prompt_tokens': prompt_tokens, 'completion_tokens': 5,
+                'total_tokens': prompt_tokens+5})
     history = [{'role': 'system', 'content': skill}]
     def admin_turn(index):
         label = labels[index]
@@ -89,17 +90,28 @@ def packet(*, manual_balance=True):
         history.append({'role': 'assistant', 'content': 'Proof'})
     for index in range(3):
         admin_turn(index)
-    sequence = [(u1, 'goal584-b', False), (u1, 'goal584-a', True), (u2, 'goal584-a', False),
-                (u2, 'goal584-b', True), (u2, 'goal584-b', False), (u2, 'goal584-b', True)]
+    sequence = [(u1, 'goal584-a', True), (u1, 'goal584-b', True), (u1, 'goal584-a', False),
+                (u1, 'goal584-b', False), (u2, 'goal584-a', True), (u1, 'goal584-b', True)]
+    chats = {uid: str(uuid4()) for uid in staff}
+    histories = {uid: [] for uid in staff}
     for index, (uid, model, completed) in enumerate(sequence):
         if index == 5:
             admin_turn(3)
-        chat, answer = str(uuid4()), str(uuid4())
+        chat, answer = chats[uid], str(uuid4())
+        histories[uid].append({'role': 'user', 'content': 'Hi'})
+        submitted = copy.deepcopy(histories[uid])
         browser['calls'].append({'user_id': uid, 'model': model, 'chat_id': chat, 'message_id': answer,
-                                'outcome': 'success' if completed else 'budget_blocked', 'terminal_persisted': True})
-        add(uid, model, chat, answer, [{'role': 'user', 'content': 'Hi'}], completed=completed)
+                                'outcome': 'success' if completed else 'budget_blocked', 'terminal_persisted': True,
+                                'submitted_messages': submitted, 'expected_model_messages': submitted,
+                                'stored_parent_history_verified': True, 'history_source': 'native_db_replay'})
+        add(uid, model, chat, answer, submitted, completed=completed, spend='.35', prompt_tokens=25)
+        if completed:
+            histories[uid].append({'role': 'assistant', 'content': 'Proof'})
     if manual_balance:
         admin_turn(4)
+    browser['reopened_history'] = {'chat_id': chats[u1],
+        'message_ids': [call['message_id'] for call in browser['calls'] if call['user_id'] == u1],
+        'native_outcomes_and_visible_costs_preserved': True}
     # Existing positive history is real input shape, not silently discarded.
     baseline = []
     for uid in staff:
@@ -123,15 +135,15 @@ def packet(*, manual_balance=True):
 
 
 class ArtifactVerifierTests(unittest.TestCase):
-    def test_native_shaped_manual_balance_13_calls_16_attempts_and_baseline(self):
+    def test_native_shaped_manual_balance_14_calls_16_attempts_and_baseline(self):
         receipt = V.verify(*packet())
         self.assertTrue(receipt['passed'])
-        self.assertEqual((receipt['physical_calls'], receipt['signed_attempts'], receipt['admin_physical_calls']), (13, 16, 10))
-        self.assertEqual((receipt['phase_cost_usd'], receipt['admin_cost_usd']), ('3.00', '2.40'))
+        self.assertEqual((receipt['physical_calls'], receipt['signed_attempts'], receipt['admin_physical_calls']), (14, 16, 10))
+        self.assertEqual((receipt['phase_cost_usd'], receipt['admin_cost_usd']), ('3.80', '2.40'))
 
     def test_prior_nonmonthly_profile_preserves_four_admin_turns(self):
         receipt = V.verify(*packet(manual_balance=False))
-        self.assertEqual((receipt['admin_logical_turns'], receipt['physical_calls'], receipt['signed_attempts']), (4, 11, 14))
+        self.assertEqual((receipt['admin_logical_turns'], receipt['physical_calls'], receipt['signed_attempts']), (4, 12, 14))
 
     def test_reject_repriced_old_rows_unrepriced_new_rows_and_unrestored_public_schedule(self):
         self.reject(lambda a: a[3]['attributed_spend_logs'][0].update(spend_usd='.4'))

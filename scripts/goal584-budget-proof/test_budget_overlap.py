@@ -8,6 +8,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -72,7 +73,7 @@ class NativeFixture(p.NativeProof):
 class NativeSeamTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        path=HERE.parents[1]/'local/goal584/litellm/upstream/litellm/proxy/spend_tracking/budget_reservation.py'
+        path=Path(os.environ.get('GOAL584_LITELLM_SOURCE', HERE.parents[1]/'local/goal584/litellm/upstream'))/'litellm/proxy/spend_tracking/budget_reservation.py'
         if not path.exists():raise unittest.SkipTest('Pinned native source unavailable; no runtime proof implied')
         source=ast.parse(path.read_text(encoding='utf-8'))
         names={'_estimate_output_tokens','_requested_output_tokens','_is_input_only_route','_to_int','_get_budget_counters','_BudgetCounter'}
@@ -109,25 +110,29 @@ class NativeSeamTests(unittest.TestCase):
 
 class EvidenceTests(unittest.TestCase):
     def test_prepare_and_finally_restore_do_not_introduce_unremovable_optional_provider_controls(self):
-        users=[str(uuid4()) for _ in range(6)]
+        users=[str(uuid4()) for _ in range(8)]
         webui={'schema':1,'admin':{'id':users[0]},'users':[{'id':users[1]},{'id':users[2]}],
-               'bootstrap_fixture':{'employee':{'id':users[3]}},'service_fixture':{'payer_id':users[4]}}
+               'bootstrap_fixture':{'employee':{'id':users[3]}},'service_fixture':{'payer_id':users[4]},
+               'migration_fixture':{'user_id':users[6]}}
         original={'prompt_tokens':10,'completion_tokens':5,'delay_ms':0,'tool_round':False,'admin_mode':True,'title_mode':False}
         control=dict(original)
         def provider(method='GET',path=None,body=None):
             if method=='POST':control.update(body)
             return {'synthetic':True,'control':dict(control),'requests':[]}
-        native=SimpleNamespace(poll=lambda label,fn:{})
+        old_users={*users[:5],users[6],users[7],'synthetic-operator'}
+        native=SimpleNamespace(poll=lambda label,fn:{},ok=lambda *a,**kw:{
+            'users':[{'user_id':uid} for uid in sorted(old_users)],'total':len(old_users),'total_pages':1,'page':1})
         real_read=p.read_private
         with tempfile.TemporaryDirectory() as directory,patch.object(p,'STATE',Path(directory)/'state.private.json'), \
              patch.object(p,'read_private',side_effect=lambda path:webui if path.name=='webui-state.private.json' else real_read(path)), \
              patch.object(p,'provider',side_effect=provider),patch.object(p,'capture',return_value=[]), \
-             patch.object(p,'old_snapshot',return_value={}),patch.object(p,'create'), \
+             patch.object(p,'old_snapshot',return_value={}) as old_snapshot,patch.object(p,'create'), \
              patch.object(p,'call',return_value={'native_estimate_usd':'.8'}), \
              patch.object(p,'native_write_private',side_effect=lambda path,value:path.write_text(json.dumps(value),encoding='utf-8')), \
              patch.object(p,'native_read_private',side_effect=lambda path:json.loads(path.read_text(encoding='utf-8'))), \
              patch.object(p,'proof',return_value=(native,{})):
-            p.prepare(native,{'users':[users[5]],'operator_user':'synthetic-operator'})
+            p.prepare(native,{'users':[users[5]],'operator_user':'synthetic-operator','stage':'bootstrap_complete'})
+            self.assertEqual(set(old_snapshot.call_args.args[1]),old_users)
             self.assertEqual(set(control),set(original))
             self.assertFalse(control['admin_mode'])
             self.assertTrue(p.worker('restore')['controls_restored'])
@@ -174,6 +179,14 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(saved[-1]['created'],state['created'])
         self.assertIn(('GET','/key/info'),native.reads)
         with patch.object(p,'results',return_value=[]):self.assertIsNotNone(p.reconcile(native,state))
+        native=GeneratedNative();native.key_rows=[];native.keys={}
+        state={'users':{'one':native.uid},'keys':{}}
+        with patch.dict(sys.modules,{'employee_budget_assignment':assignment}), patch.object(p,'write_private'):
+            p.create(native,state,'one',Decimal(2),None)
+        self.assertTrue(all(key['max_budget'] is None for key in native.key_rows))
+        with patch.object(p,'results',return_value=[]):
+            reconciled=p.reconcile(native,state)
+        self.assertEqual([row['cap_usd'] for row in reconciled['counters'] if 'model' in row],[None,None])
 
     def test_actual_provider_arrival_requires_exact_context_and_unfinished_lifecycle(self):
         state={'key_before_ids':['chatcmpl-goal584-'+'a'*32]}
@@ -368,9 +381,19 @@ class CoordinatorTests(unittest.TestCase):
             self.assertEqual(mounted.get('/proof/'+name),'../'+path)
         names={Path(name).stem for name in p.SOURCE_PATHS}
         project_modules={path.stem for path in HERE.glob('*.py')}|{Path(target).stem for target in mounted if target.endswith('.py')}
+        # provision_admin also exposes separate Office-only CLI variants. Their
+        # two existing deferred imports are mounted by that scenario, and are
+        # not dependencies of its normal WebUI admin provisioning entry point.
+        office=yaml.safe_load((p.ROOT/'compose/goal584.office-proof.yml').read_text(encoding='utf-8'))
+        optional={'prove_unknown_usage_gui','prove_unknown_usage_policy'}
+        office_mounts={Path(row['target']).stem for row in office['services']['proxy']['volumes']
+                       if isinstance(row,dict) and row.get('read_only')}
+        self.assertTrue(optional <= office_mounts)
         for path in p.SOURCE_PATHS.values():
             tree=ast.parse((p.ROOT/path).read_text(encoding='utf-8'))
             imports={node.module for node in ast.walk(tree) if isinstance(node,ast.ImportFrom)}
+            if path==p.SOURCE_PATHS['provision_admin.py']:
+                imports-=optional
             self.assertFalse((imports & project_modules)-names)
         config=yaml.safe_load((HERE/'litellm_config.yaml').read_text(encoding='utf-8'))
         self.assertEqual(config['litellm_settings']['callbacks'],['budget_errors.handler','pricing_snapshot.handler'])
