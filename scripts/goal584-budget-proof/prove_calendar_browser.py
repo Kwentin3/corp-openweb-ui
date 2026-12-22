@@ -29,23 +29,41 @@ def require(condition, message):
 
 
 def snapshot(native, payer):
+    from litellm.proxy.utils import hash_token
     from provision_cost_display import persisted_scope
 
     user = native.user_info(payer)
     keys = {model: native.key_info(payer, model) for model in MODELS}
+    fields = ("max_budget", "spend", "budget_duration", "budget_reset_at")
+    require(all(field in user for field in fields)
+            and all(all(field in key for field in (*fields, "key_alias")) for key in keys.values()),
+            "Calendar native user/key scalar fields are missing")
     require(user["user_id"] == payer and user["budget_duration"] == "1mo" and user["max_budget"] is not None
-            and all(key["max_budget"] is None and (key["blocked"] is False or key["blocked"] is None)
+            and all(key["max_budget"] is None and (key.get("blocked") is False or key.get("blocked") is None)
                     and key["budget_duration"] == "1mo" for key in keys.values()),
             "Calendar browser requires one common monthly budget and two null keys")
+    # Native /key/info deliberately removes the token field. Native /user/info
+    # returns the same owned assignment hashes in its key list.
+    assignments = user.get("keys")
+    require(isinstance(assignments, list) and len(assignments) == len(MODELS)
+            and all(isinstance(entry, dict) for entry in assignments), "Calendar native assignments are incomplete")
+    projected_keys = {}
+    for model, key in keys.items():
+        key_hash = hash_token(native.keys[payer, model]["token"])
+        matches = [entry for entry in assignments if entry.get("token") == key_hash]
+        require(len(matches) == 1, "Calendar native assignment identity differs")
+        assignment = matches[0]
+        require(assignment.get("key_alias") == key["key_alias"] and assignment.get("models") == [model]
+                and assignment.get("blocked") == key.get("blocked"),
+                "Calendar native assignment details differ")
+        projected_keys[model] = {**{field: key[field] for field in fields},
+                                 "alias": key["key_alias"], "blocked": key.get("blocked"),
+                                 "identity": hashlib.sha256(key_hash.encode()).hexdigest()}
     rows = [{"id": row["request_id"], "spend": row["spend"], "model": row["model_group"],
              "session": row["session_id"], "scope": persisted_scope(row, payer)}
             for row in native.logs(payer) if Decimal(str(row["spend"])) > 0]
-    fields = ("max_budget", "spend", "budget_duration", "budget_reset_at")
     return {"user": {field: user[field] for field in fields},
-            "keys": {model: {**{field: key[field] for field in fields}, "alias": key["key_alias"],
-                             "blocked": key["blocked"],
-                             "identity": hashlib.sha256(key["token"].encode()).hexdigest()}
-                     for model, key in keys.items()}, "rows": sorted(rows, key=lambda row: row["id"])}
+            "keys": projected_keys, "rows": sorted(rows, key=lambda row: row["id"])}
 
 
 async def reset_native(boundary):
