@@ -388,6 +388,45 @@ class ProvisionAdminTests(unittest.TestCase):
         self.probe(denial_type="auth_error", expect_failure=True)
 
 
+class ExpansionProofTests(unittest.IsolatedAsyncioTestCase):
+    async def test_missing_assignment_probes_native_saved_chat_and_rejects_earlier_context_error(self):
+        _, employees = fixture()
+        account = {"id": IDS[0], "token": "synthetic-session"}
+        chat, previous_answer = IDS[3:5]
+        prior = {"answer_id": previous_answer, "messages": [
+            {"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Synthetic"}]}
+        budget = replace(employees[0], models=(replace(employees[0].models[0], max_budget=None),
+            contract.ModelBudget(p.MODELS[1], None, None, None, None, None, None, None, pending=True)))
+        for reason, accepted in (("Exactly one native user/model assignment is required", True),
+                                 ("Budget context could not be verified (chat_id)", False)):
+            with self.subTest(reason=reason):
+                calls = []
+                def webui_ok(method, route, *, token, body=None):
+                    self.assertEqual(token, account["token"])
+                    if method == "POST":
+                        self.assertEqual(route, "/api/chat/completions")
+                        self.assertEqual((body["chat_id"], body["parent_id"], body["model"]),
+                                         (chat, previous_answer, p.MODELS[1]))
+                        calls.append(body)
+                        return {"chat_id": chat}
+                    self.assertEqual(route, "/api/v1/chats/" + chat)
+                    return {"chat": {"history": {"messages": {calls[0]["id"]: {
+                        "done": True, "error": {"content": reason}}}}}}
+                client = SimpleNamespace(read_employee=AsyncMock(return_value=budget))
+                webui = SimpleNamespace(ok=webui_ok)
+                with patch.object(p, "proof_provider", return_value={"requests": []}):
+                    if accepted:
+                        receipt = await p.expansion_chat_call(webui, None, client, account, p.MODELS[1],
+                            chat_id=chat, prior=prior, missing_assignment=True)
+                        self.assertEqual(receipt["outcome"], "native_assignment_required")
+                        self.assertEqual(receipt["provider_calls"], 0)
+                    else:
+                        with self.assertRaisesRegex(p.ProofError, "native identity denial"):
+                            await p.expansion_chat_call(webui, None, client, account, p.MODELS[1],
+                                chat_id=chat, prior=prior, missing_assignment=True)
+                self.assertEqual(len(calls), 1)
+
+
 class UnknownAdminProvisionTests(unittest.TestCase):
     """Actual installer/readback/client over reused finite native HTTP leaves."""
     def setUp(self):

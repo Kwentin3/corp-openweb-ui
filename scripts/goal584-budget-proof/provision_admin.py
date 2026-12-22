@@ -1024,7 +1024,8 @@ def webui_acl_denial(webui, account, body):
     return status
 
 
-async def expansion_chat_call(webui, native, client, account, model, *, chat_id=None, prior=None, denied=False):
+async def expansion_chat_call(webui, native, client, account, model, *, chat_id=None, prior=None,
+                              denied=False, missing_assignment=False):
     """Submit through the real WebUI chat endpoint and reconcile native settlement."""
     user_id = account["id"]
     parent = prior["answer_id"] if prior else None
@@ -1055,6 +1056,15 @@ async def expansion_chat_call(webui, native, client, account, model, *, chat_id=
             saved = webui.ok("GET", "/api/v1/chats/" + actual_chat, token=account["token"])
             answer = saved.get("chat", {}).get("history", {}).get("messages", {}).get(answer_id, {})
             actual = await client.read_employee(user_id, tuple(MODELS))
+            if missing_assignment and answer.get("done") is True:
+                error = answer.get("error")
+                detail = error.get("content") if isinstance(error, dict) else error
+                require(isinstance(detail, str) and "Exactly one native user/model assignment is required" in detail,
+                        "Missing assignment did not reach the native identity denial")
+                require(proof_provider(native, "/__proof/requests")["requests"] == physical and actual == before,
+                        "Missing assignment dispatched to the provider or changed native state")
+                return {"chat_id": actual_chat, "answer_id": answer_id, "provider_calls": 0,
+                        "outcome": "native_assignment_required", "terminal_persisted": True}
             matching = [row for row in native.logs(user_id) if amount(row.get("spend")) > 0
                         and persisted_scope(row, user_id)["answer_id"] == answer_id]
             if answer.get("done") is True and matching and actual.spend == before.spend + Decimal(".20"):
@@ -1070,7 +1080,7 @@ async def expansion_chat_call(webui, native, client, account, model, *, chat_id=
                 return {"chat_id": actual_chat, "answer_id": answer_id, "provider_calls": 1,
                         "spend_usd": ".20", "messages": [*body["messages"],
                             {"role": "assistant", "content": answer["content"]}]}
-            require(not answer.get("error"), "Native WebUI chat failed before settlement")
+            require(missing_assignment or not answer.get("error"), "Native WebUI chat failed before settlement")
             await asyncio.sleep(.25)
 
 
@@ -1153,12 +1163,8 @@ async def model_expansion(webui, state, path):
             require(pending.max_budget == 20 and pending.spend == Decimal(".20")
                     and pending.models[0] == initial.models[0] and pending.models[1].pending
                     and pending.models[1].spend is None, "New model read projection changed native values")
-            physical = proof_provider(native, "/__proof/requests")["requests"]
-            missing_status = denied_status(webui, "POST", "/api/chat/completions", account["token"],
-                body={"model": MODELS[1], "messages": [{"role": "user", "content": "Hi"}], "stream": False})
-            require(missing_status == 403 and proof_provider(native, "/__proof/requests")["requests"] == physical
-                    and await client.read_employee(user_id, allowed) == pending,
-                    "Missing native assignment reached the provider or changed native state")
+            missing = await expansion_chat_call(webui, native, client, account, MODELS[1],
+                chat_id=first["chat_id"], prior=first, missing_assignment=True)
             created = await client.create_model_assignment(user_id, MODELS[1], secret, before_write=before_write)
             actual = await client.read_employee(user_id, allowed)
             require(actual.max_budget == initial.max_budget and actual.spend == initial.spend
@@ -1209,7 +1215,7 @@ async def model_expansion(webui, state, path):
     state["model_expansion_fixture"].update(chat_id=first["chat_id"], last_answer_id=resumed["answer_id"])
     write_private(path, state)
     return {'user_id': user_id, 'pending_model_visible_without_native_amount': True, 'created_native_cap_usd': None,
-            'missing_assignment_http_status': missing_status, 'missing_assignment_provider_calls': 0,
+            'missing_assignment': missing,
             'revoked_history_preserved': True, 'existing_assignment_reused': True,
             'direct_and_inherited_grants_verified': True, 'last_access_revoked': True,
             'revoked_api_http_status': api_denial, 'revoked_api_provider_calls': 0,
