@@ -227,7 +227,8 @@ def render_editor(rows: list[dict], *, as_of: str, status: str = "",
             f'<td><label class="sr-only" for="budget-{index}">Личный бюджет для {_text(row["name"])}, USD</label>'
             f'<input id="budget-{index}" data-field="budget_usd" inputmode="decimal" maxlength="128" '
             f'value="{_text(row["budget_usd"], "")}" placeholder="не установлен"></td>'
-            f'<td>{_spend_cell(row)}</td><td title="Остаток по зарегистрированным расходам; итог и доступность запроса не гарантированы">{_money(row["remaining_usd"], exact=True)}</td></tr>')
+            f'<td>{_spend_cell(row)}</td><td title="Остаток по зарегистрированным расходам; итог и доступность запроса не гарантированы">{_money(row["remaining_usd"], exact=True)}'
+            '<small class="blocked" data-exhausted hidden>Исчерпан</small></td></tr>')
     groups = {group["id"]: group["name"] for row in public for group in row["groups"]}
     options = ''.join(f'<option value="{_text(key)}">{_text(name)}</option>'
                       for key, name in sorted(groups.items(), key=lambda pair: (pair[1].casefold(), pair[0])))
@@ -326,7 +327,7 @@ const money=(value,tariff)=>{
  if(value===null||value===undefined||value==='')return 'нет данных';
  const text=String(value), amount=signed(text);
  if(amount===null)return text;
- if(amount.n===0n)return '0';
+ if(amount.n===0n)return tariff?'0':'0,00';
  const negative=amount.n<0n, absolute={n:negative?-amount.n:amount.n,scale:amount.scale}, limit=tariff?'0.00000001':'0.01';
  if(compare(absolute,scaled(limit))<0)return negative?'−(<'+limit.replace('.',',')+')':'<'+limit.replace('.',',');
  return (negative?'−':'')+(tariff?tariffFormat:numberFormat).format(negative?text.slice(1):text);
@@ -339,6 +340,10 @@ const colors=['#336da8','#6d55a1','#178072','#ad6c26','#a34c70','#687d32','#357f
 const colorIds=[...new Set([...document.querySelectorAll('[data-color-model]')].map(el=>el.dataset.colorModel))].sort();
 document.querySelectorAll('[data-color-model]').forEach(el=>{el.style.backgroundColor=colors[colorIds.indexOf(el.dataset.colorModel)%colors.length];});
 const entries=rows.map((row,index)=>({row,index,el:form.querySelector('[data-index="'+index+'"]')}));
+entries.forEach(entry=>{
+ const remaining=signed(entry.row.remaining_usd);
+ entry.el.querySelector('[data-exhausted]').hidden=remaining===null||remaining.n>0n;
+});
 const budgetOf=entry=>entry.el.querySelector('[data-field="budget_usd"]').value;
 const changed=entry=>!sameBudget(budgetOf(entry),original(entry.row.budget_usd));
 const reset=document.getElementById('reset-drafts');

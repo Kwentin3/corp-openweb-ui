@@ -751,10 +751,11 @@ class ChromeSandboxTests(unittest.TestCase):
         html = UI.render_editor(data, as_of='now')
         self.page.locator('iframe').evaluate('(el,html)=>el.srcdoc=html', html)
         self.frame.locator('#employee-table').wait_for()
-        for i, expected in enumerate(('0', '<0,01', '−(<0,01)', 'нет данных', '12 345 678 901 234 567 890,13')):
+        for i, expected in enumerate(('0,00', '<0,01', '−(<0,01)', 'нет данных', '12 345 678 901 234 567 890,13')):
             row = self.employee_row(i)
             amount = row.locator('td').last.locator('[data-money]')
             self.assertEqual(amount.inner_text(), expected)
+            self.assertEqual(row.locator('[data-exhausted]').is_visible(), i in (0, 2))
             if data[i]['remaining_usd'] is not None:
                 summary = row.locator('td').last.locator('summary')
                 if i % 2:
@@ -762,7 +763,7 @@ class ChromeSandboxTests(unittest.TestCase):
                     self.page.keyboard.press('Enter')
                 else:
                     summary.click()
-                self.assertIn(data[i]['remaining_usd'] + ' USD', row.locator('td').last.locator('small').inner_text())
+                self.assertIn(data[i]['remaining_usd'] + ' USD', row.locator('td').last.locator('.money-detail>small').inner_text())
                 summary.click()
             row.locator('[data-field="budget_usd"]').fill('12,50')
         self.frame.locator('#search').fill('@team.')
