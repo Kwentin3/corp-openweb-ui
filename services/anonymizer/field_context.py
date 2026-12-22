@@ -41,6 +41,7 @@ def _rf_label(token):
                          else re.escape(letter) for letter in token.upper())
 
 
+BANK_ACCOUNT_SHORT = rf"(?:{_rf_label('р')}|{_rf_label('к')})[ \t]*[/\\][ \t]*{_rf_label('с')}(?:[ \t]*ч)?\.?"
 PERSONAL_ACCOUNT_SHORT = _rf_label("л/с")
 PERSONAL_ACCOUNT_HEADING = rf"(?:{PERSONAL_ACCOUNT_SHORT}|лицевой[ \t]+сч[её]т)"
 PERSONAL_ID_CAPTION = re.compile(
@@ -52,7 +53,7 @@ SENSITIVE_TYPES = (
     ("INN_RU", _rf_label("ИНН")), ("KPP_RU", _rf_label("КПП")), ("BIK_RU", _rf_label("БИК")),
     ("OGRNIP", _rf_label("ОГРНИП")), ("OGRN", _rf_label("ОГРН")), ("SNILS", _rf_label("СНИЛС")),
     ("PASSPORT_RF", rf"(?:{_rf_label('паспорт')}(?:а|у|ом|е)?|серия[ \t]+паспорта)"),
-    ("BANK_ACCOUNT_RF", rf"(?:{_rf_label('р/с')}|{_rf_label('к/с')}|{PERSONAL_ACCOUNT_HEADING}|(?:расч[её]тный|корреспондентский|банковский)[ \t]+сч[её]т|сч[её]т[ \t]+для[ \t]+перечисления)"),
+    ("BANK_ACCOUNT_RF", rf"(?:{BANK_ACCOUNT_SHORT}|номер[ \t]+{_rf_label('ЕКС')}|{PERSONAL_ACCOUNT_HEADING}|(?:расч[её]тный|корреспондентский|банковский)[ \t]+сч[её]т|сч[её]т[ \t]+для[ \t]+перечисления)"),
     ("CREDIT_CARD", r"(?:карта|номер[ \t]+(?:банковской[ \t]+)?карты)"),
     ("PHONE_RF", r"(?:телефон|тел\.)"),
     ("EMAIL_ADDRESS", r"(?:(?:эл\.?[ \t]*)?почта|e-?mail)"),

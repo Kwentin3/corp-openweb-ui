@@ -596,7 +596,8 @@ class SourceFieldTest(unittest.TestCase):
 
     def test_account_without_colon_and_unambiguous_invoice_keep_local_meaning(self):
         value = "40817810212345678904"
-        for label in ("Расчётный счёт", "Корреспондентский счёт", "Лицевой счёт", "Расчётный счёт №"):
+        for label in ("Расчётный счёт", "Корреспондентский счёт", "Лицевой счёт", "Расчётный счёт №",
+                      r"Р\с", "К/сч", "к/сч.", "Номер ЕКС"):
             with self.subTest(label=label):
                 text = f"Счёт на оплату № {value}; {label} {value}"
                 hits = [r for r in self.analyze(text) if r.entity_type == "BANK_ACCOUNT_RF"]
@@ -1097,7 +1098,11 @@ class SourceFieldTest(unittest.TestCase):
                  ("О Г Р H И П", "OGRNIP", "32777О000000317"),
                  ("С H И Л C", "SNILS", "123-ООО-49 0"),
                  ("ПАCП0РT", "PASSPORT_RF", "46 О2 731845"),
-                 ("p / c", "BANK_ACCOUNT_RF", "40817 810 2 ОООО 00421"))
+                 ("p / c", "BANK_ACCOUNT_RF", "40817 810 2 ОООО 00421"),
+                 (r"Р\с", "BANK_ACCOUNT_RF", "40817810212345678904"),
+                 ("К/сч", "BANK_ACCOUNT_RF", "40817810212345678904"),
+                 ("к/сч.", "BANK_ACCOUNT_RF", "40817810212345678904"),
+                 ("Номер ЕКС", "BANK_ACCOUNT_RF", "40817810212345678904"))
         for label, entity, value in cases:
             with self.subTest(label=label):
                 text = f"🙂\n{label}: {value}; Код детали: Z-928"
