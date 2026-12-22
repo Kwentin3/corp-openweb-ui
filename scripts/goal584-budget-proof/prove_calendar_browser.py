@@ -66,7 +66,7 @@ def snapshot(native, payer):
             "keys": projected_keys, "rows": sorted(rows, key=lambda row: row["id"])}
 
 
-async def reset_native(boundary):
+async def reset_native(boundary, payer, key_hashes):
     from importlib.metadata import version
     import litellm
     from litellm.proxy import proxy_server as ps
@@ -115,6 +115,26 @@ async def reset_native(boundary):
             await asyncio.wait_for(job.reset_budget(), timeout=30)
         require(await redis.async_get_cache(lock.get_redis_lock_key(reset_budget_job.RESET_BUDGET_JOB_NAME)) is None,
                 "Native reset lease was not released")
+        # Observe the writer DB immediately, independently of the live
+        # management endpoint and its caches.
+        users = await db.writer_db.query_raw(
+            'SELECT "max_budget","spend","budget_duration","budget_reset_at" '
+            'FROM "LiteLLM_UserTable" WHERE "user_id"=$1', payer)
+        keys = await db.writer_db.query_raw(
+            'SELECT "key_alias","max_budget","spend","budget_duration","budget_reset_at","blocked" '
+            'FROM "LiteLLM_VerificationToken" WHERE "user_id"=$1 ORDER BY "key_alias"', payer)
+        require(len(users) == 1 and len(keys) == len(MODELS), "Calendar writer DB population differs")
+        def project(row):
+            return {**row, "budget_reset_at": str(row["budget_reset_at"]),
+                    "spend": str(row["spend"]),
+                    "max_budget": str(row["max_budget"]) if row["max_budget"] is not None else None}
+        def cache_value(value):
+            return None if value is None else str(value)
+        counters = {"user": cache_value(await redis.async_get_cache(key="spend:user:" + payer)),
+                    "models": {model: cache_value(await redis.async_get_cache(key="spend:key:" + key_hash))
+                               for model, key_hash in key_hashes.items()}}
+        return {"writer_db": {"user": project(users[0]), "keys": [project(row) for row in keys]},
+                "redis_counters": counters}
     finally:
         try:
             await db.disconnect()
@@ -123,6 +143,7 @@ async def reset_native(boundary):
 
 
 def worker(phase):
+    from litellm.proxy.utils import hash_token
     from prove_gateway_auth import read_private, write_private
     from provision_webui import native_client
     from provision_cost_display import STATE
@@ -180,17 +201,31 @@ def worker(phase):
         require(before["user"]["spend"] >= before["user"]["max_budget"]
                 and all(timestamp(key["budget_reset_at"]) == boundary for key in before["keys"].values()),
                 "Expected exhausted common budget and aligned native periods")
-        asyncio.run(reset_native(boundary))
-        after = native.poll("native reset readback",
-                            lambda: (current if (current := snapshot(native, payer))["user"]["spend"] == 0
-                                     and all(k["spend"] == 0 for k in current["keys"].values()) else None))
+        key_hashes = {model: hash_token(native.keys[payer, model]["token"]) for model in MODELS}
+        reset_observation = asyncio.run(reset_native(boundary, payer, key_hashes))
+        diagnostic = {"phase": "reset", "failed": True, **reset_observation, "management_read": None}
+        write_private(Path(RESULT), diagnostic)
+        after = snapshot(native, payer)
+        diagnostic["management_read"] = after
+        write_private(Path(RESULT), diagnostic)
+        observed_db = reset_observation["writer_db"]
+        observed_redis = reset_observation["redis_counters"]
+        if (Decimal(observed_db["user"]["spend"]) != 0
+                or any(Decimal(key["spend"]) != 0 for key in observed_db["keys"])
+                or after["user"]["spend"] != 0 or any(key["spend"] != 0 for key in after["keys"].values())):
+            raise CalendarProofError("Native reset counters did not clear immediately")
+        require(timestamp(observed_db["user"]["budget_reset_at"]) == next_boundary
+                and all(timestamp(key["budget_reset_at"]) == next_boundary for key in observed_db["keys"])
+                and observed_redis["user"] is None and all(value is None for value in observed_redis["models"].values()),
+                "Native reset writer period or shared spend cache differs")
         require(after["rows"] == before["rows"] and after["user"]["max_budget"] == before["user"]["max_budget"]
                 and after["user"]["budget_duration"] == "1mo"
                 and timestamp(after["user"]["budget_reset_at"]) == next_boundary
                 and all({k: v for k, v in after["keys"][model].items() if k not in ("spend", "budget_reset_at")}
                         == {k: v for k, v in before["keys"][model].items() if k not in ("spend", "budget_reset_at")}
-                        and after["keys"][model]["budget_reset_at"] == after["user"]["budget_reset_at"] for model in MODELS),
+                        and timestamp(after["keys"][model]["budget_reset_at"]) == next_boundary for model in MODELS),
                 "Native reset lost history, cap, period or canonical assignment")
+        after["reset_observation"] = reset_observation
     else:
         after = before
     write_private(Path(RESULT), after)
@@ -200,6 +235,7 @@ def browser(args):
     from prove_webui_browser import (Fixture, login, chat, same_money, write_json, expect, sync_playwright,
                                      text_content, safe_failure)
     from prove_admin_browser import STAFF_CALL_COST, STAFF_PROMPT_TOKENS, remember_submission
+    from prove_calendar_reset import timestamp
     from verify_admin_calls import compare_provider
 
     target = urlsplit(args.base_url)
@@ -235,6 +271,13 @@ def browser(args):
             marker = "CALENDAR_SAFE_FAILURE "
             detail = next((line[len(marker):] for line in result.stdout.splitlines() if line.startswith(marker)),
                           "unknown")
+            if phase == "reset":
+                diagnostic = subprocess.run(fixture.command + ["exec", "-T", "proxy", "cat", RESULT],
+                                            capture_output=True, text=True, timeout=10)
+                if diagnostic.returncode == 0:
+                    data = json.loads(diagnostic.stdout)
+                    if data.get("phase") == "reset" and data.get("failed") is True:
+                        outcome["reset_diagnostic"] = data
             raise CalendarProofError("Calendar native operation failed: " + phase + ": " + detail)
         result = subprocess.run(fixture.command + ["exec", "-T", "proxy", "cat", RESULT],
                                 capture_output=True, text=True, timeout=10)
@@ -342,9 +385,10 @@ def browser(args):
             outcome["reset"] = native("reset")
             zero = monthly(page, token)
             require(Decimal(zero["spend_usd"]) == 0 and Decimal(zero["remaining_usd"]) == Decimal(zero["budget_usd"])
-                    and zero["budget_reset_at"] == outcome["reset"]["user"]["budget_reset_at"]
+                    and timestamp(zero["budget_reset_at"]) == timestamp(outcome["reset"]["user"]["budget_reset_at"])
                     and all(Decimal(model["spend_usd"]) == 0
-                            and model["budget_reset_at"] == zero["budget_reset_at"] for model in zero["models"]),
+                            and timestamp(model["budget_reset_at"]) == timestamp(zero["budget_reset_at"])
+                            for model in zero["models"]),
                     "Monthly GUI did not rearm")
             calls = []
             for index, model in enumerate(MODELS, 1):
