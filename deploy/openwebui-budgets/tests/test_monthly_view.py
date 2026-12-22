@@ -65,6 +65,7 @@ def native(monkeypatch):
               for uid in users}
     observations = {uid: {} for uid in users}
     read_employee = AsyncMock(side_effect=lambda uid, models: copy.deepcopy(states[uid]))
+    read_user_budget = AsyncMock(side_effect=lambda uid: replace(copy.deepcopy(states[uid]), models=()))
     read_unknown = AsyncMock(side_effect=lambda session, **kw: {uid: observations[uid] for uid in kw["states"]})
     created_clients = []
     class Reader:
@@ -72,6 +73,8 @@ def native(monkeypatch):
             created_clients.append((session, url, key))
         async def read_employee(self, uid, models):
             return await read_employee(uid, models)
+        async def read_user_budget(self, uid):
+            return await read_user_budget(uid)
 
     session = object()
     get_session = AsyncMock(return_value=session)
@@ -117,7 +120,8 @@ def native(monkeypatch):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://monthly.invalid") as client:
             return await client.request(method, owner.ROUTE_PATH, headers=headers, params=params, json=json)
     return SimpleNamespace(owner=owner, event=event, app=app, request=request, users=users, states=states,
-        observations=observations, read_employee=read_employee, read_unknown=read_unknown, get_user=get_user,
+        observations=observations, read_employee=read_employee, read_user_budget=read_user_budget,
+        read_unknown=read_unknown, get_user=get_user,
         check_access=check_access, get_catalog=get_catalog, direct_request=SimpleNamespace(app=app),
         get_valves=get_valves, function=function, cached=cached, created_clients=created_clients,
         session=session, policy=policy, contract=contract, get_session=get_session)
@@ -169,8 +173,29 @@ def test_last_model_revocation_preserves_monthly_total_and_history(native):
     assert (data["budget_usd"], data["spend_usd"], data["remaining_usd"]) == ("20", "12", "8")
     assert [(model["id"], model["spend_usd"], model["allowed"]) for model in data["models"]] == [
         ("native-a", "12", False)]
+    assert data["ready"] is False and data["code"] == "no_allowed_models"
     assert {"cap_usd", "share_percent", "remaining_usd"}.isdisjoint(data["models"][0])
     native.read_employee.assert_awaited_once_with(ACTOR, ())
+    native.states[ACTOR] = replace(native.states[ACTOR], models=(replace(native.states[ACTOR].models[0], allowed=True),))
+    native.check_access.side_effect = None
+    granted = asyncio.run(native.request()).json()
+    assert granted["ready"] is True and granted["code"] is None
+    assert (granted["spend_usd"], granted["remaining_usd"]) == ("12", "8")
+    assert granted["models"][0]["spend_usd"] == "12" and granted["models"][0]["budget_reset_at"] == RESET
+
+
+def test_revoked_model_with_unknown_period_preserves_monthly_total_and_history(native):
+    native.check_access.side_effect = Exception("Model not found")
+    state = native.states[ACTOR]
+    native.states[ACTOR] = replace(state, max_budget=Decimal("20"), spend=Decimal("12"),
+        models=(replace(state.models[0], spend=Decimal("12"), allowed=False, budget_reset_at=None),))
+    response = asyncio.run(native.request())
+    assert response.status_code == 200
+    data = response.json()
+    assert (data["budget_usd"], data["spend_usd"], data["remaining_usd"]) == ("20", "12", "8")
+    assert data["ready"] is False and data["code"] == "no_allowed_models"
+    assert data["models"][0]["spend_usd"] == "12" and data["models"][0]["period_known"] is False
+    assert data["models"][0]["budget_reset_at"] is None
 
 
 def test_catalog_acl_transport_error_does_not_become_empty_history(native):
@@ -179,6 +204,45 @@ def test_catalog_acl_transport_error_does_not_become_empty_history(native):
     assert response.status_code == 503
     assert response.json() == {"detail": native.owner.UNAVAILABLE}
     native.read_employee.assert_not_awaited()
+
+
+def test_scalar_monthly_read_uses_native_user_only_when_catalog_is_unavailable(native):
+    native.get_catalog.side_effect = RuntimeError("native catalog unavailable")
+    response = asyncio.run(native.event.read_monthly(native.direct_request, native.users[ACTOR],
+                                                     include_models=False))
+    data = json.loads(response.body)
+    assert (data["budget_usd"], data["spend_usd"], data["remaining_usd"]) == ("10", "3", "7")
+    assert data["models"] is None and data["ready"] is None and data["needs_preparation"] is None
+    assert response.headers["Cache-Control"] == "no-store"
+    native.read_user_budget.assert_awaited_once_with(ACTOR)
+    native.read_employee.assert_not_awaited()
+    native.get_catalog.assert_not_awaited()
+    native.check_access.assert_not_awaited()
+    assert [call.args[0] for call in native.get_user.await_args_list] == [ACTOR, ACTOR]
+
+
+@pytest.mark.parametrize("defect", ["role", "foreign_state", "period"])
+def test_scalar_monthly_read_requires_verified_role_and_native_user_period(native, defect):
+    def read(uid):
+        state = native.states[uid]
+        if defect == "role":
+            native.users[ACTOR].role = "admin"
+        elif defect == "foreign_state":
+            state = replace(state, user_id=OTHER)
+        else:
+            state = replace(state, budget_reset_at=None)
+        return replace(state, models=())
+    native.read_user_budget.side_effect = read
+    with pytest.raises((HTTPException, native.contract.BudgetAdminError)):
+        asyncio.run(native.event.read_monthly(native.direct_request, native.users[ACTOR], include_models=False))
+    native.read_user_budget.assert_awaited_once_with(ACTOR)
+
+
+def test_scalar_monthly_foreign_target_denied_before_native_read(native):
+    with pytest.raises(HTTPException) as denied:
+        asyncio.run(native.event.read_monthly(native.direct_request, native.users[ACTOR], OTHER, include_models=False))
+    assert denied.value.status_code == 403
+    native.read_user_budget.assert_not_awaited()
 
 
 def test_catalog_resolves_native_base_model_independently_of_current_inference(native):

@@ -111,15 +111,21 @@ def form_data(frame):
 def submit(page, frame, plan, base, output, label, *, approve):
     frame.locator(".optional").first.evaluate("el=>el.open=true")
     if plan["type"] == "employee_budget_template":
-        frame.locator("#template-budget").fill(plan["budget_usd"])
+        frame.locator("#template-budget").fill(plan["budget_usd"].replace(".", ","))
         frame.locator("#save-template").click()
     else:
         change = plan["changes"][0]
         data = form_data(frame)
         index = next(index for index, row in enumerate(data["pending"]) if row["user_id"] == change["user_id"])
         article = frame.locator('article[data-pending-index="' + str(index) + '"]')
-        article.locator('[data-initialize="' + str(index) + '"]').check()
-        article.locator("[data-pending-budget]").fill(change["budget_usd"])
+        checkbox = article.locator('[data-initialize="' + str(index) + '"]')
+        expect(checkbox).not_to_be_checked()
+        checkbox.scroll_into_view_if_needed()
+        checkbox.focus()
+        expect(checkbox).to_be_focused()
+        page.keyboard.press("Space")
+        expect(checkbox).to_be_checked()
+        article.locator("[data-pending-budget]").fill(change["budget_usd"].replace(".", ","))
         frame.locator("#initialize-budgets").click()
     prompt = page.get_by_role("dialog", name="Confirm Prompt from Embed", exact=True)
     expect(prompt).to_be_visible()

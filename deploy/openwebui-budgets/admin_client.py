@@ -253,6 +253,12 @@ class BudgetAdminClient:
         return replace(_employee_budget(user, user_id, _employee_models(selected, models, native_models)),
                        native_models=native_models)
 
+    async def read_user_budget(self, user_id: str) -> EmployeeBudget:
+        """Read the common native counters; no model assignment observation."""
+        user_id = _user_id(user_id)
+        user = _employee_user(await self._request("GET", "/user/info", params={"user_id": user_id}), user_id)
+        return _employee_budget(user, user_id, ())
+
     async def read_service(self, user_id: str) -> EmployeeBudget:
         """Read explicit native service models and their canonical assignments.
 

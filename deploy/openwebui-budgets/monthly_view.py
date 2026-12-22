@@ -92,12 +92,11 @@ class Event:
         index = next((i for i, current in enumerate(routes) if isinstance(current, Mount) and current.path == ""), len(routes))
         routes.insert(index, route)
 
-    async def read_monthly(self, request, actor, selected_id=None):
+    async def read_monthly(self, request, actor, selected_id=None, *, include_models=True):
         """Shared readonly public projection for the native GET and self Action."""
         from employee_budget_admin_client import BudgetAdminClient
         from employee_budget_admin_contract import BudgetAdminError
-        from employee_budget_admin_policy import public_employee
-        from employee_budget_webui_model_binding import native_model_catalog, allowed_models
+        from employee_budget_admin_policy import public_employee, public_monthly_totals
         from open_webui.env import VERSION
         from open_webui.models.functions import Functions
         from open_webui.utils.session_pool import get_session
@@ -106,6 +105,7 @@ class Event:
             raise HTTPException(503, UNAVAILABLE)
         caller_id = canonical_id(actor.id)
         target = await authorized_target(caller_id, selected_id)
+        role = target.role
         common = await Functions.get_function_valves_by_id("employee_budget_cost")
         if not isinstance(common, dict):
             raise HTTPException(503, UNAVAILABLE)
@@ -114,21 +114,29 @@ class Event:
                 raise BudgetAdminError(code)
 
         url = common.get("ledger_base_url")
-        bindings, labels, _ = await native_model_catalog(request, url, require=require, user=actor)
-        allowed = await allowed_models(target, bindings, require=require)
+        if include_models:
+            from employee_budget_webui_model_binding import native_model_catalog, allowed_models
+            bindings, labels, _ = await native_model_catalog(request, url, require=require, user=actor)
+            allowed = await allowed_models(target, bindings, require=require)
         session = await get_session()
         client = BudgetAdminClient(session, url, common.get("ledger_admin_key"))
-        state = await client.read_employee(target.id, allowed)
+        state = (await client.read_employee(target.id, allowed) if include_models
+                 else await client.read_user_budget(target.id))
         if state.user_id != target.id:
             raise HTTPException(503, UNAVAILABLE)
         target = await authorized_target(caller_id, target.id)
-        if await allowed_models(target, bindings, require=require) != allowed:
+        if target.role != role:
             raise HTTPException(503, UNAVAILABLE)
-        info = target.info if isinstance(target.info, dict) else {}
-        department = info.get("department")
-        identity = {"user_id": target.id, "name": target.name, "email": target.email,
-                    "department": department if isinstance(department, str) else "",
-                    "models": allowed, "model_labels": labels, "role": target.role}
-        result = public_employee(identity, state)
+        if include_models:
+            if await allowed_models(target, bindings, require=require) != allowed:
+                raise HTTPException(503, UNAVAILABLE)
+            info = target.info if isinstance(target.info, dict) else {}
+            department = info.get("department")
+            identity = {"user_id": target.id, "name": target.name, "email": target.email,
+                        "department": department if isinstance(department, str) else "",
+                        "models": allowed, "model_labels": labels, "role": target.role}
+            result = public_employee(identity, state)
+        else:
+            result = {**public_monthly_totals(state), "ready": None, "needs_preparation": None, "models": None}
         result.update(as_of=datetime.now(timezone.utc).isoformat(), expense_observation_scope="native_budget_counters")
         return JSONResponse(result, headers={"Cache-Control": "no-store"})

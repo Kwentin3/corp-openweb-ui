@@ -96,10 +96,11 @@ async def monthly_balance_text(request, actor, metadata, scope):
             return user
 
         user = await verified_user()
+        role = user.role
         owner = await Functions.get_function_by_id("employee_budget_monthly_view")
         require(owner is not None and owner.type == "event" and owner.is_active is True, "monthly_owner")
         module, _, _ = await get_function_module_from_cache(request, "employee_budget_monthly_view", function=owner)
-        response = await module.read_monthly(request, user, None)
+        response = await module.read_monthly(request, user, None, include_models=False)
         require(response.status_code == 200, "monthly_response")
         snapshot = json.loads(response.body)
         require(isinstance(snapshot, dict)
@@ -107,14 +108,14 @@ async def monthly_balance_text(request, actor, metadata, scope):
                 and snapshot["user_id"] == user_id and snapshot["budget_duration"] == "1mo", "monthly_snapshot")
         cap, remaining = snapshot["budget_usd"], snapshot["remaining_usd"]
         if cap is None:
-            require(remaining is None and user.role == "admin", "monthly_unlimited")
+            require(remaining is None and role == "admin", "monthly_unlimited")
             value = "Без лимита"
         else:
             require(isinstance(cap, str) and isinstance(remaining, str), "monthly_amount")
             cap, remaining = Decimal(cap), Decimal(remaining)
             require(cap.is_finite() and cap >= 0 and remaining.is_finite(), "monthly_amount")
             value = "Остаток: " + money_text(remaining, places=2)
-        await verified_user()
+        require((await verified_user()).role == role, "monthly_role_changed")
         return value
     except Exception:
         # A missing/failed optional read never removes already confirmed costs.

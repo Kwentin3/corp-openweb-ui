@@ -98,7 +98,7 @@ class PolicyTests(unittest.TestCase):
         public = policy.public_employee({"user_id": USER, "name": "Ada", "email": "a@example.invalid"}, expanded)
         self.assertEqual(public["models"][-1], {"id": "new", "label": "new", "pending": True,
             "spend_usd": None, "budget_duration": None, "budget_reset_at": None, "blocked": None,
-            "allowed": True, "ready": False, "code": "missing_assignment"})
+            "allowed": True, "ready": False, "code": "missing_assignment", "period_known": False})
         self.assertTrue(public["needs_preparation"])
         self.assertFalse(public["ready"])
         self.assertEqual((public["budget_usd"], public["spend_usd"], public["remaining_usd"]), ("10", "1", "9"))
@@ -114,8 +114,34 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual((public["models"][0]["spend_usd"], public["remaining_usd"]), ("12", "8"))
         self.assertFalse(public["models"][0]["allowed"])
         self.assertEqual(public["models"][0]["code"], "access_revoked")
+        self.assertFalse(public["ready"])
+        self.assertEqual(public["code"], "no_allowed_models")
         self.assertFalse(public["needs_preparation"])
         self.assertNotEqual(policy.revision(removed), policy.revision(before))
+
+    def test_archived_missing_reset_date_preserves_counters_but_does_not_pass_write_guard(self):
+        original = state()
+        archived = replace(original.models[0], allowed=False, spend=D("12"), budget_reset_at=None)
+        observed = replace(original, max_budget=D("20"), spend=D("12"),
+                           models=(archived, original.models[1]))
+        identity = {"user_id": USER, "name": "Ada", "email": "ada@example.invalid"}
+        public = policy.public_employee(identity, observed)
+        self.assertEqual((public["budget_usd"], public["spend_usd"], public["remaining_usd"]),
+                         ("20", "12", "8"))
+        model = public["models"][0]
+        self.assertEqual(model["spend_usd"], "12")
+        self.assertIsNone(model["budget_reset_at"])
+        self.assertFalse(model["period_known"])
+        self.assertFalse(model["ready"])
+        self.assertTrue(public["models"][1]["period_known"])
+        self.assertTrue(public["ready"])
+        with self.assertRaisesRegex(contract.BudgetAdminError, "unsupported_budget_period"):
+            prepared(observed)
+        preparation = policy.AssignmentPreparation(USER, policy.revision(observed))
+        with self.assertRaisesRegex(contract.BudgetAdminError, "unsupported_budget_period"):
+            policy.prepare_assignments(preparation, observed)
+        with self.assertRaisesRegex(contract.BudgetAdminError, "unsupported_budget_period"):
+            policy.public_employee(identity, replace(observed, models=(replace(archived, allowed=True),)))
 
     def test_preparation_only_selects_missing_allowed_assignments_and_native_acl_gap(self):
         before = state()

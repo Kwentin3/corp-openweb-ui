@@ -428,6 +428,8 @@ def qualify_table(page, frame, rows, plan, fixture, source, browser_codes):
         expect(employee).to_have_count(len(rows))
         require(set(ids()) == {item["user_id"] for item in rows}, "Employee table is incomplete")
         require(frame.locator("#editor table").count() == 1, "Employee editor is not one native HTML table")
+        require(frame.locator("thead th").count() == 4 and frame.locator(".model-list:visible").count() == 0,
+                "Employee table does not keep model details collapsed behind the employee name")
         sticky = frame.locator(".table-scroll").evaluate("""el=>{
           const head=el.querySelector('thead th'),start=head.getBoundingClientRect().top;
           const overflow=el.scrollHeight>el.clientHeight+1;
@@ -447,7 +449,28 @@ def qualify_table(page, frame, rows, plan, fixture, source, browser_codes):
             require(all(amount in raw for amount in expected_spend), "Readable model spend differs from exact native data")
             require(row(item["user_id"]).locator('input').count() == 1,
                     "Employee row does not have exactly one editable budget")
-        stage("general", single_table=True, employee_count=len(rows), visible_money=money, sticky_header=sticky)
+        first_details = employee.first.locator(".employee-info")
+        first_details.locator("summary").first.click()
+        expect(first_details.locator(".model-history").first).to_be_visible()
+        first_details.locator("summary").first.click()
+        expect(first_details.locator(".model-list")).to_be_hidden()
+        stage("general", single_table=True, four_columns=True, model_details_expand=True,
+              employee_count=len(rows), visible_money=money, sticky_header=sticky)
+        desktop = page.viewport_size
+        try:
+            for width in (360, 390):
+                page.set_viewport_size({"width": width, "height": 420})
+                sizes = frame.locator("main").evaluate("""el=>{
+                    const doc=document.documentElement,table=el.querySelector('.table-scroll');
+                    return {document_width:doc.clientWidth,document_scroll:doc.scrollWidth,
+                            table_width:table.clientWidth,table_scroll:table.scrollWidth};
+                }""")
+                require(sizes["document_width"] == sizes["document_scroll"]
+                        and sizes["table_width"] == sizes["table_scroll"],
+                        "Mobile native editor overflowed horizontally")
+                stage("mobile-" + str(width), viewport_width=width, viewport_height=420, **sizes)
+        finally:
+            page.set_viewport_size(desktop)
         first, second = rows[:2]
         frame.locator("#search").fill(first["email"])
         require(ids() == [first["user_id"]], "Local email search selected wrong employees")
@@ -489,6 +512,12 @@ def qualify_table(page, frame, rows, plan, fixture, source, browser_codes):
         require(ids() == [item["user_id"] for item in sorted(rows, key=lambda item: item["name"])],
                 "Name sorting differs from the fixture employee order")
         original = {item["user_id"]: values(item["user_id"]) for item in rows}
+        if first["budget_usd"] is not None:
+            equivalent = format(Decimal(first["budget_usd"]), "f")
+            equivalent += "0" if "." in equivalent else ".0"
+            row(first["user_id"]).locator('[data-field="budget_usd"]').fill(equivalent.replace(".", ","))
+            expect(frame.locator("#apply")).to_be_disabled()
+            row(first["user_id"]).locator('[data-field="budget_usd"]').fill(first["budget_usd"])
         fill_plan(frame, plan)
         draft = {item["user_id"]: values(item["user_id"]) for item in rows}
         require(all(draft[change["user_id"]] != original[change["user_id"]] for change in plan["changes"]),
@@ -500,6 +529,8 @@ def qualify_table(page, frame, rows, plan, fixture, source, browser_codes):
         require(ids() == [first["user_id"]] and values(second["user_id"]) == draft[second["user_id"]],
                 "Filtering discarded a hidden employee draft")
         expect(frame.locator("#changed-count")).to_contain_text(str(len(plan["changes"])))
+        expected_hidden = sum(change["user_id"] != first["user_id"] for change in plan["changes"])
+        expect(review_plan(frame)).to_contain_text(f"скрыто фильтрами: {expected_hidden}")
         clear_filters()
         frame.locator('[data-sort="remaining"]').click()
         require(all(values(uid) == value for uid, value in draft.items()), "Sorting discarded an employee draft")
@@ -625,11 +656,24 @@ def submit_plan(page, frame, plan, base, output, label, *, approve, source=None,
         try: write_json(output / (label + "-editor-diagnostic.json"), diagnostics)
         except Exception: pass  # Diagnostics cannot replace the original proof failure.
     observe("before_fill")
-    fill_plan(frame, plan)
+    entered = {}
+    for change in plan["changes"]:
+        uid = change["user_id"]
+        entered[uid] = change["budget_usd"].replace(".", ",")
+        frame.locator('tr[data-employee-id="' + uid + '"] [data-field="budget_usd"]').fill(entered[uid])
     observe("after_fill")
     expect(review_plan(frame)).to_contain_text("→")
     preview_images = capture_editor(page, frame, output, label + "-preview", source)
-    frame.get_by_role("button", name="Применить изменения", exact=True).click()
+    desktop = page.viewport_size
+    apply_button = frame.get_by_role("button", name="Применить изменения", exact=True)
+    if not approve:
+        page.set_viewport_size({"width": 390, "height": 420})
+        apply_button.scroll_into_view_if_needed()
+        apply_button.focus()
+        expect(apply_button).to_be_focused()
+        page.keyboard.press("Enter")
+    else:
+        apply_button.click()
     observe("after_click")
     prompt = page.get_by_role("dialog", name="Confirm Prompt from Embed", exact=True)
     try: expect(prompt).to_be_visible()
@@ -640,6 +684,31 @@ def submit_plan(page, frame, plan, base, output, label, *, approve, source=None,
     for change in plan["changes"]:
         expect(prompt).to_contain_text(change["expected_revision"])
     embed_images = capture_editor(page, frame, output, label + "-embed-confirm", source, dialog=prompt)
+    embed_canceled = False
+    if not approve:
+        posts = []
+        def observe_cancel(request):
+            if request.method == "POST" and urlsplit(request.url).path == "/api/chat/completions":
+                posts.append(request)
+        page.on("request", observe_cancel)
+        try:
+            cancel = prompt.get_by_role("button", name="Cancel", exact=True)
+            cancel.scroll_into_view_if_needed()
+            cancel.focus()
+            expect(cancel).to_be_focused()
+            page.keyboard.press("Enter")
+            expect(prompt).not_to_be_visible()
+            expect(frame.locator("#apply")).to_be_disabled()
+            for change in plan["changes"]:
+                expect(frame.locator('tr[data-employee-id="' + change["user_id"] + '"] [data-field="budget_usd"]')).to_have_value(entered[change["user_id"]])
+            require(not posts, "Canceled native embed confirmation submitted a completion")
+            embed_canceled = True
+        finally:
+            page.remove_listener("request", observe_cancel)
+            page.set_viewport_size(desktop)
+        frame.locator("#retry-apply").click()
+        expect(prompt).to_be_visible()
+        expect(prompt).to_contain_text("employee_budget_plan")
     with page.expect_response(lambda r: urlsplit(r.url).path == "/api/chat/completions" and r.request.method == "POST",
                               timeout=45_000) as pending:
         prompt.get_by_role("button", name="Confirm", exact=True).click()
@@ -655,6 +724,7 @@ def submit_plan(page, frame, plan, base, output, label, *, approve, source=None,
     write_json(output / (label + "-submitted-plan.json"), {"model": sent["model"], "assistant_id": sent["id"],
         "chat_id": chat_id, "parent_user_id": sent["user_message"]["id"], "text": text,
         "native_embed_confirmation": True, "native_server_confirmation": approve,
+        "native_embed_cancellation_retained_drafts_and_retry": embed_canceled,
         "server_diff_expected": expected_diff, "server_diff_visible": server_text,
         "images": {"preview": preview_images, "embed_confirmation": embed_images, "server_confirmation": server_images}})
     return sent, chat_id, text
@@ -812,6 +882,7 @@ def main():
     parser.add_argument("--env-file", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--monthly", action="store_true", help="Finite GUI product view on the existing admin scenario")
+    parser.add_argument("--save-benchmark", action="store_true")
     args = parser.parse_args()
     target = urlsplit(args.base_url)
     require(target.scheme == "http" and target.port == 8080 and target.path in ("", "/")
@@ -824,6 +895,9 @@ def main():
     handoff = json.loads(args.admin_accounts.read_text(encoding="utf-8"))
     require(handoff.get("schema") == 1 and handoff.get("model_id") == "goal584-budget-admin",
             "Expected the native disposable admin preset handoff")
+    if args.save_benchmark:
+        from admin_save_benchmark import run
+        return run(args, handoff)
     admin = handoff["admin"]
     model_id = handoff["model_id"]
     staff = json.loads(args.accounts.read_text(encoding="utf-8"))["users"]
@@ -880,6 +954,7 @@ def main():
         require(staff_projection(before, staff_ids) == staff_projection(after_cancel, staff_ids),
                 "Canceled server confirmation changed native employee caps/spend/reset/identity")
         require(same_editor_state(rows, cancel_rows), "Canceled form no longer shows actual unchanged employee state")
+        expect(frame.locator('[data-save-status="unchanged"]')).to_have_count(len(plan["changes"]))
         retry = planned_changes(cancel_rows, staff_ids, first_budget=initial_cap)
         require(retry == plan, "Canceled plan unexpectedly changed its original values/revisions")
         sent_apply, apply_chat, apply_text = submit_plan(page, frame, retry, args.base_url, args.output, "admin-applied", approve=True,
@@ -888,6 +963,7 @@ def main():
             apply_text, args.output, "admin-applied", status="Изменения применены.")
         after_apply = fixture.snapshot()
         verify_saved(before, after_apply, saved_rows, staff_ids, first_budget=initial_cap)
+        expect(saved_frame.locator('[data-save-status="matched"]')).to_have_count(len(retry["changes"]))
         employee_contexts = [login(browser, args.base_url, staff[0]), seed_session]
         if args.monthly:
             receipt["monthly_reads"] = {"after_apply": monthly_readback(seed_session[1], seed_session[2],
@@ -966,6 +1042,7 @@ def main():
             admin["id"], model_id, recovery_text, args.output, "admin-recovered", status="Изменения применены.")
         after_recovery = fixture.snapshot()
         verify_saved(after_quota, after_recovery, recovered_rows, staff_ids, first_budget=recovery_cap)
+        expect(recovered_frame.locator('[data-save-status="matched"]')).to_have_count(len(recovery["changes"]))
         _, employee_page, employee_token = employee_contexts[0]
         employee_page.goto(args.base_url + "/c/" + staff_chat, wait_until="domcontentloaded")
         staff_usage_active = True

@@ -6,6 +6,8 @@ checks do not establish tool activation, model selection or browser acceptance.
 
 import asyncio
 import copy
+from dataclasses import replace
+from decimal import Decimal
 import inspect
 import json
 import sys
@@ -56,6 +58,37 @@ def test_monthly_tool_reuses_real_owner_and_projects_only_self_budget(tool):
     for name in ("my_budget", "current_chat_cost"):
         parameters = inspect.signature(getattr(tool.tools, name)).parameters
         assert all(name.startswith("__") for name in parameters)
+
+
+def test_monthly_tool_revoked_model_keeps_common_total_and_explicit_unknown_period(tool):
+    native = tool.native
+    native.check_access.side_effect = Exception("Model not found")
+    initial = native.states[ACTOR]
+    archived = replace(initial.models[0], allowed=False, spend=Decimal("12"), budget_reset_at=None)
+    native.states[ACTOR] = replace(initial, max_budget=Decimal("20"), spend=Decimal("12"), models=(archived,))
+    data = json.loads(asyncio.run(tool.tools.my_budget(**tool.args)))
+    assert data["status"] == "available" and data["ready"] is False and data["code"] == "no_allowed_models"
+    assert (data["budget_usd"], data["spend_usd"], data["remaining_usd"]) == ("20", "12", "8")
+    assert data["models"][0]["spend_usd"] == "12"
+    assert data["models"][0]["period_known"] is False and data["models"][0]["budget_reset_at"] is None
+
+
+def test_monthly_tool_regrant_preserves_known_history(tool):
+    native = tool.native
+    initial = native.states[ACTOR]
+    model = replace(initial.models[0], spend=Decimal("12"))
+    native.states[ACTOR] = replace(initial, max_budget=Decimal("20"), spend=Decimal("12"),
+                                  models=(replace(model, allowed=False),))
+    native.check_access.side_effect = Exception("Model not found")
+    before = json.loads(asyncio.run(tool.tools.my_budget(**tool.args)))
+    native.states[ACTOR] = replace(native.states[ACTOR], models=(model,))
+    native.check_access.side_effect = None
+    after = json.loads(asyncio.run(tool.tools.my_budget(**tool.args)))
+    assert before["ready"] is False and before["code"] == "no_allowed_models"
+    assert after["ready"] is True and after["code"] is None
+    assert (before["spend_usd"], before["remaining_usd"]) == (after["spend_usd"], after["remaining_usd"]) == ("12", "8")
+    assert before["models"][0]["spend_usd"] == after["models"][0]["spend_usd"] == "12"
+    assert before["models"][0]["budget_reset_at"] == after["models"][0]["budget_reset_at"] == RESET
 
 
 def test_missing_foreign_auxiliary_and_unverified_contexts_do_not_read(tool):
