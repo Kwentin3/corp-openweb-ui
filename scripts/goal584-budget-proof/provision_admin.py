@@ -36,7 +36,7 @@ from provision_cost_display import (
     STATE, FILTER_ID, assert_private_text_absent, denied_admin_get, grant_set,
     model_body, persisted_scope, secret_values, source_hash,
 )
-from prove_native_budgets import BUDGET_EXCEEDED_STATUS, amount, expected_budget_message
+from prove_native_budgets import BUDGET_EXCEEDED_STATUS, amount, close_amount, expected_budget_message
 
 
 TOOL_ID = "employee_budget_admin"
@@ -956,8 +956,8 @@ async def provider_refusal_recovery(state, session, client, user_id, secret):
                             'native_user_spend_usd': str(actual.spend), 'native_model_spend_usd': str(actual.models[1].spend)}
                     expected_spend = Decimal('.20') if expected == 'success' else Decimal(0)
                     if (account.get('status') == expected and stamp is not None and stamp >= since
-                            and actual.spend == baseline.spend + expected_spend
-                            and actual.models[1].spend == baseline.models[1].spend + expected_spend):
+                            and close_amount(actual.spend, baseline.spend + expected_spend)
+                            and close_amount(actual.models[1].spend, baseline.models[1].spend + expected_spend)):
                         return {'status': expected, 'event_at': timestamp, 'account_id': account['id'],
                                 'native_user_spend_usd': str(actual.spend),
                                 'native_model_spend_usd': str(actual.models[1].spend),

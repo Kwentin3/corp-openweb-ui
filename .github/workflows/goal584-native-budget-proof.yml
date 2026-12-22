@@ -722,6 +722,7 @@ jobs:
             --env-file "$PROOF_ENV_FILE" --output "$PROOF_OUTPUT_DIR/costs"
 
       - name: Install the native admin Tool and its private model preset
+        id: gui_admin_setup
         if: env.STREAM_COMPONENT_ONLY != 'true' || (inputs.acceptance == 'gui-product' || inputs.acceptance == 'gui-tail')
         shell: bash
         run: |
@@ -1085,7 +1086,7 @@ jobs:
             --receipt /proof-private/model-expansion.safe.json > "$PROOF_OUTPUT_DIR/admin/model-expansion.json"
 
       - name: Continue the same ordinary chat after the native calendar reset
-        if: inputs.acceptance == 'gui-tail'
+        if: ${{ !cancelled() && inputs.acceptance == 'gui-tail' && steps.gui_admin_setup.outcome == 'success' }}
         timeout-minutes: 8
         shell: bash
         run: |
