@@ -8,7 +8,8 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
-from prove_admin_browser import (INTENT, SERVER_TITLE, acknowledgement, admin_login, diff_lines, fill_plan,
+from prove_admin_browser import (INTENT, SERVER_TITLE, acknowledgement, admin_editor_diagnostic, admin_login,
+                                 capture_editor, diff_lines, fill_plan, observe_admin_browser, review_plan,
                                  staff_projection, wait_editor)
 from prove_webui_browser import Fixture, require, safe_failure, text_content, write_json
 
@@ -27,14 +28,34 @@ def snapshot(fixture, label):
     return observed
 
 
-def apply(page, frame, plan, args, token, handoff, label, *, partial=False):
+def apply(page, frame, plan, args, token, handoff, label, source, browser_codes, *, partial=False):
     base, admin_id, model_id = args.base_url, handoff["admin"]["id"], handoff["model_id"]
     expected_diff = diff_lines(json.loads(frame.locator("#budget-data").text_content()), plan)
     text = json.dumps(plan, ensure_ascii=False, separators=(",", ":"))
+    diagnostics = []
+    def observe(stage):
+        try:
+            details = admin_editor_diagnostic(page, frame, source, browser_codes)
+        except Exception:
+            details = {"capture_unavailable": True}
+        diagnostics.append({"stage": stage, **details})
+        write_json(args.output / ("benchmark-" + label + "-diagnostic.json"), diagnostics)
+
+    observe("before_fill")
     fill_plan(frame, plan)
-    frame.get_by_role("button", name="Применить изменения", exact=True).click()
+    expect(review_plan(frame)).to_contain_text("→")
+    apply_button = frame.get_by_role("button", name="Применить изменения", exact=True)
+    expect(apply_button).to_be_enabled()
+    observe("after_fill")
+    capture_editor(page, frame, args.output, "benchmark-" + label + "-preview", source)
+    apply_button.click()
+    observe("after_click")
     prompt = page.get_by_role("dialog", name="Confirm Prompt from Embed", exact=True)
-    expect(prompt).to_be_visible()
+    try:
+        expect(prompt).to_be_visible()
+    except Exception:
+        observe("missing_embed_confirmation")
+        raise
     with page.expect_response(lambda response: urlsplit(response.url).path == "/api/chat/completions"
                               and response.request.method == "POST", timeout=45_000) as pending:
         prompt.get_by_role("button", name="Confirm", exact=True).click()
@@ -52,7 +73,7 @@ def apply(page, frame, plan, args, token, handoff, label, *, partial=False):
     visible = iframe.content_frame
     expect(visible.locator('main[data-budget-editor="v1"]')).to_be_visible(timeout=90_000)
     elapsed = time.perf_counter() - started
-    frame, rows, _ = wait_editor(page, base, token, chat_id, sent, admin_id, model_id, text, args.output,
+    frame, rows, proof = wait_editor(page, base, token, chat_id, sent, admin_id, model_id, text, args.output,
         "benchmark-" + label, status="Изменения не завершены" if partial else "Изменения применены.", expected_count=41)
     counts = json.loads(frame.locator("#admin-save-benchmark").text_content())
     expected_writes = 2 if partial else len(plan["changes"])
@@ -64,7 +85,7 @@ def apply(page, frame, plan, args, token, handoff, label, *, partial=False):
                 "Per-employee browser result differs from the confirmed native caps")
     observation = {"submitted_changes": len(plan["changes"]), "visible_seconds_after_confirmation": elapsed,
                    **counts, "row_result_available": bool(statuses), "row_result_statuses": statuses}
-    return frame, rows, observation
+    return frame, rows, proof["diagnostic_source"], observation
 
 
 def verify_observation(before, after, rows, plan, *, partial=False):
@@ -93,6 +114,7 @@ def run(args, handoff):
             browser = playwright.chromium.launch(channel="chrome", headless=True)
             try:
                 page, token = admin_login(browser, args.base_url, handoff["admin"])
+                browser_codes = observe_admin_browser(page)
                 page.locator('button[id^="model-selector-"][aria-haspopup="listbox"]').first.click()
                 page.locator('button[data-value="' + handoff["model_id"] + '"]').click()
                 page.locator("#chat-input").fill(INTENT)
@@ -100,8 +122,9 @@ def run(args, handoff):
                                           and response.request.method == "POST") as pending:
                     page.locator("#send-message-button").click()
                 sent, chat_id = acknowledgement(pending.value)
-                frame, rows, _ = wait_editor(page, args.base_url, token, chat_id, sent, handoff["admin"]["id"],
+                frame, rows, opened = wait_editor(page, args.base_url, token, chat_id, sent, handoff["admin"]["id"],
                     handoff["model_id"], INTENT, args.output, "benchmark-open", expected_count=41)
+                source = opened["diagnostic_source"]
                 ids = [row["user_id"] for row in rows if row["name"].startswith("Benchmark employee ")][:5]
                 require(len(ids) == 5, "Benchmark employees were not independently created")
                 for label, selected, amounts in (("one", ids[:1], ["21"]),
@@ -113,7 +136,8 @@ def run(args, handoff):
                         {"user_id": uid, "expected_revision": current[uid]["revision"], "budget_usd": amount}
                         for uid, amount in zip(selected, amounts)]}
                     partial = label == "partial"
-                    frame, rows, observation = apply(page, frame, plan, args, token, handoff, label, partial=partial)
+                    frame, rows, source, observation = apply(page, frame, plan, args, token, handoff, label, source,
+                        browser_codes, partial=partial)
                     after = snapshot(fixture, label)
                     verify_observation(before, after, rows, plan, partial=partial)
                     receipt["measurements"][label] = observation
