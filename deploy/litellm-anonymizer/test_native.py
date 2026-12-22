@@ -541,7 +541,7 @@ async def _saved_key_origin_state(monkeypatch, *, public=True, schema=None):
             "metadata": {"schema_roles": {"research": role}}}
     await guardrail.async_pre_call_hook(auth, DualCache(), data, "acompletion")
     state = data["litellm_logging_obj"]._corp_anonymizer_request
-    state.session.token("query", "ORG")
+    state.session.token("query", "PER")
     marker = state.session.token("Иванов", "PER")
     return guardrail, state, marker
 
@@ -595,8 +595,8 @@ def test_public_schema_skips_only_bound_fields_and_never_teaches_session_static_
         assert COMPANY not in changed["texts"][0] and PERSON not in changed["texts"][0]
         assert len(session.inventory()) == 2
         # A real sensitive value may have the spelling of a public key/enum.
-        session.token("query", "ORG")
-        session.token("Set", "ORG")
+        session.token("query", "PER")
+        session.token("Set", "PER")
         homonyms = await guardrail.apply_guardrail({"texts": ["query Set"], "tools": [schema]}, data, "request")
         assert homonyms["tools"] == [schema]
         assert "query" not in homonyms["texts"][0] and "Set" not in homonyms["texts"][0]
@@ -663,7 +663,7 @@ def test_saved_tool_key_origin_never_promotes_caller_or_unknown_data(monkeypatch
             raw_text = json.dumps(raw)
             served = guardrail._arguments(raw_text, state, name=name)
             guardrail._record_protocol(state, "unsafe", name, raw_text)
-            protected = {"query": state.session.token("query", "ORG")}
+            protected = {"query": state.session.token("query", "PER")}
             assert protected["query"] != "query"
             assert state.scope["operations"][name]["operation"] == "research_search"
             assert json.loads(served) == raw

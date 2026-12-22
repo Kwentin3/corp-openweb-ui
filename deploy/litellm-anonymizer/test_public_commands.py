@@ -406,7 +406,12 @@ def test_native_formfield_selector_is_control_only_in_the_valid_signed_http_comm
     ordinary_text = {"commands": [{"command": "set", "path": "/formfield[38]",
                                     "props": {"text": "/formfield[11]"}}]}
     masked = json.loads(guard._arguments(json.dumps(ordinary_text), state, name="apply_office_batch"))
+    assert masked["commands"][0]["props"]["text"] == "/formfield[11]"
+    # A confirmed private literal at the same boundary still requires masking.
+    state.session.token("/formfield[11", "PERSON")
+    masked = json.loads(guard._arguments(json.dumps(ordinary_text), state, name="apply_office_batch"))
     assert masked["commands"][0]["props"]["text"] != "/formfield[11]"
+    assert json.loads(guard._arguments(encoded, state, name="apply_office_batch")) == value
     for path in ("/body/p[1]", "/formfield[0]", "/formfield[01]", "/formfield[11]/Иванов"):
         state.session.token(path, "ORG")
         changed = copy.deepcopy(value); changed["commands"][0]["path"] = path
@@ -461,10 +466,12 @@ def test_typed_docx_body_qname_only_preserves_data_and_saved_replay():
     changed = copy.deepcopy(expected); changed["commands"][0]["xpath"] = changed["commands"][0]["xpath"].replace("p[1]", "p[2]")
     with pytest.raises(ContextUnavailable, match="изменены"):
         state.session.replay_arguments("body-call", "apply_office_batch", json.dumps(changed))
-    # Already public spelling stays public; old raw-source admission is not widened.
+    # Public structural spelling is allowed; the actual private person is not.
     assert json.loads(guard._arguments(json.dumps(expected), state, name="apply_office_batch")) == expected
+    private = copy.deepcopy(expected)
+    private["commands"][0]["xml"] = xml.replace(person, "Иванов")
     with pytest.raises(ContextUnavailable, match="исходное"):
-        guard._record_protocol(state, "unqualified-raw", "apply_office_batch", json.dumps(expected))
+        guard._record_protocol(state, "unqualified-raw", "apply_office_batch", json.dumps(private))
     for label in ("extra-command", "extra-root", "other-qname", "other-position", "marked-index"):
         bad = copy.deepcopy(arguments); item = bad["commands"][0]
         if label == "extra-command": item["extra"] = body

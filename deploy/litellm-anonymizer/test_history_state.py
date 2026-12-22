@@ -232,7 +232,8 @@ def test_open_office_skill_reaches_only_local_execution_and_replays_masked(monke
         await guard.async_pre_call_hook(auth, DualCache(), data, call_type)
         try:
             state = data["litellm_logging_obj"]._corp_anonymizer_request
-            marker = state.token("word", "ORG")
+            # Seed a private-name collision with the actual installed guide selector.
+            marker = state.token("word", "PERSON")
             raw = json.dumps({"skill": "word", **optional}, separators=(",", ":"))
             served = guard._arguments(raw, state, name=name)
             if api == "responses":
@@ -363,9 +364,10 @@ def test_native_saved_call_projection_preserves_opaque_and_response_store_contra
             await guardrail.async_pre_call_hook(auth, DualCache(), data,
                 "acompletion" if api == "chat" else "aresponses")
             state = owner._corp_anonymizer_request
-            for word in ("File ID", "DOCX", "ID"):
-                state.session.token(word, "ORG")
-            raw = '{\n "tasks": [{"prompt":"Return DOCX using File ID; keep ID."}]\n}'
+            for value, entity in (("Alice Teston", "PERSON"), ("Teston", "PERSON"),
+                                  ("contact@example.test", "EMAIL_ADDRESS")):
+                state.session.token(value, entity)
+            raw = '{\n "tasks": [{"prompt":"Return DOCX using File ID for Alice Teston; keep Teston and contact@example.test."}]\n}'
             opaque = ({"choices": [{"message": {"role": "assistant", "thinking_blocks": [{"type": "thinking",
                 "thinking": "Previously protected reasoning.", "signature": "synthetic-native-signature"}]}}]}
                 if api == "chat" else {"output": [{"type": "reasoning", "id": "rs-test", "summary": [],
@@ -381,7 +383,11 @@ def test_native_saved_call_projection_preserves_opaque_and_response_store_contra
                 return
             guardrail._record_protocol(state, "call", "native_task", raw)
             chosen = next(iter(state.session.raw_calls.values()))["raw_arguments"]
-            assert chosen != raw and "File ID" not in chosen and "DOCX" not in chosen
+            assert chosen != raw and all(value not in chosen for value in (
+                "Alice Teston", "Teston", "contact@example.test"))
+            prompt = json.loads(chosen)["tasks"][0]["prompt"]
+            assert state.session.restore(prompt) == json.loads(raw)["tasks"][0]["prompt"]
+            assert "DOCX" in prompt and "File ID" in prompt
             assert state.protocol_calls["call"] == {"name": "native_task", "arguments_sha256": digest(json.loads(chosen))}
             guardrail._record_protocol(state, "call", "native_task", raw)  # Repeated native done event.
             cold = Session(SECRET.encode(), scope["actor_id"], scope["context_id"])
@@ -410,12 +416,13 @@ def test_complete_snapshot_at_guardrail_boundary_preserves_context_or_refuses_be
         first = {"call_id": "first", "model": "test", "chat_id": root, "message_id": "answer-1"}
         last = {**first, "call_id": "last", "message_id": "answer-2"}
         source = Session(SECRET.encode(), actor, root)
-        person = source.token("Иван Петров", "PER")
+        person = source.token("Анна Смирнова", "PER")
         raw = '{\n  "query": "' + person + '"\n}'
-        served = json.dumps({"query": "Иван Петров"}, ensure_ascii=False)
+        served = json.dumps({"query": "Анна Смирнова"}, ensure_ascii=False)
         source.record_call(first, "old-call", "research", raw, served)
         stale = source.checkpoint(first)
-        company = source.token('ООО "Ромашка"', "ORG")
+        # Legacy company markers remain restorable without masking public repeats.
+        company = source.token('ООО "Сосна"', "ORG")
         legal = source.token("ПАО «Северный Ветер»", "ORG")
         checkpoint = source.checkpoint(last)
         scope.update(chat_id=root, message_id="answer-3", call_id="current", model="test",
@@ -425,7 +432,7 @@ def test_complete_snapshot_at_guardrail_boundary_preserves_context_or_refuses_be
             cached, _ = guardrail.contexts.acquire(actor, root)
             cached.import_checkpoint(checkpoint, last)
             # Same-chat sibling RAM must not enter the active saved snapshot.
-            cached.token("Company from another branch", "ORG")
+            cached.token("Participant from another branch", "PERSON")
             guardrail.contexts.release(actor, root, cached)
         if failure == "missing":
             scope["checkpoints"] = []
@@ -443,12 +450,13 @@ def test_complete_snapshot_at_guardrail_boundary_preserves_context_or_refuses_be
             get_instance_fn("provenance.anonymizer_opaque_bindings", config_file_path=config), raising=False)
         owner = request_owner()
         data = {"model": "test", "litellm_logging_obj": owner, "messages": [
-            {"role": "system", "content": "Keep task priorities. Иван Петров is the supplier."},
-            {"role": "user", "content": 'Contract with ООО "Ромашка". Document: ' + "terms " * 200},
+            {"role": "system", "content": "Keep task priorities. Анна Смирнова is the supplier."},
+            {"role": "user", "content": 'Contract with ООО "Сосна". Document: ' + "terms " * 200},
             {"role": "assistant", "tool_calls": [{"id": "old-call", "type": "function",
                 "function": {"name": "research", "arguments": served}}]},
             {"role": "tool", "tool_call_id": "old-call", "content": json.dumps({
-                "company": 'ООО "Ромашка" pays the supplier.', "title": "Северный Ветер — документы"}, ensure_ascii=False)},
+                "company": 'ООО "Сосна" pays the supplier.',
+                "title": "Северный Ветер — документы: Иван Петров"}, ensure_ascii=False)},
             {"role": "user", "content": "Continue from the complete history."}], "tools": [schema]}
         before = copy.deepcopy({key: value for key, value in data.items() if key != "litellm_logging_obj"})
         try:
@@ -463,22 +471,28 @@ def test_complete_snapshot_at_guardrail_boundary_preserves_context_or_refuses_be
             assert [message["role"] for message in data["messages"][:-1]] == [message["role"] for message in before["messages"]]
             assert data["messages"][-1] == {"role": "system", "content": MODEL_HINT}
             assert state.session.restore(data["messages"][0]["content"]) == before["messages"][0]["content"]
+            assert "Анна Смирнова" not in json.dumps(data["messages"], ensure_ascii=False)
             assert "Иван Петров" not in json.dumps(data["messages"], ensure_ascii=False)
-            assert "Ромашка" not in json.dumps(data["messages"], ensure_ascii=False)
+            assert 'ООО "Сосна"' in data["messages"][1]["content"]
             assert data["tools"] == before["tools"]
             assert data["messages"][2]["tool_calls"][0]["function"]["arguments"] == raw
             assert "terms " * 200 in data["messages"][1]["content"]
             result = json.loads(data["messages"][3]["content"])
             assert {key: state.session.restore(value) for key, value in result.items()} == json.loads(before["messages"][3]["content"])
-            short = result["title"].removesuffix(" — документы")
-            assert short != legal and state.session.values[short] == "Северный Ветер"
-            assert {person, company, legal, short}.issubset(state.active_inventory)
+            assert result["company"] == 'ООО "Сосна" pays the supplier.'
+            assert result["title"].startswith("Северный Ветер — документы: ")
+            fresh = result["title"].removeprefix("Северный Ветер — документы: ")
+            assert fresh != person and state.session.values[fresh] == "Иван Петров"
+            assert {person, company, legal, fresh}.issubset(state.active_inventory)
             resumed = Session(SECRET.encode(), actor, root)
             complete = state.session.checkpoint(state.checkpoint_producer, inventory=state.active_inventory,
                 sources=state.replay_sources)
             sources = resumed.import_checkpoint(complete, state.checkpoint_producer)
             assert resumed.replay_arguments("old-call", "research", served, sources=sources) == raw
-            assert "Company from another branch" not in resumed.values.values()
+            assert resumed.restore(company) == 'ООО "Сосна"'
+            assert resumed.restore(legal) == "ПАО «Северный Ветер»"
+            assert resumed.restore(fresh) == "Иван Петров"
+            assert "Participant from another branch" not in resumed.values.values()
         finally:
             await guardrail.async_post_call_failure_hook(data, RuntimeError("synthetic cleanup"), auth)
     asyncio.run(run())

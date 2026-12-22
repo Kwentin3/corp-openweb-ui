@@ -405,14 +405,16 @@ def test_native_advisory_is_injected_after_masking_before_the_actual_input_diges
         auth._fixture_anonymizer_scope.update(saved_checkpoint=True, call_id="hint-case",
             model="test", chat_id="native-test-root", message_id="answer")
         session, _ = guardrail.contexts.acquire("native-test-user", "native-test-root")
-        session.token("URL", "ORG")  # Known false positive from prior context.
+        session.token("URL", "ORG")  # Legacy false positive remains restorable.
+        email = "contact@example.test"
+        marker = session.token(email, "EML")
         guardrail.contexts.release("native-test-user", "native-test-root", session)
         data = {"model": "test", "litellm_logging_obj": owner}
         if api == "chat":
             data["messages"] = [{"role": "system", "content": "Priority one: " + PERSON},
-                                {"role": "user", "content": PERSON + " URL"}]
+                                {"role": "user", "content": PERSON + " URL " + email}]
         else:
-            data["input"] = [{"role": "user", "content": PERSON + " URL"}]
+            data["input"] = [{"role": "user", "content": PERSON + " URL " + email}]
             if api == "responses":
                 data["instructions"] = "Priority one: " + PERSON
         try:
@@ -424,7 +426,8 @@ def test_native_advisory_is_injected_after_masking_before_the_actual_input_diges
             assert PERSON not in visible
             messages = data["messages" if api == "chat" else "input"]
             user = next(message for message in messages if message.get("role") == "user")
-            assert "URL" not in str(user["content"]) and "[[ORG:" in str(user["content"])
+            assert "URL" in str(user["content"])
+            assert email not in str(user["content"]) and marker in str(user["content"])
             if api == "responses-empty":
                 assert data["instructions"] == MODEL_HINT
             elif api == "responses":
@@ -647,7 +650,7 @@ def test_saved_search_row_keys_are_protocol_only_in_the_exact_native_result(api)
         auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
         scope = auth._fixture_anonymizer_scope
         session, _ = guard.contexts.acquire(scope["actor_id"], scope["context_id"])
-        session.token("title", "ORG")  # Statistical false positive in the installed Office guide.
+        session.token("title", "PER")  # Protected exact value with the spelling of a public row key.
         guard.contexts.release(scope["actor_id"], scope["context_id"], session)
         field = "content" if api == "chat" else "output"
         message = ({"role": "tool", "tool_call_id": "search"} if api == "chat"
@@ -690,7 +693,7 @@ def test_signed_search_argument_keys_only_at_native_root(api, name):
         scope = auth._fixture_anonymizer_scope
         scope["protocol_calls"] = {"search": {"name": name}}
         session, _ = guard.contexts.acquire(scope["actor_id"], scope["context_id"])
-        session.token("query", "ORG")
+        session.token("query", "PER")
         guard.contexts.release(scope["actor_id"], scope["context_id"], session)
         tools = []
         if name == "search_web":  # Historical search with web tools now disabled.
@@ -777,7 +780,7 @@ def test_task_result_enum_and_counts_require_the_bound_native_result(monkeypatch
             schema_roles={"create_tasks": {"name": True, "public_schema": True,
                 "schema_digest": fixture_auth.anonymizer_tool_digest(tool)}})
         session, _ = guardrail.contexts.acquire(scope["actor_id"], scope["context_id"])
-        private = session.token("pending", "ORG")
+        private = session.token("pending", "PER")
         guardrail.contexts.release(scope["actor_id"], scope["context_id"], session)
         summary = {"total": 1, "pending": 1, "in_progress": 0, "completed": 0}
         result = json.dumps({"tasks": [{"status": "pending", "content": PERSON, "note": "pending"}], "summary": summary})
@@ -815,7 +818,7 @@ def test_native_tool_output_json_keys_are_data_without_new_public_authority(api,
             auth.request_route = "/v1/responses"
         scope = auth._fixture_anonymizer_scope
         session, _ = guard.contexts.acquire(scope["actor_id"], scope["context_id"])
-        marker = session.token("issues", "ORG")
+        marker = session.token("issues", "PER")
         guard.contexts.release(scope["actor_id"], scope["context_id"], session)
         payload = {"count": 1, "issues": [{"code": "example", "message": COMPANY, PERSON: [{'quoted\\\\key\\n' + COMPANY: "issues"}, 7]}],
                    "last": "ordinary"}
@@ -868,7 +871,7 @@ def test_same_json_key_in_native_function_arguments_stays_immutable(api):
         auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
         scope = auth._fixture_anonymizer_scope
         session, _ = guard.contexts.acquire(scope["actor_id"], scope["context_id"])
-        session.token("issues", "ORG")
+        session.token("issues", "PER")
         guard.contexts.release(scope["actor_id"], scope["context_id"], session)
         function = {"name": "inspect_office_document", "arguments": '{"count":1,"issues":[]}'}
         message = ({"role": "assistant", "tool_calls": [{"type": "function", "id": "inspect", "function": function}]}
@@ -1146,13 +1149,13 @@ def test_known_derived_person_spelling_in_new_source_gets_exact_base_not_previou
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("value", [KNOWN_INN, int(KNOWN_INN), COMPANY])
+@pytest.mark.parametrize("value", [KNOWN_INN, int(KNOWN_INN), PERSON, COMPANY])
 def test_known_json_scalar_result_has_no_ancestor_or_caller_context_exemption(value):
     async def run():
         guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
         first = {"litellm_logging_obj": request_owner()}
         bind_component_context(guardrail, first)
-        await guardrail.apply_guardrail(inputs={"texts": ["ИНН: " + KNOWN_INN, COMPANY]},
+        await guardrail.apply_guardrail(inputs={"texts": ["ИНН: " + KNOWN_INN, PERSON, COMPANY]},
                                         request_data=first, input_type="request")
         _release(first)
         async def miss(texts, *, ad_hoc_recognizers=(), context=(), source_kind="text"):
@@ -1165,7 +1168,10 @@ def test_known_json_scalar_result_has_no_ancestor_or_caller_context_exemption(va
         auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
         await guardrail.async_pre_call_hook(auth, DualCache(), data, "acompletion")
         rewritten = json.loads(data["messages"][0]["content"])
-        assert MARKER.fullmatch(rewritten)
+        if value == COMPANY:
+            assert rewritten == COMPANY  # Legacy organization mappings do not mask new source text.
+        else:
+            assert MARKER.fullmatch(rewritten)
         assert data["litellm_logging_obj"]._corp_anonymizer_request.restore(rewritten) == str(value)
         _release(data)
     asyncio.run(run())

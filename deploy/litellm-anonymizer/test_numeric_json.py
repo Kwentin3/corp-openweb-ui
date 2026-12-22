@@ -121,7 +121,6 @@ class NumericJsonBoundaryTest(unittest.IsolatedAsyncioTestCase):
         company, phone = '\u041e\u041e\u041e "\u0420\u043e\u043c\u0430\u0448\u043a\u0430"', '+7 (495) 123-45-67'
         first = company + " / " + phone
         self.detected[(first, ("party",))] = [
-            {"start": 0, "end": len(company), "entity_type": "ORGANIZATION", "score": 1.0},
             {"start": len(company) + 3, "end": len(first), "entity_type": "PHONE_NUMBER", "score": 1.0},
         ]
         self.sensitive(1234567890, ["inn"])
@@ -129,7 +128,7 @@ class NumericJsonBoundaryTest(unittest.IsolatedAsyncioTestCase):
             "inn": 1234567890, "order_id": 1234567890, "amount": 60_000, "active": True, "optional": None}
         _, text = await self.mask(value)
         hidden = json.loads(text)
-        self.assertNotIn(company, hidden["xml"])
+        self.assertIn(company, hidden["xml"])
         self.assertNotIn(phone, hidden["xml"])
         self.assertTrue(hidden["xml"].startswith("<w:t>"))
         self.assertTrue(hidden["xml"].endswith("</w:t>"))
@@ -144,14 +143,14 @@ class NumericJsonBoundaryTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_same_pass_closes_percent_encoded_uri_through_existing_url_owner(self):
         from urllib.parse import quote
-        company = '\u041e\u041e\u041e "\u0420\u043e\u043c\u0430\u0448\u043a\u0430"'
-        self.detected[(company, ("party",))] = [
-            {"start": 0, "end": len(company), "entity_type": "ORGANIZATION", "score": 1.0}]
-        value = {"party": company, "url": "https://example.org/source/" + quote(company)}
+        person = "Иван Петров"
+        self.detected[(person, ("party",))] = [
+            {"start": 0, "end": len(person), "entity_type": "PERSON", "score": 1.0}]
+        value = {"party": person, "url": "https://example.org/source/" + quote(person)}
         _, text = await self.mask(value)
         hidden = json.loads(text)
         self.assertIsNotNone(MARKER.fullmatch(hidden["url"]))
-        self.assertNotIn(quote(company), hidden["url"])
+        self.assertNotIn(quote(person), hidden["url"])
         self.assertEqual(await self.restore(text), value)
         self.assertEqual(len(self.sent), 3)
 

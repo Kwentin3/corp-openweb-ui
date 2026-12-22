@@ -31,7 +31,8 @@ async def replay(source, current, *, api="chat", known=None, mask_batch=None, gu
         extra_classes={"_RequestState"}, source_path=guard_source)
     guard.server_secret = "synthetic-native-structure-secret-at-least32"
     session = Session(guard.server_secret.encode(), "actor", "root")
-    known = {value: "ORG" for value in ("prompt", "image_urls", "private-added-name")} if known is None else known
+    # Exercise a confirmed private literal colliding with schema vocabulary.
+    known = {value: "PER" for value in ("prompt", "image_urls", "private-added-name")} if known is None else known
     for value, entity in known.items():
         session.token(value, entity)
     async def mask(texts, state, **kwargs):
@@ -112,7 +113,11 @@ def test_description_embedded_keys_are_data_with_full_ordered_content(api):
         known={"name": "PER", person: "PER", company: "ORG"}))
     assert result["description"].startswith(prefix)
     encoded = result["description"][len(prefix):]
-    assert not any(value in encoded for value in (person, company))
+    name_marker, person_marker = session.mask_known("name"), session.mask_known(person)
+    assert name_marker != "name" and person_marker != person
+    assert json.loads(encoded) == [
+        {name_marker: person_marker, person_marker: {company: ["ordinary", {name_marker: company}], "count": 7}},
+        {name_marker: "safe-wave", "description": company}]
     def restore(value):
         if isinstance(value, str):
             return session.restore(value, json_value=True)

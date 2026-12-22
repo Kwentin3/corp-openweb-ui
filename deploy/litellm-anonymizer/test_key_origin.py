@@ -38,9 +38,10 @@ class KeyOriginBoundaryTest(unittest.IsolatedAsyncioTestCase):
         self.sent.append(body)
         # Expose an origin collision through the real wire. Only text is
         # private in this fixture; origin is never inferred from its bytes.
-        known = {value for entry in body.get("ad_hoc_recognizers", []) for value in entry["deny_list"]}
+        known = {value: entry["supported_entity"] for entry in body.get("ad_hoc_recognizers", [])
+                 for value in entry["deny_list"]}
         return httpx.Response(200, json=[
-            [{"start": 0, "end": len(text), "entity_type": "ORGANIZATION", "score": .85}]
+            [{"start": 0, "end": len(text), "entity_type": known.get(text, "PERSON"), "score": .85}]
             if text in known or text in self.private_texts or (text in self.ner_keys and body.get("source_kind") == "json_key")
             or (text == "same_identifier" and body.get("source_kind", "text") == "text") else []
             for text in body["text"]])
@@ -78,8 +79,8 @@ class KeyOriginBoundaryTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_known_private_key_still_fails_closed(self):
         data = self.request()
-        private = "Cedar Components Ltd"
-        data["litellm_logging_obj"]._corp_anonymizer_request.session.token(private, "ORGANIZATION")
+        private = "Серов Виктор Семёнович"
+        data["litellm_logging_obj"]._corp_anonymizer_request.session.token(private, "PERSON")
         with self.assertRaisesRegex(ContextUnavailable, "машинном ключе"):
             await self.guard.apply_guardrail({"texts": [json.dumps({private: "ordinary"})]}, data, "request")
         key_request = next(body for body in self.sent if body.get("source_kind") == "json_key")
@@ -87,7 +88,7 @@ class KeyOriginBoundaryTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_native_schema_keywords_preserve_full_schema_and_scan_all_values(self):
         self.ner_keys = {"maxLength", "minLength", "maxItems", "minItems", "additionalProperties"}
-        private = "Fresh Company Without A Saved Mapping"
+        private = "Серов Виктор Семёнович"
         self.private_texts.add(private)
         parameters = {"type": "object", "properties": {
             "skill": {"type": "string", "maxLength": 64, "minLength": 1,
@@ -120,12 +121,12 @@ class KeyOriginBoundaryTest(unittest.IsolatedAsyncioTestCase):
                         "function": {"name": "ordinary_tool", "parameters": parameters}}]},
                         self.request(), "request")
 
-    async def test_unknown_bare_company_property_is_not_exempted_from_org_ner(self):
-        self.ner_keys.add("Яндекс")
+    async def test_unknown_bare_person_property_is_not_exempted_from_person_ner(self):
+        self.ner_keys.add("Иванов")
         for inputs in (
-            {"texts": [json.dumps({"Яндекс": "ordinary"})]},
+            {"texts": [json.dumps({"Иванов": "ordinary"})]},
             {"tools": [{"type": "function", "function": {"name": "ordinary_tool",
-                "parameters": {"type": "object", "properties": {"Яндекс": {"type": "string"}}}}}]},
+                "parameters": {"type": "object", "properties": {"Иванов": {"type": "string"}}}}}]},
         ):
             with self.subTest(inputs=inputs):
                 with self.assertRaisesRegex(ContextUnavailable, "машинном ключе"):
@@ -165,7 +166,7 @@ class KeyOriginBoundaryTest(unittest.IsolatedAsyncioTestCase):
                     await self.guard.apply_guardrail(inputs, data, "request")
 
     async def test_native_schema_type_enum_is_position_bound_and_invalid_private_types_stop(self):
-        self.private_texts.update({"integer", "Private Company"})
+        self.private_texts.update({"integer", "Иван Петров"})
         for dialect in (None, "http://json-schema.org/draft-07/schema#"):
             with self.subTest(dialect=dialect):
                 parameters = {"type": "object", "properties": {
@@ -180,7 +181,7 @@ class KeyOriginBoundaryTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(actual["properties"]["page"]["type"], "integer")
                 self.assertEqual(actual["properties"]["maybe"]["type"], ["integer", "null"])
                 self.assertTrue(MARKER.fullmatch(actual["properties"]["page"]["default"]))
-        for invalid in ("Private Company", ["integer", "Private Company"]):
+        for invalid in ("Иван Петров", ["integer", "Иван Петров"]):
             with self.subTest(invalid=invalid):
                 with self.assertRaisesRegex(ContextUnavailable, "машинном ключе"):
                     await self.guard.apply_guardrail({"tools": [{"type": "function",
@@ -190,7 +191,7 @@ class KeyOriginBoundaryTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_public_dispatch_value_role_does_not_exempt_foreign_names_or_descriptions(self):
         dispatch = "get_officecli_help"
-        self.private_texts.update({dispatch, "Яндекс"})
+        self.private_texts.update({dispatch, "Иванов"})
         tools = [{"type": "function", "function": {"name": dispatch,
             "description": dispatch, "parameters": {"type": "object", "properties": {}}}}]
         with self.assertRaisesRegex(ContextUnavailable, "машинном ключе"):
@@ -209,7 +210,7 @@ class KeyOriginBoundaryTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(MARKER.fullmatch(actual["description"]))
         with self.assertRaisesRegex(ContextUnavailable, "машинном ключе"):
             await self.guard.apply_guardrail({"tools": [{"type": "function", "function": {
-                "name": "Яндекс", "parameters": {"type": "object"}}}]}, data, "request")
+                "name": "Иванов", "parameters": {"type": "object"}}}]}, data, "request")
 
     async def test_native_prehook_rechecks_header_schema_after_auth_before_ner(self):
         import copy
