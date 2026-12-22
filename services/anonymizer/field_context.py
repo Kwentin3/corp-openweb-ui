@@ -992,6 +992,11 @@ class SignedFieldRecognizer(EntityRecognizer):
         self.morph = morph
         super().__init__(supported_entities=["PERSON", "ORGANIZATION", "LOCATION", "ADDRESS", *[entity for entity, _ in SENSITIVE_TYPES]], supported_language="ru")
 
+    def load(self):
+        from natasha import AddrExtractor
+
+        self.addresses = AddrExtractor(self.morph) if self.morph is not None else None
+
     def analyze(self, text, entities, nlp_artifacts=None):
         results = []
         for field in source_fields(text, self.morph, nlp_artifacts=nlp_artifacts):
@@ -1040,7 +1045,8 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
         super().__init__(0, 0, 0, 0)
 
     def enhance_using_context(self, text, raw_results, nlp_artifacts, recognizers, context=None):
-        morph = next((r.morph for r in recognizers if r.name == "SignedFieldRecognizer"), None)
+        signed = next((r for r in recognizers if r.name == "SignedFieldRecognizer"), None)
+        morph = signed.morph if signed is not None else None
         fields = source_fields(text, morph, nlp_artifacts=nlp_artifacts)
         neural = {"SpacyRecognizer", "SlovnetRecognizer"}
         private_bounds = [(f.start, f.end) for f in fields if f.kind in {"PERSON", "ORGANIZATION", "LOCATION", "SENSITIVE"}]
@@ -1183,6 +1189,17 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                 # initial. The existing native morphology can confirm a new
                 # verbal sentence without rebuilding address-part recognition.
                 if morph is not None:
+                    value = text[result.start:result.end]
+                    # Parse only the already confirmed inline personal address.
+                    # A ready address part followed by a verbal clause supplies
+                    # an endpoint; unrecognized address tails keep their bounds.
+                    if "," in value and any(
+                            f.kind == "LOCATION" and f.header < f.start == result.start and result.end <= f.end
+                            for f in fields):
+                        part_end = max((part.stop for part in signed.addresses(value)), default=0)
+                        clause = re.match(r"[ \t]*,[ \t]*(?P<next>[^\W\d_]+)\b", value[part_end:]) if part_end else None
+                        if clause and morph.parse(clause.group("next"))[0].tag.POS in {"VERB", "INFN"}:
+                            result.end = result.start + part_end
                     for stop in re.finditer(r"\b[А-ЯЁA-Z]\.[ \t]+(?P<next>[А-ЯЁA-Z][а-яёa-z]{2,})", text[result.start:result.end]):
                         if morph.parse(stop.group("next"))[0].tag.POS in {"VERB", "INFN"}:
                             result.end = result.start + stop.start() + 2
