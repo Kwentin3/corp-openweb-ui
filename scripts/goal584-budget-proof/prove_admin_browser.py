@@ -888,8 +888,7 @@ def main():
             apply_text, args.output, "admin-applied", status="Изменения применены.")
         after_apply = fixture.snapshot()
         verify_saved(before, after_apply, saved_rows, staff_ids, first_budget=initial_cap)
-        employee_contexts = [login(browser, args.base_url, staff[0]),
-            seed_session if seed_session is not None else login(browser, args.base_url, staff[1])]
+        employee_contexts = [login(browser, args.base_url, staff[0]), seed_session]
         if args.monthly:
             receipt["monthly_reads"] = {"after_apply": monthly_readback(seed_session[1], seed_session[2],
                 employee_contexts[0][1], employee_contexts[0][2], args.base_url, seed_call, fixture, staff_ids, "monthly-after-apply")}
@@ -905,6 +904,12 @@ def main():
                     (0, 1, "budget_blocked"), (1, 0, "success")]
         staff_chat = None
         for index, (owner, model, outcome) in enumerate(sequence, 1):
+            if owner == 1:
+                # The seed session was used for historical reads and reload.
+                # The independent employee starts with a fresh ordinary login.
+                if employee_contexts[1] is not None:
+                    employee_contexts[1][0].close()
+                employee_contexts[1] = login(browser, args.base_url, staff[1])
             context, employee_page, employee_token = employee_contexts[owner]
             label = "admin-staff-%02d-%s" % (index, outcome)
             role_headers = []
@@ -916,7 +921,7 @@ def main():
                 employee_page.on("request", observe_role)
             try:
                 call = chat(employee_page, args.base_url, employee_token, staff_ids[owner], MODELS[model], outcome,
-                            label, args.output, start_new=owner != 0 or staff_chat is None,
+                            label, args.output, start_new=owner == 0 and staff_chat is None,
                             expected_costs=("0.35", "0.70" if index == 2 else "0.35"))
             finally:
                 if index == 1:
@@ -931,6 +936,9 @@ def main():
                 require(call["chat_id"] == staff_chat, "Model change did not continue the original employee chat")
             call.update(user_id=staff_ids[owner], phase="after_admin_apply")
             remember_submission(call, fixture, label, employee_page, args.base_url, employee_token, staff_ids[owner])
+            if owner == 1:
+                require(call["expected_model_messages"] == [{"role": "user", "content": "Hi"}]
+                        and call["chat_id"] != staff_chat, "Independent employee did not start a fresh chat")
             receipt["calls"].append(call)
         quota_pairs = [(staff_ids[0], MODELS[0]), (staff_ids[0], MODELS[1]), (staff_ids[1], MODELS[0])]
         after_quota, quota_settlement = wait_inference_delta(fixture, after_apply, staff_ids, quota_pairs,

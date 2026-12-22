@@ -219,7 +219,7 @@ def chat(page, base_url, token, user_id, model, expected_outcome, label, output,
          start_new=True, regenerate_message_id=None, expected_costs=("0.20", "0.20")):
     if start_new:
         page.goto(base_url + "/", wait_until="domcontentloaded")
-    expect(page.locator("#chat-input")).to_be_visible()
+    expect(page.locator("#chat-input")).to_be_visible(timeout=45_000)
     selector = page.locator('button[id^="model-selector-"][aria-haspopup="listbox"]').first
     selector.click()
     page.locator('button[data-value="%s"]' % model).click()

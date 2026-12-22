@@ -9,7 +9,7 @@ on:
         description: Existing full acceptance or one finite component/product case
         type: choice
         default: full
-        options: [full, stream-usage, release-config, stream-ledger, file-service, file-service-native, monthly-api, gui-product, release-image]
+        options: [full, stream-usage, release-config, stream-ledger, file-service, file-service-native, monthly-api, gui-product, calendar-reset, release-image]
 
 permissions:
   contents: read
@@ -28,7 +28,7 @@ jobs:
     uses: ./.github/workflows/goal584-budget-release.yml
 
   native-budget-proof:
-    if: inputs.acceptance != 'release-image'
+    if: inputs.acceptance != 'release-image' && inputs.acceptance != 'calendar-reset'
     runs-on: ubuntu-24.04
     env:
       ACCEPTANCE_PROFILE: ${{ inputs.acceptance || 'full' }}
@@ -1542,7 +1542,7 @@ jobs:
           retention-days: 7
 
   native-calendar-reset:
-    if: github.event_name != 'workflow_dispatch' || inputs.acceptance == 'full' || inputs.acceptance == 'gui-product'
+    if: github.event_name != 'workflow_dispatch' || inputs.acceptance == 'full' || inputs.acceptance == 'calendar-reset'
     runs-on: ubuntu-24.04
     # Bound each phase and reserve time for always-cleanup after both startup
     # waits and a timed-out floor helper. Native 5s/60s clocks are unchanged.
