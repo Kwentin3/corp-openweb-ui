@@ -412,9 +412,22 @@ class CorporateAnonymizer(CustomGuardrail):
                 raise
         data["guardrail_to_apply"] = self
         try:
-            result = await unified_guardrail.async_pre_call_hook(
-                user_api_key_dict=user_api_key_dict, cache=cache, data=data, call_type=call_type
-            )
+            metadata = data.get("metadata")
+            temporary_cc_alias = (call_type in ("completion", "acompletion")
+                and isinstance(metadata, dict) and "litellm_metadata" not in data)
+            if temporary_cc_alias:
+                # The native unified hook otherwise creates a second, identity-only
+                # bucket that takes precedence over CC's existing spend metadata.
+                from litellm.llms.base_llm.guardrail_translation.base_translation import BaseTranslation
+                BaseTranslation.merge_user_api_key_metadata_into_request(data, user_api_key_dict)
+                data["litellm_metadata"] = metadata
+            try:
+                result = await unified_guardrail.async_pre_call_hook(
+                    user_api_key_dict=user_api_key_dict, cache=cache, data=data, call_type=call_type
+                )
+            finally:
+                if temporary_cc_alias and data.get("litellm_metadata") is metadata:
+                    data.pop("litellm_metadata")
             self._finish_input(result, state, replay)
             return result
         except BaseException:

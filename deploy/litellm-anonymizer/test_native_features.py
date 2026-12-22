@@ -444,6 +444,34 @@ def test_native_advisory_is_injected_after_masking_before_the_actual_input_diges
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("denied", [False, True])
+def test_native_cc_guardrail_preserves_spend_metadata(denied, monkeypatch):
+    from litellm.litellm_core_utils.core_helpers import get_litellm_metadata_from_kwargs
+
+    async def run():
+        guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="native-test-user"))
+        spend = {"owui_budget": {"category": "personal", "root_chat_id": "native-test-root"}}
+        metadata = {"spend_logs_metadata": spend, "user_api_key_user_id": auth.user_id}
+        data = {"model": "test", "litellm_logging_obj": request_owner(), "metadata": metadata,
+                "messages": [{"role": "user", "content": PERSON}]}
+        try:
+            if denied:
+                monkeypatch.setattr(guardrail, "detect_many", AsyncMock(side_effect=ContextUnavailable("fixed denial")))
+                with pytest.raises(ContextUnavailable):
+                    await guardrail.async_pre_call_hook(auth, DualCache(), data, "acompletion")
+            else:
+                assert await guardrail.async_pre_call_hook(auth, DualCache(), data, "acompletion") is data
+                assert PERSON not in data["messages"][-1]["content"]
+            assert data["metadata"] is metadata
+            assert "litellm_metadata" not in data
+            assert get_litellm_metadata_from_kwargs({"litellm_params": data})["spend_logs_metadata"] is spend
+        finally:
+            _release(data)
+            await guardrail.detector.client.aclose()
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("api", ["chat", "responses"])
 def test_checkpoint_input_digest_uses_native_datetime_projection_without_rewriting_input(api):
     guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
