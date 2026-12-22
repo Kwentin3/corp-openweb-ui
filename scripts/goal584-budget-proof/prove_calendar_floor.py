@@ -43,7 +43,7 @@ HELPERS = {
     "prove_native_budgets.py": "c74d62c2991658d575024708e68b51e1bea1653bee691f58d3536edddaceff4d",
     "prove_gateway_auth.py": "28ada2522a6a2c4023658dde754728725bd1429fbd28360ff272148dd808a701",
     "prove_budget_overlap.py": "f2d5492153444edeb84b8c2b617f2cc77e693823045ca174a54611fbed9fa329",
-    "budget_errors.py": "3bb06ffcaf5e6bda76775b0d28217c791cd2508d7dcb309a7f3141b739e96e39",
+    "budget_errors.py": "3388e25920fef797257c9d5f4a98786fa28fe2e5941d742cdd58f86c5797fa64",
     "pricing_snapshot.py": "f91a0341cc02765bc0b378ec8d78e9364f96fe0bc59ff862e5127fc99d949613",
     "employee_budget_assignment.py": "72b0026c862cc21adabd32a86e134dfc0cbe9ebf7e5b6ca02e7e088689315b70",
     "native_floor_identity.py": "92551c815057db87b4ad133cc462d8e47a9cce719f2436d1d20f7a489a322645",
