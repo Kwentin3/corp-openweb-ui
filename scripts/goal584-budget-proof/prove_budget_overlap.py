@@ -288,8 +288,25 @@ def reconcile(native, state):
 def prepare(native, operator):
     require(not STATE.exists(), 'Overlap preparation requires fresh private state')
     webui = read_private(Path('/proof-private/webui-state.private.json'))
-    old = set(operator['users']) | {operator['operator_user'], webui['admin']['id'], *(u['id'] for u in webui['users']),
+    # Bootstrap reserves two names but provisions only the operator. The
+    # complete gateway run actually creates those users and persists its phase.
+    require(operator.get('stage') in ('bootstrap_complete','run_complete'), 'Unknown prior gateway fixture phase')
+    planned = set(operator['users'])
+    required = {operator['operator_user'], webui['admin']['id'], *(u['id'] for u in webui['users']),
         webui['bootstrap_fixture']['employee']['id'], webui['service_fixture']['payer_id']}
+    if operator['stage']=='run_complete':
+        required.update(planned)
+    if 'migration_fixture' in webui:
+        required.add(webui['migration_fixture']['user_id'])
+    population = native.ok('GET','/user/list',query={'page':1,'page_size':100,'sort_by':'user_id','sort_order':'asc'})
+    rows = population.get('users')
+    require(isinstance(rows,list) and 0<len(rows)<=100 and population.get('total')==len(rows)
+            and population.get('total_pages')==1 and population.get('page')==1
+            and all(isinstance(row,dict) and isinstance(row.get('user_id'),str) and row['user_id'] for row in rows),
+            'Overlap prior native population is incomplete')
+    old = {row['user_id'] for row in rows}
+    require(len(old)==len(rows) and required<=old and (operator['stage']=='run_complete' or not old.intersection(planned)),
+            'Overlap prior native population differs from recorded fixture phase')
     observed = provider()
     from capture_webui_auth import MAX_RECORDS
     require(len(capture())+11<=MAX_RECORDS,'Existing diagnostic has insufficient capacity for bounded overlap phase')
@@ -544,6 +561,14 @@ class Coordinator:
     def run_json(self,command,timeout=60):
         try: result=subprocess.run(command,cwd=ROOT,capture_output=True,timeout=timeout)
         except (OSError,subprocess.SubprocessError): raise ProofError('Overlap subprocess failed or timed out') from None
+        if result.returncode != 0 and len(result.stdout)<=1024*1024:
+            try: failed=json.loads(result.stdout)
+            except (ValueError,UnicodeError): failed=None
+            if (isinstance(failed,dict) and failed.get('schema')==1
+                    and failed.get('proof')=='goal584-two-native-process-budget-overlap'
+                    and failed.get('passed') is False and isinstance(failed.get('failure'),str)
+                    and 0<len(failed['failure'])<=256):
+                raise ProofError(safe(failed)['failure'])
         require(result.returncode==0 and len(result.stdout)<=1024*1024,'Overlap worker command failed')
         try: value=json.loads(result.stdout)
         except (ValueError,UnicodeError): raise ProofError('Overlap worker returned invalid JSON') from None
@@ -589,6 +614,7 @@ class Coordinator:
     def execute(self,receipt):
         receipt['topology']=self.topology()
         try:
+            receipt['stage']='prepare'
             receipt['calibration']=self.invoke(1,'prepare')
             with ThreadPoolExecutor(max_workers=1) as executor:
                 for case in ('key','user'):

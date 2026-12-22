@@ -120,14 +120,15 @@ def worker(phase):
     with native.opener.open("http://provider:8000/__proof/requests", timeout=5) as response:
         require(json.load(response).get("synthetic") is True, "Expected synthetic provider")
     before = snapshot(native, payer)
-    if phase == "exhaust":
+    if phase in ("underfund", "exhaust"):
         spend = before["user"]["spend"]
-        require(Decimal(str(spend)) > 0, "Expected earlier paid GUI messages")
-        native.ok("POST", "/user/update", body={"user_id": payer, "max_budget": spend})
-        after = native.poll("exhausted common cap",
-                            lambda: (current if (current := snapshot(native, payer))["user"]["max_budget"] == spend else None))
+        require(Decimal(str(spend)) > Decimal(".10"), "Expected earlier paid GUI messages")
+        cap = float(Decimal(str(spend)) - Decimal(".10")) if phase == "underfund" else spend
+        native.ok("POST", "/user/update", body={"user_id": payer, "max_budget": cap})
+        after = native.poll("lower common cap",
+                            lambda: (current if (current := snapshot(native, payer))["user"]["max_budget"] == cap else None))
         require(before["keys"] == after["keys"] and before["rows"] == after["rows"]
-                and {**before["user"], "max_budget": spend} == after["user"], "Cap change altered history or period")
+                and {**before["user"], "max_budget": cap} == after["user"], "Cap change altered history or period")
     elif phase == "reset":
         boundary = timestamp(before["user"]["budget_reset_at"])
         require(boundary.day == 1 and (boundary.hour, boundary.minute, boundary.second) == (0, 0, 0),
@@ -220,8 +221,15 @@ def browser(args):
             expect(page.locator("#chat-input")).to_be_visible()
             stored = read_chat(page, token)
             old_cost = sum((STAFF_CALL_COST for call in earlier if call["outcome"] == "success"), Decimal(0))
-            outcome["exhausted"] = native("exhaust")
-            require(same_money(outcome["exhausted"]["user"]["spend"], old_cost), "Old period spend differs from actual chat")
+            outcome["underfunded"] = native("underfund")
+            require(same_money(outcome["underfunded"]["user"]["spend"], old_cost),
+                    "Old period spend differs from actual chat")
+            negative = monthly(page, token)
+            require(same_money(negative["budget_usd"], old_cost - Decimal(".10"))
+                    and same_money(negative["spend_usd"], old_cost)
+                    and same_money(negative["remaining_usd"], Decimal("-.10")),
+                    "Lowered native budget must show negative monthly remaining")
+            outcome["monthly_negative"] = negative
             physical_before = fixture.provider()
             require(physical_before["synthetic"] is True and not physical_before["requests"],
                     "Calendar continuation requires the reset synthetic observation fixture")
@@ -231,6 +239,15 @@ def browser(args):
             denied["user_id"] = payer
             remember_submission(denied, fixture, "before-reset-denied", page, args.base_url, token, payer)
             outcome["denied_before_reset"] = denied
+            outcome["exhausted"] = native("exhaust")
+            at_limit = monthly(page, token)
+            require(same_money(at_limit["budget_usd"], old_cost)
+                    and same_money(at_limit["spend_usd"], old_cost)
+                    and same_money(at_limit["remaining_usd"], Decimal(0))
+                    and outcome["underfunded"]["keys"] == outcome["exhausted"]["keys"]
+                    and outcome["underfunded"]["rows"] == outcome["exhausted"]["rows"],
+                    "Exact common limit must show zero remaining and preserve the paid history")
+            outcome["monthly_at_limit"] = at_limit
             outcome["reset"] = native("reset")
             zero = monthly(page, token)
             require(Decimal(zero["spend_usd"]) == 0 and Decimal(zero["remaining_usd"]) == Decimal(zero["budget_usd"])
@@ -328,7 +345,7 @@ def browser(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--worker", choices=("snapshot", "exhaust", "reset"))
+    parser.add_argument("--worker", choices=("snapshot", "underfund", "exhaust", "reset"))
     parser.add_argument("--base-url")
     for field in ("env-file", "accounts", "admin-receipt", "output"):
         parser.add_argument("--" + field, type=Path)

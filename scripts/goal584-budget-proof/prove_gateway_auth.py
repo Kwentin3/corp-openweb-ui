@@ -786,13 +786,24 @@ async def file_service(args, state, gateway, receipt):
                             and observations[0]["body"].get("input")=="Hi"
                             and PROVENANCE_FIELD not in json.dumps(observations[0]["body"]),
                             "file_service_native_provider_boundary")
-                    paid_service_rows = [row for row in native.logs(payer) if Decimal(str(row["spend"]))>0]
+                    paid_service_rows = sorted((row for row in native.logs(payer) if Decimal(str(row["spend"]))>0),
+                                               key=lambda row: row["request_id"])
                     receipt["stage"]="personal_signed_routes"
                     receipt["personal_routes"] = await personal_routes(employee)
-                    require(snapshot(payer, budget) == (after_user, after_keys)
-                            and await admin.read_service(payer) == known
-                            and [row for row in native.logs(payer) if Decimal(str(row["spend"]))>0] == paid_service_rows,
-                            "personal_routes_changed_service_payer")
+                    receipt["stage"]="service_finance_after_personal_routes"
+                    final_user, final_keys = snapshot(payer, budget)
+                    require(all(protected_r(final_user,final_keys[alias])==protected_r(after_user,after_keys[alias])
+                                for alias in aliases),
+                            "personal_routes_changed_service_identity_cap_or_period")
+                    require(close_amount(final_user["spend"],Decimal(str(after_user["spend"])))
+                            and all(close_amount(final_keys[alias][field],Decimal(str(after_keys[alias][field])))
+                                    for alias in aliases for field in ("spend","total_spend")),
+                            "personal_routes_changed_service_period_or_lifetime_spend")
+                    require(await admin.read_service(payer)==known,"personal_routes_changed_service_budget")
+                    native_window()
+                    final_paid = sorted((row for row in native.logs(payer) if Decimal(str(row["spend"]))>0),
+                                        key=lambda row:row["request_id"])
+                    require(final_paid==paid_service_rows,"personal_routes_changed_service_paid_journal")
                     receipt.update(stage="verified", known_call_cost_usd=str(cost), known_usage=[10,5,15],
                         cap_denied_without_dispatch=True, employee_and_control_preserved=True,
                         provider_dispatches=4, unknown_usage_variant="separate_legacy_file_service_profile")

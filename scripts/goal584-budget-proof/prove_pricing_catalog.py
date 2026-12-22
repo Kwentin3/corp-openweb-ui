@@ -36,7 +36,7 @@ RELOAD = '/reload/model_cost_map'
 MAX_BYTES = 4 * 1024 * 1024
 PROVIDER_SHA = '769d686c60071bb21927749c33a53f82997ba1002ded79d0c6e0d94be58c32fe'
 HELPERS = {'prove_native_budgets.py': 'c74d62c2991658d575024708e68b51e1bea1653bee691f58d3536edddaceff4d',
-    'prove_gateway_auth.py': 'f9371fc7bf8075408731531ab34ea3ad82afc7c7035cc7ae11ff375e9d5ecd44',
+    'prove_gateway_auth.py': '28ada2522a6a2c4023658dde754728725bd1429fbd28360ff272148dd808a701',
     'native_floor_identity.py': '92551c815057db87b4ad133cc462d8e47a9cce719f2436d1d20f7a489a322645',
     'manifest.json': '1695ef5f07b8662e8c8a0bc031c01debb74266f92873bac12cc5f2edac93b99b'}
 NATIVE = {'litellm_core_utils/get_model_cost_map.py': '66fe0c8a066efebd34cca8815ac23ebf09379b76f7b32525321503ef6d7db679',

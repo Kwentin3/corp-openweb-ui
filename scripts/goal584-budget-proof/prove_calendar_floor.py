@@ -41,8 +41,8 @@ COMMAND = ["--config", "/proof/config.yaml", "--host", "0.0.0.0", "--port", "400
 HELPERS = {
     "prove_calendar_reset.py": "8e4f223ef758806175837ed65e639d71d8fb576dfba61ed1e43d4192f8f5e8d0",
     "prove_native_budgets.py": "c74d62c2991658d575024708e68b51e1bea1653bee691f58d3536edddaceff4d",
-    "prove_gateway_auth.py": "f9371fc7bf8075408731531ab34ea3ad82afc7c7035cc7ae11ff375e9d5ecd44",
-    "prove_budget_overlap.py": "9acaa1c2d17a49d5bbd49e5ab643f971fe38b9dc53c17ca07d7aa90ecfe47425",
+    "prove_gateway_auth.py": "28ada2522a6a2c4023658dde754728725bd1429fbd28360ff272148dd808a701",
+    "prove_budget_overlap.py": "f2d5492153444edeb84b8c2b617f2cc77e693823045ca174a54611fbed9fa329",
     "budget_errors.py": "14202ae3c806af525bb9a5eefdac31cdca06613c69422805983d20b82138f81b",
     "pricing_snapshot.py": "f91a0341cc02765bc0b378ec8d78e9364f96fe0bc59ff862e5127fc99d949613",
     "employee_budget_assignment.py": "72b0026c862cc21adabd32a86e134dfc0cbe9ebf7e5b6ca02e7e088689315b70",

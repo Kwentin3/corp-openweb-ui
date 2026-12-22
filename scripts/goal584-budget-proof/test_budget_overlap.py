@@ -110,25 +110,29 @@ class NativeSeamTests(unittest.TestCase):
 
 class EvidenceTests(unittest.TestCase):
     def test_prepare_and_finally_restore_do_not_introduce_unremovable_optional_provider_controls(self):
-        users=[str(uuid4()) for _ in range(6)]
+        users=[str(uuid4()) for _ in range(8)]
         webui={'schema':1,'admin':{'id':users[0]},'users':[{'id':users[1]},{'id':users[2]}],
-               'bootstrap_fixture':{'employee':{'id':users[3]}},'service_fixture':{'payer_id':users[4]}}
+               'bootstrap_fixture':{'employee':{'id':users[3]}},'service_fixture':{'payer_id':users[4]},
+               'migration_fixture':{'user_id':users[6]}}
         original={'prompt_tokens':10,'completion_tokens':5,'delay_ms':0,'tool_round':False,'admin_mode':True,'title_mode':False}
         control=dict(original)
         def provider(method='GET',path=None,body=None):
             if method=='POST':control.update(body)
             return {'synthetic':True,'control':dict(control),'requests':[]}
-        native=SimpleNamespace(poll=lambda label,fn:{})
+        old_users={*users[:5],users[6],users[7],'synthetic-operator'}
+        native=SimpleNamespace(poll=lambda label,fn:{},ok=lambda *a,**kw:{
+            'users':[{'user_id':uid} for uid in sorted(old_users)],'total':len(old_users),'total_pages':1,'page':1})
         real_read=p.read_private
         with tempfile.TemporaryDirectory() as directory,patch.object(p,'STATE',Path(directory)/'state.private.json'), \
              patch.object(p,'read_private',side_effect=lambda path:webui if path.name=='webui-state.private.json' else real_read(path)), \
              patch.object(p,'provider',side_effect=provider),patch.object(p,'capture',return_value=[]), \
-             patch.object(p,'old_snapshot',return_value={}),patch.object(p,'create'), \
+             patch.object(p,'old_snapshot',return_value={}) as old_snapshot,patch.object(p,'create'), \
              patch.object(p,'call',return_value={'native_estimate_usd':'.8'}), \
              patch.object(p,'native_write_private',side_effect=lambda path,value:path.write_text(json.dumps(value),encoding='utf-8')), \
              patch.object(p,'native_read_private',side_effect=lambda path:json.loads(path.read_text(encoding='utf-8'))), \
              patch.object(p,'proof',return_value=(native,{})):
-            p.prepare(native,{'users':[users[5]],'operator_user':'synthetic-operator'})
+            p.prepare(native,{'users':[users[5]],'operator_user':'synthetic-operator','stage':'bootstrap_complete'})
+            self.assertEqual(set(old_snapshot.call_args.args[1]),old_users)
             self.assertEqual(set(control),set(original))
             self.assertFalse(control['admin_mode'])
             self.assertTrue(p.worker('restore')['controls_restored'])
