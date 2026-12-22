@@ -163,6 +163,36 @@ def worker(phase, restore_cap=None):
     native = native_client(state)
     with native.opener.open("http://provider:8000/__proof/requests", timeout=5) as response:
         require(json.load(response).get("synthetic") is True, "Expected synthetic provider")
+    if phase == "accounting-diagnostic":
+        from provision_cost_display import persisted_scope
+        rows = []
+        for row in native.logs(payer):
+            metadata = row.get("metadata") or {}
+            if isinstance(metadata, str):
+                metadata = json.loads(metadata)
+            error = metadata.get("error_information")
+            info = error if isinstance(error, dict) else {}
+            try:
+                scope = persisted_scope(row, payer)
+            except Exception:
+                scope = None
+            rows.append({"id": row["request_id"], "status": row.get("status"), "spend": row.get("spend"),
+                         "model": row.get("model_group"), "session": row.get("session_id"), "scope": scope,
+                         "usage": {key: row.get(key) for key in ("prompt_tokens", "completion_tokens", "total_tokens")},
+                         "metadata_status": metadata.get("status"),
+                         "error_class": info.get("error_class"), "error_code": info.get("error_code"),
+                         "error_budget_entity_type": info.get("error_budget_entity_type"),
+                         "error_budget_entity_id_matches_user": info.get("error_budget_entity_id") == payer,
+                         "error_budget_entity_id_matches_key": (info.get("error_budget_entity_id") is not None
+                                                                and info.get("error_budget_entity_id") == row.get("api_key")),
+                         "error_budget_limit": info.get("error_budget_limit"),
+                         "error_budget_spend": info.get("error_budget_spend"),
+                         "provider_request_id_present": info.get("error_provider_request_id") is not None,
+                         "error_information_present": error is not None,
+                         "cost_failure_debug_present": any(metadata.get(key) is not None for key in (
+                             "response_cost_failure_debug_info", "response_cost_failure_debug_information"))})
+        write_private(Path(RESULT), {"rows": rows})
+        return
     before = snapshot(native, payer)
     if phase == "seed-raise":
         def seed_settled():
@@ -474,6 +504,9 @@ def browser(args):
             if fresh_seed:
                 require(old_provider == set(old_rows), "Native calendar seed ledger/provider IDs differ")
             context_rows = fixture.context()["requests"]
+            outcome["accounting_diagnostic"] = native("accounting-diagnostic")
+            audit_rows = outcome["accounting_diagnostic"]["rows"]
+            rejected_rows = [row for row in audit_rows if row["status"] == "failure"]
             current_calls = [*(earlier if fresh_seed else []), denied, zero_denied, *calls]
             require(len(context_rows) == len(current_calls), "Calendar chat generated an unexpected signed attempt")
             for call in current_calls:
@@ -493,6 +526,21 @@ def browser(args):
                 if call["outcome"] == "budget_blocked":
                     require(not matching, "Exhausted calendar chat acquired a positive spend row")
                     compare_provider(observed, None, call["model"])
+                    failures = [row for row in rejected_rows if row["scope"] == scope]
+                    if call is zero_denied:
+                        require(len(failures) == 1, "Zero-cap denial lacks its single native failure audit row")
+                    for failure in failures:
+                        require(failure["metadata_status"] in (None, "failure")
+                                and Decimal(str(failure["spend"])) == 0
+                                and all(type(value) is int and value == 0 for value in failure["usage"].values())
+                                and failure["error_class"] == "BudgetExceededError"
+                                and str(failure["error_code"]) == "422"
+                                and failure["error_budget_entity_type"] == "user"
+                                and failure["error_budget_entity_id_matches_user"] is True
+                                and failure["provider_request_id_present"] is False
+                                and failure["cost_failure_debug_present"] is False,
+                                "Native budget denial audit does not prove zero provider usage")
+                        rejected_rows.remove(failure)
                 else:
                     row, = matching
                     seed_call = fresh_seed and call in earlier
@@ -502,6 +550,10 @@ def browser(args):
                             "Calendar spend attribution differs")
                     compare_provider(observed, provider_rows[row["id"]], call["model"],
                                      prompt_tokens=STAFF_PROMPT_TOKENS if seed_call else 10)
+            prior_denials = {call["message_id"] for call in earlier if call["outcome"] == "budget_blocked"}
+            require(all(not fresh_seed and row["scope"] is not None and row["scope"]["root_answer_id"] in prior_denials
+                        and row["scope"]["root_chat_id"] == chat_id for row in rejected_rows),
+                    "Unexpected scoped native failure audit row")
             page.reload(wait_until="domcontentloaded")
             now = read_chat(page, token)
             preserved = ("role", "content", "model", "done", "error", "statusHistory")
@@ -522,6 +574,12 @@ def browser(args):
                            reopened_visible_costs_preserved=True)
         except Exception as error:
             outcome["failure"] = safe_failure(error, accounts)
+            try:
+                fixture.provider()
+                fixture.context()
+                outcome["accounting_diagnostic"] = native("accounting-diagnostic")
+            except Exception as diagnostic_error:
+                outcome["accounting_diagnostic_failure"] = safe_failure(diagnostic_error, accounts)
             raise
         finally:
             if context is not None:
@@ -533,7 +591,7 @@ def browser(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worker", choices=("snapshot", "seed-budget", "seed-raise", "underfund", "exhaust", "reset",
-                                               "zero-cap", "restore-cap"))
+                                               "zero-cap", "restore-cap", "accounting-diagnostic"))
     parser.add_argument("--restore-cap")
     parser.add_argument("--base-url")
     for field in ("env-file", "accounts", "admin-receipt", "output"):

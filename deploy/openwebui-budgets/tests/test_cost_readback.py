@@ -55,6 +55,17 @@ def row(request_id="provider-1", *, answer=ANSWER, model="alias-a", spend="0.20"
                 "call_id": call_id, "category": "personal"}}}}
 
 
+def budget_denial(request_id="native-denial", *, answer=OLD_ANSWER, call_id=CALL):
+    denied = row(request_id, answer=answer, call_id=call_id, spend="0")
+    denied.update(status="failure", prompt_tokens=0, completion_tokens=0, total_tokens=0)
+    denied["metadata"].update(status="failure", error_information={
+        "error_class": "BudgetExceededError", "error_code": "422",
+        "error_budget_entity_type": "user", "error_budget_entity_id": USER,
+        "error_provider_request_id": None,
+    })
+    return denied
+
+
 def page(rows, *, number=1, total=None):
     total = len(rows) if total is None else total
     return {"data": rows, "page": number, "page_size": 100,
@@ -269,6 +280,70 @@ class CostReadbackTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(cost.CostReadError) as ctx:
                     await self.read()
                 self.assertEqual(str(ctx.exception), code)
+
+    async def test_native_user_denial_preserves_paid_cost_after_budget_recovery(self):
+        old_nonce, denied_nonce, paid_nonce = (self.issued_nonce() for _ in range(3))
+        denied = budget_denial(call_id=denied_nonce)
+        self.payload = page([row("old-paid", answer=OLD_ANSWER, call_id=old_nonce), denied,
+                             row("new-paid", call_id=paid_nonce)])
+        snapshot = await self.read(observed_request_ids=["new-paid"], observed_call_ids=[paid_nonce])
+        self.assertEqual((snapshot.answer.spend, snapshot.chat.spend), (Decimal("0.20"), Decimal("0.40")))
+        self.assertEqual((snapshot.answer.calls, snapshot.chat.calls), (1, 2))
+        self.assertEqual(snapshot.chat.total_tokens, 30)
+        self.assertTrue(snapshot.complete)
+        self.assertFalse(snapshot.pending)
+        # A returned denial for a different answer remains foreign even if
+        # it would contribute no cost.
+        with self.assertRaisesRegex(cost.CostReadError, "foreign_answer"):
+            await self.read(observed_call_ids=[denied_nonce])
+        self.payload = page([row("same-id"), budget_denial("same-id")])
+        with self.assertRaisesRegex(cost.CostReadError, "duplicate_request_id"):
+            await self.read()
+
+    async def test_native_user_denial_is_not_a_settled_answer(self):
+        denied = budget_denial(answer=ANSWER)
+        denied["metadata"].pop("status")
+        self.payload = page([denied])
+        snapshot = await self.read(observed_request_ids=["native-denial"], observed_call_ids=[CALL])
+        self.assertIsNone(snapshot.answer.spend)
+        self.assertIsNone(snapshot.chat.spend)
+        self.assertEqual(snapshot.answer.calls, 0)
+        self.assertTrue(snapshot.pending)
+        self.assertFalse(snapshot.complete)
+        self.assertEqual(snapshot.missing_request_ids, ("native-denial",))
+        self.assertEqual(snapshot.missing_call_ids, (CALL,))
+
+    async def test_only_exact_attributed_zero_usage_native_user_denial_is_accepted(self):
+        mutations = [
+            lambda r: r["metadata"].update(status="success"),
+            lambda r: r["metadata"]["error_information"].update(error_class="APIError"),
+            lambda r: r["metadata"]["error_information"].update(error_code="429"),
+            lambda r: r["metadata"]["error_information"].update(error_budget_entity_type="key"),
+            lambda r: r["metadata"]["error_information"].update(error_budget_entity_id=OTHER_USER),
+            lambda r: r["metadata"]["error_information"].pop("error_budget_entity_id"),
+            lambda r: r["metadata"]["error_information"].update(error_provider_request_id="provider-id"),
+            lambda r: r.update(spend="0.01"),
+            lambda r: r.update(prompt_tokens=1, total_tokens=1),
+            lambda r: r.update(prompt_tokens=False),
+            lambda r: r.pop("total_tokens"),
+            lambda r: r["metadata"].update(response_cost_failure_debug_info={}),
+            lambda r: r["metadata"].update(response_cost_failure_debug_information={}),
+            lambda r: r["metadata"].update(guardrail_information=[{
+                "guardrail_name": "owui_budget_usage", "violation_categories": ["usage_unavailable"],
+                "guardrail_action": "block"}]),
+        ]
+        for index, mutate in enumerate(mutations):
+            with self.subTest(mutation=index):
+                candidate = budget_denial()
+                mutate(candidate)
+                self.payload = page([row(), candidate])
+                with self.assertRaisesRegex(cost.CostReadError, "accounting_unavailable"):
+                    await self.read()
+        candidate = budget_denial()
+        candidate["metadata"]["spend_logs_metadata"]["owui_budget"]["user_id"] = OTHER_USER
+        self.payload = page([row(), candidate])
+        with self.assertRaisesRegex(cost.CostReadError, "foreign_scope"):
+            await self.read()
 
     async def test_failure_unknown_and_default_zero_are_not_verified_free(self):
         mutations = [lambda r: r.update(status="failure"), lambda r: r.pop("status"),
