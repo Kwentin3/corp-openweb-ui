@@ -9,7 +9,7 @@ on:
         description: Existing full acceptance or one finite component/product case
         type: choice
         default: full
-        options: [full, stream-usage, release-config, stream-ledger, file-service, file-service-native, monthly-api, gui-product, calendar-reset, release-image]
+        options: [full, stream-usage, release-config, stream-ledger, file-service, file-service-native, monthly-api, gui-product, gui-tail, calendar-reset, release-image]
 
 permissions:
   contents: read
@@ -35,7 +35,7 @@ jobs:
       STREAM_COMPONENT_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.acceptance != 'full' }}
       PROOF_NATIVE_VARIANT: ${{ github.event_name == 'workflow_dispatch' && (inputs.acceptance == 'stream-usage' || inputs.acceptance == 'stream-ledger' || inputs.acceptance == 'file-service' || (inputs.acceptance == 'monthly-api')) && 'stream-usage-v1.105.1' || 'positive-floor-v1.105.1' }}
     # Observed main runtime leaves room for the bounded provider500 phase.
-    timeout-minutes: ${{ inputs.acceptance == 'release-config' && 5 || inputs.acceptance == 'gui-product' && 45 || (inputs.acceptance == 'stream-ledger' || (inputs.acceptance == 'file-service' || inputs.acceptance == 'file-service-native') || (inputs.acceptance == 'monthly-api')) && 25 || github.event_name == 'workflow_dispatch' && inputs.acceptance == 'stream-usage' && 20 || 85 }}
+    timeout-minutes: ${{ inputs.acceptance == 'release-config' && 5 || (inputs.acceptance == 'gui-product' || inputs.acceptance == 'gui-tail') && 45 || (inputs.acceptance == 'stream-ledger' || (inputs.acceptance == 'file-service' || inputs.acceptance == 'file-service-native') || (inputs.acceptance == 'monthly-api')) && 25 || github.event_name == 'workflow_dispatch' && inputs.acceptance == 'stream-usage' && 20 || 85 }}
     steps:
       - name: Check out the candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,6 +54,17 @@ jobs:
           private.mkdir(mode=0o700)
           config = private / 'config.yaml'
           config.write_bytes(Path('scripts/goal584-budget-proof/litellm_config.yaml').read_bytes())
+          if os.environ['ACCEPTANCE_PROFILE'] == 'gui-tail':
+              content = config.read_text(encoding='utf-8')
+              for field in ('input_cost_per_token: 0.01', 'output_cost_per_token: 0.02'):
+                  line = '      ' + field + '\n'
+                  assert content.count(line) == 2
+                  content = content.replace(line, '')
+              for route in ('a', 'b'):
+                  old = '      id: goal584-deployment-' + route
+                  assert content.count(old) == 1
+                  content = content.replace(old, old + '\n      owui_billing_account_id: synthetic-provider\n      owui_billing_account_label: Test provider\n      owui_billing_immutable_deployment_id: true')
+              config.write_text(content, encoding='utf-8')
           config.chmod(0o600)
           paths = {
               'PROOF_ENV_FILE': str(Path(os.environ['RUNNER_TEMP'], 'goal584-proof.env')),
@@ -62,10 +73,10 @@ jobs:
               'PROOF_PRIVATE_DIR': str(private),
               'PROOF_CONFIG_FILE': str(config),
           }
-          if os.environ['PROOF_NATIVE_VARIANT']=='stream-usage-v1.105.1' or os.environ['ACCEPTANCE_PROFILE'] in ('gui-product','file-service-native'):
+          if os.environ['PROOF_NATIVE_VARIANT']=='stream-usage-v1.105.1' or os.environ['ACCEPTANCE_PROFILE'] in ('gui-product','gui-tail','file-service-native'):
               proxy_env=private/'proxy-budget.env'
               proxy_env.write_text('PYTHONPATH=/proof\nTIKTOKEN_CACHE_DIR=/proof-private/native-tokenizers\nCUSTOM_TIKTOKEN_CACHE_DIR=/proof-private/native-tokenizers\n')
-              if os.environ['ACCEPTANCE_PROFILE']=='gui-product':
+              if os.environ['ACCEPTANCE_PROFILE'] in ('gui-product','gui-tail'):
                   with proxy_env.open('a') as handle:
                       handle.write('PROOF_GOAL649=true\n')
               proxy_env.chmod(0o600);paths['PROOF_PROXY_ENV_FILE']=str(proxy_env)
@@ -80,6 +91,9 @@ jobs:
               'PROOF_PRIVATE_DIR': str(private),
               'PROOF_CONFIG_FILE': str(config),
           }
+          if os.environ['ACCEPTANCE_PROFILE'] == 'gui-tail':
+              values.update(PROOF_CATALOG_ENABLED='true', PROOF_LOCAL_COST_MAP='False',
+                            PROOF_COST_MAP_URL='http://provider:8000/__proof/catalog')
           fd = os.open(paths['PROOF_ENV_FILE'], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
           with os.fdopen(fd, 'w', encoding='utf-8') as handle:
               for key, value in values.items():
@@ -175,7 +189,7 @@ jobs:
           PY
 
       - name: Prepare or qualify only the selected native component
-        if: inputs.acceptance == 'stream-usage' || inputs.acceptance == 'stream-ledger' || (inputs.acceptance == 'file-service' || inputs.acceptance == 'file-service-native') || (inputs.acceptance == 'monthly-api' || inputs.acceptance == 'gui-product')
+        if: inputs.acceptance == 'stream-usage' || inputs.acceptance == 'stream-ledger' || (inputs.acceptance == 'file-service' || inputs.acceptance == 'file-service-native') || (inputs.acceptance == 'monthly-api' || (inputs.acceptance == 'gui-product' || inputs.acceptance == 'gui-tail'))
         timeout-minutes: 4
         shell: bash
         run: |
@@ -187,7 +201,7 @@ jobs:
           out=Path(os.environ['PROOF_OUTPUT_DIR']);build=json.loads((out/'native-build.json').read_text())
           identity=native.verify_build(build);image=build['image_ref']
           owner='goal584-stream-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']
-          ledger=os.environ.get('ACCEPTANCE_PROFILE') in ('stream-ledger','file-service','file-service-native','monthly-api','gui-product')
+          ledger=os.environ.get('ACCEPTANCE_PROFILE') in ('stream-ledger','file-service','file-service-native','monthly-api','gui-product','gui-tail')
           cache=Path(os.environ['PROOF_PRIVATE_DIR'],'native-tokenizers') if ledger else Path(os.environ['RUNNER_TEMP'],'goal584-stream-tokenizers')
           cache.mkdir(mode=0o700)
           common=['docker','run','--rm','--init','--label','goal584.owner='+owner,
@@ -223,7 +237,7 @@ jobs:
           PY
 
       - name: Start the pinned disposable backend
-        if: env.STREAM_COMPONENT_ONLY != 'true' || inputs.acceptance == 'stream-ledger' || (inputs.acceptance == 'file-service' || inputs.acceptance == 'file-service-native') || (inputs.acceptance == 'monthly-api' || inputs.acceptance == 'gui-product')
+        if: env.STREAM_COMPONENT_ONLY != 'true' || inputs.acceptance == 'stream-ledger' || (inputs.acceptance == 'file-service' || inputs.acceptance == 'file-service-native') || (inputs.acceptance == 'monthly-api' || (inputs.acceptance == 'gui-product' || inputs.acceptance == 'gui-tail'))
         timeout-minutes: 6
         shell: bash
         run: |
@@ -231,7 +245,7 @@ jobs:
           docker compose --env-file "$PROOF_ENV_FILE" -f compose/goal584.native-budget-proof.yml up -d --wait --wait-timeout 240
 
       - name: Bind the receipt to the actual images and source
-        if: env.STREAM_COMPONENT_ONLY != 'true' || inputs.acceptance == 'stream-ledger' || (inputs.acceptance == 'file-service' || inputs.acceptance == 'file-service-native') || (inputs.acceptance == 'monthly-api' || inputs.acceptance == 'gui-product')
+        if: env.STREAM_COMPONENT_ONLY != 'true' || inputs.acceptance == 'stream-ledger' || (inputs.acceptance == 'file-service' || inputs.acceptance == 'file-service-native') || (inputs.acceptance == 'monthly-api' || (inputs.acceptance == 'gui-product' || inputs.acceptance == 'gui-tail'))
         timeout-minutes: 3
         shell: bash
         run: |
@@ -274,10 +288,10 @@ jobs:
                    'scripts/goal584-budget-proof/prove_gateway_auth.py',
                    'scripts/goal584-budget-proof/native-patch-requirements.txt',
                    *build['files_sha256']]
-          if os.environ['ACCEPTANCE_PROFILE'] in ('stream-ledger','file-service','file-service-native','monthly-api','gui-product'):
+          if os.environ['ACCEPTANCE_PROFILE'] in ('stream-ledger','file-service','file-service-native','monthly-api','gui-product','gui-tail'):
               files += ['deploy/openwebui-budgets/'+name for name in ('unknown_usage_guard.py','budget_runtime.py',
                   'provenance.py','admin_client.py','admin_contract.py','cost_readback.py')]
-          if os.environ['ACCEPTANCE_PROFILE'] in ('monthly-api','gui-product'):
+          if os.environ['ACCEPTANCE_PROFILE'] in ('monthly-api','gui-product','gui-tail'):
               files += ['compose/goal584.webui-proof.yml','scripts/goal584-budget-proof/prove_monthly_api.py',
                   *['deploy/openwebui-budgets/'+name for name in ('monthly_view.py','admin_policy.py','admin_tools.py','cost_filter.py')]]
           receipt = {
@@ -327,7 +341,7 @@ jobs:
             --receipt "$PROOF_OUTPUT_DIR/provider-boundary.json"
 
       - name: Bootstrap a native operator key before enabling the adapter
-        if: env.STREAM_COMPONENT_ONLY != 'true' || inputs.acceptance == 'stream-ledger' || (inputs.acceptance == 'file-service' || inputs.acceptance == 'file-service-native') || (inputs.acceptance == 'monthly-api' || inputs.acceptance == 'gui-product')
+        if: env.STREAM_COMPONENT_ONLY != 'true' || inputs.acceptance == 'stream-ledger' || (inputs.acceptance == 'file-service' || inputs.acceptance == 'file-service-native') || (inputs.acceptance == 'monthly-api' || (inputs.acceptance == 'gui-product' || inputs.acceptance == 'gui-tail'))
         timeout-minutes: 2
         shell: bash
         run: |
@@ -340,7 +354,7 @@ jobs:
           exit "$proof_result"
 
       - name: Enable the native hook through its config-file extension
-        if: env.STREAM_COMPONENT_ONLY != 'true' || inputs.acceptance == 'stream-ledger' || (inputs.acceptance == 'file-service' || inputs.acceptance == 'file-service-native') || (inputs.acceptance == 'monthly-api' || inputs.acceptance == 'gui-product')
+        if: env.STREAM_COMPONENT_ONLY != 'true' || inputs.acceptance == 'stream-ledger' || (inputs.acceptance == 'file-service' || inputs.acceptance == 'file-service-native') || (inputs.acceptance == 'monthly-api' || (inputs.acceptance == 'gui-product' || inputs.acceptance == 'gui-tail'))
         timeout-minutes: 5
         shell: bash
         run: |
@@ -351,12 +365,12 @@ jobs:
           content = config.read_text(encoding='utf-8')
           assert content.count('general_settings:\n') == 1 and 'custom_auth:' not in content
           content = content.replace('general_settings:\n', 'general_settings:\n  custom_auth: litellm_auth.gateway_auth\n  custom_auth_run_common_checks: true\n', 1)
-          if os.environ['ACCEPTANCE_PROFILE'] in ('stream-ledger','file-service','file-service-native','monthly-api','gui-product'):
+          if os.environ['ACCEPTANCE_PROFILE'] in ('stream-ledger','file-service','file-service-native','monthly-api','gui-product','gui-tail'):
               assert 'missing_session_id:' not in content
               content=content.replace('general_settings:\n','general_settings:\n  missing_session_id: omit\n',1)
               original='callbacks: ["budget_errors.handler", "pricing_snapshot.handler"]'
               assert content.count(original)==1
-              if os.environ['ACCEPTANCE_PROFILE'] not in ('gui-product','file-service-native'):
+              if os.environ['ACCEPTANCE_PROFILE'] not in ('gui-product','gui-tail','file-service-native'):
                   content=content.replace(original,'callbacks: ["budget_errors.handler", "pricing_snapshot.handler", "budget_runtime.responses_handler", "budget_runtime.cc_stream_handler"]')
           config.write_text(content, encoding='utf-8')
           if os.environ['ACCEPTANCE_PROFILE'] in ('file-service','file-service-native'):
@@ -377,7 +391,7 @@ jobs:
                      'config_sha256': hashlib.sha256(config.read_bytes()).hexdigest()}
           Path(os.environ['PROOF_OUTPUT_DIR'], 'gateway-config.json').write_text(json.dumps(receipt, indent=2), encoding='utf-8')
           PY
-          if test "$ACCEPTANCE_PROFILE" = stream-ledger || test "$ACCEPTANCE_PROFILE" = file-service || test "$ACCEPTANCE_PROFILE" = file-service-native || test "$ACCEPTANCE_PROFILE" = monthly-api || test "$ACCEPTANCE_PROFILE" = gui-product; then
+          if test "$ACCEPTANCE_PROFILE" = stream-ledger || test "$ACCEPTANCE_PROFILE" = file-service || test "$ACCEPTANCE_PROFILE" = file-service-native || test "$ACCEPTANCE_PROFILE" = monthly-api || test "$ACCEPTANCE_PROFILE" = gui-product || test "$ACCEPTANCE_PROFILE" = gui-tail; then
             docker compose --env-file "$PROOF_ENV_FILE" -f compose/goal584.native-budget-proof.yml exec -T proxy python -B - <<'PY'
           import json,pathlib
           operator=json.loads(pathlib.Path('/proof-private/gateway-state.private.json').read_text())['operator_token']
@@ -506,7 +520,7 @@ jobs:
             --receipt "$PROOF_OUTPUT_DIR/gateway-provider-boundary.json"
 
       - name: Prepare the disposable browser driver
-        if: env.STREAM_COMPONENT_ONLY != 'true' || inputs.acceptance == 'gui-product'
+        if: env.STREAM_COMPONENT_ONLY != 'true' || (inputs.acceptance == 'gui-product' || inputs.acceptance == 'gui-tail')
         shell: bash
         run: |
           command -v google-chrome
@@ -515,13 +529,13 @@ jobs:
           "$RUNNER_TEMP/goal584-browser-venv/bin/python" -m pip install --disable-pip-version-check \
             -r scripts/goal584-budget-proof/browser-requirements.txt
           "$RUNNER_TEMP/goal584-browser-venv/bin/python" -m pip check
-          if test "$ACCEPTANCE_PROFILE" != gui-product; then
+          if test "$ACCEPTANCE_PROFILE" != gui-product && test "$ACCEPTANCE_PROFILE" != gui-tail; then
             RUN_GOAL584_ADMIN_BROWSER=1 "$RUNNER_TEMP/goal584-browser-venv/bin/python" \
               -m unittest discover -s deploy/openwebui-budgets/tests -p test_admin_ui.py
           fi
 
       - name: Start stock WebUI with its native isolated data volume
-        if: env.STREAM_COMPONENT_ONLY != 'true' || inputs.acceptance == 'gui-product'
+        if: env.STREAM_COMPONENT_ONLY != 'true' || (inputs.acceptance == 'gui-product' || inputs.acceptance == 'gui-tail')
         shell: bash
         run: |
           python - <<'PY'
@@ -530,10 +544,10 @@ jobs:
           config = Path(os.environ['PROOF_CONFIG_FILE'])
           content = config.read_text(encoding='utf-8')
           assert content.count('custom_auth: litellm_auth.gateway_auth') == 1
-          assert content.count('missing_session_id: omit') == (1 if os.environ['ACCEPTANCE_PROFILE']=='gui-product' else 0)
+          assert content.count('missing_session_id: omit') == (1 if os.environ['ACCEPTANCE_PROFILE'] in ('gui-product','gui-tail') else 0)
           assert content.count('store_prompts_in_spend_logs:') == 1
           assert content.count('store_prompts_in_spend_logs: false') == 1
-          if os.environ['ACCEPTANCE_PROFILE'] != 'gui-product':
+          if os.environ['ACCEPTANCE_PROFILE'] not in ('gui-product','gui-tail'):
               content = content.replace('general_settings:\n', 'general_settings:\n  missing_session_id: omit\n', 1)
           config.write_text(content.replace('custom_auth: litellm_auth.gateway_auth',
                                            'custom_auth: capture_webui_auth.gateway_auth'), encoding='utf-8')
@@ -542,7 +556,7 @@ jobs:
             -f compose/goal584.webui-proof.yml config --quiet
           docker compose --env-file "$PROOF_ENV_FILE" -f compose/goal584.native-budget-proof.yml \
             -f compose/goal584.webui-proof.yml up -d --wait --wait-timeout 240 webui
-          if test "$ACCEPTANCE_PROFILE" = gui-product; then
+          if test "$ACCEPTANCE_PROFILE" = gui-product || test "$ACCEPTANCE_PROFILE" = gui-tail; then
             docker compose --env-file "$PROOF_ENV_FILE" -f compose/goal584.native-budget-proof.yml \
               -f compose/goal584.webui-proof.yml up -d --force-recreate --wait --wait-timeout 180 proxy
           fi
@@ -604,7 +618,7 @@ jobs:
           PY
 
       - name: Verify mounted budget modules in the stock runtime
-        if: env.STREAM_COMPONENT_ONLY != 'true' || inputs.acceptance == 'gui-product'
+        if: env.STREAM_COMPONENT_ONLY != 'true' || (inputs.acceptance == 'gui-product' || inputs.acceptance == 'gui-tail')
         shell: bash
         run: |
           docker compose --env-file "$PROOF_ENV_FILE" -f compose/goal584.native-budget-proof.yml \
@@ -622,13 +636,13 @@ jobs:
               expected = Path('deploy/openwebui-budgets', name + '.py')
               assert actual['sha256'] == hashlib.sha256(expected.read_bytes()).hexdigest(), name
           PY
-          if test "$ACCEPTANCE_PROFILE" != gui-product; then
+          if test "$ACCEPTANCE_PROFILE" != gui-product && test "$ACCEPTANCE_PROFILE" != gui-tail; then
             docker compose --env-file "$PROOF_ENV_FILE" -f compose/goal584.native-budget-proof.yml \
               -f compose/goal584.webui-proof.yml exec -T webui python -B -m unittest discover -s /proof/budgets/tests
           fi
 
       - name: Provision two native employees and their assignments
-        if: env.STREAM_COMPONENT_ONLY != 'true' || inputs.acceptance == 'gui-product'
+        if: env.STREAM_COMPONENT_ONLY != 'true' || (inputs.acceptance == 'gui-product' || inputs.acceptance == 'gui-tail')
         shell: bash
         run: |
           docker compose --env-file "$PROOF_ENV_FILE" -f compose/goal584.native-budget-proof.yml \
@@ -655,10 +669,10 @@ jobs:
           PY
 
       - name: Install the native signed-cost Filter and restricted reader
-        if: env.STREAM_COMPONENT_ONLY != 'true' || inputs.acceptance == 'gui-product'
+        if: env.STREAM_COMPONENT_ONLY != 'true' || (inputs.acceptance == 'gui-product' || inputs.acceptance == 'gui-tail')
         shell: bash
         run: |
-          if test "$ACCEPTANCE_PROFILE" = gui-product; then
+          if test "$ACCEPTANCE_PROFILE" = gui-product || test "$ACCEPTANCE_PROFILE" = gui-tail; then
             docker compose --env-file "$PROOF_ENV_FILE" -f compose/goal584.native-budget-proof.yml \
               -f compose/goal584.webui-proof.yml exec -T proxy python -B /proof/provision_webui.py \
               --phase plainchat --private-state /proof-private/webui-state.private.json \
@@ -708,7 +722,7 @@ jobs:
             --env-file "$PROOF_ENV_FILE" --output "$PROOF_OUTPUT_DIR/costs"
 
       - name: Install the native admin Tool and its private model preset
-        if: env.STREAM_COMPONENT_ONLY != 'true' || inputs.acceptance == 'gui-product'
+        if: env.STREAM_COMPONENT_ONLY != 'true' || (inputs.acceptance == 'gui-product' || inputs.acceptance == 'gui-tail')
         shell: bash
         run: |
           mkdir -p "$PROOF_OUTPUT_DIR/admin"
@@ -720,7 +734,7 @@ jobs:
             --receipt /proof-private/admin-setup.safe.json > "$PROOF_OUTPUT_DIR/admin/setup.json" || proof_result=$?
           cat "$PROOF_OUTPUT_DIR/admin/setup.json"
           test "$proof_result" = 0
-          if test "$ACCEPTANCE_PROFILE" = gui-product; then
+          if test "$ACCEPTANCE_PROFILE" = gui-product || test "$ACCEPTANCE_PROFILE" = gui-tail; then
             docker compose --env-file "$PROOF_ENV_FILE" -f compose/goal584.native-budget-proof.yml \
               -f compose/goal584.webui-proof.yml exec -T proxy python -B /proof/provision_cost_display.py \
               --phase monthly --private-state /proof-private/webui-state.private.json \
@@ -1061,19 +1075,17 @@ jobs:
             --receipt "$PROOF_OUTPUT_DIR/overlap/overlap.safe.json" "${extra[@]}"
 
       - name: Qualify preparation and reuse of native model assignments
-        if: inputs.acceptance == 'gui-product'
+        if: inputs.acceptance == 'gui-tail'
         timeout-minutes: 5
         shell: bash
         run: |
-          docker compose --env-file "$PROOF_ENV_FILE" -f compose/goal584.native-budget-proof.yml \
-            -f compose/goal584.webui-proof.yml -f compose/goal584.overlap-proof.yml up -d --scale proxy=1 --wait --wait-timeout 180 proxy
           docker compose --env-file "$PROOF_ENV_FILE" -f compose/goal584.native-budget-proof.yml \
             -f compose/goal584.webui-proof.yml exec -T proxy python -B /proof/provision_admin.py \
             --phase model-expansion --private-state /proof-private/webui-state.private.json \
             --receipt /proof-private/model-expansion.safe.json > "$PROOF_OUTPUT_DIR/admin/model-expansion.json"
 
       - name: Continue the same ordinary chat after the native calendar reset
-        if: inputs.acceptance == 'gui-product'
+        if: inputs.acceptance == 'gui-tail'
         timeout-minutes: 8
         shell: bash
         run: |
@@ -1086,7 +1098,7 @@ jobs:
           "$RUNNER_TEMP/goal584-browser-venv/bin/python" -B scripts/goal584-budget-proof/prove_calendar_browser.py \
             --base-url "$PROOF_WEBUI_URL" --env-file "$PROOF_ENV_FILE" \
             --accounts "$PROOF_PRIVATE_DIR/browser-accounts.private.json" \
-            --admin-receipt "$PROOF_OUTPUT_DIR/admin/admin-browser.json" --output "$PROOF_OUTPUT_DIR/calendar-browser"
+            --output "$PROOF_OUTPUT_DIR/calendar-browser"
 
       - name: Qualify native RAG text and query embeddings through the protected service key
         if: env.STREAM_COMPONENT_ONLY != 'true'
@@ -1113,7 +1125,7 @@ jobs:
 
       - name: Show bounded sanitized startup diagnostics on failure
         timeout-minutes: 2
-        if: failure() && (env.STREAM_COMPONENT_ONLY != 'true' || inputs.acceptance == 'stream-ledger' || (inputs.acceptance == 'file-service' || inputs.acceptance == 'file-service-native') || (inputs.acceptance == 'monthly-api' || inputs.acceptance == 'gui-product'))
+        if: failure() && (env.STREAM_COMPONENT_ONLY != 'true' || inputs.acceptance == 'stream-ledger' || (inputs.acceptance == 'file-service' || inputs.acceptance == 'file-service-native') || (inputs.acceptance == 'monthly-api' || (inputs.acceptance == 'gui-product' || inputs.acceptance == 'gui-tail')))
         shell: bash
         run: |
           python - <<'PY'
@@ -1141,7 +1153,7 @@ jobs:
         if: always()
         shell: bash
         run: |
-          if test "$ACCEPTANCE_PROFILE" = monthly-api || test "$ACCEPTANCE_PROFILE" = gui-product; then
+          if test "$ACCEPTANCE_PROFILE" = monthly-api || test "$ACCEPTANCE_PROFILE" = gui-product || test "$ACCEPTANCE_PROFILE" = gui-tail; then
             docker compose --env-file "$PROOF_ENV_FILE" -f compose/goal584.native-budget-proof.yml \
               -f compose/goal584.webui-proof.yml down --volumes --remove-orphans --timeout 20
           elif test "$ACCEPTANCE_PROFILE" = stream-ledger || test "$ACCEPTANCE_PROFILE" = file-service || test "$ACCEPTANCE_PROFILE" = file-service-native; then
@@ -1165,7 +1177,7 @@ jobs:
               subprocess.run(['docker','image','rm','--no-prune',image],check=True,timeout=30)
           packet={'owner':owner,'remaining_containers':ids(),'removed_image_id':image}
           assert not packet['remaining_containers']
-          if os.environ['ACCEPTANCE_PROFILE'] in ('stream-ledger','file-service','file-service-native','monthly-api','gui-product'):
+          if os.environ['ACCEPTANCE_PROFILE'] in ('stream-ledger','file-service','file-service-native','monthly-api','gui-product','gui-tail'):
               label='label=com.docker.compose.project=goal584-native-budget-proof'
               remaining={kind:subprocess.check_output(['docker',*command,'--filter',label],text=True).split()
                   for kind,command in {'containers':['ps','-aq'],'volumes':['volume','ls','-q'],'networks':['network','ls','-q']}.items()}

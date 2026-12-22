@@ -262,23 +262,60 @@ def migration_fixture(state, path):
     physical = proof_provider(native, "/__proof/requests")["requests"]
     require(len(physical) == len(provider_before) + 1 and physical[-1]["id"] == logged["request_id"],
             "Legacy migration fixture did not dispatch exactly once")
+
+    async def set_caps(models):
+        async with ClientSession(trust_env=False) as session:
+            client = BudgetAdminClient(session, PROXY_URL, operator)
+            for key in models:
+                await client.set_model_cap(key.key_hash, key.max_budget)
+
+    # Reproduce a mid-month legacy cap already below actual settled usage.
+    # This supplies the old configuration for a deliberate rollback drill.
+    legacy = replace(before, models=(replace(before.models[0], max_budget=Decimal(".10")), before.models[1]))
+    asyncio.run(set_caps(legacy.models[:1]))
+    before, before_log = native.poll("legacy spent-above-cap readback", settled)
+    require(before == legacy and before_log == logged, "Legacy cap adjustment changed native spend or identity")
     native.ok("POST", "/key/update", body={"key": before.models[0].key_hash})
     require(asyncio.run(observe()) == before, "Omitted cap changed native state")
 
-    async def clear():
-        async with ClientSession(trust_env=False) as session:
-            client = BudgetAdminClient(session, PROXY_URL, operator)
-            for key in before.models:
-                await client.set_model_cap(key.key_hash, None)
-    asyncio.run(clear())
+    null_keys = tuple(replace(key, max_budget=None) for key in before.models)
+    asyncio.run(set_caps(null_keys))
     after, final_log = native.poll("post-migration actual spend", settled)
     require(after == replace(before, models=tuple(replace(key, max_budget=None) for key in before.models))
             and final_log == logged and proof_provider(native, "/__proof/requests")["requests"] == physical,
             "Explicit null changed native accounting history or assignment state")
+
+    asyncio.run(set_caps(before.models))
+    try:
+        restored, restored_log = native.poll("legacy rollback readback", settled)
+        require(restored == before and restored_log == logged, "Rollback changed native identity or spend history")
+        denied_answer = str(uuid4())
+        denied_scope = encode_call(secret, user_id=user_id, model=MODELS[0], chat_id=chat, answer_id=denied_answer,
+                                   root_chat_id=chat, root_answer_id=denied_answer)
+        status, payload, _ = native.request("POST", "/v1/chat/completions", token=secret,
+            extra_headers={USER_ID_HEADER: user_id, TASK_HEADER: "", USER_ROLE_HEADER: "user"},
+            body={"model": MODELS[0], "messages": [{"role": "user", "content": "Hi"}], "stream": False,
+                  "max_tokens": 5, "litellm_metadata": {PROVENANCE_FIELD: denied_scope}})
+        error = payload.get("error")
+        require(status == BUDGET_EXCEEDED_STATUS and isinstance(error, dict)
+                and error.get("type") == "budget_exceeded", "Restored legacy key cap did not deny admission")
+        expected_budget_message(error, scope="key")
+        require(proof_provider(native, "/__proof/requests")["requests"] == physical
+                and asyncio.run(observe()) == restored, "Rollback denial dispatched or changed native spend")
+    finally:
+        asyncio.run(set_caps(null_keys))
+    reapplied, reapplied_log = native.poll("repeat migration readback", settled)
+    require(reapplied == after and reapplied_log == logged
+            and proof_provider(native, "/__proof/requests")["requests"] == physical,
+            "Repeated null migration changed native accounting history")
     result = {"user_id": user_id, "before": normalize([before]), "after": normalize([after]),
               "omitted_cap_preserved": True, "null_caps_readback": True,
               "key_identity_spend_reset_blocked_unchanged": True, "native_ledger_unchanged": True,
               "blocked_models": [key.model for key in after.models if key.blocked],
+              "rollback": {"restored": normalize([restored]), "legacy_cap_below_spend": True,
+                           "denial_http_status": status, "provider_calls": 0,
+                           "null_caps_reapplied": reapplied == after},
+              "synthetic_signed_attempts": 2,
               "synthetic_inference_calls": 1}
     state["migration_fixture"]["receipt"] = result
     write_private(path, state)

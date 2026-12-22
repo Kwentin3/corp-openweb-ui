@@ -19,9 +19,13 @@ COST = Decimal(".20")
 RESULT = "/proof-private/calendar-browser-native.safe.json"
 
 
+class CalendarProofError(AssertionError):
+    pass
+
+
 def require(condition, message):
     if not condition:
-        raise AssertionError(message)
+        raise CalendarProofError(message)
 
 
 def snapshot(native, payer):
@@ -105,6 +109,7 @@ def worker(phase):
     from provision_webui import native_client
     from provision_cost_display import STATE
     from prove_calendar_reset import timestamp
+    from prove_native_budgets import close_amount
 
     dsn = urlsplit(os.environ.get("DATABASE_URL", ""))
     require(os.environ.get("PROOF_GOAL649") == "true"
@@ -120,10 +125,29 @@ def worker(phase):
     with native.opener.open("http://provider:8000/__proof/requests", timeout=5) as response:
         require(json.load(response).get("synthetic") is True, "Expected synthetic provider")
     before = snapshot(native, payer)
-    if phase in ("underfund", "exhaust"):
+    if phase == "seed-raise":
+        def seed_settled():
+            current = snapshot(native, payer)
+            if (close_amount(current["user"]["spend"], Decimal(".70"))
+                    and all(close_amount(key["spend"], Decimal(".35")) for key in current["keys"].values())
+                    and len(current["rows"]) == 2):
+                return current
+            return None
+        before = native.poll("calendar seed native settlement", seed_settled)
+    if phase in ("seed-budget", "seed-raise", "underfund", "exhaust"):
         spend = before["user"]["spend"]
-        require(Decimal(str(spend)) > Decimal(".10"), "Expected earlier paid GUI messages")
-        cap = float(Decimal(str(spend)) - Decimal(".10")) if phase == "underfund" else spend
+        if phase == "seed-budget":
+            require(spend == 0 and not before["rows"]
+                    and all(key["spend"] == 0 for key in before["keys"].values()),
+                    "Calendar seed requires an unused employee")
+            cap = .70
+        elif phase == "seed-raise":
+            require(close_amount(before["user"]["max_budget"], Decimal(".70")),
+                    "Calendar seed must consume the original common cap")
+            cap = 2.0
+        else:
+            require(Decimal(str(spend)) > Decimal(".10"), "Expected earlier paid GUI messages")
+            cap = float(Decimal(str(spend)) - Decimal(".10")) if phase == "underfund" else spend
         native.ok("POST", "/user/update", body={"user_id": payer, "max_budget": cap})
         after = native.poll("lower common cap",
                             lambda: (current if (current := snapshot(native, payer))["user"]["max_budget"] == cap else None))
@@ -155,8 +179,9 @@ def worker(phase):
 
 
 def browser(args):
-    from prove_webui_browser import Fixture, login, chat, same_money, write_json, expect, sync_playwright, text_content
-    from prove_admin_browser import STAFF_CALL_COST, remember_submission
+    from prove_webui_browser import (Fixture, login, chat, same_money, write_json, expect, sync_playwright,
+                                     text_content, safe_failure)
+    from prove_admin_browser import STAFF_CALL_COST, STAFF_PROMPT_TOKENS, remember_submission
     from verify_admin_calls import compare_provider
 
     target = urlsplit(args.base_url)
@@ -167,25 +192,32 @@ def browser(args):
             "Calendar browser target must be disposable private IPv4:8080")
     for private in (args.accounts, args.env_file):
         require(args.output.resolve() not in private.resolve().parents, "Private handoff cannot be uploaded")
-    receipt = json.loads(args.admin_receipt.read_text(encoding="utf-8"))
     accounts = json.loads(args.accounts.read_text(encoding="utf-8"))["users"]
-    require(receipt["passed"] is True and len(accounts) == 2
-            and receipt["staff_ids"] == [account["id"] for account in accounts],
-            "Missing accepted ordinary chat and fixture employees")
+    require(len(accounts) == 2, "Expected two fixture employees")
     payer = accounts[0]["id"]
-    earlier = [call for call in receipt["calls"] if call["user_id"] == payer]
-    require(len(earlier) == 5 and sum(call["outcome"] == "success" for call in earlier) == 3
-            and receipt["reopened_history"]["native_outcomes_and_visible_costs_preserved"] is True,
-            "Calendar continuation requires the accepted three-success/two-denial chat")
-    chat_id = receipt["reopened_history"]["chat_id"]
-    require(all(call["chat_id"] == chat_id for call in earlier), "Calendar continuation needs the same chat")
+    fresh_seed = args.admin_receipt is None
+    earlier, chat_id = [], None
+    if not fresh_seed:
+        receipt = json.loads(args.admin_receipt.read_text(encoding="utf-8"))
+        require(receipt["passed"] is True and receipt["staff_ids"] == [account["id"] for account in accounts],
+                "Missing accepted ordinary chat and fixture employees")
+        earlier = [call for call in receipt["calls"] if call["user_id"] == payer]
+        require(len(earlier) == 5 and sum(call["outcome"] == "success" for call in earlier) == 3
+                and receipt["reopened_history"]["native_outcomes_and_visible_costs_preserved"] is True,
+                "Calendar continuation requires the accepted three-success/two-denial chat")
+        chat_id = receipt["reopened_history"]["chat_id"]
+        require(all(call["chat_id"] == chat_id for call in earlier), "Calendar continuation needs the same chat")
     args.output.mkdir(exist_ok=True)
     fixture = Fixture(args.env_file, args.output)
 
     def native(phase):
         result = subprocess.run(fixture.command + ["exec", "-T", "proxy", "python", "-B",
             "/proof/prove_calendar_browser.py", "--worker", phase], capture_output=True, text=True, timeout=75)
-        require(result.returncode == 0, "Calendar native operation failed: " + phase)
+        if result.returncode != 0:
+            marker = "CALENDAR_SAFE_FAILURE "
+            detail = next((line[len(marker):] for line in result.stdout.splitlines() if line.startswith(marker)),
+                          "unknown")
+            raise CalendarProofError("Calendar native operation failed: " + phase + ": " + detail)
         result = subprocess.run(fixture.command + ["exec", "-T", "proxy", "cat", RESULT],
                                 capture_output=True, text=True, timeout=10)
         require(result.returncode == 0, "Calendar native receipt unavailable")
@@ -215,10 +247,50 @@ def browser(args):
     outcome = {"schema": 1, "proof": "goal649-native-calendar-browser", "passed": False, "payer": payer, "chat_id": chat_id}
     with sync_playwright() as playwright:
         chrome = playwright.chromium.launch(channel="chrome", headless=True, args=["--no-sandbox"])
-        context, page, token = login(chrome, args.base_url, accounts[0])
+        context = None
         try:
-            page.goto(args.base_url + "/c/" + chat_id, wait_until="domcontentloaded")
-            expect(page.locator("#chat-input")).to_be_visible()
+            context, page, token = login(chrome, args.base_url, accounts[0])
+            if fresh_seed:
+                initial_provider = fixture.provider()
+                require(initial_provider["synthetic"] is True and not initial_provider["requests"]
+                        and not fixture.context()["requests"], "Calendar seed requires fresh synthetic observations")
+                outcome["seed_budget"] = native("seed-budget")
+                try:
+                    control = fixture.provider_control({"prompt_tokens": STAFF_PROMPT_TOKENS, "completion_tokens": 5})
+                    require(control["prompt_tokens"] == STAFF_PROMPT_TOKENS and control["completion_tokens"] == 5,
+                            "Calendar seed usage control did not persist")
+                    for index, model in enumerate((MODELS[0], MODELS[1], MODELS[1]), 1):
+                        if index == 3:
+                            outcome["seed_raised"] = native("seed-raise")
+                        label = "calendar-seed-" + str(index)
+                        call = chat(page, args.base_url, token, payer, model, "success", label, args.output,
+                                    start_new=False, expected_costs=("0.35", f"{index * STAFF_CALL_COST:.2f}"))
+                        chat_id = chat_id or call["chat_id"]
+                        require(call["chat_id"] == chat_id, "Calendar seed model change opened another chat")
+                        call["user_id"] = payer
+                        remember_submission(call, fixture, label, page, args.base_url, token, payer)
+                        if index == 1:
+                            require(call["expected_model_messages"] == [{"role": "user", "content": "Hi"}],
+                                    "Calendar seed did not start from the ordinary empty chat")
+                        earlier.append(call)
+                finally:
+                    control = fixture.provider_control({"prompt_tokens": 10, "completion_tokens": 5})
+                    require(control["prompt_tokens"] == 10 and control["completion_tokens"] == 5,
+                            "Calendar seed usage control did not restore")
+                deadline = time.monotonic() + 45
+                while True:
+                    seed_final = native("snapshot")
+                    if (same_money(seed_final["user"]["spend"], 3 * STAFF_CALL_COST)
+                            and same_money(seed_final["keys"][MODELS[0]]["spend"], STAFF_CALL_COST)
+                            and same_money(seed_final["keys"][MODELS[1]]["spend"], 2 * STAFF_CALL_COST)
+                            and len(seed_final["rows"]) == 3):
+                        break
+                    require(time.monotonic() < deadline, "Calendar seed native counters did not settle")
+                    page.wait_for_timeout(250)
+                outcome.update(chat_id=chat_id, seed_calls=earlier, seed_final=seed_final)
+            else:
+                page.goto(args.base_url + "/c/" + chat_id, wait_until="domcontentloaded")
+                expect(page.locator("#chat-input")).to_be_visible(timeout=45_000)
             stored = read_chat(page, token)
             old_cost = sum((STAFF_CALL_COST for call in earlier if call["outcome"] == "success"), Decimal(0))
             outcome["underfunded"] = native("underfund")
@@ -231,8 +303,9 @@ def browser(args):
                     "Lowered native budget must show negative monthly remaining")
             outcome["monthly_negative"] = negative
             physical_before = fixture.provider()
-            require(physical_before["synthetic"] is True and not physical_before["requests"],
-                    "Calendar continuation requires the reset synthetic observation fixture")
+            require(physical_before["synthetic"] is True
+                    and len(physical_before["requests"]) == (len(earlier) if fresh_seed else 0),
+                    "Calendar continuation synthetic observation baseline differs")
             denied = chat(page, args.base_url, token, payer, MODELS[0], "budget_blocked", "before-reset-denied",
                           args.output, start_new=False)
             require(denied["chat_id"] == chat_id and fixture.provider() == physical_before, "Exhausted chat dispatched to provider")
@@ -290,13 +363,17 @@ def browser(args):
             final_rows = {row["id"]: row for row in final["rows"]}
             physical = fixture.provider()
             old_provider = {row["id"] for row in physical_before["requests"]}
-            new_provider = {row["id"]: row for row in physical["requests"] if row["id"] not in old_provider}
+            provider_rows = {row["id"]: row for row in physical["requests"]}
+            new_provider = {identifier: row for identifier, row in provider_rows.items() if identifier not in old_provider}
             require(all(final_rows.get(i) == row for i, row in old_rows.items())
                     and len(new_provider) == 2 and set(final_rows) - set(old_rows) == set(new_provider),
                     "Native new-period ledger/provider boundary differs")
+            if fresh_seed:
+                require(old_provider == set(old_rows), "Native calendar seed ledger/provider IDs differ")
             context_rows = fixture.context()["requests"]
-            require(len(context_rows) == 3, "Calendar chat generated an unexpected signed attempt")
-            for call in (denied, *calls):
+            current_calls = [*(earlier if fresh_seed else []), denied, *calls]
+            require(len(context_rows) == len(current_calls), "Calendar chat generated an unexpected signed attempt")
+            for call in current_calls:
                 observed, = [record for record in context_rows
                     if (record.get("verified_cost_scope") or {}).get("answer_id") == call["message_id"]]
                 scope = observed["verified_cost_scope"]
@@ -315,10 +392,13 @@ def browser(args):
                     compare_provider(observed, None, call["model"])
                 else:
                     row, = matching
+                    seed_call = fresh_seed and call in earlier
+                    cost = STAFF_CALL_COST if seed_call else COST
                     require(row["scope"] == scope and row["model"] == call["model"]
-                            and row["session"] == chat_id and same_money(row["spend"], COST),
-                            "New-period spend attribution differs")
-                    compare_provider(observed, new_provider[row["id"]], call["model"])
+                            and row["session"] == chat_id and same_money(row["spend"], cost),
+                            "Calendar spend attribution differs")
+                    compare_provider(observed, provider_rows[row["id"]], call["model"],
+                                     prompt_tokens=STAFF_PROMPT_TOKENS if seed_call else 10)
             page.reload(wait_until="domcontentloaded")
             now = read_chat(page, token)
             preserved = ("role", "content", "model", "done", "error", "statusHistory")
@@ -337,21 +417,32 @@ def browser(args):
             outcome.update(passed=True, final=final, monthly_before_first_call=zero, monthly_after_calls=final_month,
                            calls=calls, retained_chat_messages=len(stored), previous_chat_cost_usd=str(old_cost),
                            reopened_visible_costs_preserved=True)
+        except Exception as error:
+            outcome["failure"] = safe_failure(error, accounts)
+            raise
         finally:
-            context.close()
+            if context is not None:
+                context.close()
             chrome.close()
             write_json(args.output / "calendar-browser.json", outcome)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--worker", choices=("snapshot", "underfund", "exhaust", "reset"))
+    parser.add_argument("--worker", choices=("snapshot", "seed-budget", "seed-raise", "underfund", "exhaust", "reset"))
     parser.add_argument("--base-url")
     for field in ("env-file", "accounts", "admin-receipt", "output"):
         parser.add_argument("--" + field, type=Path)
     args = parser.parse_args()
     if args.worker:
-        worker(args.worker)
+        try:
+            worker(args.worker)
+        except Exception as error:
+            # Worker-local assertions use fixed messages; native exceptions
+            # can carry configuration details and expose only their class.
+            detail = str(error) if type(error) is CalendarProofError else type(error).__name__
+            print("CALENDAR_SAFE_FAILURE " + detail[:256])
+            raise SystemExit(1)
     else:
         browser(args)
 
