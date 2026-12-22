@@ -759,9 +759,12 @@ async def file_service(args, state, gateway, receipt):
                     require(all(protected_r(after_user, after_keys[alias]) == protected_r(before_user, before_keys[alias])
                             for alias in aliases) and await admin.read_service(payer) == known,
                             "file_service_native_cap_or_control_changed")
-                    require(snapshot(actor, employee) == (employee_user, employee_keys)
-                            and await admin.read_service(actor) == employee and not native.logs(actor),
-                            "file_service_native_employee_changed")
+                    require(snapshot(actor, employee) == (employee_user, employee_keys),
+                            "file_service_native_employee_rows_changed")
+                    require(await admin.read_employee(actor, tuple(employee_models)) == employee,
+                            "file_service_native_employee_budget_changed")
+                    native_window()
+                    require(not native.logs(actor), "file_service_native_employee_charged")
                     observations = (await provider())["requests"]
                     require(len(observations)==1 and observations[0].get("route")=="/v1/responses"
                             and observations[0].get("body",{}).get("model")==wires[0]
@@ -810,7 +813,7 @@ async def file_service(args, state, gateway, receipt):
                     if alias == aliases[1]: expected["key"]["blocked"] = True
                     require(protected_r(after_user, after_keys[alias]) == expected, "file_service_caps_or_control_changed")
                 require(snapshot(actor, employee) == (employee_user, employee_keys)
-                    and await asyncio.wait_for(admin.read_service(actor), timeout=5) == employee,
+                    and await asyncio.wait_for(admin.read_employee(actor, tuple(employee_models)), timeout=5) == employee,
                     "file_service_employee_changed")
                 native_window();require(not native.logs(actor), "file_service_employee_charged")
                 receipt.update(stage="verified", known_call_cost_usd=str(cost), known_usage=[10, 5, 15],

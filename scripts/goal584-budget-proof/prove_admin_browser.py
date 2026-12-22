@@ -770,8 +770,7 @@ def remember_submission(call, fixture, label, page, base, token, user_id):
     parent = history[answer["parentId"]]
     require(stored["user_id"] == user_id and parent["id"] == submitted["user_message"]["id"]
             and text_content(parent["content"]) == "Hi", "Employee submitted/parent history differs")
-    call["submitted_messages"] = [{key: message[key] for key in ("role", "content")}
-                                  for message in submitted["messages"]]
+    call["submitted_user_message"] = {key: submitted["user_message"][key] for key in ("id", "role", "content")}
     chain, seen = [], set()
     node = parent
     while node is not None:
@@ -782,13 +781,20 @@ def remember_submission(call, fixture, label, page, base, token, user_id):
     chain.reverse()
     def contents(messages):
         return [(message["role"], text_content(message.get("content", ""))) for message in messages]
-    actual = contents(call["submitted_messages"])
-    full = contents(chain)
     # Pinned WebUI middleware.load_messages_from_db omits assistant rows
     # that have neither content nor output before constructing model context.
     model_history = [message for message in chain if not (
         message["role"] == "assistant" and not message.get("content") and not message.get("output"))]
-    require(actual in (full, contents(model_history)), "Submitted model history differs from persisted native parents")
+    if "messages" in submitted:
+        call["submitted_messages"] = [{key: message[key] for key in ("role", "content")}
+                                      for message in submitted["messages"]]
+        require(contents(call["submitted_messages"]) in (contents(chain), contents(model_history)),
+                "Submitted model history differs from persisted native parents")
+        call["history_source"] = "browser_messages"
+    else:
+        # Native saved-chat entry submits only user_message; the server owns
+        # replay from the stored chain. Record the actual boundary explicitly.
+        call["history_source"] = "native_db_replay"
     call["expected_model_messages"] = [{"role": message["role"], "content": message.get("content", "")}
                                        for message in model_history]
     call["stored_parent_history_verified"] = True

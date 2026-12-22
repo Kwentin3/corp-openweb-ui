@@ -37,7 +37,7 @@ class ModelBudget:
             return "access_revoked"
         if self.pending:
             return "missing_assignment"
-        if self.blocked is not False:
+        if self.blocked is True:
             return "assignment_blocked"
         if self.max_budget is not None:
             return "legacy_model_cap"

@@ -415,6 +415,19 @@ class AdminClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(observed.kind, "ready")
         self.assertEqual(observed.employee_budget, initialized)
 
+    async def test_initialization_accepts_native_null_blocked_and_preserves_it(self):
+        self.start_absent()
+        async def native_default(request):
+            response = await self.bootstrap_boundary(request)
+            if request.path == "/key/generate":
+                self.rows[-1]["blocked"] = None
+            return response
+        self.handler = native_default
+        initialized = await self.initialize()
+        self.assertTrue(all(entry.ready for entry in initialized.models))
+        self.assertTrue(all(entry.blocked is None for entry in initialized.models))
+        self.assertEqual((await self.inspect()).kind, "ready")
+
     async def test_initialization_rechecks_guard_before_every_individual_post_and_stops_with_honest_prefix(self):
         for deny_number in [0, 1, 2]:
             self.start_absent()
@@ -799,6 +812,21 @@ class AdminClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.user, before)
         self.assertEqual((result.model, result.max_budget, result.spend), ("new-model", None, Decimal(0)))
         self.assertEqual([entry[1] for entry in self.requests if entry[0] == "POST"], ["/key/generate"])
+
+    async def test_expansion_retains_native_null_blocked_flag_during_membership_recovery(self):
+        self.user["budget_reset_at"] = "2099-01-01T00:00:00Z"
+        existing = row("new-model")
+        existing.update(max_budget=None, blocked=None, budget_reset_at=self.user["budget_reset_at"])
+        self.rows.append(existing)
+        self.handler = self.expansion_boundary
+        before = copy.deepcopy(existing)
+        observed = await self.admin.read_employee(USER, (*MODELS, "new-model"))
+        self.assertEqual(observed.models[-1].code, "missing_native_model")
+        result = await self.expansion()
+        self.assertTrue(result.ready)
+        self.assertIsNone(result.blocked)
+        self.assertEqual(self.rows[-1], before)
+        self.assertEqual([entry[1] for entry in self.requests if entry[0] == "POST"], ["/user/update"])
 
     async def test_expansion_does_not_grant_model_permission_if_actual_key_null_was_not_confirmed(self):
         before = copy.deepcopy(self.user)

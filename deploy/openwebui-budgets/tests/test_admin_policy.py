@@ -246,6 +246,8 @@ class PolicyTests(unittest.TestCase):
             row = policy.public_employee(identity, observed)
             self.assertEqual([model["id"] for model in row["models"]], ["a", "b"])
             self.assertIs(row["models"][0]["blocked"], blocked)
+            self.assertIs(row["models"][0]["ready"], blocked is not True)
+            self.assertEqual(row["models"][0]["code"], "assignment_blocked" if blocked is True else None)
             self.assertIs(row["models"][1]["blocked"], False)
             self.assertEqual(row["revision"], policy.revision(observed))
             revisions.add(row["revision"])

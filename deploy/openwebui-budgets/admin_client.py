@@ -191,7 +191,7 @@ def _initial_models(selected: dict[str, ModelBudget], count: int, expected: dict
     for model, key_hash in expected.items():
         entry = selected[model]
         _require(entry.key_hash == key_hash and entry.max_budget is None and entry.spend == 0
-                 and entry.budget_duration == "1mo" and entry.blocked is False
+                 and entry.budget_duration == "1mo" and entry.blocked is not True
                  and _reset_time(entry.budget_reset_at) == reset, "initialization_unconfirmed")
 
 
@@ -451,7 +451,7 @@ class BudgetAdminClient:
             _require(entry is not None and entry.key_hash == hashlib.sha256(key.encode("utf-8")).hexdigest(),
                      "assignment_creation_unconfirmed")
         _require(entry.max_budget is None and entry.budget_duration in {"1mo", "30d", "monthly"}
-                 and entry.blocked is False, "assignment_creation_unconfirmed")
+                 and entry.blocked is not True, "assignment_creation_unconfirmed")
         _reset_time(entry.budget_reset_at)
         if native_models and model not in native_models:
             latest = _employee_user(await self._request("GET", "/user/info", params={"user_id": user_id}), user_id)

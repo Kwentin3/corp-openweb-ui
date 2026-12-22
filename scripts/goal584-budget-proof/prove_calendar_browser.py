@@ -30,7 +30,7 @@ def snapshot(native, payer):
     user = native.user_info(payer)
     keys = {model: native.key_info(payer, model) for model in MODELS}
     require(user["user_id"] == payer and user["budget_duration"] == "1mo" and user["max_budget"] is not None
-            and all(key["max_budget"] is None and key["blocked"] is False
+            and all(key["max_budget"] is None and (key["blocked"] is False or key["blocked"] is None)
                     and key["budget_duration"] == "1mo" for key in keys.values()),
             "Calendar browser requires one common monthly budget and two null keys")
     rows = [{"id": row["request_id"], "spend": row["spend"], "model": row["model_group"],
@@ -39,6 +39,7 @@ def snapshot(native, payer):
     fields = ("max_budget", "spend", "budget_duration", "budget_reset_at")
     return {"user": {field: user[field] for field in fields},
             "keys": {model: {**{field: key[field] for field in fields}, "alias": key["key_alias"],
+                             "blocked": key["blocked"],
                              "identity": hashlib.sha256(key["token"].encode()).hexdigest()}
                      for model, key in keys.items()}, "rows": sorted(rows, key=lambda row: row["id"])}
 

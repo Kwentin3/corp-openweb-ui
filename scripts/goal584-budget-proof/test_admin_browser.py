@@ -5,6 +5,7 @@ import importlib.util
 import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -53,6 +54,33 @@ def changed_state(before, first='0.4'):
 
 
 class AdminVerifierTests(unittest.TestCase):
+    def test_saved_chat_request_without_messages_uses_persisted_native_replay(self):
+        messages = {}
+        parent_id = None
+        for message_id, role, content in (
+                ("first-user", "user", "Hi"), ("first-answer", "assistant", "Proof"),
+                ("denied-user", "user", "Hi"), ("denied-answer", "assistant", ""),
+                (PARENT, "user", "Hi"), (ANSWER, "assistant", "Proof")):
+            messages[message_id] = {"id": message_id, "parentId": parent_id, "role": role, "content": content}
+            parent_id = message_id
+        messages["denied-answer"]["error"] = {"message": "budget_exceeded"}
+        submission = {"model": DRIVER.MODELS[0], "id": ANSWER, "user_message": messages[PARENT]}
+        stored = {"id": CHAT, "user_id": IDS[0], "chat": {"history": {"messages": messages}}}
+        call = {"chat_id": CHAT, "message_id": ANSWER}
+        with TemporaryDirectory() as directory:
+            fixture = SimpleNamespace(output=Path(directory))
+            (fixture.output / "actual-submit.json").write_text(json.dumps(submission), encoding="utf-8")
+            with patch.object(DRIVER, "chat_read", return_value=stored):
+                DRIVER.remember_submission(call, fixture, "actual", None, "", "", IDS[0])
+        self.assertEqual(call["history_source"], "native_db_replay")
+        self.assertNotIn("submitted_messages", call)
+        self.assertEqual(call["submitted_user_message"], {"id": PARENT, "role": "user", "content": "Hi"})
+        self.assertEqual(call["expected_model_messages"], [
+            {"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Proof"},
+            {"role": "user", "content": "Hi"}, {"role": "user", "content": "Hi"},
+        ])
+        self.assertTrue(call["stored_parent_history_verified"])
+
     def test_editor_diagnostic_source_binds_program_without_retaining_form_data(self):
         program = '<script>(()=>{window.fixture=true;})();</script>'
         first = '<main>PRIVATE_EMPLOYEE</main>' + program

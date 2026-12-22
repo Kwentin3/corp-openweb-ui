@@ -290,7 +290,8 @@ def verify(browser, provider, context, native):
         uuid(call["message_id"])
         uuid(call["chat_id"])
         require(call["message_id"] not in expected and call["terminal_persisted"] is True
-                and call["stored_parent_history_verified"] is True, "Duplicate/nonterminal/unbound browser attempt")
+                and call["stored_parent_history_verified"] is True
+                and call["history_source"] == "native_db_replay", "Duplicate/nonterminal/unbound browser attempt")
         expected[call["message_id"]] = (call["user_id"], call["model"], call["chat_id"], int(call["outcome"] == "success"), None)
     require(len(expected) == len(labels) + 6, "Admin/employee assistant IDs collided")
     requests = provider["requests"]

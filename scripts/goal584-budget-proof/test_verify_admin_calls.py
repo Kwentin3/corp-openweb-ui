@@ -102,7 +102,7 @@ def packet(*, manual_balance=True):
         browser['calls'].append({'user_id': uid, 'model': model, 'chat_id': chat, 'message_id': answer,
                                 'outcome': 'success' if completed else 'budget_blocked', 'terminal_persisted': True,
                                 'submitted_messages': submitted, 'expected_model_messages': submitted,
-                                'stored_parent_history_verified': True})
+                                'stored_parent_history_verified': True, 'history_source': 'native_db_replay'})
         add(uid, model, chat, answer, submitted, completed=completed)
         if completed:
             histories[uid].append({'role': 'assistant', 'content': 'Proof'})
