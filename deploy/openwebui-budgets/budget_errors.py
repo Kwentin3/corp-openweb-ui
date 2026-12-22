@@ -68,6 +68,12 @@ class BudgetErrors(CustomLogger):
                 return None
             if (cap is not None and math.isfinite(cap) and cap >= 0
                     and isinstance(snapshot.budget_reset_at, datetime)):
+                # A native reset can leave a tiny negative float residue.
+                # Native common checks compare spend against cap, and native
+                # reservations exclude zero caps. Zero must still deny here.
+                if cap == 0:
+                    raise BudgetExceededError(current_cost=0, max_budget=0, message=USER_MESSAGE,
+                                              entity_type="user", entity_id=user_api_key_dict.user_id)
                 return None
         raise HTTPException(status_code=503, detail="Бюджет сотрудника недоступен. Обратитесь к администратору.")
 

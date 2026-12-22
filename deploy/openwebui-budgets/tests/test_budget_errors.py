@@ -175,13 +175,12 @@ class BudgetErrorTests(unittest.TestCase):
             self.apply(error, SimpleNamespace(), data)
             self.assertEqual(error.message, self.adapter.GENERIC_MESSAGE)
 
-    def test_managed_scope_requires_final_native_snapshot_and_preserves_zero(self):
+    def test_managed_scope_requires_final_native_snapshot(self):
         boundary = datetime(2027, 1, 1, tzinfo=timezone.utc)
         cases = [
             (False, None, False), (True, None, False),
             (False, SimpleNamespace(max_budget=None, budget_reset_at=boundary), False),
             (True, SimpleNamespace(max_budget=None, budget_reset_at=None), True),
-            (False, SimpleNamespace(max_budget=0, budget_reset_at=boundary), True),
             (False, SimpleNamespace(max_budget=10, budget_reset_at=boundary), True),
             (False, SimpleNamespace(max_budget=10, budget_reset_at=None), False),
             (False, SimpleNamespace(max_budget=-1, budget_reset_at=boundary), False),
@@ -210,6 +209,24 @@ class BudgetErrorTests(unittest.TestCase):
         # Stock identity remains unaffected by client body metadata.
         self.assertIsNone(asyncio.run(self.adapter.handler.async_pre_call_hook(
             self.identity(), None, request, "acompletion")))
+
+    def test_managed_zero_cap_denied_even_after_negative_native_reset_residue(self):
+        boundary = datetime(2027, 2, 1, tzinfo=timezone.utc)
+        snapshot = SimpleNamespace(max_budget=0, spend=-2.220446049250313e-16,
+                                   budget_reset_at=boundary)
+        for service in (False, True):
+            identity = self.identity(user_budget_snapshot=snapshot)
+            identity.metadata["owui_budget_required_user_scope"] = {
+                "payer_id": identity.user_id, "unlimited": False, "service": service,
+            }
+            reservation = identity.budget_reservation
+            with self.subTest(service=service), self.assertRaises(self.error_type) as error:
+                asyncio.run(self.adapter.handler.async_pre_call_hook(identity, None, {}, "acompletion"))
+            self.assertEqual((error.exception.status_code, error.exception.entity_type,
+                              error.exception.entity_id, error.exception.max_budget),
+                             (422, "user", identity.user_id, 0))
+            self.assertEqual(error.exception.message, self.adapter.USER_MESSAGE)
+            self.assertIs(identity.budget_reservation, reservation)
 
     def test_managed_personal_key_message_has_no_switch_model_advice(self):
         for service, expected in ((False,self.adapter.GENERIC_MESSAGE),(True,self.adapter.MODEL_MESSAGE)):

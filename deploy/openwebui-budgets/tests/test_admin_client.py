@@ -673,6 +673,35 @@ class AdminClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(PRIVATE, repr(asdict(dto)))
         self.assertEqual(len(self.requests), 2)
 
+    async def test_native_reset_tiny_negative_spend_is_zero_but_caps_and_material_negative_are_strict(self):
+        residue = -2.220446049250313e-16
+        self.user["spend"] = residue
+        for entry in self.rows:
+            entry.update(max_budget=None, spend=residue)
+        actual = await self.read()
+        self.assertEqual(actual.spend, Decimal(0))
+        self.assertEqual([entry.spend for entry in actual.models], [Decimal(0), Decimal(0)])
+        policy = load("employee_budget_admin_policy", HERE / "admin_policy.py")
+        public = policy.public_employee({"user_id": USER, "name": "Ada", "email": "ada@example.invalid"}, actual)
+        self.assertEqual((public["spend_usd"], public["remaining_usd"]), ("0", "0.8"))
+        self.assertEqual([entry["spend_usd"] for entry in public["models"]], ["0", "0"])
+        self.assertEqual((await self.inspect()).kind, "ready")
+        self.assertEqual((await self.admin.read_service(USER)).spend, Decimal(0))
+        self.assertEqual(self.user["spend"], residue)
+        self.assertTrue(all(entry["spend"] == residue for entry in self.rows))
+        for owner in (self.user, self.rows[0]):
+            owner["spend"] = -0.01
+            with self.assertRaisesRegex(contract.BudgetAdminError, "invalid_native_amount"):
+                await self.read()
+            owner["spend"] = residue
+            old_cap = owner["max_budget"]
+            owner["max_budget"] = residue
+            with self.assertRaisesRegex(contract.BudgetAdminError, "invalid_native_amount"):
+                await self.read()
+            owner["max_budget"] = old_cap
+        self.user["spend"] = -residue
+        self.assertEqual((await self.read()).spend, Decimal(str(-residue)))
+
     async def test_all_pages_native_hashes_and_unrelated_keys_have_one_read_owner(self):
         for number in range(101):
             self.rows.append({"token": hashlib.sha256(str(number).encode()).hexdigest(),

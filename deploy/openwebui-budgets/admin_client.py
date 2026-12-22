@@ -34,6 +34,9 @@ MAX_PAGES = 100
 MAX_BYTES = 2 * 1024 * 1024
 REQUEST_TIMEOUT = 10.0
 READ_TIMEOUT = 20.0
+# Native Float accounting can leave a tiny negative residue after a completed
+# monthly reset. Use the same monetary tolerance as native accounting proofs.
+SPEND_ZERO_TOLERANCE = Decimal("0.00000001")
 
 # Only explicit native data validation failures become observations. HTTP,
 # transport, response bounds and incomplete enumeration remain raised errors.
@@ -68,13 +71,16 @@ def _optional_text(value: object) -> str | None:
     return None if value is None else _text(value)
 
 
-def _money(value: object) -> Decimal:
+def _money(value: object, *, spend=False) -> Decimal:
     _require(type(value) in (str, int, float, Decimal) and len(str(value)) <= 128, "invalid_native_amount")
     try:
         result = Decimal(str(value))
     except DecimalException:
         raise BudgetAdminError("invalid_native_amount") from None
-    _require(result.is_finite() and result >= 0, "invalid_native_amount")
+    _require(result.is_finite(), "invalid_native_amount")
+    if spend and -SPEND_ZERO_TOLERANCE <= result < 0:
+        return Decimal(0)
+    _require(result >= 0, "invalid_native_amount")
     return result
 
 
@@ -123,7 +129,7 @@ def _employee_user(payload: dict, user_id: str) -> dict:
 
 
 def _employee_budget(user: dict, user_id: str, models: tuple[ModelBudget, ...]) -> EmployeeBudget:
-    return EmployeeBudget(user_id, _cap(user.get("max_budget")), _money(user.get("spend")),
+    return EmployeeBudget(user_id, _cap(user.get("max_budget")), _money(user.get("spend"), spend=True),
                           _optional_text(user.get("budget_duration")), _optional_text(user.get("budget_reset_at")),
                           models)
 
@@ -369,7 +375,7 @@ class BudgetAdminClient:
                 blocked = row.get("blocked")
                 _require(blocked is None or type(blocked) is bool, "invalid_assignment")
                 selected[model] = ModelBudget(model, key_hash, row["key_alias"], _cap(row.get("max_budget")),
-                                              _money(row.get("spend")), _optional_text(row.get("budget_duration")),
+                                              _money(row.get("spend"), spend=True), _optional_text(row.get("budget_duration")),
                                               _optional_text(row.get("budget_reset_at")), blocked)
             if page >= pages:
                 break
