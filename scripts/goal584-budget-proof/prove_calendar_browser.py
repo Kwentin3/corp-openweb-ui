@@ -142,7 +142,7 @@ async def reset_native(boundary, payer, key_hashes):
             await redis.disconnect()
 
 
-def worker(phase):
+def worker(phase, restore_cap=None):
     from litellm.proxy.utils import hash_token
     from prove_gateway_auth import read_private, write_private
     from provision_webui import native_client
@@ -173,7 +173,7 @@ def worker(phase):
                 return current
             return None
         before = native.poll("calendar seed native settlement", seed_settled)
-    if phase in ("seed-budget", "seed-raise", "underfund", "exhaust"):
+    if phase in ("seed-budget", "seed-raise", "underfund", "exhaust", "zero-cap", "restore-cap"):
         spend = before["user"]["spend"]
         if phase == "seed-budget":
             require(spend == 0 and not before["rows"]
@@ -184,6 +184,19 @@ def worker(phase):
             require(close_amount(before["user"]["max_budget"], Decimal(".70")),
                     "Calendar seed must consume the original common cap")
             cap = 2.0
+        elif phase in ("zero-cap", "restore-cap"):
+            require(close_amount(spend, Decimal(0)), "Zero-cap phase requires a freshly reset employee")
+            if phase == "zero-cap":
+                require(before["user"]["max_budget"] > 0, "Expected rearmed positive common cap")
+                cap = 0.0
+            else:
+                require(before["user"]["max_budget"] == 0 and restore_cap is not None,
+                        "Restore phase requires a paused common budget")
+                restored = Decimal(restore_cap)
+                require(restored.is_finite() and restored > 0 and close_amount(
+                    restored, sum((Decimal(str(row["spend"])) for row in before["rows"]), Decimal(0))),
+                    "Restored common budget differs from the old period's exhausted cap")
+                cap = float(restored)
         else:
             require(Decimal(str(spend)) > Decimal(".10"), "Expected earlier paid GUI messages")
             cap = float(Decimal(str(spend)) - Decimal(".10")) if phase == "underfund" else spend
@@ -210,9 +223,10 @@ def worker(phase):
         write_private(Path(RESULT), diagnostic)
         observed_db = reset_observation["writer_db"]
         observed_redis = reset_observation["redis_counters"]
-        if (Decimal(observed_db["user"]["spend"]) != 0
-                or any(Decimal(key["spend"]) != 0 for key in observed_db["keys"])
-                or after["user"]["spend"] != 0 or any(key["spend"] != 0 for key in after["keys"].values())):
+        if (not close_amount(observed_db["user"]["spend"], Decimal(0))
+                or any(not close_amount(key["spend"], Decimal(0)) for key in observed_db["keys"])
+                or not close_amount(after["user"]["spend"], Decimal(0))
+                or any(not close_amount(key["spend"], Decimal(0)) for key in after["keys"].values())):
             raise CalendarProofError("Native reset counters did not clear immediately")
         require(timestamp(observed_db["user"]["budget_reset_at"]) == next_boundary
                 and all(timestamp(key["budget_reset_at"]) == next_boundary for key in observed_db["keys"])
@@ -264,9 +278,12 @@ def browser(args):
     args.output.mkdir(exist_ok=True)
     fixture = Fixture(args.env_file, args.output)
 
-    def native(phase):
-        result = subprocess.run(fixture.command + ["exec", "-T", "proxy", "python", "-B",
-            "/proof/prove_calendar_browser.py", "--worker", phase], capture_output=True, text=True, timeout=75)
+    def native(phase, *, restore_cap=None):
+        command = fixture.command + ["exec", "-T", "proxy", "python", "-B",
+            "/proof/prove_calendar_browser.py", "--worker", phase]
+        if restore_cap is not None:
+            command += ["--restore-cap", restore_cap]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=75)
         if result.returncode != 0:
             marker = "CALENDAR_SAFE_FAILURE "
             detail = next((line[len(marker):] for line in result.stdout.splitlines() if line.startswith(marker)),
@@ -390,6 +407,30 @@ def browser(args):
                             and timestamp(model["budget_reset_at"]) == timestamp(zero["budget_reset_at"])
                             for model in zero["models"]),
                     "Monthly GUI did not rearm")
+            outcome["monthly_before_first_call"] = zero
+            outcome["zero_cap"] = native("zero-cap")
+            paused = monthly(page, token)
+            require(all(Decimal(paused[field]) == 0 for field in ("budget_usd", "spend_usd", "remaining_usd"))
+                    and paused["budget_reset_at"] == zero["budget_reset_at"]
+                    and paused["models"] == zero["models"]
+                    and outcome["zero_cap"]["keys"] == outcome["reset"]["keys"]
+                    and outcome["zero_cap"]["rows"] == outcome["reset"]["rows"],
+                    "Explicit zero cap changed new-period history or readiness")
+            outcome["monthly_zero_cap"] = paused
+            zero_denied = chat(page, args.base_url, token, payer, MODELS[0], "budget_blocked", "zero-cap-denied",
+                               args.output, start_new=False)
+            require(zero_denied["chat_id"] == chat_id and fixture.provider() == physical_before,
+                    "Zero common cap dispatched to provider")
+            zero_denied["user_id"] = payer
+            remember_submission(zero_denied, fixture, "zero-cap-denied", page, args.base_url, token, payer)
+            outcome["denied_zero_cap"] = zero_denied
+            outcome["restored_cap"] = native("restore-cap", restore_cap=str(outcome["reset"]["user"]["max_budget"]))
+            restored_month = monthly(page, token)
+            require(all(outcome["restored_cap"][field] == outcome["reset"][field] for field in ("user", "keys", "rows"))
+                    and {key: value for key, value in restored_month.items() if key != "as_of"}
+                        == {key: value for key, value in zero.items() if key != "as_of"},
+                    "Restored common cap changed reset history or remaining")
+            outcome["monthly_restored_cap"] = restored_month
             calls = []
             for index, model in enumerate(MODELS, 1):
                 label = "after-reset-" + str(index)
@@ -433,7 +474,7 @@ def browser(args):
             if fresh_seed:
                 require(old_provider == set(old_rows), "Native calendar seed ledger/provider IDs differ")
             context_rows = fixture.context()["requests"]
-            current_calls = [*(earlier if fresh_seed else []), denied, *calls]
+            current_calls = [*(earlier if fresh_seed else []), denied, zero_denied, *calls]
             require(len(context_rows) == len(current_calls), "Calendar chat generated an unexpected signed attempt")
             for call in current_calls:
                 observed, = [record for record in context_rows
@@ -467,7 +508,7 @@ def browser(args):
             require(all(message_id in now and all(now[message_id].get(field) == message.get(field) for field in preserved)
                         for message_id, message in stored.items()), "Calendar reset changed old chat content")
             accrued = Decimal(0)
-            for call in (*earlier, denied, *calls):
+            for call in (*earlier, denied, zero_denied, *calls):
                 card = page.locator("#message-" + call["message_id"])
                 if call["outcome"] == "success":
                     cost = STAFF_CALL_COST if call in earlier else COST
@@ -491,14 +532,16 @@ def browser(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--worker", choices=("snapshot", "seed-budget", "seed-raise", "underfund", "exhaust", "reset"))
+    parser.add_argument("--worker", choices=("snapshot", "seed-budget", "seed-raise", "underfund", "exhaust", "reset",
+                                               "zero-cap", "restore-cap"))
+    parser.add_argument("--restore-cap")
     parser.add_argument("--base-url")
     for field in ("env-file", "accounts", "admin-receipt", "output"):
         parser.add_argument("--" + field, type=Path)
     args = parser.parse_args()
     if args.worker:
         try:
-            worker(args.worker)
+            worker(args.worker, args.restore_cap)
         except Exception as error:
             # Worker-local assertions use fixed messages; native exceptions
             # can carry configuration details and expose only their class.
