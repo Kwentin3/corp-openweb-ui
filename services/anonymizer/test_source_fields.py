@@ -438,14 +438,26 @@ class SourceFieldTest(unittest.TestCase):
         self.assert_covered(text, "PHONE_RF", phone)
         self.assert_covered(text, "EMAIL_ADDRESS", email)
         self.assert_covered(text, "BANK_ACCOUNT_RF", account)
+        masked = self.actual_mask(text, self.analyze(text))
+        for label in ("Контакт получателя: телефон ", ", e-mail ", "Расчётный счёт исполнителя: "):
+            self.assertIn(label, masked)
+        for value in (phone, email, account):
+            self.assertNotIn(value, masked)
+        self.assertIn("Осмотр завершён завтра.", masked)
         # A physically standalone heading still owns its next source line.
         person = "Виктор Леонидович Громов"
         standalone = f"Контактное лицо:\n{person}\nСумма: 2500"
         self.assert_span(standalone, "PERSON", person)
         self.assertFalse(any("2500" in standalone[r.start:r.end] for r in self.analyze(standalone)))
-        for heading, value in (("Общий телефон организации", phone), ("Общая почта организации", email)):
+        for heading, value, entity in (("Общий телефон организации", phone, "PHONE_RF"),
+                                       ("Общая почта организации", email, "EMAIL_ADDRESS"),
+                                       ("Расчётный счёт организации", account, "BANK_ACCOUNT_RF")):
             with self.subTest(heading=heading):
-                self.assert_visible(f"{heading}: {value}", value)
+                text = f"{heading}: {value}"
+                self.assert_covered(text, entity, value)
+                masked = self.actual_mask(text, self.analyze(text))
+                self.assertIn(f"{heading}: ", masked)
+                self.assertNotIn(value, masked)
 
     def test_complete_quoted_company_bounds_prose_without_a_later_person(self):
         company, recipient = 'ООО «Учебная форма»', 'АО «Пробный получатель»'
@@ -1047,16 +1059,30 @@ class SourceFieldTest(unittest.TestCase):
                     fields = [f for f in source_fields(text) if f.kind == "BANK_CONTEXT"]
                     self.assertEqual([(f.header, f.start, f.end) for f in fields],
                                      [(text.index(caption), text.index(value), text.index(value) + len(value))])
-                    expected = [(text.index(value), text.index(value) + len(value))] if entity == "PERSON" else []
+                    expected = [(text.index(value), text.index(value) + len(value))]
                     if first_bank:
                         expected.insert(0, (text.index(earlier), text.index(earlier) + len(earlier)))
-                    self.assertEqual(sorted((r.start, r.end) for r in self.analyze(text)
+                    hits = self.analyze(text)
+                    self.assertEqual(sorted((r.start, r.end) for r in hits
                                             if r.entity_type == "BANK_ACCOUNT_RF"), expected)
                     owner = self.native_result(text, private, entity, "SpacyRecognizer")
                     before = (owner.start, owner.end, owner.entity_type, owner.score)
                     output = SourceFieldContextEnhancer().enhance_using_context(text, [owner], None, [])
                     self.assertEqual(owner in output, entity == "PERSON")
                     self.assertEqual((owner.start, owner.end, owner.entity_type, owner.score), before)
+                    masked = self.actual_mask(text, [*hits, *output])
+                    self.assertIn("Счёт ", masked)
+                    self.assertIn(", указанный в акте согласования: [[ACC:", masked)
+                    self.assertNotIn(value, masked)
+                    if entity == "PERSON":
+                        self.assertNotIn(private, masked)
+                    else:
+                        self.assertIn(private, masked)
+                    if first_bank:
+                        self.assertIn("Расчётный счёт получателя ", masked)
+                        self.assertNotIn(earlier, masked)
+                    else:
+                        self.assertIn(prefix, masked)
                     known = self.native_result(text, private, entity, "KnownSession0")
                     self.assertIn(known, SourceFieldContextEnhancer().enhance_using_context(text, [known], None, []))
         text = f"Старый счёт закрыт. Уведомление: {value}."
@@ -1731,20 +1757,24 @@ class SourceFieldTest(unittest.TestCase):
                          ["Поставщиком", "Поставщик", "Поставщику", "Поставщика"])
         organization = self.native_result(text, company, "ORGANIZATION", "SpacyRecognizer")
         component = self.native_result(text, "Поставщика", "ORGANIZATION", "SpacyRecognizer")
-        person_component = self.native_result(text, "Поставщика", "PERSON", "SpacyRecognizer")
-        private = self.native_result(text, person, "PERSON", "SpacyRecognizer")
+        private = self.native_result(text, person, "PERSON", "SlovnetRecognizer")
+        # The full installed detector reported PERSON for the two later role
+        # uses, and ORGANIZATION for the quoted company.
+        self.assertFalse(any(f.start < organization.end and organization.start < f.end for f in metadata))
+        self.assertEqual(metadata[-1].start, text.rindex("Поставщика"))
         roles = [RecognizerResult("PERSON", f.start, f.end, .85,
-                 recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: "SpacyRecognizer"}) for f in metadata]
+                 recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: "SpacyRecognizer"}) for f in metadata[-2:]]
         output = SourceFieldContextEnhancer().enhance_using_context(
-            text, [organization, component, person_component, private, *roles], None, self.analyzer.registry.recognizers)
+            text, [organization, component, private, *roles], None, self.analyzer.registry.recognizers)
         self.assertNotIn(organization, output)
         self.assertNotIn(component, output)
-        self.assertNotIn(person_component, output)
         self.assertIn(private, output)
         self.assertFalse(any(r.start < f.end and f.start < r.end for r in output for f in metadata))
         masked = self.actual_mask(text, output)
-        self.assertIn("Поставщиком по договору является", masked)
-        self.assertIn(company, masked)
+        for visible in ("Поставщиком по договору является", company, "Поставщик обязан передать комплект.",
+                        "Документы направлены Поставщику.", "Контакт Поставщика:"):
+            self.assertIn(visible, masked)
+        self.assertNotIn(person, masked)
         for entity, owner in (("PERSON", "KnownSourceValues"), ("PER", "KnownSession0")):
             known = self.native_result(text, "Поставщиком", entity, owner)
             self.assertIn(known, SourceFieldContextEnhancer().enhance_using_context(
@@ -2244,6 +2274,9 @@ class SourceFieldTest(unittest.TestCase):
 class SourceSemanticBoundaryTest(unittest.TestCase):
     """Field/context behavior only: no registry, morphology or neural model."""
 
+    actual_session = SourceFieldTest.actual_session
+    actual_mask = SourceFieldTest.actual_mask
+
     def native(self, text, value, entity="LOCATION", owner="SpacyRecognizer"):
         start = text.index(value)
         return RecognizerResult(entity, start, start + len(value), .73,
@@ -2300,8 +2333,16 @@ class SourceSemanticBoundaryTest(unittest.TestCase):
                 before = (private.start, private.end, private.entity_type, private.score)
                 output = SourceFieldContextEnhancer().enhance_using_context(text, [private, ready], None, [])
                 self.assertEqual(private in output, entity == "PERSON")
-                self.assertEqual(ready in output, entity == "PERSON")
+                self.assertIn(ready, output)
                 self.assertEqual((private.start, private.end, private.entity_type, private.score), before)
+                masked = self.actual_mask(text, output)
+                self.assertIn("Счёт ", masked)
+                self.assertIn(", указанный в приложении к договору: [[ACC:", masked)
+                self.assertNotIn(value, masked)
+                if entity == "PERSON":
+                    self.assertNotIn(owner, masked)
+                else:
+                    self.assertIn(owner, masked)
                 known = self.native(text, owner, entity, "KnownSession0")
                 self.assertIn(known, SourceFieldContextEnhancer().enhance_using_context(text, [known], None, []))
 

@@ -420,7 +420,7 @@ def test_native_advisory_is_injected_after_masking_before_the_actual_input_diges
                 "acompletion" if api == "chat" else "aresponses")
             visible = json.dumps({key: value for key, value in data.items()
                                   if key != "litellm_logging_obj"}, ensure_ascii=False)
-            assert len(MODEL_HINT) == 962 and visible.count(MODEL_HINT) == 1
+            assert len(MODEL_HINT) == 1066 and visible.count(MODEL_HINT) == 1
             assert PERSON not in visible
             messages = data["messages" if api == "chat" else "input"]
             user = next(message for message in messages if message.get("role") == "user")
