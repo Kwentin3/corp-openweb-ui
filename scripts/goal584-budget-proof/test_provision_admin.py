@@ -445,7 +445,7 @@ class UnknownAdminProvisionTests(unittest.TestCase):
                 async def guard(): pass
                 for actor in [*self.common['users'], *self.office['users'], *self.unknown['users']]:
                     models = self.U.ALIASES if actor['id'] == IDS[4] else (self.U.ALIASES[0],)
-                    budget = await client.initialize_employee(actor['id'], tuple((m, Decimal(2)) for m in models),
+                    budget = await client.initialize_employee(actor['id'], tuple(models),
                         Decimal(2 * len(models)), self.wire.gateway, before_write=guard)
             native = p.native_client(); native.started_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
             return self.U.snapshot(native, budget)
@@ -532,7 +532,7 @@ class UnknownAdminProvisionTests(unittest.TestCase):
         self.assertEqual(set(accounts['admin']), {'id', 'email', 'password'})
         self.assertEqual(self.wire.users[self.new_id]['models'], [self.U.ALIASES[0]])
         self.assertEqual(self.wire.users[self.new_id]['max_budget'], 10)
-        self.assertEqual([row['max_budget'] for row in self.wire.keys.values() if row['user_id'] == self.new_id], [10])
+        self.assertEqual([row['max_budget'] for row in self.wire.keys.values() if row['user_id'] == self.new_id], [None])
         self.assertEqual(self.tools[p.TOOL_ID]['valves']['managed_model_ids'], list(self.U.ALIASES))
         self.assertEqual(self.workspace[p.MODEL_ID]['base_model_id'], self.U.ALIASES[0])
         self.assertEqual(self.valves['default_budget_template'], None)
@@ -679,7 +679,7 @@ class UnknownAdminProvisionTests(unittest.TestCase):
             async with self.wire.session(trust_env=False) as session:
                 client = p.BudgetAdminClient(session, p.PROXY_URL, self.wire.operator)
                 async def guard(): pass
-                await client.initialize_employee(service_id, ((self.U.ALIASES[0], Decimal(2)),),
+                await client.initialize_employee(service_id, (self.U.ALIASES[0],),
                     Decimal(2), self.wire.gateway, before_write=guard)
         self.loop.run_until_complete(seed_service())
         self.valves['service_payer_id'] = service_id

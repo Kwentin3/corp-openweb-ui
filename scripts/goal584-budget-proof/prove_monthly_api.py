@@ -38,7 +38,7 @@ EVENT_ID = "employee_budget_monthly_view"
 COST_ID = "employee_budget_cost"
 BUDGETS = Path("/proof/budgets")
 PUBLIC_EVIDENCE = ("user_id", "budget_usd", "spend_usd", "remaining_usd", "budget_duration",
-                   "budget_reset_at", "models", "expense_status", "expense_observation_scope")
+                   "budget_reset_at", "models", "ready", "needs_preparation", "expense_observation_scope")
 
 
 def bounded_opener(opener, deadline):
@@ -133,15 +133,19 @@ async def run(args, receipt):
         rows = payload.get("models")
         require(isinstance(rows, list) and len(rows) == len(budget.models)
                 and {row.get("id") for row in rows} == set(MODELS), "monthly_api_model_scope")
+        require(payload.get("ready") is True and payload.get("needs_preparation") is False,
+                "monthly_api_assignment_readiness")
         for model in budget.models:
             row = next(row for row in rows if row["id"] == model.model)
+            require(model.max_budget is None and not ({"cap_usd", "remaining_usd", "share_percent"} & set(row)),
+                    "monthly_api_legacy_model_cap")
             require(all(row.get(field) == value for field, value in {
-                "cap_usd": policy.money(model.max_budget), "spend_usd": policy.money(model.spend),
-                "remaining_usd": policy.money(model.max_budget - model.spend),
+                "spend_usd": policy.money(model.spend),
                 "budget_duration": model.budget_duration, "budget_reset_at": model.budget_reset_at,
-                "blocked": model.blocked, "expense_status": "unavailable"}.items()), "monthly_api_native_model_or_unknown")
-        require(payload.get("expense_status") == "unavailable" and payload.get("expense_observation_scope") == "assignment_history",
-                "monthly_api_empty_history_is_not_known_zero")
+                "blocked": model.blocked, "allowed": True, "ready": True, "pending": False,
+                "code": None}.items()), "monthly_api_native_model")
+        require(payload.get("expense_observation_scope") == "native_budget_counters",
+                "monthly_api_native_counter_scope")
 
     async def provider(session):
         async with session.get("http://provider:8000/__proof/requests", allow_redirects=False) as response:
@@ -165,12 +169,15 @@ async def run(args, receipt):
         administrator = account("admin", "admin")
         employees = [account("user", "employee1"), account("user", "employee2")]
         pending = account("pending", "pending")
+        native_webui.configure_webui(webui, {"admin": controller, "users": employees}, gateway)
+        for employee in employees:
+            require(set(MODELS) == set(webui.catalog(employee)["model_ids"]), "monthly_api_model_access")
         receipt["users"] = {"employees": [user["id"] for user in employees], "administrator": administrator["id"]}
         receipt["stage"] = "native_budget_setup"
         budgets = {}
         for employee in employees:
             budgets[employee["id"]] = await asyncio.wait_for(client.initialize_employee(employee["id"],
-                ((MODELS[0], Decimal(12)), (MODELS[1], Decimal(8))), Decimal(20), gateway, before_write=guard), timeout=5)
+                tuple(MODELS), Decimal(20), gateway, before_write=guard), timeout=5)
 
         receipt["stage"] = "event_install"
         receipt["function_source_sha256"] = {COST_ID: install(COST_ID, "cost_filter.py", "filter"),
@@ -215,13 +222,12 @@ async def run(args, receipt):
         get(pending, expected=401)
         require(snapshot() == before and await provider(session) == physical_before, "monthly_api_get_mutated_native_state")
         receipt.update(self_and_admin_views=True, cross_user_denied=True, anonymous_pending_denied=True,
-                       zero_and_unavailable_distinct=True, native_period_and_model_fields=True, get_nonmutating=True)
+                       native_period_and_model_fields=True, get_nonmutating=True)
 
         receipt["stage"] = "existing_policy_set_readback"
         employee = employees[0]
         current = budgets[employee["id"]]
-        change = policy.BudgetChange(employee["id"], policy.revision(current), Decimal(30),
-                                     ((MODELS[0], Decimal(60)), (MODELS[1], Decimal(40))))
+        change = policy.BudgetChange(employee["id"], policy.revision(current), Decimal(30))
         await guard()
         changed = await asyncio.wait_for(policy.apply_prepared(client, policy.prepare_change(change, current)), timeout=5)
         budgets[employee["id"]] = changed
@@ -230,7 +236,9 @@ async def run(args, receipt):
         receipt["self_after_set"] = {field: updated[field] for field in PUBLIC_EVIDENCE}
         compare(get(administrator, employee["id"]), employee, changed)
         require(changed.spend == 0 and all(model.spend == 0 for model in changed.models), "monthly_api_set_changed_spend")
-        receipt["native_policy_set_readback"] = {"total_cap": "30", "model_caps": ["18", "12"],
+        require(changed.models == current.models and changed.budget_reset_at == current.budget_reset_at
+                and changed.budget_duration == current.budget_duration, "monthly_api_set_changed_assignments")
+        receipt["native_policy_set_readback"] = {"total_cap": "30", "model_caps": [None, None],
             "authority_scope": "existing native cap policy only; prior Tool confirmation/rights evidence retained"}
 
         receipt["stage"] = "demotion_and_final_preservation"

@@ -38,11 +38,13 @@ SOURCE_PATHS = {'native_floor_identity.py': 'deploy/litellm-patches/positive-flo
     'manifest.json': 'deploy/litellm-patches/positive-floor-v1.105.1/manifest.json',
     'prove_budget_overlap.py': 'scripts/goal584-budget-proof/prove_budget_overlap.py',
     'prove_native_budgets.py': 'scripts/goal584-budget-proof/prove_native_budgets.py',
+    'prove_pricing_snapshots.py': 'scripts/goal584-budget-proof/prove_pricing_snapshots.py',
     'prove_gateway_auth.py': 'scripts/goal584-budget-proof/prove_gateway_auth.py',
     'capture_webui_auth.py': 'scripts/goal584-budget-proof/capture_webui_auth.py',
     'prove_office_compatibility.py': 'scripts/goal584-budget-proof/prove_office_compatibility.py',
     'prove_service_tasks.py': 'scripts/goal584-budget-proof/prove_service_tasks.py',
     'provenance.py': 'deploy/openwebui-budgets/provenance.py',
+    'employee_budget_provenance.py': 'deploy/openwebui-budgets/provenance.py',
     'litellm_auth.py': 'deploy/openwebui-budgets/litellm_auth.py',
     'employee_budget_assignment.py': 'deploy/openwebui-budgets/assignment.py',
     'budget_errors.py': 'deploy/openwebui-budgets/budget_errors.py',
@@ -52,6 +54,7 @@ SOURCE_PATHS = {'native_floor_identity.py': 'deploy/litellm-patches/positive-flo
     'provision_admin.py': 'scripts/goal584-budget-proof/provision_admin.py',
     'verify_admin_calls.py': 'scripts/goal584-budget-proof/verify_admin_calls.py',
     'employee_budget_admin_client.py': 'deploy/openwebui-budgets/admin_client.py',
+    'employee_budget_cost_readback.py': 'deploy/openwebui-budgets/cost_readback.py',
     'employee_budget_admin_contract.py': 'deploy/openwebui-budgets/admin_contract.py'}
 PROVIDER_SOURCE = 'scripts/goal584-budget-proof/mock_provider.py'
 
@@ -82,6 +85,8 @@ def request_id(value):
 
 
 def cap(value):
+    if value is None:
+        return None
     value = amount(value)
     result = float(value)
     require(Decimal(str(result)) == value, 'Native cap cannot preserve fixture precision')
@@ -139,7 +144,7 @@ def nonspend(snapshot):
 def create(native, state, name, total, per_key):
     from employee_budget_assignment import assignment_alias, assignment_metadata
     uid = state['users'][name]
-    state.setdefault('user_caps',{})[uid] = str(total)
+    state.setdefault('user_caps',{})[uid] = None if total is None else str(total)
     native.ok('POST', '/user/new', body={'user_id': uid, 'user_role': 'internal_user', 'models': list(MODELS),
         'max_budget': cap(total), 'budget_duration': '30d', 'auto_create_key': False, 'send_invite_email': False, 'teams': []})
     for model in MODELS:
@@ -149,13 +154,13 @@ def create(native, state, name, total, per_key):
         token = generated.get('key')
         require(isinstance(token, str) and token.startswith('sk-'), 'Native overlap assignment missing')
         state['keys'][uid+'|'+model] = {'token': token, 'hash': hashlib.sha256(token.encode()).hexdigest(),
-            'alias': assignment_alias(uid, model), 'cap': str(per_key)}
+            'alias': assignment_alias(uid, model), 'cap': None if per_key is None else str(per_key)}
         write_private(STATE, state)
         native.keys[uid, model] = state['keys'][uid+'|'+model]
         actual = native.key_info(uid, model)
         metadata=actual.get('metadata') or {}
         if isinstance(metadata,str):metadata=json.loads(metadata)
-        require(actual.get('key_alias') == assignment_alias(uid, model) and amount(actual.get('max_budget')) == per_key
+        require(actual.get('key_alias') == assignment_alias(uid, model) and actual.get('max_budget') == cap(per_key)
                 and amount(actual.get('spend')) == 0 and actual.get('blocked') is not True
                 and all(metadata.get(k)==v for k,v in assignment_metadata(model).items())
                 and metadata.get('throttle_on_budget_exceeded') is not True,
@@ -163,7 +168,7 @@ def create(native, state, name, total, per_key):
     created = old_snapshot(native, [uid])[uid]
     info = created['user']
     require(info.get('user_id') == uid and info.get('user_role')=='internal_user' and info.get('models') == list(MODELS)
-            and amount(info.get('max_budget')) == total and amount(info.get('spend')) == 0
+            and info.get('max_budget') == cap(total) and amount(info.get('spend')) == 0
             and info.get('budget_duration') == '30d' and info.get('budget_reset_at'),
             'Native overlap user cap readback differs')
     require(len(created['keys']) == 2 and {k['token'] for k in created['keys']} ==
@@ -174,7 +179,7 @@ def create(native, state, name, total, per_key):
         metadata = key.get('metadata') or {}
         if isinstance(metadata, str): metadata = json.loads(metadata)
         require(key['user_id'] == uid and key['models'] == [model] and key['key_alias'] == assignment_alias(uid, model)
-                and amount(key['max_budget']) == per_key and key['team_id'] is None and key['blocked'] is not True
+                and key['max_budget'] == cap(per_key) and key['team_id'] is None and key['blocked'] is not True
                 and key['budget_duration'] == '30d' and key['budget_reset_at']
                 and all(metadata.get(k) == v for k,v in assignment_metadata(model).items())
                 and metadata.get('throttle_on_budget_exceeded') is not True, 'Native overlap creation key policy differs')
@@ -191,7 +196,7 @@ def call(native, state, label, *, denied=None):
         root_chat_id=item['chat'], root_answer_id=item['answer'])}}
     earlier = {r['_observation_id'] for r in capture()}
     status, response, _ = native.request('POST', '/v1/chat/completions', token=os.environ['OWUI_BUDGET_GATEWAY_SECRET'],
-        extra_headers={'X-OpenWebUI-User-Id': uid, 'X-OpenWebUI-Task': ''}, body=body)
+        extra_headers={'X-OpenWebUI-User-Id': uid, 'X-OpenWebUI-Task': '', 'X-OpenWebUI-User-Role': 'user'}, body=body)
     records = [r for r in capture() if r['_observation_id'] not in earlier and r.get('user_id') == uid
                and r.get('body', {}).get('model') == model and
                (denied is not None or r.get('verified_cost_scope', {}).get('chat_id') == item['chat'])]
@@ -275,7 +280,8 @@ def reconcile(native, state):
             count = sum(r['model'] == model for r in selected)
             pending |= not settled(info.get('spend'), count*CALL_COST)
             snapshots.append({'user_id': uid, 'model': model, 'api_key_hash': state['keys'][uid+'|'+model]['hash'],
-                              'spend_usd': str(amount(info['spend'])), 'cap_usd': str(amount(info['max_budget']))})
+                              'spend_usd': str(amount(info['spend'])),
+                              'cap_usd': None if info['max_budget'] is None else str(amount(info['max_budget']))})
     return None if pending else {'counters': snapshots, 'positive_rows': positive}
 
 
@@ -312,11 +318,11 @@ def prepare(native, operator):
     reserve, budget = calibrated_caps(estimates)
     state.update(reserve_usd=str(reserve), budget_usd=str(budget))
     create(native, state, 'key', 2*budget, budget)
-    create(native, state, 'user', budget, Decimal(10))
+    create(native, state, 'user', budget, None)
     create(native, state, 'other', Decimal(20), Decimal(10))
     write_private(STATE, state)
     return {'native_estimates': estimates, 'reserve_usd': str(reserve), 'budget_usd': str(budget),
-            'actual_cost_usd': str(CALL_COST), 'user_probe_allocation': 'deliberate native-only keys10+10 over userB; not admin policy'}
+            'actual_cost_usd': str(CALL_COST), 'user_probe_key_max_budget': None}
 
 
 def held_witness(state, case):
@@ -330,6 +336,122 @@ def held_witness(state, case):
     require(row.get('lifecycle', {}).get('started') is True and row['lifecycle'].get('terminal') is False,
             'Held provider request is already terminal')
     return {'provider_id': request_id(row['id']), 'started': True, 'terminal': False}
+
+
+def user_scope(native, state):
+    """Actual signed gateway requests through final native checks and provider."""
+    from capture_webui_auth import MAX_RECORDS
+    from provenance import encode_call, encode_service_call
+    require(os.environ.get('PROOF_GOAL649') == 'true' and len(capture()) + 13 <= MAX_RECORDS,
+            'User-scope proof is unavailable or exceeds diagnostic bounds')
+    for name, total in (('scope_employee', Decimal(20)), ('scope_zero', Decimal(0)),
+                        ('scope_unlimited', None), ('scope_service', Decimal(20))):
+        state['users'][name] = str(uuid4())
+        create(native, state, name, total, Decimal(20) if name == 'scope_service' else None)
+    employee, zero, unlimited, service = (state['users'][name] for name in
+        ('scope_employee','scope_zero','scope_unlimited','scope_service'))
+    model = MODELS[0]
+    key = state['keys'][zero+'|'+model]
+    for fields, expected_cap in (({'max_budget': 0}, 0), ({'key_alias': key['alias']}, 0),
+                                 ({'max_budget': None}, None)):
+        native.ok('POST','/key/update', body={'key': key['token'], **fields})
+        def updated_key():
+            info = native.key_info(zero, model)
+            require(info['key_alias'] == key['alias'] and amount(info['spend']) == 0,
+                    'Native key omitted/null/zero identity or spend differs')
+            return info if info['max_budget'] == expected_cap else None
+        native.poll('native key cap update readback', updated_key)
+    results = []
+    admitted = {}
+
+    def invoke(label, actor, payer, status, *, role=None, fault=None, task='', forged=False):
+        chat, answer = str(uuid4()), str(uuid4())
+        secret = os.environ['OWUI_BUDGET_GATEWAY_SECRET']
+        token = (encode_service_call(secret, user_id=actor, payer_id=payer, model=model, chat_id=chat, task=task)
+                 if task else encode_call(secret, user_id=actor, model=model, chat_id=chat,
+                    answer_id=answer, root_chat_id=chat, root_answer_id=answer))
+        body = {'model': model, 'messages': [{'role':'user','content':'Hi'}], 'max_tokens':5, 'stream':False,
+                'litellm_metadata': {'owui_budget_provenance': token}}
+        if forged:
+            body['metadata'] = {'X-OpenWebUI-User-Role': 'admin', 'user_role': 'admin',
+                                'owui_budget_required_user_scope': {'payer_id': payer, 'unlimited': True}}
+        headers = {'X-OpenWebUI-User-Id':actor,'X-OpenWebUI-Task':task}
+        if role is not None:
+            headers['X-OpenWebUI-User-Role'] = role
+        if fault:
+            headers['X-Goal649-User-Lookup'] = fault
+        before = provider()['requests']
+        prior = {row['_observation_id'] for row in capture()}
+        actual, response, _ = native.request('POST','/v1/chat/completions', token=secret,
+                                             extra_headers=headers, body=body)
+        require(actual == status, 'Unexpected user-scope HTTP result for '+label+': '+str(actual))
+        records = [row for row in capture() if row['_observation_id'] not in prior]
+        require(len(records) == 1 and records[0].get('native_auth_user_id') == payer,
+                'Valid canonical key did not resolve the intended payer')
+        if fault:
+            require('final' in records[0].get('budget_lookup_faults', [])
+                    and (records[0].get('budget_lookup_initial_user_resolved') is True if fault.startswith('final_')
+                         else 'inner' in records[0].get('budget_lookup_faults', [])),
+                    'Native final budget lookup fault was not exercised')
+        if fault == 'final_no_period':
+            from redis import Redis
+            require(records[0].get('budget_reservation_user_counter') is True,
+                    'Incomplete native user period did not exercise a real reservation')
+            with Redis(host='redis', port=6379, socket_timeout=2) as redis:
+                # Observe release before a 60s cache expiry can be mistaken for it.
+                deadline = time.monotonic() + 5
+                while True:
+                    value = redis.get('spend:user:'+payer)
+                    if value is None or amount(value.decode('ascii')) == 0:
+                        break
+                    require(time.monotonic() < deadline,'Failed scope left a native user reservation')
+                    time.sleep(.05)
+        after = provider()['requests']
+        if status == 200:
+            ident = request_id(response.get('id'))
+            require(len(after) == len(before)+1 and after[:-1] == before and after[-1]['id'] == ident
+                    and after[-1]['body']['model'] == 'goal584-fake-a',
+                    'Admitted scope provider context differs')
+            admitted[payer] = ident
+        else:
+            require(after == before, 'Rejected user-scope inference reached provider')
+            if status == 422:
+                expected_budget_message(response, scope='user')
+            else:
+                require('Бюджет сотрудника недоступен' in json.dumps(response, ensure_ascii=False),
+                        'Scope rejection did not originate at the availability guard')
+        results.append({'case': label, 'status': actual, 'physical_calls': len(after)-len(before),
+                        'lookup_faults': records[0].get('budget_lookup_faults', [])})
+
+    for fault in ('all_missing','all_error','final_missing','final_error'):
+        invoke(fault, employee, employee, 503, role='user', fault=fault)
+    invoke('reserved_but_missing_period', employee, employee, 503, role='user', fault='final_no_period')
+    invoke('zero_user_budget', zero, zero, 422, role='user')
+    invoke('null_user_forged_body_role', unlimited, unlimited, 503, role='user', forged=True)
+    invoke('null_user_missing_role', unlimited, unlimited, 503)
+    invoke('null_user_wrong_role', unlimited, unlimited, 503, role='pending')
+    invoke('null_admin_missing_snapshot', unlimited, unlimited, 503, role='admin', fault='final_missing')
+    invoke('null_service_actor_admin', employee, unlimited, 503, role='admin', task='title_generation')
+    invoke('null_admin', unlimited, unlimited, 200, role='admin')
+    invoke('finite_service', employee, service, 200, role='admin', task='title_generation')
+
+    def settled():
+        for payer in (employee, zero, unlimited, service):
+            expected = CALL_COST if payer in admitted else Decimal(0)
+            snapshot = old_snapshot(native, [payer])[payer]
+            positive = [row for row in snapshot['rows'] if amount(row.get('spend',0)) > 0]
+            if not close_amount(snapshot['user']['spend'], expected) or len(positive) != int(payer in admitted):
+                return None
+            require(all(row['request_id'] == admitted[payer] and close_amount(row['spend'], expected)
+                        and row['api_key'] == state['keys'][payer+'|'+model]['hash'] for row in positive),
+                    'User-scope actual spend attribution differs')
+            require(all(close_amount(row['spend'], expected if row['models'] == [model] else Decimal(0))
+                        for row in snapshot['keys']), 'User-scope key spend differs')
+        return True
+    native.poll('user-scope native settlement', settled)
+    return {'cases': results, 'actual_provider_calls': len(admitted), 'denied_provider_calls': 0,
+            'native_key_update_omitted_zero_null': True, 'native_scope_costs_reconciled': True,
+            'native_failed_scope_reservation_released': True}
 
 
 def worker(action, label=None, case=None):
@@ -365,6 +487,8 @@ def worker(action, label=None, case=None):
         return {'controls_restored': True}
     if action == 'prepare': return prepare(native, operator)
     state = read_private(STATE)
+    if action == 'user-scope':
+        return user_scope(native, state)
     if action == 'call':
         require(label in state['plan'] and label.endswith('_hold'), 'Unsupported standalone overlap call')
         return call(native, state, label)
@@ -491,13 +615,17 @@ class Coordinator:
                     require(elapsed<15,'Native reservation recovery exceeded the bounded no-TTL-wait profile')
             receipt['stage']='final_reconciliation'
             receipt['final']=self.invoke(1,'final',case='key')
+            if getattr(self.args, 'user_scope', False):
+                receipt['stage']='user_scope'
+                receipt['user_scope']=self.invoke(1,'user-scope')
         finally:
             receipt['controls']=self.invoke(1,'restore')
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--worker-action',choices=('identity','prepare','arm','witness','call','contend','resume','final','restore'))
+    parser.add_argument('--worker-action',choices=('identity','prepare','arm','witness','call','contend','resume','final','restore','user-scope'))
+    parser.add_argument('--user-scope', action='store_true')
     parser.add_argument('--label');parser.add_argument('--case',choices=('key','user'))
     parser.add_argument('--env-file',type=Path);parser.add_argument('--project')
     parser.add_argument('--compose-file',action='append',default=[]);parser.add_argument('--receipt',type=Path)

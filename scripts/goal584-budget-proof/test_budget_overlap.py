@@ -8,6 +8,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -72,7 +73,7 @@ class NativeFixture(p.NativeProof):
 class NativeSeamTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        path=HERE.parents[1]/'local/goal584/litellm/upstream/litellm/proxy/spend_tracking/budget_reservation.py'
+        path=Path(os.environ.get('GOAL584_LITELLM_SOURCE', HERE.parents[1]/'local/goal584/litellm/upstream'))/'litellm/proxy/spend_tracking/budget_reservation.py'
         if not path.exists():raise unittest.SkipTest('Pinned native source unavailable; no runtime proof implied')
         source=ast.parse(path.read_text(encoding='utf-8'))
         names={'_estimate_output_tokens','_requested_output_tokens','_is_input_only_route','_to_int','_get_budget_counters','_BudgetCounter'}
@@ -174,6 +175,14 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(saved[-1]['created'],state['created'])
         self.assertIn(('GET','/key/info'),native.reads)
         with patch.object(p,'results',return_value=[]):self.assertIsNotNone(p.reconcile(native,state))
+        native=GeneratedNative();native.key_rows=[];native.keys={}
+        state={'users':{'one':native.uid},'keys':{}}
+        with patch.dict(sys.modules,{'employee_budget_assignment':assignment}), patch.object(p,'write_private'):
+            p.create(native,state,'one',Decimal(2),None)
+        self.assertTrue(all(key['max_budget'] is None for key in native.key_rows))
+        with patch.object(p,'results',return_value=[]):
+            reconciled=p.reconcile(native,state)
+        self.assertEqual([row['cap_usd'] for row in reconciled['counters'] if 'model' in row],[None,None])
 
     def test_actual_provider_arrival_requires_exact_context_and_unfinished_lifecycle(self):
         state={'key_before_ids':['chatcmpl-goal584-'+'a'*32]}
@@ -368,9 +377,19 @@ class CoordinatorTests(unittest.TestCase):
             self.assertEqual(mounted.get('/proof/'+name),'../'+path)
         names={Path(name).stem for name in p.SOURCE_PATHS}
         project_modules={path.stem for path in HERE.glob('*.py')}|{Path(target).stem for target in mounted if target.endswith('.py')}
+        # provision_admin also exposes separate Office-only CLI variants. Their
+        # two existing deferred imports are mounted by that scenario, and are
+        # not dependencies of its normal WebUI admin provisioning entry point.
+        office=yaml.safe_load((p.ROOT/'compose/goal584.office-proof.yml').read_text(encoding='utf-8'))
+        optional={'prove_unknown_usage_gui','prove_unknown_usage_policy'}
+        office_mounts={Path(row['target']).stem for row in office['services']['proxy']['volumes']
+                       if isinstance(row,dict) and row.get('read_only')}
+        self.assertTrue(optional <= office_mounts)
         for path in p.SOURCE_PATHS.values():
             tree=ast.parse((p.ROOT/path).read_text(encoding='utf-8'))
             imports={node.module for node in ast.walk(tree) if isinstance(node,ast.ImportFrom)}
+            if path==p.SOURCE_PATHS['provision_admin.py']:
+                imports-=optional
             self.assertFalse((imports & project_modules)-names)
         config=yaml.safe_load((HERE/'litellm_config.yaml').read_text(encoding='utf-8'))
         self.assertEqual(config['litellm_settings']['callbacks'],['budget_errors.handler','pricing_snapshot.handler'])

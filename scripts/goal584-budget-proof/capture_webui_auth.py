@@ -7,6 +7,7 @@ leave native authentication and the outer reservation lifecycle unchanged.
 
 from functools import lru_cache
 from contextlib import contextmanager
+from contextvars import ContextVar
 import copy
 import json
 import os
@@ -16,7 +17,7 @@ from uuid import UUID, uuid4
 
 
 CAPTURE = Path("/proof-private/webui-gateway-context.private.json")
-MAX_RECORDS = 36
+MAX_RECORDS = 52 if os.environ.get("PROOF_GOAL649") == "true" else 36
 MAX_BYTES = 4 * 1024 * 1024
 FIELDS = (
     "model", "messages", "input", "tools", "tool_choice", "functions", "function_call",
@@ -37,6 +38,53 @@ RESPONSES_LOG_FIELDS = frozenset({"litellm_metadata", "litellm_session_id", "lit
 # absent/null usage aliases are deliberately outside this selector.
 OFFICE_MODELS = frozenset({"gpt-5.4-mini", "gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-terra", "goal584-usage"})
 CREDENTIAL = re.compile(r"(?:sk-|gw-)[A-Za-z0-9_-]{16,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
+_lookup_fault = ContextVar("goal649_lookup_fault", default=None)
+
+
+@lru_cache(maxsize=1)
+def _install_lookup_fault():
+    """Synthetic fixture only: exercise native auth's own degraded lookup path."""
+    from litellm.proxy.auth import user_api_key_auth as native
+    from litellm.proxy.spend_tracking import budget_reservation as reservations
+
+    original = native.get_user_object
+    reserve = reservations.reserve_budget_for_request
+
+    async def lookup(*args, **kwargs):
+        fault = _lookup_fault.get()
+        if fault is None or kwargs.get("user_id") != fault["payer"]:
+            return await original(*args, **kwargs)
+        phase, record = fault["phase"], fault["record"]
+        if fault["mode"].startswith("final_") and phase == "inner":
+            value = await original(*args, **kwargs)
+            if getattr(value, "user_id", None) == fault["payer"]:
+                record["budget_lookup_initial_user_resolved"] = True
+            return value
+        if fault["mode"] == "final_no_period":
+            value = await original(*args, **kwargs)
+            if getattr(value, "user_id", None) != fault["payer"]:
+                raise RuntimeError("Synthetic lookup payer differs")
+            record.setdefault("budget_lookup_faults", []).append(phase)
+            _finish(record)
+            return value.model_copy(update={"budget_reset_at": None})
+        record.setdefault("budget_lookup_faults", []).append(phase)
+        _finish(record)
+        if fault["mode"].endswith("_missing"):
+            return None
+        raise RuntimeError("Synthetic user budget lookup failure")
+
+    native.get_user_object = lookup
+
+    async def reserve_observed(*args, **kwargs):
+        result = await reserve(*args, **kwargs)
+        fault = _lookup_fault.get()
+        if fault is not None and fault["mode"] == "final_no_period":
+            fault["record"]["budget_reservation_user_counter"] = (
+                "spend:user:" + fault["payer"] in reservations.get_reserved_counter_keys(result))
+            _finish(fault["record"])
+        return result
+
+    reservations.reserve_budget_for_request = reserve_observed
 
 
 def responses_route(route):
@@ -189,6 +237,7 @@ async def gateway_auth(request, api_key):
     from litellm.proxy.common_utils.http_parsing_utils import _read_request_body
     from litellm.proxy.spend_tracking.budget_reservation import estimate_request_max_cost
 
+    _lookup_fault.set(None)
     body = await _read_request_body(request)
     route = get_request_route(request)
     record = None
@@ -209,11 +258,27 @@ async def gateway_auth(request, api_key):
             record.update(user_id=request.headers.get("X-OpenWebUI-User-Id"),
                 task=request.headers.get("X-OpenWebUI-Task"),
                 attestation_present_before=bool((body.get("litellm_metadata") or {}).get("owui_budget_provenance")))
+        if os.environ.get("PROOF_GOAL649") == "true":
+            role = request.headers.get("X-OpenWebUI-User-Role")
+            record["authenticated_role_header"] = role if role in ("user","admin","pending",None) else "unrecognized"
         _append(record)
+    fault_mode = request.headers.get("X-Goal649-User-Lookup")
+    if fault_mode is not None:
+        from fastapi import HTTPException
+        if (record is None or os.environ.get("PROOF_GOAL649") != "true"
+                or os.environ.get("OWUI_BUDGET_REQUIRE_PROVENANCE") != "true"
+                or api_key != os.environ.get("OWUI_BUDGET_GATEWAY_SECRET")
+                or fault_mode not in ("all_missing", "all_error", "final_missing", "final_error", "final_no_period")):
+            raise HTTPException(403, "Unavailable synthetic lookup probe")
+        _install_lookup_fault()
+        _lookup_fault.set({"payer": request.headers.get("X-OpenWebUI-User-Id"),
+                           "mode": fault_mode, "phase": "inner", "record": record})
     auth = None
     auth_failed = False
     try:
         auth = await product_auth()(request, api_key)
+        if (fault := _lookup_fault.get()) is not None:
+            fault["phase"] = "final"
         return auth
     except BaseException as error:
         auth_failed = True

@@ -235,8 +235,11 @@ def install(webui, state, path, *, target_model=MODELS[0], cap=Decimal(20)):
             unchanged()
         async with ClientSession(trust_env=False) as session:
             client = BudgetAdminClient(session, PROXY_URL, read_private(OPERATOR_STATE)["operator_token"])
-            return await client.initialize_employee(payer, ((target_model, cap),), cap,
+            created = await client.initialize_employee(payer, (target_model,), cap,
                 os.environ.get("OWUI_BUDGET_GATEWAY_SECRET", ""), before_write=authorize)
+            await authorize()
+            await client.set_model_cap(created.models[0].key_hash, cap)
+            return await client.read_service(payer)
     created = asyncio.run(initialize())
     state["service_fixture"]["key_hash"] = created.models[0].key_hash
     write_private(path, state)

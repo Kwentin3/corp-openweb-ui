@@ -94,6 +94,7 @@ class ManagedProjection(unittest.TestCase):
                 self.assertEqual(projected['headers']['X-Chat'], '{{CHAT_ID}}')
                 self.assertEqual(projected['headers']['X-Message'], '{{MESSAGE_ID}}')
                 self.assertEqual(projected['headers']['X-OpenWebUI-User-Id'], '{{USER_ID}}')
+                self.assertEqual(projected['headers']['X-OpenWebUI-User-Role'], '{{USER_ROLE}}')
                 self.assertEqual(projected['headers']['X-OpenWebUI-Task'], '{{TASK}}')
             else:
                 self.assertEqual(pending['OPENAI_API_KEYS'][int(i)], '')

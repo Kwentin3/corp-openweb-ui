@@ -388,7 +388,7 @@ class OfficeSetupTests(unittest.TestCase):
         self.common_bytes = self.path.read_bytes()
         self.config = {"ENABLE_OPENAI_API": True, "OPENAI_API_BASE_URLS": ["http://proxy:4000/v1", "http://old-internal/v1"],
             "OPENAI_API_KEYS": [self.gateway, "synthetic-old-key"], "OPENAI_API_CONFIGS": {
-                "0": {"enable": True, "model_ids": ["goal584-a"], "headers": {"X-OpenWebUI-User-Id": "{{USER_ID}}", "X-OpenWebUI-Task": "{{TASK}}"}},
+                "0": {"enable": True, "model_ids": ["goal584-a"], "headers": {"X-OpenWebUI-User-Id": "{{USER_ID}}", "X-OpenWebUI-User-Role": "{{USER_ROLE}}", "X-OpenWebUI-Task": "{{TASK}}"}},
                 "1": {"enable": True, "api_type": "responses", "model_ids": ["goal584-b"], "headers": {"X-Preserve": "sentinel"}, "prefix_id": ""}}}
         self.before_config = copy.deepcopy(self.config)
         self.rows = {model: {"id": model, "name": model, "base_model_id": None, "user_id": self.state["admin"]["id"],
@@ -574,7 +574,7 @@ class OfficeSetupTests(unittest.TestCase):
         self.assertEqual([route for route, _ in posts], ["/user/new", "/key/generate"])
         self.assertEqual(posts[0][1]["models"], ["gpt-5.4-mini"])
         self.assertEqual(posts[0][1]["max_budget"], 1000)
-        self.assertEqual(posts[1][1]["max_budget"], 1000)
+        self.assertIsNone(posts[1][1]["max_budget"])
         self.assertEqual(self.servers["TOOL_SERVER_CONNECTIONS"][0]["info"]["id"], "unrelated")
         self.assertIn("terminal_file_extensions", saved["office_setup"]["valves"])
         self.assertEqual(self.tasks, self.inputs["service_baseline"]["task_config"])
@@ -865,8 +865,8 @@ class OfficeServiceSetupTests(unittest.TestCase):
         self.assertEqual(saved["office_service_readback"]["current"]["target_model"]["params"], {})
         self.assertEqual(saved["service_fixture"]["target_model_id"], "gpt-6-luna")
         self.assertEqual(saved["office_setup"]["models"], self.original_install_state["office_setup"]["models"])
-        self.assertEqual([body["models"] for _, body in self.service_posts], [["gpt-6-luna"]] * 2)
-        self.assertTrue(all(body["max_budget"] == 1000 for _, body in self.service_posts))
+        self.assertEqual([body["models"] for _, body in self.service_posts[:2]], [["gpt-6-luna"]] * 2)
+        self.assertEqual([body["max_budget"] for _, body in self.service_posts], [1000, None, 1000])
         self.assertEqual(safe["office_service_setup"]["status"], "readback_ready")
         self.assertFalse(safe["office_service_setup"]["actual_followup_accepted"])
         self.assertFalse(any("completions" in path or "responses" in path for _, path, *_ in self.service_requests))
@@ -1715,8 +1715,7 @@ class DelegatedProvisionTests(unittest.TestCase):
             self.assertEqual(user['models'], ['gpt-6.1-sol', 'gpt-6.1-terra'])
             self.assertEqual(len(keys), 2); self.assertTrue(all(k['spend'] == 0 for k in keys))
             self.assertEqual(user['max_budget'], 2000)
-            self.assertEqual(sum(k['max_budget'] for k in keys), user['max_budget'])
-            self.assertTrue(all(k['max_budget'] == 1000 for k in keys))
+            self.assertTrue(all(k['max_budget'] is None for k in keys))
             self.assertFalse(safe['office_delegation_setup']['inference_issued'])
             self.assertEqual(rows['corporate-documents']['params']['max_tokens'], 12000)
             self.assertEqual(rows['corporate-office-worker']['params']['max_tokens'], 6000)
@@ -2049,9 +2048,10 @@ class TerminalProvisionTests(unittest.TestCase):
                     'properties':{'command':{'type':'string'},'cwd':{'anyOf':[{'type':'string'},{'type':'null'}]},
                                   'env':{'anyOf':[{'type':'object'},{'type':'null'}]}}}}}},
             fault=None, model_absence=404, foreign_session=None, failed_post=None, mutate_after_model=None, source_fault=False)
-        user = {'user_id':actor['id'],'user_role':'internal_user','max_budget':2000,'spend':0,'budget_duration':'1mo','budget_reset_at':None}
+        user = {'user_id':actor['id'],'user_role':'internal_user','models':['gpt-6.1-sol','gpt-6.1-terra'],
+                'max_budget':2000,'spend':0,'budget_duration':'1mo','budget_reset_at':None}
         keys = [dict(token=str(index+1)*64,user_id=actor['id'],team_id=None,models=[alias],
-            key_alias=self.budget.assignment_alias(actor['id'],alias),metadata=self.budget.assignment_metadata(alias),max_budget=1000,
+            key_alias=self.budget.assignment_alias(actor['id'],alias),metadata=self.budget.assignment_metadata(alias),max_budget=None,
             spend=0,budget_duration='1mo',budget_reset_at=None,blocked=False) for index,alias in enumerate(('gpt-6.1-sol','gpt-6.1-terra'))]
         world.budget_user, world.budget_keys = user, keys
 

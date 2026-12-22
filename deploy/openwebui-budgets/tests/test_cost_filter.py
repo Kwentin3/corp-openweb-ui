@@ -687,16 +687,19 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
         load("employee_budget_admin_policy", HERE / "admin_policy.py")
         event = load("monthly_view_for_cost_test", HERE / "monthly_view.py").Event()
         self.user.name, self.user.email, self.user.info = "Employee", "employee@synthetic.invalid", {}
+        self.request.app.state.MODELS = {}
         state = contract.EmployeeBudget(USER, Decimal("10"), Decimal("3"), "1mo",
             "2099-01-01T00:00:00Z", ())
-        read_service = AsyncMock(return_value=state)
+        read_employee = AsyncMock(return_value=state)
         class Reader:
             def __init__(self, *args): pass
-            async def read_service(self, uid): return await read_service(uid)
+            async def read_employee(self, uid, models): return await read_employee(uid, models)
         function = SimpleNamespace(type="event", is_active=True)
         lookup = AsyncMock(return_value=function)
         cached = AsyncMock(return_value=(event, None, None))
         replacements = {
+            "open_webui.utils.models": module(check_model_access=AsyncMock(),
+                get_all_models=AsyncMock(return_value=[])),
             "employee_budget_admin_client": module(BudgetAdminClient=Reader),
             "open_webui.models.functions": module(Functions=SimpleNamespace(get_function_by_id=lookup,
                 get_function_valves_by_id=AsyncMock(return_value={"ledger_base_url": "http://proxy:4000",
@@ -704,7 +707,7 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
             "open_webui.utils.plugin": module(get_function_module_from_cache=cached),
             "open_webui.utils.session_pool": module(get_session=AsyncMock(return_value=object())),
         }
-        return SimpleNamespace(event=event, state=state, read_service=read_service,
+        return SimpleNamespace(event=event, state=state, read_employee=read_employee,
             function=function, lookup=lookup, cached=cached, modules=replacements)
 
     async def monthly_outlet(self, native):
@@ -734,14 +737,16 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
         public_read = AsyncMock(wraps=native.event.read_monthly)
         native.event.read_monthly = public_read
         for cap, spend, expected in ((Decimal("10"), Decimal("3"), "Остаток: $7.00"),
-                (Decimal("0"), Decimal("0"), "Остаток: $0.00"), (None, Decimal("3"), "Без лимита")):
+                (Decimal("0"), Decimal("0"), "Остаток: $0.00"), (None, Decimal("3"), "Остаток недоступен")):
             with self.subTest(cap=cap):
-                native.read_service.return_value = replace(native.state, max_budget=cap, spend=spend)
+                native.read_employee.return_value = replace(native.state, max_budget=cap, spend=spend)
                 self.assertTrue((await self.monthly_outlet(native)).endswith(" · " + expected))
-                native.read_service.assert_awaited_with(USER)
+                native.read_employee.assert_awaited_with(USER, ())
                 public_read.assert_awaited_with(self.request, self.user, None)
                 native.cached.assert_awaited_with(self.request, "employee_budget_monthly_view", function=native.function)
-        self.assertTrue(all(call.args == (USER,) for call in native.read_service.await_args_list))
+        self.assertTrue(all(call.args == (USER, ()) for call in native.read_employee.await_args_list))
+        self.user.role = "admin"
+        self.assertTrue((await self.monthly_outlet(native)).endswith(" · Без лимита"))
 
     async def test_monthly_missing_failed_inactive_or_foreign_owner_preserves_confirmed_costs(self):
         await self.sign()
@@ -752,14 +757,14 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
                 if defect == "missing": native.lookup.return_value = None
                 elif defect == "inactive": native.function.is_active = False
                 elif defect == "wrong_type": native.function.type = "tool"
-                elif defect == "read_failure": native.read_service.side_effect = RuntimeError("private-key-must-not-disclose")
-                elif defect == "foreign_state": native.read_service.return_value = replace(native.state, user_id=OTHER)
+                elif defect == "read_failure": native.read_employee.side_effect = RuntimeError("private-key-must-not-disclose")
+                elif defect == "foreign_state": native.read_employee.return_value = replace(native.state, user_id=OTHER)
                 elif defect == "inactive_user": self.user.role = "pending"
                 else: self.user.id = OTHER
                 self.assertTrue((await self.monthly_outlet(native)).endswith("Остаток недоступен"))
                 if defect in ("missing", "inactive", "wrong_type", "inactive_user", "foreign_user"):
                     native.cached.assert_not_awaited()
-                    native.read_service.assert_not_awaited()
+                    native.read_employee.assert_not_awaited()
         self.user.id, self.user.role = USER, "user"
 
     async def test_malformed_monthly_public_response_never_becomes_zero_or_unlimited(self):
@@ -814,7 +819,7 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
                         __metadata__=self.metadata, __request__=self.request, __event_emitter__=emitter), body)
                 native.lookup.assert_not_awaited()
                 native.cached.assert_not_awaited()
-                native.read_service.assert_not_awaited()
+                native.read_employee.assert_not_awaited()
                 if path == "invalid_scope":
                     self.assertNotIn("Остаток", emitter.call_args.args[0]["data"]["description"])
                 else:

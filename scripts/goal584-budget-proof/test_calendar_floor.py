@@ -25,7 +25,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import prove_calendar_floor as P
 
-UPSTREAM = HERE.parents[1] / "local/goal584/litellm/upstream"
+UPSTREAM = Path(os.environ.get("GOAL584_LITELLM_SOURCE", HERE.parents[1] / "local/goal584/litellm/upstream"))
 
 
 def native_bytes(relative):
@@ -320,6 +320,15 @@ class NativeOwnerTests(unittest.TestCase):
 
 
 class FinancialBoundaryTests(unittest.TestCase):
+    def test_user_only_positive_floor_acceptance_preserves_independent_key_counter(self):
+        self.assertEqual(P.outcome([.2,.2],200,[.4,.4],single_budget=True),"PASS_SELECTED_PROFILE")
+        self.assertEqual(P.outcome([.2,.4],422,[.2,.4],single_budget=True),"FAIL_STALE_POSITIVE_FLOOR")
+        with self.assertRaises(P.FloorError):
+            P.outcome([.4,.4],422,[.4,.4],single_budget=True)
+        raw, _, _, _, _, boundary = packet(3, P.CAP)
+        raw["keys"][0]["max_budget"] = None
+        P.money(raw, P.CAP, 3 * P.COST, boundary, 3, single_budget=True)
+
     def test_actual_async_population_whole_scan_restarts_for_own_audit_append_then_returns_all_rows(self):
         raw, expected, counts, uid, key_hash, _ = packet(2)
         failure, state = denial_packet(raw)
@@ -841,7 +850,8 @@ class TransportAndEvidenceTests(unittest.TestCase):
                         source = HERE.parents[1] / "deploy/litellm-patches/positive-floor-v1.105.1" / name
                     else:
                         source = HERE.parents[1] / "deploy/openwebui-budgets" / {"employee_budget_assignment.py": "assignment.py"}.get(name, name)
-                (target / name).write_bytes(source.read_bytes())
+                # The mounted candidate on Linux has Git's canonical LF bytes.
+                (target / name).write_bytes(source.read_bytes().replace(b"\r\n", b"\n"))
             mounted = target / "prove_calendar_floor.py"
             mounted.write_bytes(Path(P.__file__).read_bytes())
             with patch.object(P, "__file__", str(mounted)):

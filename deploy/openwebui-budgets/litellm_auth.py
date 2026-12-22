@@ -1,8 +1,8 @@
 """Exact LiteLLM 1.105.1 adapter; mount beside config.yaml and configure
 ``general_settings.custom_auth: litellm_auth.gateway_auth``.
 
-Boundary: OpenWebUI authenticates USER_ID and expands the native {{TASK}}
-connection template into X-OpenWebUI-Task. The distinct server-held gateway
+Boundary: OpenWebUI authenticates USER_ID and expands native {{TASK}} and
+{{USER_ROLE}} connection headers. The distinct server-held gateway
 secret authenticates the transport; it does not prove task/chat provenance.
 On the shared bearer, TASK selects USER_ID's personal assignment or a signed
 chat service call; sub_agent requires signed personal scope for its worker model.
@@ -23,6 +23,9 @@ user_id exact, team_id=None. Provision through native management APIs; duplicate
 canonical aliases fail closed. No balances, tariffs, caps, or provider calls live
 here. Native IdentityStore -> validate_resolved_virtual_key owns identity and key
 policy; the outer native common-check gate owns the sole reservation lifecycle.
+The existing pre-call callback verifies the final native user-budget snapshot
+for shared gateway requests. Only an authenticated, signed personal/API admin
+may have a null user cap.
 
 Other actual sk- virtual-key secrets use the same native validation. Operator
 keys should carry native management/info allowed_routes. Bootstrap them before
@@ -51,6 +54,9 @@ if TYPE_CHECKING:
 REQUIRED_VERSION = "1.105.1"
 USER_ID_HEADER = "X-OpenWebUI-User-Id"
 TASK_HEADER = "X-OpenWebUI-Task"
+USER_ROLE_HEADER = "X-OpenWebUI-User-Role"
+# Both auth and the existing callback read this request-local identity metadata.
+USER_SCOPE_FIELD = "owui_budget_required_user_scope"
 PROVENANCE_FIELD = "owui_budget_provenance"
 _PERSONAL_DENIAL_MARKER = object()
 
@@ -446,6 +452,19 @@ async def gateway_auth(request: Request, api_key: str) -> UserAPIKeyAuth:
     _require(auth.budget_reservation is None, 503, "Native validation unexpectedly reserved budget")
     if shared_gateway:
         _require(auth.user_id == user_id, 403, "Validated native payer does not match its assignment")
+        # The final native common checks read the payer after custom auth.
+        # Annotate only the returned auth object so the pre-call callback can
+        # require that lookup's snapshot. Body metadata cannot grant unlimited.
+        role = _header(request, USER_ROLE_HEADER, required=False)
+        unlimited = (role == "admin" and validated_scope is not None
+                     and validated_scope.get("category") in ("personal", "api"))
+        auth.metadata = {**(auth.metadata or {}), USER_SCOPE_FIELD: {
+            "payer_id": user_id, "unlimited": unlimited, "service": bool(task),
+        }}
+        auth.user_budget_snapshot = None
+    elif USER_SCOPE_FIELD in (auth.metadata or {}):
+        auth.metadata = {key: value for key, value in auth.metadata.items()
+                         if key != USER_SCOPE_FIELD}
     # Managed calls use server-owned prices and native-written guardrail receipts.
     # Reuse the same final key/team eligibility decision as native pre-call setup.
     if validated_scope is not None:

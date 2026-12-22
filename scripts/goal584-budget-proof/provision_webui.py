@@ -228,6 +228,7 @@ def native_client(state: dict | None = None) -> NativeProof:
     require(isinstance(operator, str) and operator.startswith("sk-"), "Native operator state is missing")
     native = NativeProof(PROXY_URL, operator, 45, {})
     if state is not None:
+        native.key_budget_duration = state.get("key_budget_duration", "30d")
         native.users = [account["id"] for account in state["users"]]
         native.started_at = datetime.fromisoformat(state["started_at_utc"]) - timedelta(minutes=1)
         native.keys = {(entry["user_id"], entry["model"]): {
@@ -244,7 +245,7 @@ def configure_webui(webui: WebUI, state: dict, gateway_secret: str) -> None:
         "OPENAI_API_KEYS": [gateway_secret],
         "OPENAI_API_CONFIGS": {"0": {
             "enable": True, "auth_type": "bearer", "model_ids": list(MODELS),
-            "headers": {USER_ID_HEADER: "{{USER_ID}}", TASK_HEADER: "{{TASK}}"},
+            "headers": {USER_ID_HEADER: "{{USER_ID}}", "X-OpenWebUI-User-Role": "{{USER_ROLE}}", TASK_HEADER: "{{TASK}}"},
         }},
     }
     webui.ok("POST", "/openai/config/update", token=admin, body=expected_config)
@@ -306,6 +307,8 @@ def setup(args, webui: WebUI) -> dict:
     state["admin_creation_order"] = read_admin_creation_order(webui, state)
     webui.session(state["admin"], "admin")
     write_private(args.private_state, state)
+    period = "1mo" if os.environ.get("PROOF_GOAL649") == "true" else "30d"
+    state["key_budget_duration"] = period
     for index in (1, 2):
         email = "user" + str(index) + "-" + run_id + "@example.com"
         password = "Aa1!" + secrets.token_urlsafe(32)
@@ -320,7 +323,7 @@ def setup(args, webui: WebUI) -> dict:
         write_private(args.private_state, state)
         native.ok("POST", "/user/new", body={
             "user_id": account["id"], "user_role": "internal_user", "models": list(MODELS),
-            "max_budget": 0.80, "budget_duration": "30d", "auto_create_key": False,
+            "max_budget": 0.80, "budget_duration": period, "auto_create_key": False,
             "send_invite_email": False,
         })
         for model in MODELS:
@@ -328,7 +331,7 @@ def setup(args, webui: WebUI) -> dict:
             generated = native.ok("POST", "/key/generate", body={
                 "user_id": account["id"], "models": [model], "key_alias": alias,
                 "metadata": assignment_metadata(model), "max_budget": 0.40,
-                "budget_duration": "30d", "allowed_routes": ["llm_api_routes"],
+                "budget_duration": period, "allowed_routes": ["llm_api_routes"],
             })
             key = generated.get("key")
             require(isinstance(key, str) and key.startswith("sk-"), "Native assignment key was not returned")
@@ -621,7 +624,7 @@ def office_setup(webui: WebUI, common: dict, path: Path) -> dict:
     requested = copy.deepcopy(connections)
     requested.update(OPENAI_API_BASE_URLS=["http://proxy:4000/v1", *urls], OPENAI_API_KEYS=[gateway, *keys],
         OPENAI_API_CONFIGS={"0": {"enable": True, "auth_type": "bearer", "api_type": "responses", "model_ids": [primary, target],
-            "headers": {USER_ID_HEADER: "{{USER_ID}}", TASK_HEADER: "{{TASK}}"}},
+            "headers": {USER_ID_HEADER: "{{USER_ID}}", "X-OpenWebUI-User-Role": "{{USER_ROLE}}", TASK_HEADER: "{{TASK}}"}},
             **{str(int(k) + 1): copy.deepcopy(v) for k, v in configs.items()}})
     post("/openai/config/update", requested)
     require(webui.ok("GET", "/openai/config", token=admin["token"]) == requested, "Office native connection remap readback differs")
@@ -686,10 +689,10 @@ def office_setup(webui: WebUI, common: dict, path: Path) -> dict:
         async def guard():
             webui.session(actor, "user")
             require(webui.model(admin["token"], primary) == models[primary], "Office primary changed before budget initialization")
-            journal("native-budget-initialize-post", {"user_id": actor["id"], "models": [primary], "total_cap": "1000", "key_cap": "1000"})
+            journal("native-budget-initialize-post", {"user_id": actor["id"], "models": [primary], "total_cap": "1000", "key_cap": None})
         async with ClientSession(trust_env=False) as session:
             client = BudgetAdminClient(session, PROXY_URL, read_private(OPERATOR_STATE)["operator_token"])
-            created = await client.initialize_employee(actor["id"], ((primary, Decimal(1000)),), Decimal(1000), gateway, before_write=guard)
+            created = await client.initialize_employee(actor["id"], (primary,), Decimal(1000), gateway, before_write=guard)
             require(await client.read_employee(actor["id"], (primary,)) == created, "Office native budget final readback changed")
         return json.loads(json.dumps(asdict(created), default=str))
     try: budget = asyncio.run(initialize())
@@ -1056,8 +1059,8 @@ def office_delegation_setup(webui, state, path, *, tool_source: Path, profiles_s
             before('initialize-two-personal-assignments')
         async with ClientSession(trust_env=False) as session:
             client = BudgetAdminClient(session, PROXY_URL, read_private(OPERATOR_STATE)['operator_token'])
-            result = await client.initialize_employee(actor['id'], (('gpt-6.1-sol', Decimal(1000)),
-                ('gpt-6.1-terra', Decimal(1000))), Decimal(2000), gateway, before_write=guard)
+            result = await client.initialize_employee(actor['id'], ('gpt-6.1-sol', 'gpt-6.1-terra'),
+                Decimal(2000), gateway, before_write=guard)
             require(await client.read_employee(actor['id'], ('gpt-6.1-sol', 'gpt-6.1-terra')) == result,
                     'Delegated two-assignment readback differs')
             return json.loads(json.dumps(asdict(result), default=str))

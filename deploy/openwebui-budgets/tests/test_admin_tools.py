@@ -53,7 +53,7 @@ def module(**values):
 
 def state(user_id):
     models = tuple(contract.ModelBudget(m, hashlib.sha256((user_id + m).encode()).hexdigest(), "native-alias-" + m,
-        Decimal("5"), Decimal(".2"), "30d", "2026-12-01T00:00:00Z", False) for m in MODELS)
+        None, Decimal(".2"), "30d", "2026-12-01T00:00:00Z", False) for m in MODELS)
     return contract.EmployeeBudget(user_id, Decimal("10"), Decimal(".4"), "30d", "2026-12-01T00:00:00Z", models)
 
 
@@ -130,7 +130,7 @@ class AdminToolsTests(unittest.IsolatedAsyncioTestCase):
         self.access = AsyncMock(side_effect=access)
         self.connection = AsyncMock(return_value=(URL + "/v1", "existing-gateway-secret", {}))
         self.models = {m: {"id": m, "name": m, "owned_by": "openai"} for m in MODELS}
-        self.request = SimpleNamespace(state=SimpleNamespace(direct=False, internal=False),
+        self.request = SimpleNamespace(state=SimpleNamespace(direct=False, internal=False, user=self.admin),
             app=SimpleNamespace(state=SimpleNamespace(MODELS=self.models,
                 OPENAI_MODELS={m: {"urlIdx": index} for index, m in enumerate(MODELS)})))
         self.metadata = {"user_id": ADMIN, "chat_id": CHAT, "message_id": ANSWER, "internal": False}
@@ -139,7 +139,11 @@ class AdminToolsTests(unittest.IsolatedAsyncioTestCase):
 
         async def read(user_id, models):
             self.reads.append((user_id, models))
-            return replace(self.states[user_id], models=tuple(m for m in self.states[user_id].models if m.model in models))
+            current = self.states[user_id]
+            observed = [replace(m, allowed=m.model in models) for m in current.models]
+            observed.extend(contract.ModelBudget(m, None, None, None, None, None, None, None, pending=True)
+                            for m in models if m not in {item.model for item in current.models})
+            return replace(current, models=tuple(sorted(observed, key=lambda m: m.model)))
 
         async def user_cap(user_id, amount):
             self.writes.append(("user", user_id, amount))
@@ -156,7 +160,8 @@ class AdminToolsTests(unittest.IsolatedAsyncioTestCase):
         self.client.read_service = AsyncMock(side_effect=lambda uid: self.states[uid])
         async def inspect_employee(user_id, models):
             current = await self.client.read_employee(user_id, models)
-            return contract.EmployeeBudgetInspection(user_id, models, "ready", current)
+            ready = all(m.ready for m in current.models if m.allowed)
+            return contract.EmployeeBudgetInspection(user_id, models, "ready" if ready else "incomplete", current)
         self.client.inspect_employee = AsyncMock(side_effect=inspect_employee)
         self.session = PresenceSession()
         native = {name: module() for name in ("open_webui", "open_webui.models", "open_webui.routers", "open_webui.utils")}
@@ -166,7 +171,8 @@ class AdminToolsTests(unittest.IsolatedAsyncioTestCase):
             "open_webui.models.functions": module(Functions=self.functions),
             "open_webui.models.models": module(Models=SimpleNamespace(get_model_by_id=AsyncMock(
                 return_value=SimpleNamespace(base_model_id=None)))),
-            "open_webui.utils.models": module(check_model_access=self.access),
+            "open_webui.utils.models": module(check_model_access=self.access,
+                get_all_models=AsyncMock(side_effect=lambda request, **_: list(request.app.state.MODELS.values()))),
             "open_webui.routers.openai": module(get_openai_connection=self.connection),
             "open_webui.utils.model_ids": module(strip_provider_model_prefix=lambda value, _: value),
             "open_webui.utils.session_pool": module(get_session=AsyncMock(return_value=self.session))})
@@ -284,15 +290,15 @@ class AdminToolsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.session.requests, []); self.assertEqual(self.writes, [])
 
     def template_plan(self):
-        return json.dumps({"schema": 1, "type": "employee_budget_template",
+        return json.dumps({"schema": 2, "type": "employee_budget_template",
             "expected_revision": policy.template_revision(self.config.get("default_budget_template"), MODELS),
-            "budget_usd": "40", "shares": {MODELS[0]: "100", MODELS[1]: "0"}, "budget_duration": "1mo"})
+            "budget_usd": "40", "budget_duration": "1mo"})
 
     def initialization_plan(self):
-        return json.dumps({"schema": 1, "type": "employee_budget_initialize", "changes": [{
+        return json.dumps({"schema": 2, "type": "employee_budget_initialize", "changes": [{
             "user_id": USER, "expected_revision": policy.absence_revision(USER, MODELS,
                 policy.template_revision(self.config.get("default_budget_template"), MODELS)),
-            "budget_usd": "40", "shares": {MODELS[0]: "100", MODELS[1]: "0"}}]})
+            "budget_usd": "40"}]})
 
     def absent_employee(self):
         del self.states[USER]
@@ -302,20 +308,20 @@ class AdminToolsTests(unittest.IsolatedAsyncioTestCase):
                 return contract.EmployeeBudgetInspection(USER, models, "absent", code="missing_native_user")
             return await original(user_id, models)
         self.client.inspect_employee.side_effect = inspect_employee
-        async def initialize(user_id, caps, total_cap, secret, *, before_write):
+        async def initialize(user_id, models, total_cap, secret, *, before_write):
             for kind in ("new_user", "new_model_a", "new_model_b"):
                 await before_write()
                 self.writes.append((kind, user_id, total_cap))
             initial = state(user_id)
             self.states[user_id] = replace(initial, max_budget=total_cap, spend=Decimal(0),
-                models=tuple(replace(m, max_budget=dict(caps)[m.model], spend=Decimal(0)) for m in initial.models))
+                models=tuple(replace(m, max_budget=None, spend=Decimal(0)) for m in initial.models if m.model in models))
             return self.states[user_id]
         self.client.initialize_employee = AsyncMock(side_effect=initialize)
 
     def plan(self, *, target=USER, budget="20"):
-        return json.dumps({"schema": 1, "type": "employee_budget_plan", "changes": [{
+        return json.dumps({"schema": 2, "type": "employee_budget_plan", "changes": [{
             "user_id": target, "expected_revision": policy.revision(self.states[USER]),
-            "budget_usd": budget, "shares": {MODELS[0]: "75", MODELS[1]: "25"}}]})
+            "budget_usd": budget}]})
 
     async def open(self, view="{}"):
         return await self.tools.open_budget_form(view, __request__=self.request,
@@ -329,7 +335,7 @@ class AdminToolsTests(unittest.IsolatedAsyncioTestCase):
         response, context = result
         self.assertEqual(response.headers["content-disposition"], "inline")
         text = response.body.decode()
-        hashes = tuple(m.key_hash for state in self.states.values() for m in state.models)
+        hashes = tuple(m.key_hash for state in self.states.values() for m in state.models if m.key_hash)
         for private in (KEY, URL, "existing-gateway-secret", "existing-viewer-secret", USER + "-hash-", *hashes):
             self.assertNotIn(private, text)
             self.assertNotIn(private, str(context))
@@ -412,7 +418,8 @@ class AdminToolsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.session.overview_requests.count(URL + '/model/info'), 3)
         self.assertEqual(self.session.overview_requests.count(URL + '/model/cost_map/source'), 3)
         self.assertEqual(self.states[USER].max_budget, Decimal("20"))
-        self.assertEqual([m.max_budget for m in self.states[USER].models], [Decimal("15"), Decimal("5")])
+        self.assertEqual([m.max_budget for m in self.states[USER].models], [None, None])
+        self.assertEqual(self.writes, [("user", USER, Decimal("20"))])
         self.assertIn('value="20"', text)
         request = confirm.call_args.args[0]
         self.assertEqual(request["type"], "confirmation")
@@ -527,12 +534,17 @@ class AdminToolsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.writes, [])
 
     async def test_partial_native_failure_rereads_committed_state_without_rollback_or_retry(self):
-        self.client.set_model_cap.side_effect = contract.BudgetAdminError("native_http_503")
+        original = self.client.set_user_cap.side_effect
+        async def lost_response(user_id, cap):
+            await original(user_id, cap)
+            raise contract.BudgetAdminError("native_http_503")
+        self.client.set_user_cap.side_effect = lost_response
         text = self.html(await self.apply(AsyncMock(return_value=True)))
         self.assertEqual(self.states[USER].max_budget, Decimal("20"))
-        self.assertEqual([m.max_budget for m in self.states[USER].models], [Decimal("5"), Decimal("5")])
+        self.assertEqual([m.max_budget for m in self.states[USER].models], [None, None])
         self.assertEqual(self.writes, [("user", USER, Decimal("20"))])
-        self.client.set_model_cap.assert_awaited_once()
+        self.client.set_model_cap.assert_not_awaited()
+        self.client.set_user_cap.assert_awaited_once()
         self.assertGreaterEqual(len(self.reads), 5)
         self.assertIn('value="20"', text)
         self.assertIn("native_http_503", text)
@@ -600,15 +612,14 @@ class AdminToolsTests(unittest.IsolatedAsyncioTestCase):
         financial_diff = confirmed.call_args.args[0]["data"]["message"]
         self.assertIn("1mo", financial_diff)
         self.assertIn("1 личный бюджет и 2 назначений", financial_diff)
-        self.assertIn("нет назначения → 40 USD", financial_diff)
-        self.assertIn("нет назначения → 0 USD", financial_diff)
+        self.assertIn(MODELS[0], financial_diff.replace("\\-", "-"))
+        self.assertIn(MODELS[1], financial_diff.replace("\\-", "-"))
 
     async def test_initialization_conflict_and_changed_template_prevent_creation(self):
         self.absent_employee()
         self.parent["content"] = self.initialization_plan()
         async def change_template(_):
-            self.config["default_budget_template"] = {"budget_usd": "10", "shares": {
-                MODELS[0]: "50", MODELS[1]: "50"}, "budget_duration": "1mo"}
+            self.config["default_budget_template"] = {"budget_usd": "10", "budget_duration": "1mo"}
             return True
         result = await self.apply(change_template)
         self.assertEqual(result[1]["status"], "partial_or_failed")
@@ -648,7 +659,7 @@ class AdminToolsTests(unittest.IsolatedAsyncioTestCase):
         await self.apply(confirmed)
         diff = confirmed.call_args.args[0]["data"]["message"]
         self.assertIn("Ada Создать: чужой бюджет", diff)
-        self.assertIn("Model A USD cap → 9999: нет назначения → 40 USD", diff)
+        self.assertIn("Model A USD cap → 9999", diff)
         self.assertNotIn("\nСоздать: чужой", diff)
         self.assertNotIn("\nUSD cap", diff)
         self.client.initialize_employee.assert_not_awaited()
@@ -742,11 +753,83 @@ class AdminToolsTests(unittest.IsolatedAsyncioTestCase):
             await self.open()
         self.assertEqual(self.writes, [])
 
-    async def test_unmanaged_target_connection_fails_before_native_budget_reads(self):
+    async def test_unmanaged_catalog_still_displays_historical_spend_without_model_access(self):
         self.connection.return_value = ("http://other.invalid/v1", "other-secret", {})
-        with self.assertRaisesRegex(contract.BudgetAdminError, "invalid_configuration"):
-            await self.open()
+        rows = self.public_rows(await self.open())
+        self.assertEqual(rows[0]["spend_usd"], "0.4")
+        self.assertTrue(all(not model["allowed"] for row in rows for model in row["models"]))
+        self.assertEqual(self.reads, [(USER, ()), (USER2, ())])
+
+    async def test_old_plan_cannot_reach_confirmation_or_writes(self):
+        plan = json.loads(self.plan())
+        plan["schema"] = 1
+        plan["changes"][0]["shares"] = {MODELS[0]: "75", MODELS[1]: "25"}
+        self.parent["content"] = json.dumps(plan)
+        confirm = AsyncMock(return_value=True)
+        with self.assertRaisesRegex(contract.BudgetAdminError, "invalid_plan"):
+            await self.apply(confirm)
+        confirm.assert_not_awaited()
+        self.assertEqual(self.writes, [])
         self.assertEqual(self.reads, [])
+
+    async def test_single_confirmation_prepares_selected_missing_models_and_preserves_budget(self):
+        for user_id in (USER, USER2):
+            self.states[user_id] = replace(self.states[user_id], models=(self.states[user_id].models[0],))
+        before = copy.deepcopy(self.states)
+        rows = self.public_rows(await self.open())
+        self.assertTrue(all(row["needs_preparation"] for row in rows))
+        self.parent["content"] = json.dumps({"schema": 2, "type": "employee_budget_prepare", "changes": [
+            {"user_id": row["user_id"], "expected_revision": row["revision"]} for row in rows]})
+        async def create(user_id, model, secret, *, before_write):
+            await before_write()
+            self.assertEqual(model, MODELS[1])
+            created = replace(state(user_id).models[1], spend=Decimal(0))
+            self.states[user_id] = replace(self.states[user_id], models=(*self.states[user_id].models, created))
+            self.writes.append(("create", user_id, model))
+            return created
+        self.client.create_model_assignment = AsyncMock(side_effect=create)
+        canceled = await self.apply(AsyncMock(return_value=False))
+        self.assertEqual(canceled[1]["status"], "cancelled")
+        self.assertEqual(self.states, before)
+        confirmed = AsyncMock(return_value=True)
+        result = await self.apply(confirmed)
+        confirmed.assert_awaited_once()
+        self.assertEqual(result[1]["status"], "success")
+        self.assertEqual(set(self.writes), {("create", USER, MODELS[1]), ("create", USER2, MODELS[1])})
+        self.assertTrue(all(row["ready"] and not row["needs_preparation"] for row in self.public_rows(result)))
+        for user_id, previous in before.items():
+            self.assertEqual(replace(self.states[user_id], models=previous.models), previous)
+            self.assertEqual(self.states[user_id].models[0], previous.models[0])
+            self.assertIsNone(self.states[user_id].models[1].max_budget)
+
+    async def test_preparation_rejects_acl_change_after_confirmation(self):
+        self.states[USER] = replace(self.states[USER], models=(self.states[USER].models[0],))
+        row = next(row for row in self.public_rows(await self.open()) if row["user_id"] == USER)
+        self.parent["content"] = json.dumps({"schema": 2, "type": "employee_budget_prepare", "changes": [
+            {"user_id": USER, "expected_revision": row["revision"]}]})
+        self.client.create_model_assignment = AsyncMock()
+        async def revoke(_):
+            self.denied.add((USER, MODELS[1]))
+            return True
+        result = await self.apply(revoke)
+        self.assertEqual(result[1]["status"], "partial_or_failed")
+        self.client.create_model_assignment.assert_not_awaited()
+
+    async def test_preparation_rechecks_revision_at_native_write_boundary(self):
+        self.states[USER] = replace(self.states[USER], models=(self.states[USER].models[0],))
+        row = next(row for row in self.public_rows(await self.open()) if row["user_id"] == USER)
+        self.parent["content"] = json.dumps({"schema": 2, "type": "employee_budget_prepare", "changes": [
+            {"user_id": USER, "expected_revision": row["revision"]}]})
+        async def concurrent_cap(user_id, model, secret, *, before_write):
+            self.states[user_id] = replace(self.states[user_id], max_budget=Decimal(23))
+            await before_write()
+            self.writes.append(("create", user_id, model))
+        self.client.create_model_assignment = AsyncMock(side_effect=concurrent_cap)
+        result = await self.apply(AsyncMock(return_value=True))
+        self.assertEqual(result[1]["status"], "partial_or_failed")
+        self.assertIn("stale_snapshot", self.html(result))
+        self.assertEqual(self.writes, [])
+        self.assertEqual(self.states[USER].max_budget, Decimal(23))
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Reconcile the independent new-hire phase; retain the prior11-call proof intact."""
+"""Reconcile independent new-hire initialization and both model calls."""
 import argparse
 from collections import Counter
 from decimal import Decimal
@@ -28,24 +28,23 @@ def verify(browser, provider, context, native):
     require(native["bootstrap"] == snapshots["final"] and native["bootstrap"]["kind"] == "ready",
             "Final browser/native bootstrap projections differ")
     template = browser["template_proposal"]
-    require(template["schema"] == 1 and template["type"] == "employee_budget_template"
+    require(template["schema"] == 2 and template["type"] == "employee_budget_template"
             and {key: value for key, value in template.items() if key not in ("schema", "type", "expected_revision")}
-            == native["default_template"] == {"budget_usd": "0.8", "budget_duration": "1mo",
-                                             "shares": {MODELS[0]: "100", MODELS[1]: "0"}},
+            == native["default_template"] == {"budget_usd": "0.8", "budget_duration": "1mo"},
             "Saved native default template differs from the browser proposal")
     initialization = browser["initialization_proposal"]
-    require(initialization["schema"] == 1 and initialization["type"] == "employee_budget_initialize"
+    require(initialization["schema"] == 2 and initialization["type"] == "employee_budget_initialize"
             and len(initialization["changes"]) == 1 and initialization["changes"][0]["user_id"] == employee
-            and initialization["changes"][0]["budget_usd"] == "0.8"
-            and initialization["changes"][0]["shares"] == template["shares"], "Initialization proposal differs")
+            and set(initialization["changes"][0]) == {"user_id", "expected_revision", "budget_usd"}
+            and initialization["changes"][0]["budget_usd"] == "0.8", "Initialization proposal differs")
     baseline = browser["baseline_positive_request_ids"]
     all_rows = native["attributed_spend_logs"]
     require(len(set(baseline)) == len(baseline) and set(baseline) == set(native["baseline_positive_request_ids"])
             and set(baseline) <= {row["request_id"] for row in all_rows}, "Historical native rows were lost or reclassified")
     rows = [row for row in all_rows if row["request_id"] not in baseline]
     physical = {row["id"]: row for row in provider["requests"]}
-    require(len(physical) == len(provider["requests"]) == len(rows) == 9
-            and {row["request_id"] for row in rows} == set(physical), "Expected exactly9 new provider/native rows")
+    require(len(physical) == len(provider["requests"]) == len(rows) == 10
+            and {row["request_id"] for row in rows} == set(physical), "Expected exactly 10 new provider/native rows")
     require(len({row["request_id"] for row in all_rows}) == len(all_rows), "Duplicate native request ID")
     by_nonce = {row["owui_budget"]["call_id"]: row for row in rows}
     require(len(by_nonce) == len(rows), "Native signed nonce duplicated")
@@ -69,8 +68,8 @@ def verify(browser, provider, context, native):
         expected[turn["assistant_id"]] = (admin, MODELS[0], turn["chat_id"], 2, index)
     calls = browser["calls"]
     require([(call["user_id"], call["model"], call["outcome"]) for call in calls]
-            == [(employee, MODELS[0], "success"), (employee, MODELS[1], "budget_blocked")],
-            "New-hire allowed/zero-cap scenario differs")
+            == [(employee, MODELS[0], "success"), (employee, MODELS[1], "success")],
+            "New-hire shared-budget scenario differs")
     for call in calls:
         uuid(call["message_id"])
         uuid(call["chat_id"])
@@ -136,20 +135,20 @@ def verify(browser, provider, context, native):
     require(len(users) == 1 and users[0]["user_id"] == employee and len(keys) == 2
             and {(key["user_id"], key["model"]) for key in keys} == {(employee, model) for model in MODELS},
             "New-hire final native accounting is incomplete")
-    require(Decimal(users[0]["spend_usd"]) == Decimal(".20") and Decimal(users[0]["max_budget_usd"]) == Decimal(".8")
+    require(Decimal(users[0]["spend_usd"]) == Decimal(".40") and Decimal(users[0]["max_budget_usd"]) == Decimal(".8")
             and users[0]["budget_duration"] == "1mo" and users[0]["budget_reset_at"], "New-hire personal accounting differs")
     for key in keys:
-        require(Decimal(key["spend_usd"]) == (Decimal(".20") if key["model"] == MODELS[0] else 0)
-                and Decimal(key["max_budget_usd"]) == (Decimal(".8") if key["model"] == MODELS[0] else 0)
+        require(Decimal(key["spend_usd"]) == Decimal(".20")
+                and key["max_budget_usd"] is None
                 and key["budget_duration"] == "1mo" and key["budget_reset_at"] == users[0]["budget_reset_at"],
                 "New-hire model cap/spend/calendar differs")
-    require(Counter(row["user_id"] for row in rows) == {admin: 8, employee: 1}, "Bootstrap billed an unexpected payer")
+    require(Counter(row["user_id"] for row in rows) == {admin: 8, employee: 2}, "Bootstrap billed an unexpected payer")
     identities = {row["user_id"] for row in native["users"]} | {admin, employee}
     require(len(identities) == 4, "Bootstrap lacks the prior two distinct employee identities")
     verify_accounting_totals(native["users"] + native["admin_accounting"]["users"] + final["users"],
         native["keys"] + native["admin_accounting"]["keys"] + final["keys"], all_rows, identities)
-    return {"passed": True, "physical_calls": 9, "signed_attempts": 10, "admin_physical_calls": 8,
-            "new_employee_successes": 1, "new_employee_zero_cap_denials": 1, "phase_cost_usd": "1.80",
+    return {"passed": True, "physical_calls": 10, "signed_attempts": 10, "admin_physical_calls": 8,
+            "new_employee_successes": 2, "phase_cost_usd": "2.00",
             "exact_saved_json_history": True, "full_skill_and_empty_apply_arguments": True,
             "canceled_identity_absent": True, "existing_employee_state_unchanged": True,
             "coverage": "Independent synthetic bootstrap phase; concurrent creation and calendar rollover are unqualified"}

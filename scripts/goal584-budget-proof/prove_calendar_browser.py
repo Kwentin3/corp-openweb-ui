@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""Continue the same ordinary chat through native reset in the disposable GUI fixture."""
+import argparse
+import asyncio
+from datetime import timedelta
+from decimal import Decimal
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import subprocess
+import time
+from urllib.parse import urlsplit
+from unittest.mock import patch
+
+MODELS = ("goal584-a", "goal584-b")
+COST = Decimal(".20")
+RESULT = "/proof-private/calendar-browser-native.safe.json"
+
+
+def require(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+def snapshot(native, payer):
+    from provision_cost_display import persisted_scope
+
+    user = native.user_info(payer)
+    keys = {model: native.key_info(payer, model) for model in MODELS}
+    require(user["user_id"] == payer and user["budget_duration"] == "1mo" and user["max_budget"] is not None
+            and all(key["max_budget"] is None and key["blocked"] is False
+                    and key["budget_duration"] == "1mo" for key in keys.values()),
+            "Calendar browser requires one common monthly budget and two null keys")
+    rows = [{"id": row["request_id"], "spend": row["spend"], "model": row["model_group"],
+             "session": row["session_id"], "scope": persisted_scope(row, payer)}
+            for row in native.logs(payer) if Decimal(str(row["spend"])) > 0]
+    fields = ("max_budget", "spend", "budget_duration", "budget_reset_at")
+    return {"user": {field: user[field] for field in fields},
+            "keys": {model: {**{field: key[field] for field in fields}, "alias": key["key_alias"],
+                             "identity": hashlib.sha256(key["token"].encode()).hexdigest()}
+                     for model, key in keys.items()}, "rows": sorted(rows, key=lambda row: row["id"])}
+
+
+async def reset_native(boundary):
+    from importlib.metadata import version
+    import litellm
+    from litellm.proxy import proxy_server as ps
+    from litellm.proxy.common_utils import reset_budget_job, timezone_utils
+    from litellm.proxy.utils import PrismaClient
+    from prove_calendar_reset import clock_at, NATIVE_HASHES, native_sdk
+
+    require(version("litellm") == "1.105.1" and ps.prisma_client is None,
+            "Calendar GUI reset requires the pinned standalone native process")
+    package = Path(litellm.__file__).parent
+    require(all(hashlib.sha256((package / name).read_bytes()).hexdigest() == digest
+                for name, digest in native_sdk.selected_hashes(NATIVE_HASHES).items()),
+            "Calendar GUI reset owner differs from the pinned native source")
+
+    config = await ps.proxy_config.get_config(config_file_path="/proof/config.yaml")
+    general, settings = config["general_settings"], config["litellm_settings"]
+    require(general["database_url"] == os.environ["DATABASE_URL"]
+            and general["coordination_redis"] == {"host": "redis", "port": 6379}
+            and general["custom_auth"] == "capture_webui_auth.gateway_auth"
+            and settings.get("budget_rollover", False) is False and litellm.budget_rollover is False
+            and settings.get("timezone", "UTC") == "UTC"
+            and {row["model_name"] for row in config["model_list"]} == set(MODELS)
+            and all(row["litellm_params"]["api_base"] == "http://provider:8000/v1"
+                    and row["litellm_params"]["model"] == "openai/goal584-fake-" + row["model_name"][-1]
+                    for row in config["model_list"]),
+            "Calendar browser requires synthetic GUI native configuration")
+    reset_settings = timezone_utils.BudgetResetSettings(timezone=settings.get("timezone") or "UTC",
+        reset_time_of_day=timezone_utils.parse_budget_reset_time(settings.get("budget_reset_time")))
+    redis = ps.proxy_config._init_coordination_redis(config=config)
+    require(redis is not None and redis.namespace is None, "Expected disposable coordination Redis")
+    ps._set_redis_usage_cache(redis)
+    ps.proxy_logging_obj.update_values(redis_cache=redis)
+    lock = ps.proxy_logging_obj.db_spend_update_writer.pod_lock_manager
+    db = PrismaClient(database_url=general["database_url"], proxy_logging_obj=ps.proxy_logging_obj)
+    try:
+        await db.connect()
+        require(await redis.ping() and ps.spend_counter_cache.redis_cache is redis and lock.redis_cache is redis,
+                "Native reset cache/lease wiring differs")
+        require(await redis.async_get_cache(lock.get_redis_lock_key(reset_budget_job.RESET_BUDGET_JOB_NAME)) is None,
+                "Native reset lease is held")
+        job = reset_budget_job.ResetBudgetJob(proxy_logging_obj=ps.proxy_logging_obj, prisma_client=db,
+                                              reset_settings=reset_settings, pod_lock_manager=lock)
+        ps.prisma_client = db
+        at = boundary + timedelta(seconds=1)
+        with patch.object(reset_budget_job, "datetime", clock_at(at)), patch.object(timezone_utils, "datetime", clock_at(at)):
+            await asyncio.wait_for(job.reset_budget(), timeout=30)
+        require(await redis.async_get_cache(lock.get_redis_lock_key(reset_budget_job.RESET_BUDGET_JOB_NAME)) is None,
+                "Native reset lease was not released")
+    finally:
+        try:
+            await db.disconnect()
+        finally:
+            await redis.disconnect()
+
+
+def worker(phase):
+    from prove_gateway_auth import read_private, write_private
+    from provision_webui import native_client
+    from provision_cost_display import STATE
+    from prove_calendar_reset import timestamp
+
+    dsn = urlsplit(os.environ.get("DATABASE_URL", ""))
+    require(os.environ.get("PROOF_GOAL649") == "true"
+            and os.environ.get("PROOF_NATIVE_VARIANT") == "positive-floor-v1.105.1"
+            and dsn.hostname == "postgres" and dsn.path == "/goal584",
+            "Calendar continuation requires the disposable GUI database")
+    state = read_private(STATE)
+    require(state["stage"] == "setup_complete" and state["key_budget_duration"] == "1mo"
+            and len(state["users"]) == 2 and len(state["native_keys"]) == 4,
+            "Calendar continuation requires the existing GUI fixture")
+    payer = state["users"][0]["id"]
+    native = native_client(state)
+    with native.opener.open("http://provider:8000/__proof/requests", timeout=5) as response:
+        require(json.load(response).get("synthetic") is True, "Expected synthetic provider")
+    before = snapshot(native, payer)
+    if phase == "exhaust":
+        spend = before["user"]["spend"]
+        require(Decimal(str(spend)) > 0, "Expected earlier paid GUI messages")
+        native.ok("POST", "/user/update", body={"user_id": payer, "max_budget": spend})
+        after = native.poll("exhausted common cap",
+                            lambda: (current if (current := snapshot(native, payer))["user"]["max_budget"] == spend else None))
+        require(before["keys"] == after["keys"] and before["rows"] == after["rows"]
+                and {**before["user"], "max_budget": spend} == after["user"], "Cap change altered history or period")
+    elif phase == "reset":
+        boundary = timestamp(before["user"]["budget_reset_at"])
+        require(boundary.day == 1 and (boundary.hour, boundary.minute, boundary.second) == (0, 0, 0),
+                "GUI period is not a UTC calendar boundary")
+        next_boundary = boundary.replace(year=boundary.year + (boundary.month == 12),
+                                         month=1 if boundary.month == 12 else boundary.month + 1)
+        require(before["user"]["spend"] >= before["user"]["max_budget"]
+                and all(timestamp(key["budget_reset_at"]) == boundary for key in before["keys"].values()),
+                "Expected exhausted common budget and aligned native periods")
+        asyncio.run(reset_native(boundary))
+        after = native.poll("native reset readback",
+                            lambda: (current if (current := snapshot(native, payer))["user"]["spend"] == 0
+                                     and all(k["spend"] == 0 for k in current["keys"].values()) else None))
+        require(after["rows"] == before["rows"] and after["user"]["max_budget"] == before["user"]["max_budget"]
+                and after["user"]["budget_duration"] == "1mo"
+                and timestamp(after["user"]["budget_reset_at"]) == next_boundary
+                and all({k: v for k, v in after["keys"][model].items() if k not in ("spend", "budget_reset_at")}
+                        == {k: v for k, v in before["keys"][model].items() if k not in ("spend", "budget_reset_at")}
+                        and after["keys"][model]["budget_reset_at"] == after["user"]["budget_reset_at"] for model in MODELS),
+                "Native reset lost history, cap, period or canonical assignment")
+    else:
+        after = before
+    write_private(Path(RESULT), after)
+
+
+def browser(args):
+    from prove_webui_browser import Fixture, login, chat, same_money, write_json, expect, sync_playwright, text_content
+    from prove_admin_browser import remember_submission
+    from verify_admin_calls import compare_provider
+
+    target = urlsplit(args.base_url)
+    require(target.scheme == "http" and target.port == 8080 and target.path in ("", "/")
+            and not target.username and not target.password and not target.query and not target.fragment
+            and isinstance(ipaddress.ip_address(target.hostname), ipaddress.IPv4Address)
+            and ipaddress.ip_address(target.hostname).is_private,
+            "Calendar browser target must be disposable private IPv4:8080")
+    for private in (args.accounts, args.env_file):
+        require(args.output.resolve() not in private.resolve().parents, "Private handoff cannot be uploaded")
+    receipt = json.loads(args.admin_receipt.read_text(encoding="utf-8"))
+    accounts = json.loads(args.accounts.read_text(encoding="utf-8"))["users"]
+    require(receipt["passed"] is True and len(accounts) == 2
+            and receipt["staff_ids"] == [account["id"] for account in accounts],
+            "Missing accepted ordinary chat and fixture employees")
+    payer = accounts[0]["id"]
+    earlier = [call for call in receipt["calls"] if call["user_id"] == payer]
+    require(len(earlier) == 5 and sum(call["outcome"] == "success" for call in earlier) == 3
+            and receipt["reopened_history"]["native_outcomes_and_visible_costs_preserved"] is True,
+            "Calendar continuation requires the accepted three-success/two-denial chat")
+    chat_id = receipt["reopened_history"]["chat_id"]
+    require(all(call["chat_id"] == chat_id for call in earlier), "Calendar continuation needs the same chat")
+    args.output.mkdir(exist_ok=True)
+    fixture = Fixture(args.env_file, args.output)
+
+    def native(phase):
+        result = subprocess.run(fixture.command + ["exec", "-T", "proxy", "python", "-B",
+            "/proof/prove_calendar_browser.py", "--worker", phase], capture_output=True, text=True, timeout=75)
+        require(result.returncode == 0, "Calendar native operation failed: " + phase)
+        result = subprocess.run(fixture.command + ["exec", "-T", "proxy", "cat", RESULT],
+                                capture_output=True, text=True, timeout=10)
+        require(result.returncode == 0, "Calendar native receipt unavailable")
+        return json.loads(result.stdout)
+
+    def read_chat(page, token):
+        response = page.context.request.get(args.base_url + "/api/v1/chats/" + chat_id,
+                                            headers={"Authorization": "Bearer " + token}, timeout=10000)
+        require(response.status == 200, "Cannot read ordinary persisted chat")
+        data = response.json()
+        require(data["id"] == chat_id and data["user_id"] == payer, "Calendar chat owner differs")
+        return data["chat"]["history"]["messages"]
+
+    def monthly(page, token):
+        response = page.context.request.get(args.base_url + "/api/v1/employee-budgets/monthly",
+                                            headers={"Authorization": "Bearer " + token}, timeout=10000)
+        require(response.status == 200 and response.headers.get("cache-control") == "no-store",
+                "Cannot read ordinary monthly budget")
+        data = response.json()
+        require(data["user_id"] == payer and data["budget_duration"] == "1mo"
+                and {model["id"] for model in data["models"]} == set(MODELS)
+                and all(model["allowed"] is True and model["ready"] is True
+                        and {"cap_usd", "remaining_usd", "share_percent"}.isdisjoint(model)
+                        for model in data["models"]), "Monthly GUI scope or readiness differs")
+        return data
+
+    outcome = {"schema": 1, "proof": "goal649-native-calendar-browser", "passed": False, "payer": payer, "chat_id": chat_id}
+    with sync_playwright() as playwright:
+        chrome = playwright.chromium.launch(channel="chrome", headless=True, args=["--no-sandbox"])
+        context, page, token = login(chrome, args.base_url, accounts[0])
+        try:
+            page.goto(args.base_url + "/c/" + chat_id, wait_until="domcontentloaded")
+            expect(page.locator("#chat-input")).to_be_visible()
+            stored = read_chat(page, token)
+            old_cost = sum((COST for call in earlier if call["outcome"] == "success"), Decimal(0))
+            outcome["exhausted"] = native("exhaust")
+            require(same_money(outcome["exhausted"]["user"]["spend"], old_cost), "Old period spend differs from actual chat")
+            physical_before = fixture.provider()
+            require(physical_before["synthetic"] is True and not physical_before["requests"],
+                    "Calendar continuation requires the reset synthetic observation fixture")
+            denied = chat(page, args.base_url, token, payer, MODELS[0], "budget_blocked", "before-reset-denied",
+                          args.output, start_new=False)
+            require(denied["chat_id"] == chat_id and fixture.provider() == physical_before, "Exhausted chat dispatched to provider")
+            denied["user_id"] = payer
+            remember_submission(denied, fixture, "before-reset-denied", page, args.base_url, token, payer)
+            outcome["denied_before_reset"] = denied
+            outcome["reset"] = native("reset")
+            zero = monthly(page, token)
+            require(Decimal(zero["spend_usd"]) == 0 and Decimal(zero["remaining_usd"]) == Decimal(zero["budget_usd"])
+                    and zero["budget_reset_at"] == outcome["reset"]["user"]["budget_reset_at"]
+                    and all(Decimal(model["spend_usd"]) == 0
+                            and model["budget_reset_at"] == zero["budget_reset_at"] for model in zero["models"]),
+                    "Monthly GUI did not rearm")
+            calls = []
+            for index, model in enumerate(MODELS, 1):
+                label = "after-reset-" + str(index)
+                call = chat(page, args.base_url, token, payer, model, "success", label,
+                    args.output, start_new=False, expected_costs=("0.20", f"{old_cost + index * COST:.2f}"))
+                call["user_id"] = payer
+                remember_submission(call, fixture, label, page, args.base_url, token, payer)
+                expect(page.locator("#message-" + call["message_id"])).to_contain_text(
+                    "Остаток: $" + format(old_cost - index * COST, ".2f"))
+                calls.append(call)
+            require(all(call["chat_id"] == chat_id for call in calls), "New-month calls changed chat")
+            deadline = time.monotonic() + 30
+            while True:
+                final_month = monthly(page, token)
+                if same_money(final_month["spend_usd"], 2 * COST) and all(
+                        same_money(model["spend_usd"], COST) for model in final_month["models"]):
+                    break
+                require(time.monotonic() < deadline, "New-period native counters did not settle")
+                page.wait_for_timeout(250)
+            require(same_money(final_month["spend_usd"], 2 * COST)
+                    and same_money(final_month["remaining_usd"], old_cost - 2 * COST)
+                    and all(same_money(model["spend_usd"], COST) for model in final_month["models"]),
+                    "New month retained old spend")
+            final = native("snapshot")
+            require(same_money(final["user"]["spend"], 2 * COST)
+                    and {key: value for key, value in final["user"].items() if key != "spend"}
+                        == {key: value for key, value in outcome["reset"]["user"].items() if key != "spend"}
+                    and all(same_money(final["keys"][model]["spend"], COST)
+                            and {key: value for key, value in final["keys"][model].items() if key != "spend"}
+                            == {key: value for key, value in outcome["reset"]["keys"][model].items() if key != "spend"}
+                            for model in MODELS), "New-period native cap/identity/reset changed")
+            old_rows = {row["id"]: row for row in outcome["reset"]["rows"]}
+            final_rows = {row["id"]: row for row in final["rows"]}
+            physical = fixture.provider()
+            old_provider = {row["id"] for row in physical_before["requests"]}
+            new_provider = {row["id"]: row for row in physical["requests"] if row["id"] not in old_provider}
+            require(all(final_rows.get(i) == row for i, row in old_rows.items())
+                    and len(new_provider) == 2 and set(final_rows) - set(old_rows) == set(new_provider),
+                    "Native new-period ledger/provider boundary differs")
+            context_rows = fixture.context()["requests"]
+            require(len(context_rows) == 3, "Calendar chat generated an unexpected signed attempt")
+            for call in (denied, *calls):
+                observed, = [record for record in context_rows
+                    if (record.get("verified_cost_scope") or {}).get("answer_id") == call["message_id"]]
+                scope = observed["verified_cost_scope"]
+                require(scope["category"] == "personal" and scope["user_id"] == observed["user_id"] == payer
+                        and scope["chat_id"] == scope["root_chat_id"] == chat_id
+                        and scope["answer_id"] == scope["root_answer_id"] == call["message_id"]
+                        and scope["model"] == call["model"] and observed["task"] == "",
+                        "Calendar signed scope differs from the actual chat submission")
+                messages = observed["body"]["messages"]
+                require([(item["role"], text_content(item.get("content", ""))) for item in messages]
+                        == [(item["role"], text_content(item.get("content", ""))) for item in call["expected_model_messages"]],
+                        "Calendar native model context differs from its stored chat parents")
+                matching = [row for row in final_rows.values() if row["scope"]["answer_id"] == call["message_id"]]
+                if call["outcome"] == "budget_blocked":
+                    require(not matching, "Exhausted calendar chat acquired a positive spend row")
+                    compare_provider(observed, None, call["model"])
+                else:
+                    row, = matching
+                    require(row["scope"] == scope and row["model"] == call["model"]
+                            and row["session"] == chat_id and same_money(row["spend"], COST),
+                            "New-period spend attribution differs")
+                    compare_provider(observed, new_provider[row["id"]], call["model"])
+            page.reload(wait_until="domcontentloaded")
+            now = read_chat(page, token)
+            preserved = ("role", "content", "model", "done", "error", "statusHistory")
+            require(all(message_id in now and all(now[message_id].get(field) == message.get(field) for field in preserved)
+                        for message_id, message in stored.items()), "Calendar reset changed old chat content")
+            accrued = Decimal(0)
+            for call in (*earlier, denied, *calls):
+                card = page.locator("#message-" + call["message_id"])
+                if call["outcome"] == "success":
+                    accrued += COST
+                    expect(card).to_contain_text("Ответ: $0.20 · Чат: $" + format(accrued, ".2f"))
+                    expect(card).to_contain_text("Proof")
+                else:
+                    expect(card).to_contain_text(call["budget_message"])
+            outcome.update(passed=True, final=final, monthly_before_first_call=zero, monthly_after_calls=final_month,
+                           calls=calls, retained_chat_messages=len(stored), previous_chat_cost_usd=str(old_cost),
+                           reopened_visible_costs_preserved=True)
+        finally:
+            context.close()
+            chrome.close()
+            write_json(args.output / "calendar-browser.json", outcome)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--worker", choices=("snapshot", "exhaust", "reset"))
+    parser.add_argument("--base-url")
+    for field in ("env-file", "accounts", "admin-receipt", "output"):
+        parser.add_argument("--" + field, type=Path)
+    args = parser.parse_args()
+    if args.worker:
+        worker(args.worker)
+    else:
+        browser(args)
+
+
+if __name__ == "__main__":
+    main()

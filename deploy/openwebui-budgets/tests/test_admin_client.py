@@ -38,7 +38,7 @@ MODELS = ("goal584-a", "goal584-b")
 OPERATOR = "sk-synthetic-native-management-only"
 PRIVATE = "sk-synthetic-employee-secret-never-return"
 GATEWAY = "sk-synthetic-shared-gateway-secret"
-CAPS = ((MODELS[1], Decimal(".30")), (MODELS[0], Decimal(".50")))
+INITIAL_MODELS = tuple(reversed(MODELS))
 
 
 def row(model, *, identifier=None):
@@ -181,21 +181,21 @@ class AdminClientTests(unittest.IsolatedAsyncioTestCase):
     def start_absent(self):
         self.user, self.rows, self.handler = None, [], self.bootstrap_boundary
 
-    async def initialize(self, *, before_write=None, gateway_secret=GATEWAY, caps=CAPS, total=Decimal(".80")):
+    async def initialize(self, *, before_write=None, gateway_secret=GATEWAY, models=INITIAL_MODELS, total=Decimal(".80")):
         async def permit():
             pass
-        return await self.admin.initialize_employee(USER, caps, total, gateway_secret,
+        return await self.admin.initialize_employee(USER, models, total, gateway_secret,
                                                      before_write=before_write or permit)
 
     async def test_inspection_ready_reuses_exact_read_budget_without_private_data(self):
         expected = await self.read()
         self.requests.clear()
         result = await self.inspect()
-        self.assertEqual(result.kind, "ready")
+        self.assertEqual(result.kind, "incomplete")  # Legacy scalar key caps are visible but unready.
         self.assertEqual(result.user_id, USER)
         self.assertEqual(result.allowed_wire_models, MODELS)
         self.assertEqual(result.employee_budget, expected)
-        self.assertIsNone(result.code)
+        self.assertEqual(result.code, "assignments_not_ready")
         self.assertNotIn(PRIVATE, repr(asdict(result)))
         self.assertNotIn(OPERATOR, repr(asdict(result)))
         self.assertEqual([entry[:2] for entry in self.requests], [("GET", "/user/info"), ("GET", "/key/list")])
@@ -222,7 +222,8 @@ class AdminClientTests(unittest.IsolatedAsyncioTestCase):
             self.rows = rows
             with self.subTest(key_count=len(rows)):
                 result = await self.inspect()
-                self.assertEqual(result.kind, "ready" if len(rows) == 1 and rows[0].get("models") else "incomplete")
+                self.assertEqual(result.kind, "incomplete")
+                self.assertEqual(result.employee_budget.max_budget, Decimal(".80"))
                 actual = await self.read()
                 for model in actual.models:
                     if any(item.get("models") == [model.model] for item in rows):
@@ -255,7 +256,7 @@ class AdminClientTests(unittest.IsolatedAsyncioTestCase):
                 self.rows.append(row(MODELS[1]))
             self.requests.clear()
             result = await self.inspect()
-            self.assertEqual(result.kind, "ready")
+            self.assertEqual(result.kind, "incomplete")
             self.assertEqual(result.employee_budget.models[1].pending, missing)
             self.assertEqual([entry[2]["page"] for entry in self.requests if entry[1] == "/key/list"], ["1", "2"])
         self.rows[-1]["metadata"] = {}
@@ -361,13 +362,13 @@ class AdminClientTests(unittest.IsolatedAsyncioTestCase):
         result = await self.initialize(before_write=guard)
         self.assertEqual(result.max_budget, Decimal(".80"))
         self.assertEqual(result.spend, 0)
-        self.assertEqual(tuple(entry.model for entry in result.models), tuple(model for model, _ in CAPS))
+        self.assertEqual(tuple(entry.model for entry in result.models), MODELS)
         posts = [entry for entry in self.requests if entry[0] == "POST"]
         self.assertEqual([entry[1] for entry in posts], ["/user/new", "/key/generate", "/key/generate"])
         self.assertEqual(len(guarded_prefixes), 3)
         for number, prefix in enumerate(guarded_prefixes):
             self.assertEqual(sum(method == "POST" for method, _ in prefix), number)
-        self.assertEqual(posts[0][3], {"user_id": USER, "user_role": "internal_user", "models": [model for model, _ in CAPS],
+        self.assertEqual(posts[0][3], {"user_id": USER, "user_role": "internal_user", "models": list(INITIAL_MODELS),
                                      "max_budget": .8, "budget_duration": "1mo", "spend": 0,
                                      "auto_create_key": False, "send_invite_email": False, "teams": []})
         for post, model in zip(posts[1:], sorted(MODELS)):
@@ -378,12 +379,12 @@ class AdminClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(body, {"key": expected, "user_id": USER, "models": [model],
                                     "key_alias": assignment.assignment_alias(USER, model),
                                     "metadata": assignment.assignment_metadata(model),
-                                    "max_budget": float(dict(CAPS)[model]), "budget_duration": "1mo", "spend": 0,
+                                    "max_budget": None, "budget_duration": "1mo", "spend": 0,
                                     "blocked": False, "allowed_routes": ["llm_api_routes"], "duration": None,
                                     "team_id": None, "budget_id": None, "send_invite_email": False})
             actual = next(entry for entry in result.models if entry.model == model)
             self.assertEqual(actual.key_hash, hashlib.sha256(expected.encode()).hexdigest())
-            self.assertEqual(actual.max_budget, dict(CAPS)[model])
+            self.assertIsNone(actual.max_budget)
             self.assertNotIn(expected, repr(asdict(result)))
         self.assertNotIn(GATEWAY, repr(asdict(result)))
         self.assertNotIn(PRIVATE, repr(asdict(result)))
@@ -393,7 +394,7 @@ class AdminClientTests(unittest.IsolatedAsyncioTestCase):
         for kind in ["ready", "incomplete", "orphan"]:
             self.requests.clear()
             self.user = {"user_id": USER, "user_role": "internal_user", "max_budget": ".8", "spend": "0",
-                         "budget_duration": "1mo", "budget_reset_at": "2099-01-01T00:00:00Z"}
+                         "budget_duration": "1mo", "budget_reset_at": "2099-01-01T00:00:00Z", "models": list(MODELS)}
             self.rows = [row(model) for model in MODELS] if kind == "ready" else []
             self.handler = None
             if kind == "orphan":
@@ -402,6 +403,17 @@ class AdminClientTests(unittest.IsolatedAsyncioTestCase):
                 await self.initialize()
             self.assertEqual(caught.exception.code, "initialization_requires_absence")
             self.assertTrue(all(entry[0] == "GET" for entry in self.requests))
+
+    async def test_initialization_with_no_current_access_creates_only_common_budget(self):
+        self.start_absent()
+        initialized = await self.initialize(models=(), gateway_secret="")
+        self.assertEqual(initialized.models, ())
+        self.assertEqual(initialized.max_budget, Decimal(".80"))
+        self.assertEqual(self.rows, [])
+        self.assertEqual([entry[1] for entry in self.requests if entry[0] == "POST"], ["/user/new"])
+        observed = await self.admin.inspect_employee(USER, ())
+        self.assertEqual(observed.kind, "ready")
+        self.assertEqual(observed.employee_budget, initialized)
 
     async def test_initialization_rechecks_guard_before_every_individual_post_and_stops_with_honest_prefix(self):
         for deny_number in [0, 1, 2]:
@@ -420,7 +432,7 @@ class AdminClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.user is None, deny_number == 0)
             self.assertEqual(len(self.rows), max(0, deny_number-1))
             self.assertEqual((await self.inspect()).kind,
-                             "absent" if deny_number == 0 else "incomplete" if deny_number == 1 else "ready")
+                             "absent" if deny_number == 0 else "incomplete")
 
     async def test_initialization_actual_user_drift_blocks_all_key_creation_even_with_successful_post(self):
         for mutation in [{"max_budget": .9}, {"spend": .1}, {"models": [MODELS[0]]},
@@ -511,9 +523,9 @@ class AdminClientTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_initialization_rejects_precision_or_invalid_configuration_before_network(self):
         for kwargs in [{"total": Decimal(".8000000000000000000001")},
-                       {"caps": ((MODELS[0], Decimal(".50000000000000000001")),)},
-                       {"gateway_secret": ""}, {"caps": ()},
-                       {"caps": ((MODELS[0], Decimal(".4")), (MODELS[0], Decimal(".4")))}]:
+                       {"models": (None,)},
+                       {"gateway_secret": ""},
+                       {"models": (MODELS[0], MODELS[0])}]:
             with self.subTest(kwargs=kwargs), self.assertRaises(contract.BudgetAdminError):
                 await self.initialize(**kwargs)
         self.assertEqual(self.requests, [])
@@ -549,9 +561,9 @@ class AdminClientTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(contract.BudgetAdminError, "invalid_models"):
             await self.admin.read_service(USER)
         self.assertEqual(len(self.requests), 1)
-        # Existing personal read deliberately retains its caller-model contract.
         self.user["models"] = ["*"]
-        self.assertEqual(await self.read(), await self.admin.read_employee(USER, MODELS))
+        with self.assertRaisesRegex(contract.BudgetAdminError, "invalid_models"):
+            await self.read()
 
     async def test_service_missing_or_unknown_canonical_assignment_does_not_infer_or_repair(self):
         original = copy.deepcopy(self.rows)
@@ -660,8 +672,10 @@ class AdminClientTests(unittest.IsolatedAsyncioTestCase):
         key_hash = self.rows[0]["token"]
         await self.admin.set_user_cap(USER, Decimal("1.20"))
         await self.admin.set_model_cap(key_hash, Decimal("0"))
+        await self.admin.set_model_cap(key_hash, None)
         self.assertEqual(self.requests, [("POST", "/user/update", {}, {"user_id": USER, "max_budget": 1.2}),
-                                         ("POST", "/key/update", {}, {"key": key_hash, "max_budget": 0.0})])
+                                         ("POST", "/key/update", {}, {"key": key_hash, "max_budget": 0.0}),
+                                         ("POST", "/key/update", {}, {"key": key_hash, "max_budget": None})])
 
     async def test_foreign_user_or_role_fails_before_key_enumeration(self):
         for mutation in [{"user_id": OTHER}, {"user_role": "proxy_admin"}]:
@@ -700,11 +714,16 @@ class AdminClientTests(unittest.IsolatedAsyncioTestCase):
                 await self.read()
             self.assertEqual(caught.exception.code, code)
 
-    async def test_revoked_canonical_assignment_is_validated_preserved_and_omitted_from_active_projection(self):
+    async def test_revoked_canonical_assignment_is_validated_and_preserved_in_history(self):
         self.rows.append(row("not-in-the-caller-models"))
         before = copy.deepcopy((self.user, self.rows))
         result = await self.read()
-        self.assertEqual(tuple(item.model for item in result.models), MODELS)
+        self.assertEqual(tuple(item.model for item in result.models), (*MODELS, "not-in-the-caller-models"))
+        self.assertFalse(result.models[-1].allowed)
+        self.assertEqual(result.models[-1].spend, Decimal(".20"))
+        revoked = await self.admin.read_employee(USER, ())
+        self.assertEqual((revoked.max_budget, revoked.spend), (Decimal(".80"), Decimal(".40")))
+        self.assertTrue(all(not item.allowed for item in revoked.models))
         self.assertEqual((self.user, self.rows), before)
         self.assertTrue(all(item[0] == "GET" for item in self.requests))
         self.rows[-1]["key_alias"] = "forged-alias"
@@ -725,30 +744,31 @@ class AdminClientTests(unittest.IsolatedAsyncioTestCase):
         if request.path == "/key/generate":
             return await self.bootstrap_boundary(request)
 
-    async def test_confirmed_expansion_creates_only_missing_zero_key_and_appends_native_acl(self):
+    async def test_confirmed_expansion_creates_only_missing_null_cap_key_and_appends_native_acl(self):
         self.handler = self.expansion_boundary
+        self.user["budget_reset_at"] = "2099-01-01T00:00:00Z"
         self.rows.append(row("revoked-model"))
         before = copy.deepcopy((self.user, self.rows))
         result = await self.expansion()
         self.assertEqual((result.model, result.max_budget, result.spend, result.pending),
-                         ("new-model", Decimal(0), Decimal(0), False))
+                         ("new-model", None, Decimal(0), False))
         self.assertEqual(self.rows[:-1], before[1])
         self.assertEqual({k: v for k, v in self.user.items() if k != "models"},
                          {k: v for k, v in before[0].items() if k != "models"})
         self.assertEqual(self.user["models"], [*MODELS, "new-model"])
         posts = [entry for entry in self.requests if entry[0] == "POST"]
         self.assertEqual([entry[1] for entry in posts], ["/key/generate", "/user/update"])
-        self.assertEqual(posts[0][3]["max_budget"], 0.0)
+        self.assertIsNone(posts[0][3]["max_budget"])
         self.assertEqual(posts[0][3]["models"], ["new-model"])
         self.assertEqual(posts[0][3]["allowed_routes"], ["llm_api_routes"])
         self.assertEqual(posts[1][3], {"user_id": USER, "models": [*MODELS, "new-model"]})
         self.assertNotIn(GATEWAY, repr(asdict(result)))
-        with self.assertRaisesRegex(contract.BudgetAdminError, "assignment_already_exists"):
-            await self.expansion()
+        self.assertEqual(await self.expansion(), result)
         self.assertEqual(len([entry for entry in self.requests if entry[0] == "POST"]), 2)
 
     async def test_expansion_rechecks_each_post_and_preserves_honest_partial_state(self):
         self.handler = self.expansion_boundary
+        self.user["budget_reset_at"] = "2099-01-01T00:00:00Z"
         before = copy.deepcopy((self.user, self.rows))
         calls = 0
         async def revoke():
@@ -760,19 +780,27 @@ class AdminClientTests(unittest.IsolatedAsyncioTestCase):
             await self.expansion(before_write=revoke)
         self.assertEqual(self.user, before[0])
         self.assertEqual(self.rows[:-1], before[1])
-        self.assertEqual(self.rows[-1]["max_budget"], 0.0)
+        self.assertIsNone(self.rows[-1]["max_budget"])
         self.assertEqual([entry[1] for entry in self.requests if entry[0] == "POST"], ["/key/generate"])
+        existing = copy.deepcopy(self.rows[-1])
+        before_recovery = await self.admin.read_employee(USER, (*MODELS, "new-model"))
+        self.assertEqual(before_recovery.models[-1].code, "missing_native_model")
+        recovered = await self.expansion()
+        self.assertEqual(recovered.key_hash, existing["token"])
+        self.assertEqual(self.rows[-1], existing)
+        self.assertEqual([entry[1] for entry in self.requests if entry[0] == "POST"], ["/key/generate", "/user/update"])
 
-    async def test_expansion_existing_native_model_permission_needs_only_zero_key(self):
+    async def test_expansion_existing_native_model_permission_needs_only_null_cap_key(self):
         self.handler = self.expansion_boundary
+        self.user["budget_reset_at"] = "2099-01-01T00:00:00Z"
         self.user["models"].append("new-model")
         before = copy.deepcopy(self.user)
         result = await self.expansion()
         self.assertEqual(self.user, before)
-        self.assertEqual((result.model, result.max_budget, result.spend), ("new-model", Decimal(0), Decimal(0)))
+        self.assertEqual((result.model, result.max_budget, result.spend), ("new-model", None, Decimal(0)))
         self.assertEqual([entry[1] for entry in self.requests if entry[0] == "POST"], ["/key/generate"])
 
-    async def test_expansion_does_not_grant_model_permission_if_actual_key_zero_was_not_confirmed(self):
+    async def test_expansion_does_not_grant_model_permission_if_actual_key_null_was_not_confirmed(self):
         before = copy.deepcopy(self.user)
         async def wrong_key(request):
             result = await self.expansion_boundary(request)
@@ -786,7 +814,7 @@ class AdminClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([entry[1] for entry in self.requests if entry[0] == "POST"], ["/key/generate"])
 
     async def test_expansion_rejects_nonexplicit_acl_before_any_write(self):
-        for models in ([], ["*"], ["all-proxy-models"], ["no-default-models"]):
+        for models in (["*"], ["all-proxy-models"], ["no-default-models"]):
             self.user["models"] = models
             with self.subTest(models=models), self.assertRaisesRegex(contract.BudgetAdminError, "invalid_models"):
                 await self.expansion()
@@ -863,7 +891,7 @@ class AdminClientTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(contract.BudgetAdminError):
             await self.admin.read_employee("not-a-uuid", MODELS)
         for user_id, models in [("not-a-uuid", MODELS), (USER, (MODELS[0], MODELS[0])),
-                                (USER, []), (USER, ())]:
+                                (USER, [])]:
             with self.assertRaises(contract.BudgetAdminError):
                 await self.admin.inspect_employee(user_id, models)
         self.assertEqual(self.requests, [])

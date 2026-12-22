@@ -666,7 +666,10 @@ class ServiceInstallTargetTests(unittest.TestCase):
             if getattr(self, "target_catalog_mutation", None): self.target_catalog_mutation(payload)
         self.catalog_change = catalog
         async def native_budget_request(client, method, route, *, params=None, body=None):
-            self.assertEqual((params or body).get("user_id"), self.payer)
+            if route == "/key/update":
+                self.assertEqual(body["key"], self.service_keys[0]["token"])
+            else:
+                self.assertEqual((params or body).get("user_id"), self.payer)
             if method == "POST": self.service_posts.append((route, copy.deepcopy(body)))
             if route == "/user/info":
                 if self.service_user is None: raise self.budget_module.BudgetAdminError("native_http_404")
@@ -681,6 +684,9 @@ class ServiceInstallTargetTests(unittest.TestCase):
                 row = copy.deepcopy(body); key = row.pop("key")
                 row.update(token=hashlib.sha256(key.encode()).hexdigest(), expires=None, budget_reset_at="2099-01-01T00:00:00Z")
                 self.service_keys.append(row); return {"token": "misleading POST"}
+            if route == "/key/update":
+                self.service_keys[0]["max_budget"] = body["max_budget"]
+                return {"token": "misleading POST"}
             raise AssertionError("Unexpected service native budget route")
         self.enterContext(patch.object(S.BudgetAdminClient, "_request", native_budget_request))
         self.webui = S.WebUI()
@@ -698,11 +704,13 @@ class ServiceInstallTargetTests(unittest.TestCase):
     def test_default_installer_keeps_existing_target_twenty_cap_and_pipe_model_contract(self):
         self.install_state = copy.deepcopy(self.state)  # Original ordinary A/B fixture, not Office handoff.
         self.assertEqual(self.install(), self.payer)
-        self.assertEqual([path for path, _ in self.service_posts], ["/user/new", "/key/generate"])
+        self.assertEqual([path for path, _ in self.service_posts], ["/user/new", "/key/generate", "/key/update"])
         self.assertEqual(self.service_posts[0][1]["models"], [S.MODELS[0]])
         self.assertEqual(self.service_posts[0][1]["max_budget"], 20)
         self.assertEqual(self.service_posts[1][1]["models"], [S.MODELS[0]])
-        self.assertEqual(self.service_posts[1][1]["max_budget"], 20)
+        self.assertIsNone(self.service_posts[1][1]["max_budget"])
+        self.assertEqual(self.service_posts[2][1]["max_budget"], 20)
+        self.assertEqual(self.service_keys[0]["max_budget"], 20)
         self.assertEqual(self.valves[S.FUNCTION_ID], {"target_model_id": S.MODELS[0]})
         self.assertNotIn("target_model_id", self.install_state["service_fixture"])
         self.assertEqual(self.rows[S.FUNCTION_ID]["params"], {})
@@ -716,8 +724,9 @@ class ServiceInstallTargetTests(unittest.TestCase):
         self.assertEqual(saved["service_fixture"]["target_model_id"], "gpt-6-luna")
         self.assertEqual(saved["service_fixture"]["protected_model_profiles"],
             {m: self.original_rows[m] for m in ("gpt-6-luna", "gpt-5.4-mini")})
-        self.assertEqual([body["models"] for _, body in self.service_posts], [["gpt-6-luna"]] * 2)
-        self.assertTrue(all(body["max_budget"] == 1000 for _, body in self.service_posts))
+        self.assertEqual([body["models"] for _, body in self.service_posts[:2]], [["gpt-6-luna"]] * 2)
+        self.assertEqual([body["max_budget"] for _, body in self.service_posts], [1000, None, 1000])
+        self.assertEqual(self.service_keys[0]["max_budget"], 1000)
         self.assertEqual(self.valves[S.FUNCTION_ID], {"target_model_id": "gpt-6-luna"})
         self.assertEqual(self.valves["employee_budget_cost"], {"ledger_base_url": "http://proxy:4000", "service_payer_id": self.payer})
         self.assertEqual(self.rows[S.FUNCTION_ID]["params"], {})

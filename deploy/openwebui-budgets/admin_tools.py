@@ -9,7 +9,7 @@ description: Open a native budget form; apply only the exact stored JSON user tu
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import copy
 import json
 import re
@@ -19,11 +19,11 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from employee_budget_admin_client import BudgetAdminClient
-from employee_budget_admin_contract import BudgetAdminError, EmployeeBudgetInspection
+from employee_budget_admin_contract import BudgetAdminError
 import employee_budget_admin_policy as policy
 from employee_budget_admin_ui import render_editor
 from employee_budget_cost_readback import read_admin_overview
-from employee_budget_webui_model_binding import native_connection
+from employee_budget_webui_model_binding import allowed_models, native_model_catalog
 
 
 
@@ -75,9 +75,8 @@ async def stored_plan(chat_id, message, user):
 
 class AuthorizedWriter:
     """Recheck native authority after awaited reads, before each cap-only POST."""
-    def __init__(self, client, authorize, secrets=None):
+    def __init__(self, client, authorize):
         self.client, self.authorize = client, authorize
-        self.secrets = secrets or {}
 
     async def read_employee(self, user_id, models):
         return await self.client.read_employee(user_id, models)
@@ -85,15 +84,6 @@ class AuthorizedWriter:
     async def set_user_cap(self, user_id, cap):
         await self.authorize()
         await self.client.set_user_cap(user_id, cap)
-
-    async def set_model_cap(self, key_hash, cap):
-        await self.authorize()
-        await self.client.set_model_cap(key_hash, cap)
-
-    async def create_model_assignment(self, user_id, model):
-        return await self.client.create_model_assignment(user_id, model, self.secrets[model],
-                                                         before_write=self.authorize)
-
 
 @dataclass(frozen=True)
 class LoadedDirectory:
@@ -127,7 +117,6 @@ class Tools:
         from open_webui.models.functions import Functions
         from open_webui.models.groups import Groups
         from open_webui.models.users import Users
-        from open_webui.utils.models import check_model_access
         from open_webui.utils.session_pool import get_session
 
         config = await Functions.get_function_valves_by_id("employee_budget_cost") or {}
@@ -137,21 +126,8 @@ class Tools:
         # A request-level base-model override belongs to the currently executing
         # inference route, not an arbitrary management-directory model lookup.
         require(not hasattr(request, "base_model_id"), "unsupported_model_override")
-        bindings, labels, secrets = [], {}, {}
-        for model_id, model in sorted(request.app.state.MODELS.items()):
-            if not isinstance(model, dict) or model.get("owned_by") != "openai" or model.get("pipe"):
-                continue
-            binding = await native_connection({"model": model_id}, model, request, url, require=require,
-                                              allow_other_gateway=True)
-            if binding is None:
-                continue
-            secret, wire = binding
-            require(wire not in secrets or secrets[wire] == secret, "ambiguous_managed_model")
-            if wire not in labels or model_id == wire:
-                labels[wire] = model.get("name") if isinstance(model.get("name"), str) else model_id
-            secrets[wire] = secret
-            bindings.append((model, wire))
-        require(bool(labels) and len(labels) <= 100, "invalid_configuration")
+        bindings, labels, secrets = await native_model_catalog(request, url, require=require)
+        require(len(labels) <= 100, "invalid_configuration")
         policy.template_value(config.get("default_budget_template"), labels)
         listing = await Users.get_users(filter={"roles": ["user"]}, skip=0, limit=self.valves.employee_limit + 1)
         employees, count = listing.get("users"), listing.get("total")
@@ -165,35 +141,23 @@ class Tools:
         for employee in employees:
             user_id = canonical_id(employee.id)
             require(employee.role == "user" and user_id not in identities, "invalid_directory")
-            allowed = []
-            for model, wire in bindings:
-                try:
-                    await check_model_access(employee, model)
-                except Exception as error:
-                    # Pinned0.12.2 uses this exact exception for denied access.
-                    # Database/transport failures must not silently remove models.
-                    if type(error) is Exception and str(error) == "Model not found":
-                        continue
-                    raise BudgetAdminError("model_access_unavailable") from None
-                if wire not in allowed:
-                    allowed.append(wire)
+            allowed = await allowed_models(employee, bindings, require=require)
             info = employee.info if isinstance(employee.info, dict) else {}
             department = info.get("department")
             identities[user_id] = {"user_id": user_id, "name": employee.name, "email": employee.email,
                 "department": department if isinstance(department, str) else "", "models": tuple(allowed),
                 "groups": [{"id": canonical_id(group.id), "name": group.name}
                            for group in sorted(memberships[user_id], key=lambda group: (group.name.casefold(), group.id))],
-                "model_labels": {wire: labels[wire] for wire in allowed}}
-            inspection = (await client.inspect_employee(user_id, tuple(allowed)) if allowed else
-                          EmployeeBudgetInspection(user_id, (), "conflict", code="no_allowed_models"))
+                "model_labels": labels.copy()}
+            inspection = await client.inspect_employee(user_id, tuple(allowed))
             inspections[user_id] = inspection
-            if inspection.kind == "ready":
+            if inspection.employee_budget is not None:
                 states[user_id] = inspection.employee_budget
         for uid, state in states.items():
             allowed = identities[uid]["models"]
             models = [model.model for model in state.models]
             require(state.user_id == uid and len(models) == len(set(models))
-                    and set(models) == set(allowed), "invalid_models")
+                    and {model.model for model in state.models if model.allowed} == set(allowed), "invalid_models")
         service = None
         payer = config.get("service_payer_id")
         if payer:
@@ -209,7 +173,7 @@ class Tools:
         # repeated before every native write.
         overview = (await read_admin_overview(session, base_url=url, admin_key=key, models=labels,
                                             configsnapshots=config.get("provider_balance_snapshots", {}))
-                    if include_overview else None)
+                    if include_overview and labels else None)
         return LoadedDirectory(url, identities, states, client, copy.deepcopy(config), secrets, inspections, labels,
                                service, overview)
 
@@ -220,7 +184,7 @@ class Tools:
         rows = policy.filter_view(rows, policy.parse_view("{}") if view is None else view)
         template = data.config.get("default_budget_template")
         pending = [policy.public_pending(data.identities[uid], inspection, template, data.labels)
-                   for uid, inspection in data.inspections.items() if inspection.kind != "ready"]
+                   for uid, inspection in data.inspections.items() if uid not in data.states]
         html = render_editor(rows, as_of=datetime.now(timezone.utc).isoformat(), status=status,
                              template=policy.template_public(template, data.labels), pending=pending, service=data.service,
                              overview=getattr(data, "overview", None))
@@ -276,14 +240,19 @@ class Tools:
             require(all(change.user_id in fresh.states for change in changes), "employee_not_ready")
             fresh_prepared = tuple(policy.prepare_change(change, fresh.states[change.user_id]) for change in changes)
             require(policy.confirmation_text(fresh_prepared, fresh.identities) == confirmation, "stale_confirmation")
-            async def before_write():
+            async def before_write(change):
                 await authorize_source()
                 current = await self._load(__request__, include_overview=False)
                 await authorize_source()
                 require(current.configuration() == fresh.configuration(), "stale_configuration")
+                require(change.user_id in current.states and
+                        policy.revision(current.states[change.user_id]) == change.expected_revision,
+                        "stale_snapshot")
 
-            writer = AuthorizedWriter(fresh.client, before_write, fresh.secrets)
             for change in fresh_prepared:
+                async def authorize():
+                    await before_write(change)
+                writer = AuthorizedWriter(fresh.client, authorize)
                 await policy.apply_prepared(writer, change)
             status = "Изменения применены. Показано текущее состояние."
             outcome = "success"
@@ -379,28 +348,39 @@ class Tools:
                            + "Было: " + json.dumps(template, ensure_ascii=False, sort_keys=True)
                            + "\n\nСтанет: " + json.dumps(proposed, ensure_ascii=False, sort_keys=True))
             changes = ()
+        elif kind == "employee_budget_prepare":
+            changes = policy.parse_preparation(text)
+            require(all(change.user_id in data.states for change in changes), "employee_not_ready")
+            assignments = {change.user_id: policy.prepare_assignments(change, data.states[change.user_id])
+                           for change in changes}
+            lines = ["Подготовить недостающие назначения разрешённых моделей:"]
+            for change in changes:
+                lines.append(policy.plain_label(data.identities[change.user_id]["name"]) + " (" + change.user_id + ")")
+                lines.extend(policy.plain_label(data.labels[model]) for model in assignments[change.user_id])
+            description = "\n\n".join(lines)
         else:
             changes = policy.parse_initialization(text)
             require(all(change.user_id in data.identities for change in changes), "unknown_employee")
-            lines = ["Создание новых месячных бюджетов. Существующие назначения не исправляются.",
+            lines = ["Создание новых месячных бюджетов и назначений разрешённых моделей.",
                      "Период: календарный месяц (1mo), по часовому поясу и времени сброса владельца учёта."]
-            initial_caps = {}
+            initial_models = {}
             for change in changes:
-                caps = policy.prepare_initialization(change, data.inspections[change.user_id],
+                models = policy.prepare_initialization(change, data.inspections[change.user_id],
                     data.identities[change.user_id], template, data.labels)
-                initial_caps[change.user_id] = caps
+                initial_models[change.user_id] = models
                 lines.append(policy.plain_label(data.identities[change.user_id]["name"]) + " (" + change.user_id + "): нет бюджета → "
-                             + policy.money(change.budget_usd) + " USD, доли "
-                             + json.dumps({m: policy.money(s) for m, s in change.shares}, ensure_ascii=False))
-                lines.append("Создать: 1 личный бюджет и " + str(len(caps)) + " назначений моделей.")
-                lines.extend(policy.plain_label(data.labels[model]) + ": нет назначения → " + policy.money(cap) + " USD"
-                             for model, cap in caps)
+                             + policy.money(change.budget_usd) + " USD")
+                lines.append("Создать: 1 личный бюджет и " + str(len(models)) + " назначений моделей.")
+                lines.extend(policy.plain_label(data.labels[model]) for model in models)
             description = "\n\n".join(lines)
         # Native confirmation is rendered as Markdown; escape all public labels.
         description = policy.markdown_text(description)
         require(callable(event_call), "confirmation_unavailable")
+        titles = {"employee_budget_template": "Шаблон бюджета",
+                  "employee_budget_initialize": "Создание бюджетов сотрудников",
+                  "employee_budget_prepare": "Подготовка доступа к моделям"}
         approved = await event_call({"type": "confirmation", "data": {
-            "title": "Шаблон бюджета" if not changes else "Создание бюджетов сотрудников", "message": description}})
+            "title": titles[kind], "message": description}})
         outcome, status = "success", "Изменения применены. Показано текущее состояние."
         try:
             await authorize_source()
@@ -415,6 +395,7 @@ class Tools:
                 current = await self._load(request, include_overview=False)
                 await authorize_source()
                 require(current.configuration() == data.configuration(), "stale_configuration")
+                return current
 
             if kind == "employee_budget_template":
                 await before_write()
@@ -429,14 +410,49 @@ class Tools:
                 actual = await Functions.get_function_valves_by_id("employee_budget_cost")
                 await authorize_source()
                 require(actual == config, "template_write_unconfirmed")
-            else:
-                require(len(set(fresh.secrets.values())) == 1, "ambiguous_gateway_secret")
+            elif kind == "employee_budget_prepare":
                 for change in changes:
-                    caps = policy.prepare_initialization(change, fresh.inspections[change.user_id],
+                    expected = fresh.states[change.user_id]
+                    models = policy.prepare_assignments(change, expected)
+                    require(models == assignments[change.user_id], "stale_confirmation")
+                    for model in models:
+                        original = expected
+                        def without_target(state):
+                            return replace(state, models=tuple(entry for entry in state.models if entry.model != model))
+
+                        async def authorize_assignment():
+                            current = await before_write()
+                            require(change.user_id in current.states, "employee_not_ready")
+                            observed = current.states[change.user_id]
+                            require(policy.revision(without_target(observed)) ==
+                                    policy.revision(without_target(original)), "stale_snapshot")
+                            previous = next(entry for entry in original.models if entry.model == model)
+                            latest = next((entry for entry in observed.models if entry.model == model), None)
+                            require(latest is not None and (replace(latest, spend=previous.spend) == previous or
+                                    (previous.pending and latest.code == "missing_native_model")),
+                                    "stale_snapshot")
+
+                        created = await fresh.client.create_model_assignment(change.user_id, model, fresh.secrets[model],
+                                                                             before_write=authorize_assignment)
+                        expected = await fresh.client.read_employee(change.user_id,
+                                                                   fresh.identities[change.user_id]["models"])
+                        native_models = original.native_models
+                        if native_models and model not in native_models:
+                            native_models = tuple(sorted((*native_models, model)))
+                        require(policy.revision(without_target(expected)) ==
+                                policy.revision(replace(without_target(original), native_models=native_models))
+                                and any(entry.model == model and entry.ready
+                                        and replace(entry, spend=created.spend) == created for entry in expected.models),
+                                "assignment_creation_unconfirmed")
+            else:
+                for change in changes:
+                    models = policy.prepare_initialization(change, fresh.inspections[change.user_id],
                         fresh.identities[change.user_id], template, fresh.labels)
-                    require(caps == initial_caps[change.user_id], "stale_confirmation")
-                    await fresh.client.initialize_employee(change.user_id, caps, change.budget_usd,
-                        next(iter(fresh.secrets.values())), before_write=before_write)
+                    require(models == initial_models[change.user_id], "stale_confirmation")
+                    secrets = {fresh.secrets[model] for model in models}
+                    require(len(secrets) <= 1, "ambiguous_gateway_secret")
+                    await fresh.client.initialize_employee(change.user_id, models, change.budget_usd,
+                        next(iter(secrets), ""), before_write=before_write)
         except Exception as error:
             code = error.code if isinstance(error, BudgetAdminError) else "operation_failed"
             code = code if isinstance(code, str) and re.fullmatch(r"[a-z0-9_]{1,64}", code) else "operation_failed"

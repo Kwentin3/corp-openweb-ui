@@ -28,6 +28,30 @@ class ModelBudget:
     budget_reset_at: str | None
     blocked: bool | None
     pending: bool = False
+    allowed: bool = True
+    native_allowed: bool = True
+
+    @property
+    def code(self) -> str | None:
+        if not self.allowed:
+            return "access_revoked"
+        if self.pending:
+            return "missing_assignment"
+        if self.blocked is not False:
+            return "assignment_blocked"
+        if self.max_budget is not None:
+            return "legacy_model_cap"
+        if not self.native_allowed:
+            return "missing_native_model"
+        return None
+
+    @property
+    def ready(self) -> bool:
+        return self.code is None
+
+    @property
+    def needs_preparation(self) -> bool:
+        return self.code in {"missing_assignment", "missing_native_model"}
 
 
 @dataclass(frozen=True)
@@ -38,13 +62,14 @@ class EmployeeBudget:
     budget_duration: str | None
     budget_reset_at: str | None
     models: tuple[ModelBudget, ...]
+    native_models: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class EmployeeBudgetInspection:
     """Read-only observation, never permission to create or repair native state.
 
-    Only ready carries a budget; other states carry fixed safe codes. Absence
+    Ready and incomplete carry the actual user budget. Absence
     requires both native user/info 404 and a complete, empty exact key/list.
     """
 
