@@ -37,12 +37,11 @@ class DetectionRuleTest(unittest.TestCase):
         self.assertIn(("PERSON", "Кузнецов Алексей Павлович"), self.spans("ИП Кузнецов Алексей Павлович\nОГРНИП 304500116000157"))
         self.assertIn(("PERSON", "Иванова Анна Павловна"), self.spans("Поставщик ИП Иванова Анна Павловна; договор"))
 
-    def test_labelled_address_stops_at_field_boundary(self):
-        text = "Адрес: г. Москва, ул. Лесная, д. 7, кв. 12.\nСумма: 50000 рублей"
-        end = text.index(".\n")
-        covered = {i for r in self.analyzer.analyze(text, "ru") if r.entity_type == "LOCATION" for i in range(r.start, r.end)}
-        self.assertTrue(all(i in covered for i in range(text.index("г."), end) if text[i].isalnum()))
-        self.assertFalse(any("50000" in value for _, value in self.spans(text)))
+    def test_personal_address_stops_at_field_boundary(self):
+        address = "г. Москва, ул. Лесная, д. 7, кв. 12"
+        text = f"Адрес проживания: {address}.\nСумма: 50000 рублей"
+        self.assertEqual(self.spans(text), {("ADDRESS", address)})
+        self.assertEqual(self.spans(text.replace("Адрес проживания", "Адрес")), set())
 
     def test_ocr_confusables_are_not_repaired_globally(self):
         self.assertEqual(self.spans("Партия 77О7О83893; модификация 45O5 6789O1"), set())
@@ -53,13 +52,16 @@ class DetectionRuleTest(unittest.TestCase):
             text = f"{label} {value}; ИНН {value}."
             with self.subTest(label=label):
                 results = [item for item in self.analyzer.analyze(text, "ru") if item.entity_type == "INN_RU"]
-                start = text.rindex(value)
+                self.assertEqual(results, [])
+                personal = text.replace("ИНН ", "ИНН физлица: ")
+                results = [item for item in self.analyzer.analyze(personal, "ru") if item.entity_type == "INN_RU"]
+                start = personal.rindex(value)
                 self.assertEqual([(item.start, item.end) for item in results], [(start, start + len(value))])
 
     def test_bare_json_leaf_and_customer_word_stay_conservative(self):
         value = next(f"610304826{digit}" for digit in range(10) if inn10(f"610304826{digit}"))
-        self.assertIn(("INN_RU", value), self.spans(value))
-        self.assertIn(("INN_RU", value), self.spans(f"Реквизиты заказчика {value}"))
+        self.assertNotIn(("INN_RU", value), self.spans(value))
+        self.assertNotIn(("INN_RU", value), self.spans(f"Реквизиты заказчика {value}"))
 
     def test_native_phone_parser_keeps_landline_grouping_mobile_and_source_offsets(self):
         for value in ("+7(8442)61-23-45", "8 (8442) 61-23-45",
@@ -247,7 +249,7 @@ class NativeAddressRoomPartsTest(unittest.TestCase):
 
 
 class NativeCityDatelineRepeatTest(unittest.TestCase):
-    """Exact source CITY facts may recover place/date lines, not captions."""
+    """City names and dates remain visible, even with native address facts."""
 
     @classmethod
     def setUpClass(cls):
@@ -267,24 +269,22 @@ class NativeCityDatelineRepeatTest(unittest.TestCase):
     def starts_at(self, text, start):
         return [r for r in self.analyzer.analyze(text, "ru") if r.start == start]
 
-    def test_dateline_before_native_city_keeps_registered_owner(self):
+    def test_dateline_before_native_city_remains_visible(self):
         text = "Казань, 21.02.2027\nАдрес: г. Казань, ул. Лесная, д. 7."
-        found = self.starts_at(text, 0)
-        self.assertEqual([(r.start, r.end, r.entity_type) for r in found], [(0, 6, "LOCATION")])
-        self.assertEqual(found[0].recognition_metadata["recognizer_identifier"], self.recognizer.id)
+        self.assertEqual(self.starts_at(text, 0), [])
 
-    def test_dateline_after_native_city_is_recovered(self):
+    def test_dateline_after_native_city_remains_visible(self):
         text = "Адрес: г. Казань, ул. Лесная, д. 7.\nКазань, 21.02.2027"
         start = text.rindex("Казань")
-        self.assertEqual([(r.start, r.end) for r in self.starts_at(text, start)], [(start, start + 6)])
+        self.assertEqual(self.starts_at(text, start), [])
 
-    def test_unicode_source_offsets_are_preserved(self):
+    def test_unicode_dateline_remains_visible(self):
         text = "🙂\nКазань, 21.02.2027\nАдрес: г. Казань, ул. Лесная, д. 7."
-        self.assertEqual([(r.start, r.end) for r in self.starts_at(text, 2)], [(2, 8)])
+        self.assertEqual(self.starts_at(text, 2), [])
 
-    def test_complete_multiword_native_city_is_reused(self):
+    def test_complete_multiword_native_city_remains_visible(self):
         text = "Нижний Новгород, 21.02.2027\nАдрес: г. Нижний Новгород, ул. Лесная, д. 7."
-        self.assertEqual([(r.start, r.end) for r in self.starts_at(text, 0)], [(0, 15)])
+        self.assertEqual(self.starts_at(text, 0), [])
 
     def test_unknown_caption_does_not_authorize_city_repeat(self):
         text = "Пункт оформления: Казань\nАдрес: г. Казань, ул. Лесная, д. 7."

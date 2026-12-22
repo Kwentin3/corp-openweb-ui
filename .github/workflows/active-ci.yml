@@ -302,7 +302,7 @@ jobs:
         run: |
           python -m pip install -r services/anonymizer/requirements.txt 'pytest==8.4.2'
           python -m pip check
-          python -m pytest -q services/anonymizer/test_detection_rules.py services/anonymizer/test_source_fields.py services/anonymizer/test_address_recognizer.py
+          python -m pytest -q services/anonymizer/test_detection_rules.py services/anonymizer/test_source_fields.py services/anonymizer/test_address_recognizer.py services/anonymizer/test_personal_fields.py
 
       - name: Set up gateway extension Python
         if: steps.scope.outputs.anonymizer == 'true'

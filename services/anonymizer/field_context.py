@@ -990,7 +990,7 @@ class SignedFieldRecognizer(EntityRecognizer):
 
     def __init__(self, morph=None):
         self.morph = morph
-        super().__init__(supported_entities=["PERSON", "ORGANIZATION", "LOCATION", "ADDRESS", *[entity for entity, _ in SENSITIVE_TYPES]], supported_language="ru")
+        super().__init__(supported_entities=["PERSON", "ORGANIZATION", "ADDRESS", *[entity for entity, _ in SENSITIVE_TYPES]], supported_language="ru")
 
     def load(self):
         from natasha import AddrExtractor
@@ -1001,15 +1001,12 @@ class SignedFieldRecognizer(EntityRecognizer):
         results = []
         for field in source_fields(text, self.morph, nlp_artifacts=nlp_artifacts):
             value = text[field.start:field.end]
-            entity = field.entity if field.kind == "SENSITIVE" or field.entity == "ADDRESS" else field.kind
+            # Ordinary location fields still establish source boundaries.
+            # Only an explicit personal address supplies an ADDRESS entity.
+            entity = field.entity if field.kind in {"SENSITIVE", "LOCATION"} else field.kind
             if entity not in self.supported_entities or entity not in entities or not value:
                 continue
             if field.kind not in {"SENSITIVE", "LOCATION"} and not any(c.isalpha() for c in value):
-                continue
-            # A complete typed address value is different from an occurrence
-            # of the word адрес inside prose. Its limits are the native sentence,
-            # explicit multiline field or exact table cell established above.
-            if field.kind == "LOCATION" and not _declared_location(text, field):
                 continue
             # Labels such as "Контакт" can also contain phone/email only.
             if field.kind == "PERSON" and not re.fullmatch(r"[А-ЯЁа-яё][А-ЯЁа-яё .\-]+", value):
@@ -1024,7 +1021,7 @@ class SignedFieldRecognizer(EntityRecognizer):
         if context and len(context) == 1 and text.strip():
             kind = _kind(context[0].strip())
             declared_entity = _field_entity(context[0].strip())
-            entity = declared_entity if kind == "SENSITIVE" or declared_entity == "ADDRESS" else kind
+            entity = declared_entity if kind in {"SENSITIVE", "LOCATION"} else kind
             if kind != "SENSITIVE" and entity != "ADDRESS" and context[0].strip().casefold() not in _CONTEXT_FIELDS:
                 return raw_recognizer_results
             if entity:
@@ -1165,22 +1162,10 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
             owner = (result.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY)
             if any(f.kind == "HEADER" and f.start <= result.start and result.end <= f.end for f in fields):
                 continue
-            if result.entity_type in {"PERSON", "ORGANIZATION", "LOCATION"} and owner in {"SpacyRecognizer", "SlovnetRecognizer"} and public_span(result) and not any(start < result.end and result.start < end for start, end in protected):
+            if result.entity_type == "PERSON" and owner in {"SpacyRecognizer", "SlovnetRecognizer"} and public_span(result) and not any(start < result.end and result.start < end for start, end in protected):
                 continue
-            if result.entity_type == "ORGANIZATION":
+            if result.entity_type in {"ORGANIZATION", "LOCATION"}:
                 continue
-            if result.entity_type == "LOCATION":
-                # Registration alone is ambiguous. The immediately preceding
-                # independently recognized person must directly declare it.
-                if owner != "SignedFieldRecognizer" or not any(
-                        f.kind == "LOCATION" and f.start == result.start and result.end <= f.end
-                        and re.fullmatch(rf"(?:{REGISTRATION_LABEL}|{REGISTRATION_SLOT})[ \t]*[:№—–]?[ \t]*",
-                                         text[f.header:f.start], re.I)
-                        and any(p.end <= f.header and re.fullmatch(r"[ \t]*,?[ \t]*", text[p.end:f.header])
-                                for p in people)
-                        for f in fields):
-                    continue
-                result.entity_type = "ADDRESS"
             if result.entity_type == "ADDRESS" and owner == "SignedFieldRecognizer":
                 meaningful = {i for i in range(result.start, result.end) if text[i].isalnum()}
                 if meaningful and meaningful <= emails:

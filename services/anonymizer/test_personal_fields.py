@@ -37,15 +37,26 @@ class PersonalFieldScopeTest(unittest.TestCase):
                                     for r in results))
                 self.assertFalse(any(r.end > expected[1] for r in results))
 
-    def test_direct_registration_and_bare_registration(self):
+    def test_explicit_personal_registration_and_bare_registration(self):
         address = "Тихая, 7, кв. 2"
-        for heading in ("адрес регистрации:", "зарегистрирован по адресу", "адрес регистрации ИП:"):
+        for heading in ("адрес регистрации физлица:", "адрес регистрации ИП:", "проживает по адресу"):
             with self.subTest(heading=heading):
                 text = f"ИП Иванов Иван Иванович, {heading} {address}; Оплата после подписания."
-                self.assertIn(("ADDRESS", address), self.spans(text))
+                expected = (text.index(address), text.index(address) + len(address))
+                results = self.analyze(text)
+                self.assertEqual([(r.start, r.end) for r in results if r.entity_type == "ADDRESS"], [expected])
+                self.assertTrue(any(r.entity_type == "PERSON" and text[r.start:r.end] == "Иванов Иван Иванович"
+                                    for r in results))
+                self.assertFalse(any(r.end > expected[1] for r in results))
         for heading in ("адрес регистрации:", "зарегистрирован по адресу"):
-            text = f"ООО «Учебная мастерская», {heading} {address}; Оплата после подписания."
-            self.assertFalse(any(entity == "ADDRESS" for entity, _ in self.spans(text)))
+            for party in ("ИП Иванов Иван Иванович", "ООО «Учебная мастерская»"):
+                for separator in (", ", "\n"):
+                    with self.subTest(heading=heading, party=party, separator=separator):
+                        text = f"{party}{separator}{heading} {address}; Оплата после подписания."
+                        spans = self.spans(text)
+                        self.assertFalse(any(entity in {"ADDRESS", "LOCATION"} for entity, _ in spans))
+                        if party.startswith("ИП"):
+                            self.assertIn(("PERSON", "Иванов Иван Иванович"), spans)
 
     def test_explicit_address_and_exact_repetition(self):
         address = "Садовая, 12, кв. 3"
@@ -106,11 +117,13 @@ class PersonalFieldScopeTest(unittest.TestCase):
 
     def test_same_sentence_business_clause_boundary(self):
         address = "Тихая, 7, кв. 2"
-        text = f"ИП Иванов Иван Иванович проживает по адресу {address}, обязуется оплатить до подписания."
-        expected = (text.index(address), text.index(address) + len(address))
-        results = self.analyze(text)
-        self.assertEqual([(r.start, r.end) for r in results if r.entity_type == "ADDRESS"], [expected])
-        self.assertFalse(any(r.end > expected[1] for r in results))
+        for heading in ("проживает по адресу", "адрес регистрации ИП:"):
+            with self.subTest(heading=heading):
+                text = f"ИП Иванов Иван Иванович {heading} {address}, обязуется оплатить до подписания."
+                expected = (text.index(address), text.index(address) + len(address))
+                results = self.analyze(text)
+                self.assertEqual([(r.start, r.end) for r in results if r.entity_type == "ADDRESS"], [expected])
+                self.assertFalse(any(r.end > expected[1] for r in results))
 
 
 if __name__ == "__main__":

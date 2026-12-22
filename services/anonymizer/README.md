@@ -375,11 +375,12 @@ identity/inflection rules were imported.
 
 ### Current scope of acceptance
 
-The [21 December revision of #623](https://github.com/Kwentin3/corp-openweb-ui/issues/623)
+The [22 December revision of #623](https://github.com/Kwentin3/corp-openweb-ui/issues/623)
 targets personal data, including sole proprietors and company representatives.
 Keep company-only details and commercial terms readable. A detector label
-alone cannot establish whom a value identifies. The existing candidate still
-recognizes a broader set. See the [technical scope](../../docs/commercial/internal/DATA_ANONYMIZATION_CONTEXT_2026-11-21.md)
+alone cannot establish whom a value identifies. Mask explicitly labelled personal
+addresses and exact known repeats. Keep generic registration addresses visible,
+including beside a name. Natasha determines address boundaries. See the [technical scope](../../docs/commercial/internal/DATA_ANONYMIZATION_CONTEXT_2026-11-21.md)
 for current criteria and the distinction between detection and masking.
 
 ### Historical acceptance criteria for the 2 December evaluation
