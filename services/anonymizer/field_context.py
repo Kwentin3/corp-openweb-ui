@@ -1005,7 +1005,7 @@ class SignedFieldRecognizer(EntityRecognizer):
             # Ordinary location fields still establish source boundaries.
             # Only an explicit personal address supplies an ADDRESS entity.
             entity = field.entity if field.kind in {"SENSITIVE", "LOCATION"} else field.kind
-            if entity not in self.supported_entities or entity not in entities or not value:
+            if entity not in self.supported_entities or entity not in entities or not any(c.isalnum() for c in value):
                 continue
             if field.kind not in {"SENSITIVE", "LOCATION"} and not any(c.isalpha() for c in value):
                 continue
@@ -1019,7 +1019,7 @@ class SignedFieldRecognizer(EntityRecognizer):
         # A decoded immediate JSON key declares the same bounded value as a
         # plaintext/table heading. Native per-recognizer context runs even when
         # analyze() found nothing: new OCR/invalid values need no prior mapping.
-        if context and len(context) == 1 and text.strip():
+        if context and len(context) == 1 and any(c.isalnum() for c in text):
             kind = _kind(context[0].strip())
             declared_entity = _field_entity(context[0].strip())
             entity = declared_entity if kind in {"SENSITIVE", "LOCATION"} else kind

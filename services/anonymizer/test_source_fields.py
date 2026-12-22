@@ -339,6 +339,21 @@ class SourceFieldTest(unittest.TestCase):
         self.assert_span(f"Корреспондентский счёт: {value}", "BANK_ACCOUNT_RF", value)
         self.assert_span(f"Расчётный счёт: {value}", "BANK_ACCOUNT_RF", value)
 
+    def test_blank_signed_requisites_remain_visible(self):
+        blank, account = "________", "40817 810 2 ОООО 00421"
+        for text in (f"Р/с: {blank}\nК/с: {blank}\nБанковский счёт: {account}",
+                     f"Р/с\tК/с\tБанковский счёт\n{blank}\t{blank}\t{account}"):
+            with self.subTest(text=text):
+                results = self.analyze(text)
+                self.assertTrue(any(r.entity_type == "BANK_ACCOUNT_RF" and text[r.start:r.end] == account
+                                    for r in results))
+                masked = self.actual_mask(text, results)
+                self.assertEqual(masked.count(blank), 2)
+                self.assertEqual(masked.count("[["), 1)
+                self.assertIn("[[ACC:", masked)
+                self.assertNotIn(account, masked)
+        self.assertEqual(self.analyzer.analyze("___ - /", "ru", context=["account"]), [])
+
     def test_unvalidated_bank_pattern_requires_its_own_account_context(self):
         value = "40817810654321098765"
         for ordinary in (value, f"Код группы сборки {value}", f"Испытательный прибор № {value}", f"Код изделия | План\n{value} | 80"):
