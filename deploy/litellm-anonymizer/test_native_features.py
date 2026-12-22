@@ -901,12 +901,45 @@ def test_native_tool_output_duplicate_decoded_keys_fail_without_writeback(api, b
     asyncio.run(run())
 
 
-def test_known_json_tool_result_does_not_depend_on_repeated_ner():
+@pytest.mark.parametrize("legacy", [False, True])
+def test_known_json_tool_result_does_not_depend_on_repeated_ner(legacy):
     async def run():
         guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
         first = {"litellm_logging_obj": request_owner()}
         bind_component_context(guardrail, first)
-        await guardrail.apply_guardrail(inputs={"texts": [COMPANY]}, request_data=first, input_type="request")
+        state = first["litellm_logging_obj"]._corp_anonymizer_request
+        office = "ул. Офисная, 17"
+        home = "ул. Жилая, 23"
+        if legacy:
+            from test_context import legacy_checkpoint
+            old = Session(guardrail.server_secret, state.session.actor, state.session.context)
+            old_markers = [old.token(COMPANY, "ORGANIZATION"), old.token(office, "LOCATION"),
+                           old.token(home, "LOCATION"), old.token(PERSON, "ORGANIZATION")]
+            producer = {"call_id": "old-dispatch", "model": "test", "chat_id": "old-chat", "message_id": "answer"}
+            raw_call = json.dumps({"query": old_markers[0] + ", " + old_markers[1]})
+            served_call = json.dumps({"query": COMPANY + ", " + office}, ensure_ascii=False)
+            old.record_call(producer, "call1", "research", raw_call, served_call)
+            sources = state.session.import_checkpoint(legacy_checkpoint(old, producer), producer)
+            assert state.session.replay_arguments("call1", "research", served_call, sources=sources) == raw_call
+
+        async def confirmed(texts, *, ad_hoc_recognizers=(), context=(), source_kind="text"):
+            # Model-independent synthetic detector response: with current
+            # evidence the old LOC address and ORG person can gain private types.
+            recognizers = [*ad_hoc_recognizers,
+                           {"supported_entity": "PERSON", "deny_list": [PERSON]},
+                           {"supported_entity": "ADDRESS", "deny_list": [home]}]
+            return [fixture_detector_spans(text, ad_hoc_recognizers=recognizers,
+                                           context=context, base_ner=False) for text in texts]
+        guardrail.detect_many = confirmed
+        original = f"Компания: {COMPANY}; офис: {office}; адрес проживания: {home}; ФИО: {PERSON}"
+        masked = (await guardrail.apply_guardrail(inputs={"texts": [original]}, request_data=first, input_type="request"))["texts"][0]
+        assert COMPANY in masked and office in masked and PERSON not in masked and home not in masked
+        assert {m["kind"] for m in MARKER.finditer(masked)} == {"ADR", "PER"}
+        if legacy:
+            restored = await guardrail.apply_guardrail(inputs={"texts": old_markers}, request_data=first, input_type="response")
+            assert restored["texts"] == [COMPANY, office, home, PERSON]
+        person_marker = next(m.group() for m in MARKER.finditer(masked) if m["kind"] == "PER")
+        home_marker = next(m.group() for m in MARKER.finditer(masked) if m["kind"] == "ADR")
         _release(first)
         calls = []
         async def miss(texts, *, ad_hoc_recognizers=(), context=(), source_kind="text"):
@@ -915,28 +948,35 @@ def test_known_json_tool_result_does_not_depend_on_repeated_ner():
                                            context=context, base_ner=False) for text in texts]
         guardrail.detect_many = miss
         owner = request_owner()
-        raw = json.dumps({"company": COMPANY}, ensure_ascii=True)
+        raw = json.dumps({"company": COMPANY, "office": office, "person": PERSON, "home": home}, ensure_ascii=True)
         data = {"model": "test", "litellm_logging_obj": owner,
                 "messages": [{"role": "tool", "tool_call_id": "call1", "content": raw}]}
         auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
         await guardrail.async_pre_call_hook(auth, DualCache(), data, "acompletion")
         rewritten = json.loads(data["messages"][0]["content"])
-        assert MARKER.fullmatch(rewritten["company"])
-        assert any(COMPANY in texts and context == ["company"] and
-                   {"supported_entity": "ORG", "supported_language": "ru", "deny_list": [COMPANY]} in known
+        assert rewritten == {"company": COMPANY, "office": office, "person": person_marker, "home": home_marker}
+        assert any(PERSON in texts and context == ["person"] and
+                   {"supported_entity": "PER", "supported_language": "ru", "deny_list": [PERSON]} in known
                    for texts, known, context in calls)
+        assert any(home in texts and context == ["home"] and
+                   {"supported_entity": "ADR", "supported_language": "ru", "deny_list": [home]} in known
+                   for texts, known, context in calls)
+        assert not any(item["supported_entity"] in {"ORG", "LOC"} for _, known, _ in calls for item in known)
         _release(data)
     asyncio.run(run())
 
 
 @pytest.mark.parametrize("encoded", [True, False])
-def test_filename_with_session_company_binds_only_exact_approved_url(encoded):
+@pytest.mark.parametrize("private", [True, False])
+def test_filename_with_session_value_binds_only_exact_approved_private_url(encoded, private):
     async def run():
         guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
         data = {"litellm_logging_obj": request_owner()}
         bind_component_context(guardrail, data)
         state = data["litellm_logging_obj"]._corp_anonymizer_request
         state.token("ПАО «Ветроград»", "ORG")
+        if private:
+            state.token("Ветроград", "PER")
         url = "https://example.test/files/Условия_Ветроград_ред5.pdf"
         other = "https://example.test/files/Условия_Ветроградский_ред5.pdf"
         if encoded:
@@ -947,8 +987,13 @@ def test_filename_with_session_company_binds_only_exact_approved_url(encoded):
         masked = await guardrail.apply_guardrail(inputs={"texts": [raw, other]}, request_data=data, input_type="request")
         args, unrelated = masked["texts"]
         marker = json.loads(args)["url"]
-        assert MARKER.fullmatch(marker)["kind"] == "DAT" and state.restore(marker) == url
         assert unrelated == other
+        if not private:
+            assert marker == url
+            assert state.session.urls == {}
+            _release(data)
+            return
+        assert MARKER.fullmatch(marker)["kind"] == "DAT" and state.restore(marker) == url
         assert json.loads(guardrail._arguments(args, state, name="fetch_url")) == {"url": url}
         state.scope["url_hashes"] = [hashlib.sha256(other.encode()).hexdigest()]
         with pytest.raises(ContextUnavailable, match="URL"):
@@ -964,8 +1009,8 @@ def test_approved_source_url_with_ambiguous_name_binds_only_its_exact_spelling(d
         data = {"litellm_logging_obj": request_owner()}
         bind_component_context(guardrail, data)
         state = data["litellm_logging_obj"]._corp_anonymizer_request
-        org = state.token("Atlas", "ORG")
-        loc = state.token("Atlas", "LOC")
+        person = state.token("Atlas", "PER")
+        address = state.token("Atlas", "ADR")
         if not detected:
             guardrail.detect_many = AsyncMock(return_value=[[]])
         url = "https://example.test/Atlas/policy"
@@ -973,12 +1018,12 @@ def test_approved_source_url_with_ambiguous_name_binds_only_its_exact_spelling(d
         state.scope["operations"]["fetch"] = {"operation": "research_fetch"}
         result = await guardrail.apply_guardrail(inputs={"texts": [url]}, request_data=data, input_type="request")
         masked = result["texts"][0]
-        assert masked == url.replace("Atlas", loc if detected else state.token("Atlas", "DAT"))
+        assert masked == url.replace("Atlas", address if detected else state.token("Atlas", "DAT"))
         assert json.loads(guardrail._arguments(json.dumps({"url": masked}), state, name="fetch"))["url"] == url
         with pytest.raises(ContextUnavailable, match="URL"):
             guardrail._arguments(json.dumps({"url": masked + "/other"}), state, name="fetch")
         with pytest.raises(ContextUnavailable, match="URL"):
-            guardrail._arguments(json.dumps({"url": url.replace("Atlas", org)}), state, name="fetch")
+            guardrail._arguments(json.dumps({"url": url.replace("Atlas", person)}), state, name="fetch")
         _release(data)
     asyncio.run(run())
 

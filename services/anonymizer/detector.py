@@ -12,7 +12,6 @@ from presidio_analyzer.predefined_recognizers import CreditCardRecognizer, Email
 from presidio_ru_recognizers import register_all_ru_recognizers
 from slovnet import NER
 
-from address_recognizer import NatashaAddressRecognizer
 from field_context import (
     SignedFieldRecognizer, SourceFieldContextEnhancer, configure_public_business_spans,
 )
@@ -149,8 +148,6 @@ def create_registry(morph=None) -> RecognizerRegistry:
         patterns=[Pattern("IP name field", r"(?<=\bИП[ \t]{1,6})[А-ЯЁ][а-яё]+(?:-[А-ЯЁ]?[а-яё]+)?(?:[ \t]+[А-ЯЁ][а-яё]+(?:-[А-ЯЁ]?[а-яё]+)?){1,2}\b", 0.8)],
         global_regex_flags=0,
     ))
-    address = NatashaAddressRecognizer(morph)
-    registry.add_recognizer(address)
     # Native card rules omit the Russian Mir IIN range; keep their Luhn validator.
     registry.add_recognizer(
         CreditCardRecognizer(
@@ -165,7 +162,11 @@ def create_registry(morph=None) -> RecognizerRegistry:
         name="EmailRecognizer", supported_entity="EMAIL_ADDRESS",
         supported_language="ru", patterns=EmailRecognizer.PATTERNS,
     ))
-    registry.add_recognizer(SignedFieldRecognizer(address.morph))
+    if morph is None:
+        from pymorphy3 import MorphAnalyzer
+
+        morph = MorphAnalyzer()
+    registry.add_recognizer(SignedFieldRecognizer(morph))
     return registry
 
 

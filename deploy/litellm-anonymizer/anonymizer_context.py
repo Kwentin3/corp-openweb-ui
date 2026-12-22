@@ -47,6 +47,13 @@ def _known_literal_pattern(values):
     ))
 
 
+def _private_repeat(kind):
+    # Only previously confirmed private values authorize a new literal mask.
+    # Historic company/location markers remain readable; their raw values
+    # need current detector evidence. INN/OGR retain their mixed legacy types.
+    return kind not in {"LIT", "ORG", "LOC", "KPP", "BIC"}
+
+
 class Session:
     def __init__(self, secret, actor, context, reserve=None):
         self.actor, self.context = actor, context
@@ -138,16 +145,8 @@ class Session:
         with self._lock:
             kinds = {}
             for marker, value in self.values.items():
-                if self.kinds[marker] != "LIT":
+                if _private_repeat(self.kinds[marker]):
                     kinds.setdefault(value, set()).add(self.kinds[marker])
-                # A prior ORG can include a prefix and paired quotes. Offer
-                # only its whole printed name, never an alias for its marker.
-                if self.kinds[marker] == "ORG":
-                    quoted = re.fullmatch(r'[А-ЯЁ]{2,}[ \t]+(?:«([^«»\r\n]+)»|"([^"\r\n]+)")', value)
-                    if quoted:
-                        name = (quoted[1] or quoted[2]).strip()
-                        if name and name[0].isupper():
-                            kinds.setdefault(name, set()).add("ORG")
             if not kinds:
                 return []
             pattern = _known_literal_pattern(kinds)
@@ -159,20 +158,28 @@ class Session:
             return [{"supported_entity": kind, "supported_language": "ru", "deny_list": sorted(values)}
                     for kind, values in sorted(grouped.items())]
 
-    def mask_known(self, text, *, json_type=None, local_markers=False):
+    def mask_known(self, text, *, json_type=None, local_markers=False, legacy_protocol_key=False):
         """Close exact known values without treating output markers as source literals."""
         with self._lock:
             candidates = {}
             for marker, value in self.values.items():
-                if self.kinds[marker] != "LIT":
+                kind = self.kinds[marker]
+                if _private_repeat(kind) or (legacy_protocol_key and kind != "LIT"):
                     parsed = MARKER.fullmatch(marker)
                     if parsed is not None and parsed["json_type"]:
                         marker = "[[" + parsed["kind"] + ":" + parsed["size"] + ":" + parsed["proof"] + "]]"
                     candidates.setdefault(value, set()).add(marker)
             if not candidates:
                 return text
-            if self._pattern is None:
+            if legacy_protocol_key:
+                # Only an unverified raw machine key retains the full historic
+                # inverse check; it cannot establish a new data literal mask.
+                pattern = _known_literal_pattern(candidates)
+            elif self._pattern is None:
                 self._pattern = _known_literal_pattern(candidates)
+                pattern = self._pattern
+            else:
+                pattern = self._pattern
             # Only prepared, freshly masked source scalars may resolve a repeat
             # through their own issued occurrence. Other callers still need
             # exact original protocol when the inverse mapping is ambiguous.
@@ -199,7 +206,7 @@ class Session:
             # The caller's actual numeric JSON slot owns this type. A known
             # match protects the whole scalar before issuing partial markers.
             if json_type is not None:
-                match = self._pattern.search(text)
+                match = pattern.search(text)
                 return text if match is None else self.token(text, MARKER.fullmatch(canonical(match))["kind"], json_type=json_type)
             def replace(match):
                 marker = canonical(match)
@@ -208,7 +215,6 @@ class Session:
             # protocol markers are atomic and must never be remasked internally.
             # Issuing a plaintext base can invalidate the owner's pattern cache;
             # keep this immutable local pattern for the current replacement.
-            pattern = self._pattern
             result, start = [], 0
             for marker in MARKER.finditer(text):
                 result.extend((pattern.sub(replace, text[start:marker.start()]), marker.group()))
@@ -292,9 +298,8 @@ class Session:
                 return [protected(item, path + (index,)) for index, item in enumerate(value)]
             elif isinstance(value, dict):
                 for key, item in value.items():
-                    if path + (key,) in checked_keys:
-                        self.validate_markers(key)
-                    elif protected(key) != key:
+                    self.validate_markers(key)
+                    if path + (key,) not in checked_keys and self.mask_known(key, legacy_protocol_key=True) != key:
                         raise ContextUnavailable("Raw история инструмента: машинный ключ содержит исходное значение; повтор запрещён.")
                 return {key: protected(item, path + (key,)) for key, item in value.items()}
             return value

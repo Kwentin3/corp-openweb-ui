@@ -17,9 +17,9 @@ SECRET = b"synthetic-context-secret-at-least-32bytes"
 def test_saved_call_known_value_projection_keeps_keys_literals_case_and_numeric_types(allow):
     session = Session(SECRET, "actor", "root")
     producer = {"call_id": "dispatch", "model": "test", "chat_id": "root", "message_id": "answer"}
-    words = [session.token(word, "ORG") for word in ("File ID", "DOCX", "ID")]
+    words = [session.token(word, "DAT") for word in ("File ID", "DOCX", "ID")]
     person = session.token("Иван Петров", "PER")[:-2] + "|datv]]"
-    session.token("pending", "ORG")
+    session.token("pending", "DAT")
     session.token("1234567890", "INN")
     raw = json.dumps({"tasks": [{"prompt": "File ID DOCX ID " + person}],
         "number": 1234567890, "amount": 185.5, "state": "pending", "enabled": True}, indent=2)
@@ -189,37 +189,57 @@ def test_receipt_inventory_contains_only_owned_markers_and_is_a_snapshot():
         session.inventory()
 
 
-def test_known_values_survive_child_as_exact_native_detector_candidates():
+@pytest.mark.parametrize("original,entity,kind", [
+    ("Иван Петров", "PERSON", "PER"),
+    ("ул. Тестовая, 16", "ADDRESS", "ADR"),
+])
+def test_known_values_survive_child_as_exact_native_detector_candidates(original, entity, kind):
     assert (kind_for("PHONE_RF"), kind_for("BANK_ACCOUNT_RF")) == ("TEL", "ACC")
     async def run():
         cache = ContextCache(SECRET)
         parent, _ = cache.acquire("actor", "root-chat")
-        original = 'ООО "Ромашка"'
-        marker = parent.token(original, "ORGANIZATION")
+        legacy = parent.token(original, "LOCATION")
+        marker = parent.token(original, entity)
         child, fresh = cache.acquire("actor", "root-chat")
         assert not fresh and child is parent
         # Literal preparation grants no field-classification authority. The
         # detector receives exact candidates and retains its negative-field gate.
         assert child.prepare("Проверь " + original) == "Проверь " + original
         assert child.known_recognizers(["Проверь " + original]) == [{
-            "supported_entity": "ORG", "supported_language": "ru", "deny_list": [original]}]
+            "supported_entity": kind, "supported_language": "ru", "deny_list": [original]}]
+        assert child.mask_known(original) == marker
         assert child.restore(marker) == original
+        assert child.restore(legacy) == original
         cache.release("actor", "root-chat", child)
         assert parent.users == 1 and not parent.closed
         cache.release("actor", "root-chat", parent)
     asyncio.run(run())
 
 
-def test_quoted_org_only_offers_the_exact_complete_name_to_the_detector():
+def test_legacy_quoted_org_is_readable_but_neither_full_name_nor_alias_is_remasked():
     session = Session(SECRET, "actor", "root")
-    session.token("ПАО «Ветроград»", "ORG")
-    session.token('АО "Северный Берег"', "ORG")
+    org = session.token("ПАО «Ветроград»", "ORG")
+    quoted = session.token('АО "Северный Берег"', "ORG")
     session.token("ПАО «Чужой»", "LIT")
     before = session.inventory()
-    assert session.known_recognizers(["Ветроград — документы", "Северный Берег"]) == [{
-        "supported_entity": "ORG", "supported_language": "ru", "deny_list": ["Ветроград", "Северный Берег"]}]
-    assert not session.known_recognizers(["Ветроградский", "ветроград", "Берег", "Чужой"])
+    text = 'ПАО «Ветроград», АО "Северный Берег", Ветроград — документы, Северный Берег'
+    assert not session.known_recognizers([text, "Ветроградский", "ветроград", "Берег", "Чужой"])
+    assert session.mask_known(text) == text
+    assert session.restore(org) == "ПАО «Ветроград»"
+    assert session.restore(quoted) == 'АО "Северный Берег"'
     assert session.inventory() == before
+
+
+@pytest.mark.parametrize("entity,value", [("LOCATION", "ул. Офисная, 17"), ("KPP_RU", "770701001"), ("BIK_RU", "044525225")])
+def test_legacy_public_mapping_is_exactly_readable_but_not_a_literal_candidate(entity, value):
+    source = Session(SECRET, "actor", "root")
+    marker = source.token(value, entity)
+    producer = {"call_id": "dispatch", "model": "test", "chat_id": "root", "message_id": "answer"}
+    resumed = Session(SECRET, "actor", "root")
+    resumed.import_checkpoint(legacy_checkpoint(source, producer), producer)
+    assert resumed.restore(marker) == value
+    assert resumed.mask_known(value) == value
+    assert not resumed.known_recognizers([value])
 
 
 def test_actor_root_isolation_and_active_lease_survives_pressure():
@@ -319,7 +339,7 @@ def test_ambiguous_case_inverse_requires_original_protocol_instead_of_guessing()
 def test_fresh_scalar_uses_only_its_unique_issued_type_for_an_exact_repeat():
     session = Session(SECRET, "actor", "root")
     person = session.token("Вершина", "PERSON")
-    session.token("Вершина", "LOCATION")
+    session.token("Вершина", "ADDRESS")
     before = dict(session.values)
     scalar = "Повтор Вершина; уже определено " + person
     with pytest.raises(ContextUnavailable, match="нескольким"):
@@ -330,11 +350,11 @@ def test_fresh_scalar_uses_only_its_unique_issued_type_for_an_exact_repeat():
     assert session.values == before
 
 
-@pytest.mark.parametrize("value,kind", [("Заказчик", "PER"), ("Общество", "ORG"), ("ИСПДн", "ORG")])
+@pytest.mark.parametrize("value,kind", [("Заказчик", "PER"), ("Общество", "EML"), ("ИСПДн", "TEL")])
 def test_fresh_exact_spelling_with_conflicting_types_is_neutral_only_in_source(value, kind):
     session = Session(SECRET, "actor", "root")
     first = session.token(value, kind)
-    second = session.token(value, "LOC")
+    second = session.token(value, "ADR")
     masked = session.mask_known(value, local_markers=True)
     assert MARKER.fullmatch(masked)["kind"] == "DAT"
     assert session.restore(masked) == value
@@ -349,7 +369,7 @@ def test_fresh_exact_spelling_with_conflicting_types_is_neutral_only_in_source(v
 def test_prepared_source_marker_does_not_authorize_a_type_for_an_ambiguous_form():
     session = Session(SECRET, "actor", "root")
     person = session.token("Вершина", "PERSON")
-    session.token("Вершина", "LOCATION")
+    session.token("Вершина", "ADDRESS")
     original = "Вершина " + person
     prepared = session.prepare(original)
     assert person not in prepared
@@ -363,7 +383,7 @@ def test_prepared_source_marker_does_not_authorize_a_type_for_an_ambiguous_form(
 def test_local_numeric_variants_resolve_only_their_owned_base_without_type_loss(value, tag, number_type):
     session = Session(SECRET, "actor", "root")
     typed = session.token(value, "INN_RU", json_type=tag)
-    session.token(value, "LOCATION")
+    session.token(value, "ADDRESS")
     base = typed.replace("|" + tag, "")
     with pytest.raises(ContextUnavailable, match="нескольким"):
         session.mask_known(value, json_type=tag, local_markers=True)
@@ -425,12 +445,14 @@ def test_checkpoint_recovers_exact_mapping_and_raw_case_call_after_cache_loss(lo
         assert fresh and resumed.values == {}
         sources = resumed.import_checkpoint(checkpoint, producer)
         # The prepared payload has no original first user message. The new
-        # detector can return no entities; exact known matching is back already.
+        # detector can return no entities. Historic public mappings remain
+        # readable and do not classify the fresh literal without new evidence.
         prepared = [{"role": "assistant", "tool_calls": [{"id": "call-1", "function": {"name": "research", "arguments": served}}]},
                     {"role": "tool", "tool_call_id": "call-1", "content": "ready"},
                     {"role": "user", "content": "Продолжи с " + company}]
-        assert resumed.mask_known(prepared[-1]["content"]) == "Продолжи с " + org
-        assert resumed.known_recognizers([company])
+        assert resumed.mask_known(prepared[-1]["content"]) == prepared[-1]["content"]
+        assert not resumed.known_recognizers([company])
+        assert resumed.restore(org) == company
         assert resumed.restore(variant) == "Ивана"
         assert resumed.replay_arguments("call-1", "research", served, sources=sources) == raw
         assert resumed.urls == {"https://example.org/" + org: "https://example.org/company"}
@@ -613,7 +635,9 @@ def test_saved_call_key_positions_do_not_authorize_values_or_nested_keys():
     assert cold.replay_arguments("checked", "research", served, sources=owned) == raw
     assert set(next(iter(cold.raw_calls.values()))) == {
         "producer", "call_id", "name", "raw_arguments", "served_arguments_sha256"}
-    for value in ({"query": "query"}, {"meta": {"query": person}}, {"query": person, "Иванов": person}):
+    public = json.dumps({"query": "query"})
+    assert source.record_call(producer, "public", "research", public, public, key_positions={("query",)}) == public
+    for value in ({"query": "Иванов"}, {"meta": {"query": person}}, {"query": person, "Иванов": person}):
         with pytest.raises(ContextUnavailable, match="исходное"):
             source.record_call(producer, "unsafe", "research", json.dumps(value),
                                json.dumps(value), key_positions={("query",)})
@@ -625,7 +649,7 @@ def test_saved_call_key_positions_do_not_authorize_values_or_nested_keys():
 @pytest.mark.parametrize("original,value", [("set", "set"), ("body", "/body")])
 def test_saved_call_office_value_collision_remains_denied(original, value):
     session = Session(SECRET, "actor", "root")
-    session.token(original, "ORG")
+    session.token(original, "DAT")
     producer = {"call_id": "dispatch", "model": "test", "chat_id": "root", "message_id": "answer"}
     raw = json.dumps({"commands": [{"command": value}]})
     with pytest.raises(ContextUnavailable, match="исходное"):
@@ -635,7 +659,7 @@ def test_saved_call_office_value_collision_remains_denied(original, value):
 
 def test_saved_call_finite_literals_are_exact_position_values_and_survive_checkpoint():
     session = Session(SECRET, "actor", "root")
-    session.token("raw-set", "ORG")
+    session.token("raw-set", "DAT")
     producer = {"call_id": "dispatch", "model": "test", "chat_id": "root", "message_id": "answer"}
     raw = json.dumps({"commands": [{"command": "raw-set"}]}, indent=2)
     literal = {("commands", 0, "command"): "raw-set"}
