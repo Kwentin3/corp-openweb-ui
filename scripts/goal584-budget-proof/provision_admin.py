@@ -738,6 +738,128 @@ def bootstrap_setup(webui, state, path, handoff):
                             "model_id": MODEL_ID})
 
 
+SAVE_BENCHMARK_OBSERVER = '''
+# Disposable GOAL651 proof only. The original implementation owns all writes.
+from contextvars import ContextVar as _BenchmarkContext
+from time import perf_counter as _benchmark_clock
+_benchmark = _BenchmarkContext("admin_save_benchmark", default=None)
+_BenchmarkClient = BudgetAdminClient
+
+class BudgetAdminClient(_BenchmarkClient):
+    async def inspect_employee(self, user_id, models):
+        counts = _benchmark.get()
+        if counts is not None:
+            counts["card_reads"] += 1
+        return await super().inspect_employee(user_id, models)
+
+    async def read_employee(self, user_id, models):
+        counts = _benchmark.get()
+        if counts is not None:
+            counts["card_reads"] += 1
+        return await super().read_employee(user_id, models)
+
+    async def set_user_cap(self, user_id, cap):
+        await super().set_user_cap(user_id, cap)
+        counts = _benchmark.get()
+        if counts is not None:
+            counts["writes"] += 1
+            # Simulate losing the second successful POST's response, once.
+            if cap == policy.number("73.51"):
+                raise BudgetAdminError("native_http_503")
+
+class Tools(Tools):
+    async def _load(self, request, **kwargs):
+        counts = _benchmark.get()
+        if counts is not None:
+            counts["directory_loads"] += 1
+            key = "full_card_loads" if kwargs.get("employee_ids") is None else "targeted_card_loads"
+            counts[key] += 1
+        return await super()._load(request, **kwargs)
+
+    async def apply_budget_form(self, __request__=None, __user__=None, __metadata__=None, __event_call__=None):
+        """Apply the exact stored JSON parent user message; no model-supplied business arguments."""
+        counts = {key: 0 for key in ("directory_loads", "full_card_loads", "targeted_card_loads", "card_reads", "writes")}
+        token = _benchmark.set(counts)
+        confirmed, before = None, None
+
+        async def confirmation(event):
+            nonlocal confirmed, before
+            approved = await __event_call__(event)
+            before = counts.copy()
+            confirmed = _benchmark_clock()
+            return approved
+
+        try:
+            response, result = await super().apply_budget_form(__request__, __user__, __metadata__, confirmation)
+            evidence = {"total": counts, "after_confirmation": {key: counts[key] - before[key] for key in counts},
+                        "server_seconds_after_confirmation": _benchmark_clock() - confirmed}
+            extra = '<script id="admin-save-benchmark" type="application/json">' + json.dumps(evidence) + '</script>'
+            return (HTMLResponse(response.body.decode("utf-8").replace("</body>", extra + "</body>"),
+                    headers={"Content-Disposition": "inline", "Cache-Control": "no-store"}), result)
+        finally:
+            _benchmark.reset(token)
+'''
+
+
+def save_benchmark_setup(webui, state, path):
+    """Expand the disposable two-user setup to 41 employees using native APIs."""
+    require("save_benchmark" not in state, "Save benchmark requires fresh disposable setup")
+    installation(webui, state)
+    native, token = native_client(state), state["admin"]["token"]
+    fixture = {"users": [], "native_keys": [], "stage": "installing"}
+    state["save_benchmark"] = fixture
+    for index in range(39):
+        name = f"Benchmark employee {index + 1:02d}"
+        email = f"benchmark-{index + 1:02d}-{secrets.token_hex(8)}@example.com"
+        password = "Aa1!" + secrets.token_urlsafe(32)
+        response = webui.ok("POST", "/api/v1/auths/add", token=token, body={
+            "name": name, "email": email, "password": password, "role": "user"})
+        account = account_from_response(response, email, password, "user")
+        fixture["users"].append(account)
+        write_private(path, state)
+        native.ok("POST", "/user/new", body={"user_id": account["id"], "user_role": "internal_user",
+            "models": list(MODELS), "max_budget": 20.0, "budget_duration": "1mo",
+            "auto_create_key": False, "send_invite_email": False})
+        for model in MODELS:
+            alias = assignment_alias(account["id"], model)
+            generated = native.ok("POST", "/key/generate", body={"user_id": account["id"], "models": [model],
+                "key_alias": alias, "metadata": assignment_metadata(model), "max_budget": None,
+                "budget_duration": "1mo", "allowed_routes": ["llm_api_routes"]})
+            key = generated.get("key")
+            require(isinstance(key, str) and key.startswith("sk-"), "Benchmark native key was not returned")
+            fixture["native_keys"].append({"user_id": account["id"], "model": model, "key_alias": alias, "key": key})
+            write_private(path, state)
+    for model in MODELS:
+        expected = model_body(webui.model(token, model))
+        expected["access_grants"].extend({"principal_type": "user", "principal_id": account["id"], "permission": "read"}
+                                         for account in fixture["users"])
+        webui.ok("POST", "/api/v1/models/model/update", token=token, body=expected)
+        require(not model_grant_changes(expected, model_body(webui.model(token, model))),
+                "Benchmark model grants differ from requested native state")
+    route = "/api/v1/tools/id/" + TOOL_ID
+    original = webui.ok("GET", route, token=token)
+    content = original["content"] + "\n" + SAVE_BENCHMARK_OBSERVER
+    form = {field: copy.deepcopy(original[field]) for field in ("id", "name", "content", "meta", "access_grants")}
+    form["content"] = content
+    webui.ok("POST", route + "/update", token=token, body=form)
+    observed = webui.ok("GET", route, token=token)
+    require(observed["content"] == content and observed["specs"] == original["specs"],
+            "Benchmark Tool source or public schema differs")
+    fixture["stage"] = "setup_complete"
+    write_private(path, state)
+    return {"employees": 41, "models_per_employee": len(MODELS), "observed_source_sha256": source_hash(content),
+            "product_source_sha256": source_hash(original["content"])}
+
+
+def save_benchmark_snapshot(state):
+    fixture = state.get("save_benchmark", {})
+    require(fixture.get("stage") == "setup_complete" and len(fixture["users"]) == 39,
+            "Save benchmark fixture is incomplete")
+    expanded = {**state, "users": [*state["users"], *fixture["users"]],
+                "native_keys": [*state["native_keys"], *fixture["native_keys"]]}
+    return normalize(read_states(expanded, include_admin=False))
+
+
 async def bootstrap_inspection(state):
     employee = state["bootstrap_fixture"]["employee"]
     async with ClientSession(trust_env=False) as session:
@@ -1331,7 +1453,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--phase", required=True, choices=("setup", "snapshot", "hash-probe", "native-probe", "role-probe",
                                                           "bootstrap-setup", "bootstrap-snapshot", "unknown-setup", "unknown-snapshot",
-                                                          "public-prices-up", "public-prices-restore", "model-expansion"))
+                                                          "public-prices-up", "public-prices-restore", "model-expansion",
+                                                          "save-benchmark", "save-benchmark-snapshot"))
     parser.add_argument("--private-state", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument("--browser-accounts", type=Path)
@@ -1400,7 +1523,11 @@ def main():
             receipt['model_expansion'] = asyncio.run(model_expansion(webui, state, args.private_state))
         elif args.phase == "bootstrap-setup":
             bootstrap_setup(webui, state, args.private_state, args.browser_accounts)
-        if not unknown_phase:
+        elif args.phase == "save-benchmark":
+            receipt.update(save_benchmark_setup(webui, state, args.private_state))
+        elif args.phase == "save-benchmark-snapshot":
+            receipt.update(save_benchmark_snapshot(state))
+        if not unknown_phase and not args.phase.startswith("save-benchmark"):
             receipt.update(bootstrap_snapshot(webui, state) if args.phase.startswith("bootstrap-") else snapshot(webui, state))
         receipt["passed"] = True
     except ProofError as error:
@@ -1417,6 +1544,7 @@ def main():
     credentials += [state.get("role_probe_control", {}).get(field) for field in ("password", "token")]
     credentials += [state.get("bootstrap_fixture", {}).get("employee", {}).get(field) for field in ("password", "token")]
     credentials += secret_values(selected)
+    credentials += secret_values(state.get("save_benchmark", {}))
     if any(value and value in rendered for value in credentials) or re.search(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", rendered):
         receipt = {"schema": 1, "proof": "goal584-native-admin-provisioning", "phase": args.phase,
                    "passed": False, "failure": "Unsafe credential-bearing receipt suppressed"}

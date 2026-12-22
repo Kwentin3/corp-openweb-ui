@@ -44,15 +44,19 @@ def native_cap(value):
     return Decimal(str(native))
 
 
-def monthly(state):
-    periods = {"1mo", "30d", "monthly"}
+def period_known(state):
+    return state.budget_duration in {"1mo", "30d", "monthly"} and state.budget_reset_at is not None
+
+
+def monthly(state, *, allow_unknown_archived=False):
     require(all(not model.pending or all(value is None for value in (
         model.key_hash, model.key_alias, model.max_budget, model.spend,
         model.budget_duration, model.budget_reset_at, model.blocked)) for model in state.models),
         "invalid_pending_assignment")
-    require(state.budget_duration in periods and state.budget_reset_at is not None
-            and all(model.budget_duration in periods and model.budget_reset_at is not None
-                    for model in state.models if not model.pending), "unsupported_budget_period")
+    require(period_known(state)
+            and all(period_known(model) for model in state.models
+                    if not model.pending and (model.allowed or not allow_unknown_archived)),
+            "unsupported_budget_period")
 
 
 def money(value):
@@ -276,21 +280,32 @@ async def apply_prepared(client, prepared):
     return after
 
 
+def public_monthly_totals(state):
+    """Project only the verified common native user budget and period."""
+    require(period_known(state), "unsupported_budget_period")
+    return {"user_id": state.user_id, "budget_usd": money(state.max_budget), "spend_usd": money(state.spend),
+            "remaining_usd": money(state.max_budget - state.spend) if state.max_budget is not None else None,
+            "budget_duration": state.budget_duration, "budget_reset_at": state.budget_reset_at}
+
+
 def public_employee(identity, state, *, unknown_presence=None):
     require(identity["user_id"] == state.user_id, "invalid_employee")
-    monthly(state)
+    # The common budget remains authoritative if an archived key has no
+    # confirmed monthly period. Mutation preparation still requires every
+    # non-pending assignment to pass the strict monthly(state) guard.
+    monthly(state, allow_unknown_archived=True)
     labels = identity.get("model_labels") or {}
     user_ready = state.max_budget is not None or identity.get("role") == "admin"
-    public = {"user_id": state.user_id, "name": identity["name"], "email": identity["email"],
+    allowed = [model for model in state.models if model.allowed]
+    public = {**public_monthly_totals(state), "name": identity["name"], "email": identity["email"],
             "department": identity.get("department", ""), "revision": revision(state),
-            "budget_usd": money(state.max_budget), "spend_usd": money(state.spend),
-            "remaining_usd": money(state.max_budget - state.spend) if state.max_budget is not None else None,
-            "budget_duration": state.budget_duration, "budget_reset_at": state.budget_reset_at,
-            "ready": user_ready and all(model.ready for model in state.models if model.allowed),
+            "ready": user_ready and bool(allowed) and all(model.ready for model in allowed),
+            "code": "no_allowed_models" if not allowed else ("missing_user_cap" if not user_ready else None),
             "needs_preparation": state.max_budget is not None and any(model.needs_preparation for model in state.models),
             "models": [{"id": model.model, "label": labels.get(model.model, model.model),
                         "spend_usd": money(model.spend),
                         "budget_duration": model.budget_duration, "budget_reset_at": model.budget_reset_at,
+                        "period_known": period_known(model),
                         "blocked": model.blocked, "pending": model.pending,
                         "allowed": model.allowed, "ready": model.ready and user_ready,
                         "code": model.code if model.code else ("missing_user_cap" if not user_ready else None)}

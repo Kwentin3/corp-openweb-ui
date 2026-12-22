@@ -104,7 +104,7 @@ class RendererTests(unittest.TestCase):
         self.assertIn('data-money="1.20"', html)
         self.assertIn('title="нет данных USD"', html)
         self.assertEqual(html.count('class="price-changed"'), 1)
-        self.assertIn('Кэш: <span data-money="0"', html)
+        self.assertIn('Кэш: 0', html)
         self.assertIn('Источник: Каталог LiteLLM', html)
         self.assertIn('Источник: Встроенный каталог LiteLLM', html)
         self.assertIn('Финансовый отказ', html)
@@ -327,6 +327,22 @@ class RendererTests(unittest.TestCase):
         self.assertEqual(UI.render_editor(rows(), as_of='now'),
                          UI.render_editor(rows(), as_of='now', template=None, pending=None))
 
+    def test_save_results_project_requested_and_actual_values_without_editable_stale_rows(self):
+        results = [{'user_id': identifier, 'name': '<Employee ' + state + '>',
+                    'before_usd': '20.00', 'requested_usd': '12.500000000000000001',
+                    'actual_usd': actual, 'status': state} for identifier, state, actual in (
+                        ('one', 'matched', '12.500000000000000001'),
+                        ('two', 'unchanged', '20'),
+                        ('three', 'different', '15'),
+                        ('four', 'unavailable', None))]
+        html = UI.render_editor([], as_of='now', save_results=results)
+        self.assertNotIn('<Employee', html)
+        for result in results:
+            self.assertIn(f'data-save-status="{result["status"]}"', html)
+        self.assertIn('Было: 20.00 · Запрошено: 12.500000000000000001 · Фактически: 12.500000000000000001', html)
+        self.assertIn('Фактически: нет данных', html)
+        self.assertNotIn('data-employee-id=', html.split('<script id="budget-data"', 1)[0])
+
     def test_contract_and_exact_strings(self):
         data = rows()
         data[0]['budget_usd'] = '10.000000000000000001'
@@ -443,7 +459,7 @@ class ChromeSandboxTests(unittest.TestCase):
                 data = ('<!doctype html><script>window.received=[];addEventListener("message",e=>{'
                         'if(e.source===document.querySelector("iframe").contentWindow)'
                         'received.push({origin:e.origin,data:e.data});});</script>'
-                        '<iframe style="width:100%;height:1000px" sandbox="allow-scripts allow-downloads" srcdoc="'
+                        '<iframe style="display:block;border:0;width:100%;height:1000px" sandbox="allow-scripts allow-downloads" srcdoc="'
                         + escape(cls.bootstrap_editor if self.path == '/bootstrap' else cls.editor,
                                  quote=True) + '"></iframe>').encode()
                 self.send_response(200)
@@ -544,6 +560,7 @@ class ChromeSandboxTests(unittest.TestCase):
         budget.fill('20.000000000000000001')
         self.frame.locator('.legend-price>summary').first.click()
         employee = self.employee_row()
+        employee.locator('.employee-info>summary').click()
         self.assertIn('4,75', employee.inner_text())
         self.assertEqual(employee.locator('[data-money="4.750000000000000001"]').get_attribute('title'),
                          '4.750000000000000001 USD')
@@ -555,25 +572,39 @@ class ChromeSandboxTests(unittest.TestCase):
         self.assertEqual(budget.input_value(), '20.000000000000000001')
         self.assertEqual(self.prompts(), [])
 
-    def test_overview_820px_compact_rows_sticky_header_and_unknown_state(self):
+    def test_overview_41_employees_ten_models_compact_and_mobile(self):
         data = []
-        for i in range(12):
+        labels = ['deepseek-flash', 'gpt-5.4-mini', 'gpt-6-luna', 'gpt-6.1-sol',
+                  'gpt-6.1-terra', 'models/gemini-3.5-flash', 'models/gemini-3.5-flash-lite',
+                  'models/gemini-3.6-flash', 'models/gemini-4-argon', 'models/gemini-nano-banana-2.1']
+        for i in range(41):
             row = copy.deepcopy(rows()[i % 2])
-            row.update(user_id='preview-' + str(i), name='Сотрудник ' + str(i + 1))
-            row['models'].append({'id': 'model-c', 'label': 'Model C', 'spend_usd': '0',
-                                  'allowed': True, 'ready': False, 'new': True})
+            row.update(user_id='preview-' + str(i), name=f'Сотрудник {i + 1:02d}')
+            row['models'] = [{'id': 'model-' + str(j), 'label': label, 'spend_usd': '0',
+                              'allowed': True, 'ready': True, 'blocked': False, 'code': None}
+                             for j, label in enumerate(labels)]
             data.append(row)
         supplied = overview()
-        supplied['prices'].append({'id': 'model-c', 'label': 'Model C', 'input_per_million': '0',
-            'output_per_million': '0', 'cache_per_million': None, 'as_of': None,
-            'source': 'cached-provider-price', 'changed': False})
+        supplied['prices'] = [{'id': model['id'], 'label': model['label'],
+                              'input_per_million': '0.3' if j else None,
+                              'output_per_million': '1.2', 'cache_per_million': None, 'as_of': None,
+                              'source': 'remote', 'changed': False}
+                              for j, model in enumerate(data[0]['models'])]
         html = self.load_overview(data, supplied)
-        self.page.set_viewport_size({'width': 820, 'height': 900})
-        self.assertIn('нет данных', self.frame.locator('.legend-price').nth(1).inner_text())
+        self.page.set_viewport_size({'width': 916, 'height': 900})
+        self.assertIn('нет данных', self.frame.locator('.legend-price').first.inner_text())
         self.assertEqual(self.frame.locator('.account-refusal').count(), 1)
-        heights = self.frame.locator('tr[data-employee-id]').evaluate_all(
-            '(rows)=>rows.map(row=>row.getBoundingClientRect().height)')
-        self.assertTrue(all(40 <= height <= 210 for height in heights), heights)
+        self.assertEqual(self.frame.locator('thead th').count(), 4)
+        self.assertEqual(self.frame.locator('.model-list:visible').count(), 0)
+        self.assertEqual(self.frame.locator('[data-readiness]:visible').count(), 0)
+        self.assertTrue(self.frame.locator('#prepare-access').is_hidden())
+        full_rows = self.frame.locator('.table-scroll').evaluate("""el=>{
+            const head=el.querySelector('thead').getBoundingClientRect(),body=el.getBoundingClientRect();
+            return [...el.querySelectorAll('tbody tr')].filter(row=>{
+                const rect=row.getBoundingClientRect();return rect.top>=head.bottom&&rect.bottom<=body.bottom-1;
+            }).length;
+        }""")
+        self.assertGreaterEqual(full_rows, 9)
         legend = self.frame.locator('.legend').evaluate(
             'el=>({width:el.clientWidth,scrollWidth:el.scrollWidth,height:el.clientHeight,scrollHeight:el.scrollHeight})')
         self.assertEqual(legend['height'], legend['scrollHeight'])
@@ -581,18 +612,40 @@ class ChromeSandboxTests(unittest.TestCase):
         metrics = self.frame.locator('.table-scroll').evaluate(
             'el=>({width:el.clientWidth,scrollWidth:el.scrollWidth,top:el.getBoundingClientRect().top})')
         self.assertEqual(metrics['width'], metrics['scrollWidth'])
-        self.assertLess(self.frame.locator('thead').evaluate('el=>el.getBoundingClientRect().height'), 220)
+        self.assertLess(self.frame.locator('thead').evaluate('el=>el.getBoundingClientRect().height'), 50)
         out = Path(os.environ['GOAL584_ADMIN_UI_EVIDENCE']) if os.environ.get('GOAL584_ADMIN_UI_EVIDENCE') else None
         if out:
             out.mkdir(parents=True, exist_ok=True)
-            (out / 'overview-12-820.html').write_text(html, encoding='utf-8')
-            self.page.screenshot(path=str(out / 'overview-12-820.png'), full_page=True)
+            (out / 'overview-41-900.html').write_text(html, encoding='utf-8')
+            self.page.locator('iframe').screenshot(path=str(out / 'overview-41-900.png'))
         self.frame.locator('.table-scroll').evaluate('el=>el.scrollTop=240')
         self.assertAlmostEqual(self.frame.locator('thead').evaluate('el=>el.getBoundingClientRect().top'),
                                metrics['top'] + 1, delta=1)
         if out:
-            self.page.screenshot(path=str(out / 'overview-12-820-scrolled.png'), full_page=True)
+            self.page.locator('iframe').screenshot(path=str(out / 'overview-41-900-scrolled.png'))
         self.frame.locator('.table-scroll').evaluate('el=>el.scrollTop=0')
+        for width in (360, 390):
+            self.page.set_viewport_size({'width': width + 16, 'height': 420})
+            geometry = self.frame.locator('main').evaluate("""el=>{
+                const doc=document.documentElement,table=el.querySelector('.table-scroll');
+                return [doc.clientWidth,doc.scrollWidth,table.clientWidth,table.scrollWidth];
+            }""")
+            self.assertEqual(geometry[0], width)
+            self.assertEqual(geometry[0], geometry[1])
+            self.assertEqual(geometry[2], geometry[3])
+            self.employee_row().locator('.employee-info>summary').focus()
+            self.page.keyboard.press('Enter')
+            self.assertTrue(self.employee_row().locator('.model-list').is_visible())
+            self.assertEqual(self.frame.locator('.table-scroll').evaluate('el=>el.scrollWidth-el.clientWidth'), 0)
+            self.page.keyboard.press('Enter')
+            budget = self.employee_row().locator('[data-field="budget_usd"]')
+            budget.fill('12,50')
+            self.assertEqual(budget.get_attribute('inputmode'), 'decimal')
+            self.frame.locator('#apply').focus()
+            self.assertTrue(self.frame.locator('#apply').evaluate('el=>document.activeElement===el'))
+            if out:
+                self.page.locator('iframe').screenshot(path=str(out / f'overview-41-{width}.png'))
+            self.frame.locator('#reset-drafts').click()
         self.assertEqual(self.prompts(), [])
 
     def test_template_exact_validation_preview_and_separate_native_payload(self):
@@ -600,11 +653,15 @@ class ChromeSandboxTests(unittest.TestCase):
         self.assertEqual(self.prompts(), [])
         self.frame.locator('#save-template').click()
         self.assertIn('Нет изменений', self.frame.locator('#template-feedback').inner_text())
+        self.frame.locator('#template-budget').fill('0,800')
+        self.assertTrue(self.frame.locator('#reset-template').is_disabled())
+        self.frame.locator('#save-template').click()
+        self.assertIn('Нет изменений', self.frame.locator('#template-feedback').inner_text())
         self.frame.locator('#template-budget').fill('1e3')
         self.frame.locator('#save-template').click()
         self.assertIn('десятичной строкой', self.frame.locator('#template-feedback').inner_text())
         self.assertEqual(self.prompts(), [])
-        self.frame.locator('#template-budget').fill('0.800000000000000001')
+        self.frame.locator('#template-budget').fill('0,800000000000000001')
         self.frame.locator('#save-template').click()
         self.page.wait_for_function("received.some(x=>x.data.type==='input:prompt:submit')")
         received = self.prompts()
@@ -629,7 +686,7 @@ class ChromeSandboxTests(unittest.TestCase):
         self.frame.locator('#initialize-budgets').click()
         self.assertIn('десятичной строкой', self.frame.locator('#pending-feedback').inner_text())
         self.assertEqual(self.prompts(), [])
-        first.locator('[data-pending-budget]').fill('20.000000000000000001')
+        first.locator('[data-pending-budget]').fill('20,000000000000000001')
         self.frame.locator('#initialize-budgets').click()
         self.page.wait_for_function("received.some(x=>x.data.type==='input:prompt:submit')")
         self.assertEqual(json.loads(self.prompts()[0]['data']['text']), {
@@ -675,11 +732,53 @@ class ChromeSandboxTests(unittest.TestCase):
 
     def test_block_states_are_readonly_in_the_personal_model_table(self):
         self.assertEqual(self.frame.locator('thead [data-sort="spend"]').count(), 1)
+        self.assertIn('Есть блокировки', self.employee_row(0).inner_text())
+        self.employee_row(0).locator('.employee-info>summary').click()
         statuses = self.frame.locator('[data-model-status].blocked')
         self.assertEqual(statuses.count(), 1)
         self.assertEqual(statuses.first.inner_text(), 'Заблокирована')
         self.assertEqual(statuses.first.locator('input,button').count(), 0)
         self.assertEqual(self.prompts(), [])
+
+    def test_signed_tiny_exact_amounts_and_hidden_draft_preview(self):
+        data = []
+        for i, amount in enumerate(('0', '0.003', '-0.003', None, '12345678901234567890.125')):
+            row = copy.deepcopy(rows()[0])
+            row.update(user_id=f'employee-{i}', name=f'Employee {i}',
+                       email=f'e{i}@{"team" if i < 2 else "other"}.example.invalid',
+                       budget_usd='20', remaining_usd=amount)
+            data.append(row)
+        html = UI.render_editor(data, as_of='now')
+        self.page.locator('iframe').evaluate('(el,html)=>el.srcdoc=html', html)
+        self.frame.locator('#employee-table').wait_for()
+        for i, expected in enumerate(('0', '<0,01', '−(<0,01)', 'нет данных', '12 345 678 901 234 567 890,13')):
+            row = self.employee_row(i)
+            amount = row.locator('td').last.locator('[data-money]')
+            self.assertEqual(amount.inner_text(), expected)
+            if data[i]['remaining_usd'] is not None:
+                summary = row.locator('td').last.locator('summary')
+                if i % 2:
+                    summary.focus()
+                    self.page.keyboard.press('Enter')
+                else:
+                    summary.click()
+                self.assertIn(data[i]['remaining_usd'] + ' USD', row.locator('td').last.locator('small').inner_text())
+                summary.click()
+            row.locator('[data-field="budget_usd"]').fill('12,50')
+        self.frame.locator('#search').fill('@team.')
+        self.assertIn('Изменено: 5 · скрыто: 3', self.frame.locator('#changed-count').inner_text())
+        preview = self.review_plan().inner_text()
+        self.assertIn('Изменений: 5 · скрыто фильтрами: 3', preview)
+        for row in data:
+            self.assertIn(row['name'] + ': бюджет 20 → 12.50 USD', preview)
+        self.frame.locator('#apply').click()
+        self.page.wait_for_function("received.some(x=>x.data.type==='input:prompt:submit')")
+        plan = json.loads(self.prompts()[0]['data']['text'])
+        self.assertEqual([change['user_id'] for change in plan['changes']], [row['user_id'] for row in data])
+        self.assertTrue(all(change['budget_usd'] == '12.50' for change in plan['changes']))
+        self.frame.locator('#retry-apply').click()
+        self.page.wait_for_function("received.filter(x=>x.data.type==='input:prompt:submit').length===2")
+        self.assertEqual(json.loads(self.prompts()[1]['data']['text']), plan)
 
     def test_changed_rows_precision_and_two_employee_submission(self):
         self.employee_row(0).locator('[data-field="budget_usd"]').fill('20.000000000000000001')
@@ -693,7 +792,8 @@ class ChromeSandboxTests(unittest.TestCase):
         self.assertIn('10.00 → 20.000000000000000001 USD', self.review_plan().inner_text())
         self.assertTrue(self.frame.locator('#apply').is_disabled())
         self.employee_row(1).locator('[data-field="budget_usd"]').fill('40.000')
-        self.frame.get_by_role('button', name='Применить изменения', exact=True).click()
+        self.assertTrue(self.frame.locator('#apply').is_disabled())
+        self.frame.locator('#retry-apply').click()
         self.page.wait_for_function("received.filter(x=>x.data.type==='input:prompt:submit').length===2")
         second_plan = json.loads(self.prompts()[1]['data']['text'])
         self.assertEqual(second_plan['changes'], [expected, {'user_id': IDS[1], 'expected_revision': 'revision-2',
@@ -701,6 +801,8 @@ class ChromeSandboxTests(unittest.TestCase):
         self.assertTrue(self.page.evaluate("received.some(x=>x.data.type==='iframe:height'&&x.data.height>0)"))
 
     def test_invalid_and_unchanged_values_do_not_submit(self):
+        self.assertTrue(self.frame.locator('#apply').is_disabled())
+        self.employee_row(0).locator('[data-field="budget_usd"]').fill('10,000')
         self.assertTrue(self.frame.locator('#apply').is_disabled())
         self.employee_row(0).locator('[data-field="budget_usd"]').fill('1e3')
         self.frame.get_by_role('button', name='Применить изменения', exact=True).click()
@@ -735,16 +837,20 @@ class ChromeSandboxTests(unittest.TestCase):
         data = rows()
         data[0].update(spend_usd='12', remaining_usd='-2', ready=False, needs_preparation=True)
         data[0]['models'][0].update(allowed=False, ready=False, spend_usd='12')
+        data[0]['models'][0]['period_known'] = False
         data[0]['models'][1].update(ready=False, pending=True, spend_usd=None)
         data[1].update(ready=False, needs_preparation=True)
         data[1]['models'][0].update(ready=False, pending=True, spend_usd=None)
         html = UI.render_editor(data, as_of='owned')
         self.page.locator('iframe').evaluate('(el,html)=>el.srcdoc=html', html)
         self.frame.locator('#employee-table').wait_for()
+        self.employee_row(0).locator('.employee-info>summary').click()
         self.assertIn('Доступ отозван', self.employee_row(0).inner_text())
+        self.assertIn('Период расхода неизвестен', self.employee_row(0).inner_text())
         self.assertIn('Требуется подготовка', self.employee_row(0).inner_text())
         self.assertEqual(self.employee_row(0).locator('.model-history [data-money="12"]').count(), 1)
         self.frame.locator('#search').fill('user2@')
+        self.assertIn('(2)', self.frame.locator('#prepare-access').inner_text())
         self.frame.locator('#prepare-access').click()
         self.page.wait_for_function("received.some(x=>x.data.type==='input:prompt:submit')")
         self.assertEqual(json.loads(self.prompts()[0]['data']['text']), {

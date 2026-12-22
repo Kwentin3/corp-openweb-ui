@@ -673,6 +673,25 @@ class AdminClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(PRIVATE, repr(asdict(dto)))
         self.assertEqual(len(self.requests), 2)
 
+    async def test_scalar_user_budget_reads_only_verified_native_user_info(self):
+        self.user.update(max_budget="20", spend="12")
+        self.rows[0]["budget_reset_at"] = None
+        # A scalar read cannot depend on key enumeration or model catalog fields.
+        self.user.pop("models")
+        actual = await self.admin.read_user_budget(USER)
+        self.assertEqual((actual.user_id, actual.max_budget, actual.spend),
+                         (USER, Decimal("20"), Decimal("12")))
+        self.assertEqual(actual.models, ())
+        self.assertEqual(self.requests, [("GET", "/user/info", {"user_id": USER}, None)])
+        self.assertNotIn(PRIVATE, repr(actual))
+        for defect in ({"user_id": OTHER}, {"user_role": "proxy_admin"}, {"spend": "-1"}, {"max_budget": "NaN"}):
+            with self.subTest(defect=defect):
+                before = self.user.copy()
+                self.user.update(defect)
+                with self.assertRaises(contract.BudgetAdminError):
+                    await self.admin.read_user_budget(USER)
+                self.user = before
+
     async def test_native_reset_tiny_negative_spend_is_zero_but_caps_and_material_negative_are_strict(self):
         residue = -2.220446049250313e-16
         self.user["spend"] = residue

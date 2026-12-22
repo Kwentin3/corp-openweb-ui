@@ -68,7 +68,8 @@ class Tools:
     async def my_budget(self, __request__=None, __user__=None, __metadata__=None, __task__=None) -> str:
         """Read my common monthly budget, accounted spend, remaining balance, and spend by model.
 
-        Uses only the current native budget period, not arbitrary past dates.
+        Uses the current native common budget period. An archived model's known
+        spend may have an unknown period, indicated by period_known=false.
         Null means unavailable or no configured limit; never infer zero from it.
         Accounted remaining balance does not guarantee admission of a future request.
         Model history can include models whose access has been revoked.
@@ -88,10 +89,10 @@ class Tools:
                     and isinstance(snapshot.get("models"), list))
             fields = ("budget_usd", "spend_usd", "remaining_usd", "budget_duration", "budget_reset_at",
                       "as_of", "expense_status", "expense_as_of", "expense_observation_scope",
-                      "ready", "needs_preparation")
+                      "ready", "needs_preparation", "code")
             result = select(snapshot, fields)
             model_fields = ("spend_usd", "budget_duration", "budget_reset_at", "allowed", "ready",
-                            "blocked", "pending", "code", "expense_status", "expense_as_of")
+                            "blocked", "pending", "code", "period_known", "expense_status", "expense_as_of")
             result["models"] = [{"model": model.get("label") or model["id"], **select(model, model_fields)}
                                 for model in snapshot["models"]]
             fresh_user, fresh_chat = await context(__request__, __user__, __metadata__, __task__)

@@ -690,10 +690,12 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
         self.request.app.state.MODELS = {}
         state = contract.EmployeeBudget(USER, Decimal("10"), Decimal("3"), "1mo",
             "2099-01-01T00:00:00Z", ())
+        read_user_budget = AsyncMock(return_value=state)
         read_employee = AsyncMock(return_value=state)
         class Reader:
             def __init__(self, *args): pass
             async def read_employee(self, uid, models): return await read_employee(uid, models)
+            async def read_user_budget(self, uid): return await read_user_budget(uid)
         function = SimpleNamespace(type="event", is_active=True)
         lookup = AsyncMock(return_value=function)
         cached = AsyncMock(return_value=(event, None, None))
@@ -707,7 +709,7 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
             "open_webui.utils.plugin": module(get_function_module_from_cache=cached),
             "open_webui.utils.session_pool": module(get_session=AsyncMock(return_value=object())),
         }
-        return SimpleNamespace(event=event, state=state, read_employee=read_employee,
+        return SimpleNamespace(event=event, state=state, read_employee=read_employee, read_user_budget=read_user_budget,
             function=function, lookup=lookup, cached=cached, modules=replacements)
 
     async def monthly_outlet(self, native):
@@ -734,19 +736,24 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
     async def test_monthly_snapshot_uses_public_self_reader_for_finite_zero_and_unlimited(self):
         await self.sign()
         native = self.monthly_owner()
+        catalog = native.modules["open_webui.utils.models"].get_all_models
+        catalog.side_effect = RuntimeError("native model catalog unavailable")
         public_read = AsyncMock(wraps=native.event.read_monthly)
         native.event.read_monthly = public_read
         for cap, spend, expected in ((Decimal("10"), Decimal("3"), "Остаток: $7.00"),
                 (Decimal("0"), Decimal("0"), "Остаток: $0.00"), (None, Decimal("3"), "Остаток недоступен")):
             with self.subTest(cap=cap):
-                native.read_employee.return_value = replace(native.state, max_budget=cap, spend=spend)
+                native.read_user_budget.return_value = replace(native.state, max_budget=cap, spend=spend)
                 self.assertTrue((await self.monthly_outlet(native)).endswith(" · " + expected))
-                native.read_employee.assert_awaited_with(USER, ())
-                public_read.assert_awaited_with(self.request, self.user, None)
+                native.read_user_budget.assert_awaited_with(USER)
+                public_read.assert_awaited_with(self.request, self.user, None, include_models=False)
                 native.cached.assert_awaited_with(self.request, "employee_budget_monthly_view", function=native.function)
-        self.assertTrue(all(call.args == (USER, ()) for call in native.read_employee.await_args_list))
+        self.assertTrue(all(call.args == (USER,) for call in native.read_user_budget.await_args_list))
         self.user.role = "admin"
         self.assertTrue((await self.monthly_outlet(native)).endswith(" · Без лимита"))
+        catalog.assert_not_awaited()
+        native.modules["open_webui.utils.models"].check_model_access.assert_not_awaited()
+        native.read_employee.assert_not_awaited()
 
     async def test_monthly_missing_failed_inactive_or_foreign_owner_preserves_confirmed_costs(self):
         await self.sign()
@@ -757,14 +764,14 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
                 if defect == "missing": native.lookup.return_value = None
                 elif defect == "inactive": native.function.is_active = False
                 elif defect == "wrong_type": native.function.type = "tool"
-                elif defect == "read_failure": native.read_employee.side_effect = RuntimeError("private-key-must-not-disclose")
-                elif defect == "foreign_state": native.read_employee.return_value = replace(native.state, user_id=OTHER)
+                elif defect == "read_failure": native.read_user_budget.side_effect = RuntimeError("private-key-must-not-disclose")
+                elif defect == "foreign_state": native.read_user_budget.return_value = replace(native.state, user_id=OTHER)
                 elif defect == "inactive_user": self.user.role = "pending"
                 else: self.user.id = OTHER
                 self.assertTrue((await self.monthly_outlet(native)).endswith("Остаток недоступен"))
                 if defect in ("missing", "inactive", "wrong_type", "inactive_user", "foreign_user"):
                     native.cached.assert_not_awaited()
-                    native.read_employee.assert_not_awaited()
+                    native.read_user_budget.assert_not_awaited()
         self.user.id, self.user.role = USER, "user"
 
     async def test_malformed_monthly_public_response_never_becomes_zero_or_unlimited(self):
@@ -773,8 +780,8 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(defect=defect):
                 native = self.monthly_owner()
                 public_read = native.event.read_monthly
-                async def damaged(request, user, selected):
-                    response = await public_read(request, user, selected)
+                async def damaged(request, user, selected, **kwargs):
+                    response = await public_read(request, user, selected, **kwargs)
                     snapshot = json.loads(response.body)
                     if defect == "missing_cap": snapshot.pop("budget_usd")
                     elif defect == "missing_remaining": snapshot.pop("remaining_usd")
@@ -792,9 +799,22 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
         await self.sign()
         native = self.monthly_owner()
         public_read = native.event.read_monthly
-        async def changed(request, user, selected):
-            response = await public_read(request, user, selected)
+        async def changed(request, user, selected, **kwargs):
+            response = await public_read(request, user, selected, **kwargs)
             request.state.user = SimpleNamespace(id=OTHER)
+            return response
+        native.event.read_monthly = changed
+        self.assertTrue((await self.monthly_outlet(native)).endswith("Остаток недоступен"))
+
+    async def test_changed_role_after_monthly_read_cannot_leak_unlimited_balance(self):
+        await self.sign()
+        native = self.monthly_owner()
+        self.user.role = "admin"
+        native.read_user_budget.return_value = replace(native.state, max_budget=None)
+        public_read = native.event.read_monthly
+        async def changed(request, user, selected, **kwargs):
+            response = await public_read(request, user, selected, **kwargs)
+            self.user.role = "user"
             return response
         native.event.read_monthly = changed
         self.assertTrue((await self.monthly_outlet(native)).endswith("Остаток недоступен"))
@@ -820,6 +840,7 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
                 native.lookup.assert_not_awaited()
                 native.cached.assert_not_awaited()
                 native.read_employee.assert_not_awaited()
+                native.read_user_budget.assert_not_awaited()
                 if path == "invalid_scope":
                     self.assertNotIn("Остаток", emitter.call_args.args[0]["data"]["description"])
                 else:

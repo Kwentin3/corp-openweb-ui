@@ -97,6 +97,7 @@ class LoadedDirectory:
     labels: dict
     service: dict | None = None
     overview: dict | None = None
+    unavailable: tuple[str, ...] = ()
 
     def configuration(self):
         # Server-only comparison; never project credentials into HTML or context.
@@ -113,7 +114,7 @@ class Tools:
     def __init__(self):
         self.valves = self.Valves()
 
-    async def _load(self, request, *, include_overview=True):
+    async def _load(self, request, *, include_overview=True, employee_ids=None, readback=False):
         from open_webui.models.functions import Functions
         from open_webui.models.groups import Groups
         from open_webui.models.users import Users
@@ -138,6 +139,7 @@ class Tools:
         session = await get_session()
         client = BudgetAdminClient(session, url, key)
         identities, states, inspections = {}, {}, {}
+        unavailable = []
         for employee in employees:
             user_id = canonical_id(employee.id)
             require(employee.role == "user" and user_id not in identities, "invalid_directory")
@@ -149,7 +151,17 @@ class Tools:
                 "groups": [{"id": canonical_id(group.id), "name": group.name}
                            for group in sorted(memberships[user_id], key=lambda group: (group.name.casefold(), group.id))],
                 "model_labels": labels.copy()}
-            inspection = await client.inspect_employee(user_id, tuple(allowed))
+            # The global directory and effective ACL still bind configuration.
+            # Only the selected employees' native cards bind a cap-only write.
+            if employee_ids is not None and user_id not in employee_ids:
+                continue
+            try:
+                inspection = await client.inspect_employee(user_id, tuple(allowed))
+            except BudgetAdminError:
+                if not readback:
+                    raise
+                unavailable.append(user_id)
+                continue
             inspections[user_id] = inspection
             if inspection.employee_budget is not None:
                 states[user_id] = inspection.employee_budget
@@ -163,22 +175,28 @@ class Tools:
         if payer:
             payer = canonical_id(payer)
             require(await Users.get_user_by_id(payer) is None, "personal_payer_forbidden")
-            budget = await client.read_service(payer)
-            policy.monthly(budget)
-            service = {"label": "Служебные задачи и RAG", "budget_usd": policy.money(budget.max_budget),
-                       "spend_usd": policy.money(budget.spend), "budget_reset_at": budget.budget_reset_at,
-                       "remaining_usd": policy.money(budget.max_budget - budget.spend)
-                           if budget.max_budget is not None else None}
+            if employee_ids is None:
+                budget = await client.read_service(payer)
+                policy.monthly(budget)
+                service = {"label": "Служебные задачи и RAG", "budget_usd": policy.money(budget.max_budget),
+                           "spend_usd": policy.money(budget.spend), "budget_reset_at": budget.budget_reset_at,
+                           "remaining_usd": policy.money(budget.max_budget - budget.spend)
+                               if budget.max_budget is not None else None}
         # Display-only observations are not part of the authority/config checks
         # repeated before every native write.
         overview = (await read_admin_overview(session, base_url=url, admin_key=key, models=labels,
                                             configsnapshots=config.get("provider_balance_snapshots", {}))
                     if include_overview and labels else None)
         return LoadedDirectory(url, identities, states, client, copy.deepcopy(config), secrets, inspections, labels,
-                               service, overview)
+                               service, overview, tuple(unavailable))
 
     @staticmethod
-    def _result(data, *, view=None, status="", outcome="success"):
+    def _result(data, *, view=None, status="", outcome="success", save_results=None):
+        if data is None:
+            html = render_editor([], as_of=datetime.now(timezone.utc).isoformat(), status=status,
+                                 save_results=save_results)
+            return (HTMLResponse(html, headers={"Content-Disposition": "inline", "Cache-Control": "no-store"}),
+                    {"status": outcome, "message": status})
         rows = [policy.public_employee(data.identities[user_id], state)
                 for user_id, state in data.states.items()]
         rows = policy.filter_view(rows, policy.parse_view("{}") if view is None else view)
@@ -187,7 +205,7 @@ class Tools:
                    for uid, inspection in data.inspections.items() if uid not in data.states]
         html = render_editor(rows, as_of=datetime.now(timezone.utc).isoformat(), status=status,
                              template=policy.template_public(template, data.labels), pending=pending, service=data.service,
-                             overview=getattr(data, "overview", None))
+                             overview=getattr(data, "overview", None), save_results=save_results)
         return (HTMLResponse(html, headers={"Content-Disposition": "inline", "Cache-Control": "no-store"}),
                 {"status": outcome, "message": status or "Budget form opened. Apply its next stored JSON turn with apply_budget_form and no arguments."})
 
@@ -211,11 +229,12 @@ class Tools:
             return await self._apply_setup(kind, text, user, chat_id, message, parent_id,
                                            __request__, __user__, __metadata__, __event_call__)
         changes = policy.parse_plan(text)
+        targets = {change.user_id for change in changes}
         async def authorize_source():
             current_user, current_chat, current_message = await context(__request__, __user__, __metadata__)
             require(await stored_plan(current_chat, current_message, current_user) == (parent_id, text)
                     and current_chat == chat_id and current_message["id"] == message["id"], "stale_source")
-        data = await self._load(__request__)
+        data = await self._load(__request__, include_overview=False, employee_ids=targets)
         await authorize_source()
         require(all(change.user_id in data.identities for change in changes), "unknown_employee")
         require(all(change.user_id in data.states for change in changes), "employee_not_ready")
@@ -224,38 +243,37 @@ class Tools:
         require(callable(__event_call__), "confirmation_unavailable")
         approved = await __event_call__({"type": "confirmation", "data": {
             "title": "Изменение бюджетов сотрудников", "message": confirmation}})
-        # The entire source/authority/directory/state is refreshed after waiting,
-        # including on cancellation; a lost admin role must reveal no fresh data.
+        # Refresh the source/authority/directory and selected native cards after
+        # waiting; a lost admin role must reveal no fresh data.
+        status, outcome = "Изменения отменены. Показано текущее состояние.", "cancelled"
         try:
             fresh_user, fresh_chat, fresh_message = await context(__request__, __user__, __metadata__)
             require((fresh_user.id, fresh_chat, fresh_message["id"]) == (user.id, chat_id, message["id"]), "stale_context")
             require(await stored_plan(fresh_chat, fresh_message, fresh_user) == (parent_id, text), "stale_source")
-            fresh = await self._load(__request__)
-            await authorize_source()
-            if approved is not True:
-                return self._result(fresh, outcome="cancelled",
-                                    status="Изменения отменены. Показано текущее состояние.")
-            require(fresh.url == data.url and fresh.identities == data.identities, "stale_directory")
-            require(fresh.configuration() == data.configuration(), "stale_configuration")
-            require(all(change.user_id in fresh.states for change in changes), "employee_not_ready")
-            fresh_prepared = tuple(policy.prepare_change(change, fresh.states[change.user_id]) for change in changes)
-            require(policy.confirmation_text(fresh_prepared, fresh.identities) == confirmation, "stale_confirmation")
-            async def before_write(change):
+            if approved is True:
+                fresh = await self._load(__request__, include_overview=False, employee_ids=targets)
                 await authorize_source()
-                current = await self._load(__request__, include_overview=False)
-                await authorize_source()
-                require(current.configuration() == fresh.configuration(), "stale_configuration")
-                require(change.user_id in current.states and
-                        policy.revision(current.states[change.user_id]) == change.expected_revision,
-                        "stale_snapshot")
+                require(fresh.url == data.url and fresh.identities == data.identities, "stale_directory")
+                require(fresh.configuration() == data.configuration(), "stale_configuration")
+                require(all(change.user_id in fresh.states for change in changes), "employee_not_ready")
+                fresh_prepared = tuple(policy.prepare_change(change, fresh.states[change.user_id]) for change in changes)
+                require(policy.confirmation_text(fresh_prepared, fresh.identities) == confirmation, "stale_confirmation")
+                async def before_write(change):
+                    await authorize_source()
+                    current = await self._load(__request__, include_overview=False, employee_ids={change.user_id})
+                    await authorize_source()
+                    require(current.configuration() == fresh.configuration(), "stale_configuration")
+                    require(change.user_id in current.states and
+                            policy.revision(current.states[change.user_id]) == change.expected_revision,
+                            "stale_snapshot")
 
-            for change in fresh_prepared:
-                async def authorize():
-                    await before_write(change)
-                writer = AuthorizedWriter(fresh.client, authorize)
-                await policy.apply_prepared(writer, change)
-            status = "Изменения применены. Показано текущее состояние."
-            outcome = "success"
+                for change in fresh_prepared:
+                    async def authorize():
+                        await before_write(change)
+                    writer = AuthorizedWriter(fresh.client, authorize)
+                    await policy.apply_prepared(writer, change)
+                status = "Изменения применены. Показано текущее состояние."
+                outcome = "success"
         except Exception as error:
             # No rollback/retry: native writes may already have committed.
             code = error.code if isinstance(error, BudgetAdminError) else "operation_failed"
@@ -263,9 +281,35 @@ class Tools:
             status = "Изменения не завершены; часть могла сохраниться. Показано текущее состояние. Код: " + code
             outcome = "partial_or_failed"
         await context(__request__, __user__, __metadata__)
-        data = await self._load(__request__)
+        try:
+            actual = await self._load(__request__, readback=True)
+        except BudgetAdminError:
+            actual = None
         await context(__request__, __user__, __metadata__)
-        return self._result(data, status=status, outcome=outcome)
+        save_results = []
+        for change in prepared:
+            state = actual.states.get(change.user_id) if actual is not None else None
+            amount = state.max_budget if state is not None else None
+            if state is None:
+                result = "unavailable"
+            elif amount == change.budget_usd:
+                result = "matched"
+            elif amount == change.before.max_budget:
+                result = "unchanged"
+            else:
+                result = "different"
+            save_results.append({"user_id": change.user_id, "name": data.identities[change.user_id]["name"],
+                "before_usd": policy.money(change.before.max_budget), "requested_usd": policy.money(change.budget_usd),
+                "actual_usd": policy.money(amount), "status": result})
+        if outcome == "success" and any(row["status"] != "matched" for row in save_results):
+            outcome = "partial_or_failed"
+            status = "Изменения не подтверждены для всех сотрудников."
+        if actual is None or actual.unavailable:
+            if outcome == "success":
+                outcome = "partial_or_failed"
+                status = "Запрошенные суммы подтверждены."
+            status += " Свежее состояние доступно не полностью. Обновите данные перед повторным применением."
+        return self._result(actual, status=status, outcome=outcome, save_results=save_results)
 
     async def _apply_balance(self, text, user, chat_id, message, parent_id,
                              request, actor, metadata, event_call):
