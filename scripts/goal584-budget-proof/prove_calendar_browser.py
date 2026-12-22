@@ -155,7 +155,7 @@ def worker(phase):
 
 def browser(args):
     from prove_webui_browser import Fixture, login, chat, same_money, write_json, expect, sync_playwright, text_content
-    from prove_admin_browser import remember_submission
+    from prove_admin_browser import STAFF_CALL_COST, remember_submission
     from verify_admin_calls import compare_provider
 
     target = urlsplit(args.base_url)
@@ -219,7 +219,7 @@ def browser(args):
             page.goto(args.base_url + "/c/" + chat_id, wait_until="domcontentloaded")
             expect(page.locator("#chat-input")).to_be_visible()
             stored = read_chat(page, token)
-            old_cost = sum((COST for call in earlier if call["outcome"] == "success"), Decimal(0))
+            old_cost = sum((STAFF_CALL_COST for call in earlier if call["outcome"] == "success"), Decimal(0))
             outcome["exhausted"] = native("exhaust")
             require(same_money(outcome["exhausted"]["user"]["spend"], old_cost), "Old period spend differs from actual chat")
             physical_before = fixture.provider()
@@ -311,8 +311,9 @@ def browser(args):
             for call in (*earlier, denied, *calls):
                 card = page.locator("#message-" + call["message_id"])
                 if call["outcome"] == "success":
-                    accrued += COST
-                    expect(card).to_contain_text("Ответ: $0.20 · Чат: $" + format(accrued, ".2f"))
+                    cost = STAFF_CALL_COST if call in earlier else COST
+                    accrued += cost
+                    expect(card).to_contain_text("Ответ: $" + format(cost, ".2f") + " · Чат: $" + format(accrued, ".2f"))
                     expect(card).to_contain_text("Proof")
                 else:
                     expect(card).to_contain_text(call["budget_message"])

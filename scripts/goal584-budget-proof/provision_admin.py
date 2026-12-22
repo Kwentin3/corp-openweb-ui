@@ -864,7 +864,8 @@ async def provider_refusal_recovery(state, session, client, user_id, secret):
     def provider(path, body=None):
         return proof_provider(native, path, body)
     def control(status):
-        provider('/__proof/control', {'response_status': status, 'admin_mode': False, 'tool_round': False})
+        provider('/__proof/control', {'response_status': status, 'admin_mode': False, 'tool_round': False,
+                                     'prompt_tokens': 10, 'completion_tokens': 5})
     def diagnostic(expected, since, last):
         """Bounded safe schema evidence, including rows lacking deployment ids."""
         result = {'expected': expected, 'last_projection': last, 'rows': []}
@@ -1136,7 +1137,8 @@ async def model_expansion(webui, state, path):
                 catalog((MODELS[0],))
             await client.initialize_employee(user_id, (MODELS[0],), Decimal(20),
                                              secret, before_write=direct_guard)
-            proof_provider(native, "/__proof/control", {"response_status": 200, "admin_mode": False, "tool_round": False})
+            proof_provider(native, "/__proof/control", {"response_status": 200, "admin_mode": False, "tool_round": False,
+                                                        "prompt_tokens": 10, "completion_tokens": 5})
             first = await expansion_chat_call(webui, native, client, account, MODELS[0])
             initial = await client.read_employee(user_id, (MODELS[0],))
 

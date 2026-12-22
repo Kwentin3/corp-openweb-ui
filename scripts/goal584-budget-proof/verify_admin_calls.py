@@ -127,7 +127,7 @@ def tool_schemas(body):
     return resolved
 
 
-def compare_provider(capture, provider, model):
+def compare_provider(capture, provider, model, *, prompt_tokens=10):
     before, after = capture["body"], capture["body_after_auth"]
     require(before == after and capture.get("attestation_present_before") is True
             and capture.get("provenance_removed_after") is True, "Auth changed model context or failed to remove attestation")
@@ -149,7 +149,7 @@ def compare_provider(capture, provider, model):
             and physical.get("stream") is True, "Actual model mapping/stream differs")
     require(not any(field in physical for field in ("metadata", "litellm_metadata", "owui_budget_provenance")),
             "Log-only metadata reached provider")
-    require(provider["usage"] == {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+    require(provider["usage"] == {"prompt_tokens": prompt_tokens, "completion_tokens": 5, "total_tokens": prompt_tokens + 5},
             "Actual provider usage differs")
 
 
@@ -284,6 +284,9 @@ def verify(browser, provider, context, native):
         require(all(migration.get(field) is True for field in
                     ("omitted_cap_preserved", "null_caps_readback", "key_identity_spend_reset_blocked_unchanged",
                      "native_ledger_unchanged")), "Native mid-month migration evidence missing")
+        require(all(key["max_budget_usd"] is None for key in native["keys"] + native["admin_accounting"]["keys"])
+                and native["admin_accounting"]["users"][0]["max_budget_usd"] is None,
+                "Native personal key caps or unlimited admin policy differ")
         require(browser["browser_role_header_probe"] == {"submitted": "admin", "message_id": calls[0]["message_id"]}
                 and calls[0]["client_role_header"] == "admin", "Browser role spoof witness missing")
     for call in calls:
@@ -333,13 +336,15 @@ def verify(browser, provider, context, native):
                     "Denied nonce overlaps existing positive ledger history")
         provider_row = None
         if row is not None:
-            expected_cost = Decimal(".40") if manual and turn_index == 4 else Decimal(".20")
+            prompt_tokens = 10 if owner == admin else 25
+            expected_cost = Decimal(".35") if owner != admin else (
+                Decimal(".40") if manual and turn_index == 4 else Decimal(".20"))
             require(row["owui_budget"] == scope and row["user_id"] == owner and row["session_id"] == chat_id
                     and row["model_group"] == model and Decimal(row["spend_usd"]) == expected_cost
-                    and [row[f] for f in ("prompt_tokens", "completion_tokens", "total_tokens")] == [10, 5, 15],
+                    and [row[f] for f in ("prompt_tokens", "completion_tokens", "total_tokens")] == [prompt_tokens, 5, prompt_tokens + 5],
                     "Native row differs from signed attribution/cost/usage")
             provider_row = physical[row["request_id"]]
-        compare_provider(observation, provider_row, model)
+        compare_provider(observation, provider_row, model, prompt_tokens=10 if owner == admin else 25)
         grouped.setdefault(scope["answer_id"], []).append(observation)
     for answer_id, (owner, model, chat_id, count, turn_index) in expected.items():
         group = grouped.get(answer_id, [])
@@ -384,7 +389,7 @@ def verify(browser, provider, context, native):
             "Admin inference was billed to a staff identity, wrong model or extra history")
     return {"passed": True, "admin_logical_turns": len(labels), "admin_physical_calls": admin_count, "staff_successes": 4,
             "staff_budget_denials": 2, "signed_attempts": signed_count, "physical_calls": physical_count, "extra_provider_calls": 0,
-            "phase_cost_usd": "3.20" if manual else "2.40", "admin_cost_usd": "2.40" if manual else "1.60", "staff_cost_usd": "0.80",
+            "phase_cost_usd": "3.80" if manual else "3.00", "admin_cost_usd": "2.40" if manual else "1.60", "staff_cost_usd": "1.40",
             "native_public_tariff_change": manual, "native_public_schedule_restored": manual,
             "exact_stored_json_to_provider": True, "native_apply_arguments_empty": True,
             "short_owner_tool_results": True, "html_excluded": True, "full_skill_in_system_context": True,

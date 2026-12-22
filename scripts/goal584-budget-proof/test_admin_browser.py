@@ -46,7 +46,7 @@ def public_rows(state):
     return rows
 
 
-def changed_state(before, first='0.4'):
+def changed_state(before, first='0.7'):
     result = copy.deepcopy(before)
     for user in result['users']:
         user['max_budget_usd'] = first if user['user_id'] == IDS[0] else '40'
@@ -127,13 +127,13 @@ class AdminVerifierTests(unittest.TestCase):
 
     def test_exact_plan_and_changed_rows_only_recovery(self):
         plan = DRIVER.planned_changes(public_rows(snapshot()), IDS)
-        self.assertEqual(plan['changes'][0]['budget_usd'], '0.4')
+        self.assertEqual(plan['changes'][0]['budget_usd'], '0.7')
         self.assertEqual(plan['changes'][1]['budget_usd'], '40')
         self.assertEqual(set(plan['changes'][0]), {'user_id', 'expected_revision', 'budget_usd'})
         self.assertEqual(plan['schema'], 2)
         applied = changed_state(snapshot())
         rows = public_rows(applied)
-        recovery = DRIVER.planned_changes(rows, IDS, first_budget='0.8')
+        recovery = DRIVER.planned_changes(rows, IDS, first_budget='2')
         self.assertEqual(len(recovery['changes']), 1)
         self.assertEqual(recovery['changes'][0]['user_id'], IDS[0])
         with self.assertRaises(AssertionError):
@@ -206,7 +206,7 @@ class AdminVerifierTests(unittest.TestCase):
     def test_server_diff_expected_from_original_native_fields(self):
         rows = public_rows(snapshot())
         lines = DRIVER.diff_lines(rows, DRIVER.planned_changes(rows, IDS))
-        self.assertEqual(lines, ['Бюджет USD: 20 → 0.4', 'Бюджет USD: 20 → 40'])
+        self.assertEqual(lines, ['Бюджет USD: 20 → 0.7', 'Бюджет USD: 20 → 40'])
 
     def test_editor_belongs_to_completed_correlated_native_tool_result(self):
         html = '<main data-budget-editor="v1">Actual native editor</main>'

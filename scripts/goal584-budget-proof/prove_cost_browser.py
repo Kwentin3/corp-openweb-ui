@@ -48,16 +48,6 @@ class CostFixture(Fixture):
                 "Native cost fixture phase failed: " + phase)
         return receipt
 
-    def provider_control(self, control):
-        script = ('import urllib.request; request=urllib.request.Request('
-            '"http://127.0.0.1:8000/__proof/control", data=' + repr(json.dumps(control).encode()) +
-            ', headers={"Content-Type":"application/json"}); '
-            'print(urllib.request.urlopen(request,timeout=3).read().decode())')
-        result = subprocess.run(self.command + ["exec", "-T", "provider", "python", "-c", script],
-                                capture_output=True, text=True, timeout=15)
-        require(result.returncode == 0, "Known0 provider control failed")
-        return json.loads(result.stdout)
-
     def context(self):
         # The native owner returns an empty observation before its first call;
         # read under its lock rather than creating/resetting a capture file.

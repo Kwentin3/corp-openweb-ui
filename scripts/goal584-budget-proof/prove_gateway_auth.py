@@ -569,13 +569,13 @@ async def file_service(args, state, gateway, receipt):
             from provenance import (encode_api_call, decode_api_call, validate_persisted_api_scope,
                 encode_call, decode_call, validate_persisted_scope)
             from litellm_auth import TASK_HEADER, USER_ROLE_HEADER
-            from litellm.responses.utils import ResponsesAPIRequestUtils
             employee_user, employee_keys = snapshot(actor, employee)
             require(all(value["max_budget"] is None for value in employee_keys.values())
                     and employee_user["max_budget"] == 2, "native_personal_null_key_caps")
             expected = {}
             results = []
             for kind, alias in (("api",aliases[0]),("personal",aliases[0]),("worker",MODELS[0])):
+                receipt["personal_route_in_progress"] = kind
                 responses = kind != "worker"
                 route = "/v1/responses" if responses else "/v1/chat/completions"
                 wire = wires[0] if responses else "goal584-fake-a"
@@ -612,14 +612,27 @@ async def file_service(args, state, gateway, receipt):
                             and usage.get("output_tokens_details",{}).get("reasoning_tokens") == 2,
                             "native_personal_responses_detailed_usage")
                 physical = (await provider())["requests"]
-                provider_id = (ResponsesAPIRequestUtils._decode_responses_api_response_id(result["id"])["response_id"]
-                               if responses else result["id"])
-                require(len(physical) == len(before)+1 and physical[:-1] == before
-                    and physical[-1].get("route","/v1/chat/completions") == route and physical[-1].get("id") == provider_id
-                    and physical[-1].get("body",{}).get("model") == wire
-                    and PROVENANCE_FIELD not in json.dumps(physical[-1]["body"])
-                    and (physical[-1]["body"].get("input") == "Hi" if responses
-                         else physical[-1]["body"].get("messages") == body["messages"]),
+                require(len(physical) == len(before)+1 and physical[:-1] == before,
+                        "native_personal_serial_provider_dispatch")
+                record = physical[-1]
+                provider_id = record.get("id")
+                # Native ResponsesIDSecurity owns an opaque advertised response
+                # ID. As in the existing pricing-usage proof, bind the one serial
+                # physical record to its own raw response and its client ID to
+                # the native SpendLogs row below. ChatCompletion IDs are direct.
+                if responses:
+                    require(isinstance(provider_id,str) and provider_id.startswith("resp_goal584_")
+                            and isinstance(result.get("id"),str) and result["id"].startswith("resp_")
+                            and (record.get("response") or {}).get("id")==provider_id,
+                            "native_personal_responses_id_boundary")
+                else:
+                    require(isinstance(provider_id,str) and provider_id==result.get("id")
+                            and provider_id.startswith("chatcmpl-goal584-"), "native_personal_cc_id_boundary")
+                require(record.get("route","/v1/chat/completions") == route
+                    and record.get("body",{}).get("model") == wire
+                    and PROVENANCE_FIELD not in json.dumps(record["body"])
+                    and (record["body"].get("input") == "Hi" if responses
+                         else record["body"].get("messages") == body["messages"]),
                     "native_personal_physical_route_or_context")
                 key_hash = next(m.key_hash for m in employee.models if m.model == alias)
                 require(result["id"] not in expected, "native_personal_duplicate_response")
@@ -661,6 +674,7 @@ async def file_service(args, state, gateway, receipt):
             # decision and no synthetic provider observation may be added.
             from prove_native_budgets import expected_budget_message
             before = await provider()
+            receipt["personal_route_in_progress"] = "zero_user_budget"
             try:
                 await admin.set_user_cap(actor, Decimal(0))
                 op = str(uuid4())
@@ -705,6 +719,7 @@ async def file_service(args, state, gateway, receipt):
                     require(validate_persisted_api_scope(scope)["operation_id"]==op
                             and scope["user_id"]==actor and scope["model"]==aliases[0],
                             "native_personal_zero_denial_audit_scope")
+            receipt.pop("personal_route_in_progress")
             return {"calls":results,"physical_provider_calls":len(expected),"native_user_spend_usd":str(observed.spend),
                     "user_zero_denied_without_dispatch":True,"user_cap_restored":True}
 
