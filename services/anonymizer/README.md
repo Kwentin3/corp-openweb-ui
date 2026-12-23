@@ -14,13 +14,13 @@ is cached. The [CPU report](../../docs/reports/2026-12-15/GOAL623_CPU_PDF_NATIVE
 records measurements of the previous fragment-cache candidate; those speedups
 do not qualify this source.
 
-The current opt-in SM candidate uses the existing
-`requirements-spacy-candidate.txt`, `ANONYMIZER_NER_BACKEND=spacy`,
-`ANONYMIZER_SPACY_MODEL=ru_core_news_sm` and the existing model directory.
-`app.create_app` uses one native Registry. With actual primary NLP artifacts,
-spaCy owns organization NER; Slovnet retains person/full-name and location
-detection. Native NoOp artifacts for isolated JSON keys retain full Slovnet
-detection. RF/field/address recognizers keep their existing owners. Source-local potential-name
+The opt-in primary NLP candidate uses `requirements-rubert-candidate.txt`,
+`ANONYMIZER_NER_BACKEND=spacy`, `ANONYMIZER_SPACY_MODEL=ru_core_news_sm` and
+the local model directory. One Registry uses ruBERT-tiny2 INT8 on ONNX Runtime
+CPU as the sole neural PERSON source for ordinary text, in the existing
+SlovnetRecognizer with native Natasha name grammars. spaCy retains its NLP
+artifacts and organization/location recognition. Slovnet retains location
+and all of its native NoOp behavior for isolated JSON keys. RF/field/address recognizers keep their existing owners. Source-local potential-name
 masks use complete actual legal/quoted ORG anchors, exact case/whole words and
 stock literal recognition; they do not resolve participant identity. Only actual
 masked literals enter the existing gateway Session. The default remains Slovnet.
@@ -220,12 +220,13 @@ small second candidate; it does not establish a general corpus score.
 
 The default remains `ANONYMIZER_NER_BACKEND=slovnet`. Setting it explicitly to
 `spacy` selects `create_spacy_analyzer(existing_model_dir, "ru_core_news_sm")`.
-The current source candidate retains Slovnet alongside the native `SpacyNlpEngine`
-and `SpacyRecognizer` in one Presidio Registry, with the same RF/contact and
-source-field owners. Organization output belongs to the primary NLP engine when
-its artifacts contain tokens; isolated native NoOp key artifacts retain full
-Slovnet output. The default legacy backend is unchanged. Earlier measurements
-below describe their explicitly named historical compositions.
+The selected composition requires the local, verified ruBERT-tiny2 INT8 model
+pack. The existing SlovnetRecognizer owns its native CPU PERSON inference and
+Natasha grammar. spaCy supplies the remaining NLP artifacts, ORG/LOC; Slovnet
+continues LOC and the original isolated native NoOp key behavior. RF/contact
+and source-field owners remain in the same Registry. The default legacy
+Slovnet backend remains available. Earlier measurements refer to the
+historical compositions in their reports.
 
 The candidate uses the official MIT CPU model
 [`ru_core_news_sm` 3.8.0](https://github.com/explosion/spacy-models/releases/tag/ru_core_news_sm-3.8.0),
@@ -242,14 +243,33 @@ Preserve the resolved installation report with deployment evidence.
 
 ```bash
 .venv/bin/python -m pip install --only-binary=:all: --report spacy-install-report.json \
-  -r requirements-spacy-candidate.txt
+  -r requirements-rubert-candidate.txt
+# Prepare the approved upstream archive in a fresh staging directory.
+curl --fail --location --silent --show-error \
+  https://github.com/argmaster-dev/docx-anonymizer/releases/download/v0.5.2/docx-anonymizer-ner-rubert-tiny2-ner-ruen-1.2.1.zip \
+  --output rubert-tiny2-ner-ruen-1.2.1.zip
+printf '%s\n' 'c684d60f2645b35f1bf0cad718f32b160ca52dd443975828ed48879928603f04  rubert-tiny2-ner-ruen-1.2.1.zip' | sha256sum -c
+python -m zipfile -e rubert-tiny2-ner-ruen-1.2.1.zip models/rubert-tiny2-ner-ruen-1.2.1
 export ANONYMIZER_NER_BACKEND=spacy
 # Start the same bounded Gunicorn command and use the same API tests/evaluator.
 ```
 
-The factory refuses a missing/different installed checkpoint before creating
-the native engine, preventing its implicit download path. The API, source
-offsets and evaluator ownership stay unchanged. The combined candidate was
+The model directory must contain the complete named pack alongside the
+existing Slovnet/Navec files, with the upstream LICENSE and NOTICE. The
+factory verifies the exact SHA-256 of pack.json
+(`0d710abfa9509ee679141d8fa18e75db44a826ad9d876ed83021687e4253bbf1`)
+and every file named by that immutable manifest before loading the CPU
+session. Start-up fails if the checkpoint or pack is missing or differs.
+No model is downloaded at runtime. The API, source offsets and evaluator
+ownership stay unchanged.
+
+The reused Python runtime is attributed in `rubert_person.py` with the
+[upstream source](https://github.com/argmaster-dev/docx-anonymizer/tree/ef81e14bccf8aea13a95639579546ee012030316/tools/ner-train)
+and Apache-2.0 license. The model archive is distributed by its authors under
+the licenses declared in its manifest (Apache-2.0 AND MIT); its own NOTICE
+identifies datasets with no explicit text license and states the model is
+used at the user's risk. Keep that upstream notice alongside the weights.
+Model weights are provisioned from that release, never committed to this repo. The combined candidate was
 measured with a 2 GiB worker cap; deployment capacity and API latency still
 require qualification. Preserve the native service limits until that decision.
 

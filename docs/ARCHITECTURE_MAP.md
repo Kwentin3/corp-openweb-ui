@@ -273,8 +273,11 @@ flowchart LR
 Измерения и непринятые границы: [отчёт этапа 1](reports/2026-12-02/DATA_ANONYMIZATION_STAGE1.report.md).
 Кандидат SM использует тот же `/analyze`: native guardrail/DetectorClient передают
 структурный `source_kind=json_key`, а detector применяет штатные NoOp-артефакты
-только к изолированным ключам. Одна Registry сохраняет Slovnet/FIO/RF/field/address
-и spaCy SM; локальные повторы компании дают буквальные privacy-маски без объединения
+только к изолированным ключам. В обычном тексте один нейросетевой PERSON —
+ruBERT-tiny2 INT8 на ONNX Runtime CPU внутри существующего SlovnetRecognizer;
+нативная грамматика Natasha, spaCy SM для NLP/ORG/LOC и RF/field/address
+сохраняются. NoOp-ключи сохраняют исходный путь Slovnet; локальные повторы
+компании дают буквальные privacy-маски без объединения
 участников. Исторический development seen-v3: 134/134, отрицательные 0/67,
 extra 0,73455%; это не текущая приёмка. Последний независимый v11 — FAIL:
 реквизиты 49/53, identity 53/53, extra 1,63%. После ограниченной доработки тот же

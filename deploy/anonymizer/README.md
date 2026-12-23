@@ -40,15 +40,16 @@ random detector token (at least 32 printable ASCII characters), the selected
 the service README. systemd reads it before changing to the unprivileged UID.
 No real value belongs in this repository.
 
-The opt-in SM source candidate uses the existing
-`services/anonymizer/requirements-spacy-candidate.txt` and additionally selects
+The opt-in ruBERT/SM source candidate uses
+`services/anonymizer/requirements-rubert-candidate.txt` and selects
 `ANONYMIZER_SPACY_MODEL=ru_core_news_sm` with `ANONYMIZER_NER_BACKEND=spacy`.
-The model directory still supplies the retained Slovnet/Navec assets; no startup
-download or installer is added. Its matching gateway sends structural key origin
+Alongside the retained Slovnet/Navec assets, stage the exact verified release
+pack in the existing model directory as documented in the service README.
+Startup verifies its immutable manifest and files, then loads ONNX Runtime CPU.
+Retain the prior source and environment selectors for rollback; no startup
+download or new installer is added. Its matching gateway sends structural key origin
 through the existing `/analyze` contract, so both source selections must change
-together. Exact package/asset pins, source factory, bounded development result
-and remaining acceptance are in the
-[candidate report](../../docs/reports/2026-12-05/GOAL623_SM_NATIVE_QUALITY_CANDIDATE.md).
+together. The [service README](../../services/anonymizer/README.md) describes the current package and asset pins. See [#623](https://github.com/Kwentin3/corp-openweb-ui/issues/623) for current validation and remaining acceptance, and the [historical SM candidate report](../../docs/reports/2026-12-05/GOAL623_SM_NATIVE_QUALITY_CANDIDATE.md) for the earlier composition.
 The selected SM838 environment was exercised in the bounded two-worker trial
 below. This documentation does not change deployed environment/source selectors
 or establish complete recognition-quality or user-workflow acceptance.

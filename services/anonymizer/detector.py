@@ -12,6 +12,8 @@ from presidio_analyzer.predefined_recognizers import CreditCardRecognizer, Email
 from presidio_ru_recognizers import register_all_ru_recognizers
 from slovnet import NER
 
+from rubert_person import RubertPersonProvider
+
 from field_context import (
     SignedFieldRecognizer, SourceFieldContextEnhancer, configure_public_business_spans,
 )
@@ -22,10 +24,11 @@ class SlovnetRecognizer(EntityRecognizer):
 
     LABELS = {"PER": "PERSON", "ORG": "ORGANIZATION", "LOC": "LOCATION"}
 
-    def __init__(self, model_dir: Path, morph=None, primary_entities=()):
+    def __init__(self, model_dir: Path, morph=None, primary_entities=(), person_provider=None):
         self.model_dir = model_dir
         self.morph = morph
         self.primary_entities = frozenset(primary_entities)
+        self.person_provider = person_provider
         super().__init__(
             supported_entities=list(self.LABELS.values()), supported_language="ru"
         )
@@ -33,9 +36,9 @@ class SlovnetRecognizer(EntityRecognizer):
     def load(self):
         from natasha import NamesExtractor
         from natasha.extractors import Extractor
-        from natasha.grammars.name import FIRST_MIDDLE_LAST, LAST_FIRST_MIDDLE, Name
+        from natasha.grammars.name import FIRST, LAST, FIRST_MIDDLE_LAST, LAST_FIRST_MIDDLE, Name
         from pymorphy3 import MorphAnalyzer
-        from yargy import or_
+        from yargy import or_, rule
 
         # Ready rule grammar, not another neural model. Use the public supplied
         # morphology seam; Yargy owns Python compatibility, no monkeypatch here.
@@ -49,6 +52,12 @@ class SlovnetRecognizer(EntityRecognizer):
         # Public tokenizer configuration preserves untouched source coordinates
         # while allowing a wrapped full name. Blank paragraphs remain separate.
         self.full_names.parser.tokenizer.remove_types("EOL")
+        if self.person_provider is not None:
+            # Natasha's generic FIRST_LAST uses MAYBE_LAST (capitalized word).
+            # Use its actual first-name and surname predicates in both cases.
+            self.pair_names = Extractor(
+                or_(rule(FIRST, LAST), rule(LAST, FIRST)).interpretation(Name), self.morph
+            )
         self.ner = NER.load(self.model_dir / "slovnet_ner_news_v1.tar", batch_size=1)
         self.ner.navec(
             Navec.load(self.model_dir / "navec_news_v1_1B_250K_300d_100q.tar")
@@ -60,10 +69,13 @@ class SlovnetRecognizer(EntityRecognizer):
         # Native NoOp artifacts for isolated JSON keys have no primary NLP
         # tokens. Retain full legacy detection there; only actual primary NLP
         # artifacts activate the configured supplemental entity ownership.
-        if nlp_artifacts is not None and nlp_artifacts.tokens:
+        primary = nlp_artifacts is not None and bool(nlp_artifacts.tokens)
+        if primary:
             entities.difference_update(self.primary_entities)
         if not entities or not text.strip():
             return []
+        use_person_provider = primary and self.person_provider is not None and "PERSON" in entities
+        native_entities = entities - {"PERSON"} if use_person_provider else entities
         results = [
             RecognizerResult(
                 entity_type=self.LABELS[span.type],
@@ -72,13 +84,41 @@ class SlovnetRecognizer(EntityRecognizer):
                 # The upstream decoded-span API exposes no span probability.
                 score=0.85,
             )
-            for span in self.ner(text).spans
-            if self.LABELS.get(span.type) in entities
+            for span in (self.ner(text).spans if native_entities else ())
+            if self.LABELS.get(span.type) in native_entities
         ]
+        if use_person_provider:
+            starts = {token.idx: token for token in nlp_artifacts.tokens}
+            ends = {token.idx + len(token): token for token in nlp_artifacts.tokens}
+            pairs = []
+            for match in self.pair_names(text):
+                first = starts.get(match.start)
+                last = ends.get(match.stop)
+                # Two native name predicates can still parse common words.
+                # Require independently observed proper-noun boundaries.
+                if (match.fact.first and match.fact.last and first is not None and last is not None
+                        and first.pos_ == last.pos_ == "PROPN"):
+                    pairs.append((match.start, match.stop))
+            for start, end, score in self.person_provider(text):
+                # An exact two-part fact plus a native finite verb establishes
+                # the leading boundary. Preserve any other NER coverage.
+                for left, right in pairs:
+                    if right != end or not start < left:
+                        continue
+                    prefix = starts.get(start)
+                    if (prefix is not None and prefix.pos_ == "VERB"
+                            and prefix.morph.get("VerbForm") == ["Fin"]
+                            and start + len(prefix) < left
+                            and text[start + len(prefix):left].isspace()):
+                        start = left
+                        break
+                results.append(RecognizerResult("PERSON", start, end, score))
         if "PERSON" in entities:
             people = [r for r in results if r.entity_type == "PERSON"]
+            if use_person_provider:
+                results.extend(RecognizerResult("PERSON", start, end, 0.85) for start, end in pairs)
             # A complete three-part native fact is sufficient on its own.
-            # Two/one-part ambiguous grammar parses remain the NER's decision.
+            # Unconfirmed one/two-part grammar parses remain the NER's decision.
             # Keep source offsets and the native grammar's field boundaries.
             results.extend(
                 RecognizerResult("PERSON", match.start, match.stop, 0.85)
@@ -185,31 +225,25 @@ def create_analyzer(model_dir: Path) -> AnalyzerEngine:
     )
 
 
-def create_spacy_analyzer(model_dir: Path | None = None, pinned_model: str = "ru_core_news_sm") -> AnalyzerEngine:
-    """Native candidate; optionally retain the existing Slovnet recognizer/rules."""
+def create_spacy_analyzer(model_dir: Path, pinned_model: str = "ru_core_news_sm") -> AnalyzerEngine:
+    """One neural PERSON owner, with the existing primary NLP and RF registry."""
     # Fail before native engine creation if the pinned model is missing. Native
     # SpacyNlpEngine otherwise attempts an automatic model download.
     if pinned_model not in {"ru_core_news_sm"}:
         raise ValueError("Unsupported spaCy candidate model")
     if version(pinned_model) != "3.8.0":
         raise ValueError(f"The spaCy candidate requires {pinned_model}==3.8.0")
-    morph = None
-    if model_dir is not None:
-        from pymorphy3 import MorphAnalyzer
+    from pymorphy3 import MorphAnalyzer
 
-        morph = MorphAnalyzer()
+    morph = MorphAnalyzer()
     registry = create_registry(morph)
-    if model_dir is not None:
-        # spaCy owns organization NER in this composition. Retain the existing
-        # supplemental person/full-name and location recognizer without a
-        # second competing organization output or score-based arbitration.
-        registry.add_recognizer(SlovnetRecognizer(
-            model_dir, morph, primary_entities=["ORGANIZATION"]
-        ))
+    registry.add_recognizer(SlovnetRecognizer(
+        model_dir, morph, primary_entities=["ORGANIZATION"], person_provider=RubertPersonProvider(model_dir)
+    ))
     registry.add_recognizer(
         SpacyRecognizer(
             supported_language="ru",
-            supported_entities=["PERSON", "ORGANIZATION", "LOCATION"],
+            supported_entities=["ORGANIZATION", "LOCATION"],
         )
     )
     analyzer = AnalyzerEngine(

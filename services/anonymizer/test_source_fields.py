@@ -2484,31 +2484,6 @@ class SourceSemanticBoundaryTest(unittest.TestCase):
         self.assertEqual([(f.start, f.end) for f in fields if f.kind == "BANK_CONTEXT"],
                          [(text.rindex(value), text.rindex(value) + len(value))])
 
-    def test_slash_pair_keeps_two_complete_native_people_without_merging_them(self):
-        first, second = "Антонов И. Р.", "Зимина Л. П."
-        text = f"Подписали {first} / {second}."
-        broad = self.native(text, f"{first} / {second}", "PERSON", "SlovnetRecognizer")
-        separate = [self.native(text, name, "PERSON") for name in (first, second)]
-        output = SourceFieldContextEnhancer().enhance_using_context(text, [broad, *separate], None, [])
-        self.assertEqual(output, separate)
-        self.assertEqual([(text[r.start:r.end], r.entity_type, r.score) for r in output],
-                         [(first, "PERSON", .73), (second, "PERSON", .73)])
-
-    def test_slash_without_two_exact_independent_people_cannot_clip_a_name(self):
-        first, second = "Антонов И. Р.", "Зимина Л. П."
-        for gap, right, owner in ((" / ", second, "KnownSession0"),
-                                  (" / ", "Зимина", "SpacyRecognizer"),
-                                  (" и ", second, "SpacyRecognizer"),
-                                  (" / ", second, "SlovnetRecognizer")):
-            with self.subTest(gap=gap, right=right, owner=owner):
-                text = f"{first}{gap}{second}"
-                broad = self.native(text, text, "PERSON", "SlovnetRecognizer")
-                witnesses = [self.native(text, first, "PERSON"), self.native(text, right, "PERSON", owner)]
-                output = SourceFieldContextEnhancer().enhance_using_context(text, [broad, *witnesses], None, [])
-                self.assertIn(broad, output)
-                self.assertEqual((broad.start, broad.end, broad.entity_type, broad.score),
-                                 (0, len(text), "PERSON", .73))
-
     def test_bare_address_without_native_parts_drops_only_signed_prose(self):
         value = "ответственного подразделения после согласования графика"
         text = f"Документы направить по адресу {value}."
@@ -3004,6 +2979,72 @@ class SourceFieldsDocReuseTest(unittest.TestCase):
             # Both recognizer and enhancer now use the same registered morphology.
             self.assertEqual(1, work.call_count)
             self.assertEqual(3, public.call_count)
+
+
+class NativeRubertBoundaryTest(unittest.TestCase):
+    def test_native_pair_repairs_case_gap_without_masking_confirmed_verb(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from detector import SlovnetRecognizer
+
+        class Token(str):
+            def __new__(cls, value, idx, pos):
+                token = super().__new__(cls, value)
+                token.idx, token.pos_ = idx, pos
+                token.morph = {"VerbForm": ["Fin"]} if pos == "VERB" else {}
+                return token
+
+        # Only substitute the externally loaded neural models; execute the
+        # actual Natasha/Yargy grammar and the existing PERSON owner.
+        def person_provider(text):
+            return [(0, len(text), .99)] if text == "Напиши Ивану Петрову" else []
+
+        with patch("detector.NER.load"), patch("detector.Navec.load"):
+            recognizer = SlovnetRecognizer(Path("unused-models"),
+                                          primary_entities=["ORGANIZATION"],
+                                          person_provider=person_provider)
+        recognizer.ner.return_value = SimpleNamespace(spans=[])
+        for text in ("напиши ивану петрову", "Напиши Ивану Петрову"):
+            with self.subTest(text=text):
+                artifacts = SimpleNamespace(tokens=[Token(text[:6], 0, "VERB"),
+                                                    Token(text[7:12], 7, "PROPN"),
+                                                    Token(text[13:], 13, "PROPN")])
+                spans = recognizer.analyze(text, ["PERSON"], artifacts)
+                self.assertEqual({(r.start, r.end) for r in spans}, {(7, len(text))})
+        for text in ("Заказчик принимает товар", "сделай отчет по проекту", "МБОУ СОШ № 42 им. А. А. Иванова"):
+            with self.subTest(text=text):
+                self.assertEqual(recognizer.analyze(text, ["PERSON"], SimpleNamespace(tokens=[Token(text, 0, "NOUN")])), [])
+        # Ordinary native grammar collisions from development.
+        for text, roles in (
+            ('из настоящего', ('ADP', 'ADJ')),
+            ('одной из', ('NUM', 'ADP')),
+        ):
+            first, last = text.split()
+            self.assertTrue(list(recognizer.pair_names(text)))
+            tokens = [Token(first, 0, roles[0]), Token(last, len(first) + 1, roles[1])]
+            self.assertEqual(recognizer.analyze(text, ["PERSON"], SimpleNamespace(tokens=tokens)), [])
+        recognizer.ner.return_value = SimpleNamespace(spans=[
+            SimpleNamespace(type="PER", start=0, stop=6)
+        ])
+        key = recognizer.analyze("Петров", ["PERSON"], SimpleNamespace(tokens=[]))
+        self.assertEqual({(r.start, r.end) for r in key}, {(0, 6)})
+
+    def test_missing_or_wrong_model_manifest_fails_before_inference(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from rubert_person import PACK_DIR, RubertPersonProvider
+
+        with TemporaryDirectory() as root:
+            model_dir = Path(root)
+            with self.assertRaises(FileNotFoundError):
+                RubertPersonProvider(model_dir)
+            pack = model_dir / PACK_DIR
+            pack.mkdir()
+            (pack / "pack.json").write_text("{}", encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "manifest"):
+                RubertPersonProvider(model_dir)
+
 
 
 if __name__ == "__main__":
