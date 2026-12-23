@@ -986,7 +986,8 @@ class CorporateAnonymizer(CustomGuardrail):
             owner = min(accepted, key=lambda span: (-(span[1] - span[0]), -span[3], span[0], span[2]))
             return state.token(text, owner[2], json_type=json_type)
         # A crossing overlap is split at observed boundaries, never fused into
-        # one participant. Every detected codepoint stays covered. Longest span
+        # one participant. Detected name data stays covered; isolated separators stay visible.
+        # Longest span
         # owns a nested region; exact original fragments remain reversible.
         boundaries = sorted({offset for start, end, _, _ in accepted for offset in (start, end)})
         selected = []
@@ -1000,7 +1001,12 @@ class CorporateAnonymizer(CustomGuardrail):
             else:
                 selected.append((start, end, owner[2], owner))
         for start, end, entity_type, _ in reversed(selected):
-            text = text[:start] + state.token(text[start:end], entity_type) + text[end:]
+            value = text[start:end]
+            # Overlap boundaries can isolate punctuation or spacing from a
+            # PERSON span. Only a meaningful fragment may become a known name.
+            if entity_type in {"PERSON", "PER"} and not any(c.isalnum() for c in value):
+                continue
+            text = text[:start] + state.token(value, entity_type) + text[end:]
         return text
 
     async def _mask_many(self, texts, state, *, protocol=(), contexts=None, source_kinds=None, numeric_types=None):

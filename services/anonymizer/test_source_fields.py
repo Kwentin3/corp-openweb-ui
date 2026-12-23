@@ -86,7 +86,7 @@ class SourceFieldTest(unittest.TestCase):
         spec.loader.exec_module(module)
         return module.Session(b"source-field-regression-secret-32-bytes", "actor", "context")
 
-    def actual_mask(self, text, results):
+    def actual_mask(self, text, results, session=None):
         import ast
         import math
         from pathlib import Path
@@ -97,7 +97,7 @@ class SourceFieldTest(unittest.TestCase):
         method = next(node for node in owner.body if isinstance(node, ast.FunctionDef) and node.name == "_mask_spans")
         namespace = {"math": math}
         exec(compile(ast.Module(body=[method], type_ignores=[]), str(source), "exec"), namespace)
-        session = self.actual_session()
+        session = session if session is not None else self.actual_session()
         spans = [dict(start=r.start, end=r.end, entity_type=r.entity_type, score=r.score) for r in results]
         masked = namespace["_mask_spans"](None, text, spans, session)
         self.assertEqual(session.restore(masked), text)
@@ -1754,6 +1754,34 @@ class SourceFieldTest(unittest.TestCase):
             text, [broad, *self.native_name_results(text)], None, recognizers)
         self.assertIn(broad, output)
         self.assertEqual((broad.start, broad.end), (0, len(signatures)))
+
+    def test_name_fragment_separators_never_become_known_literals(self):
+        from field_context import known_value_recognizer
+
+        first, person = "Серов Виктор Семёнович", "Романова Мария Никитична"
+        for separator in (".", " ", "\n", ". \n"):
+            with self.subTest(separator=separator):
+                signatures = f"{first}\nМ.П\nИП {person}{separator}"
+                text = signatures + "\nУсловия согласованы."
+                broad = self.native_result(text, signatures, "PERSON")
+                declared = self.native_result(text, person, "PERSON", "EntrepreneurPerson", .8)
+                output = SourceFieldContextEnhancer().enhance_using_context(
+                    text, [broad, declared, *self.native_name_results(text)], None, [self.native_name_grammar()])
+                session = self.actual_session()
+                masked = self.actual_mask(text, output, session)
+                marker = session.token(person, "PERSON")
+                self.assertIn(marker + separator, masked)
+                self.assertTrue(all(any(c.isalnum() for c in value) for value in session.values.values()))
+                self.assertEqual(session.restore(masked), text)
+
+                following = f"Дата 15.01.2027. \nПолучатель {person}."
+                known = [known_value_recognizer(p["supported_entity"], p["deny_list"], name=f"KnownSession{i}")
+                         for i, p in enumerate(session.known_recognizers([following]))]
+                results = self.analyzer.analyze(following, "ru", ad_hoc_recognizers=known)
+                masked = self.actual_mask(following, results, session)
+                masked = session.mask_known(masked, local_markers=True)
+                self.assertEqual(masked, f"Дата 15.01.2027. \nПолучатель {marker}.")
+                self.assertEqual(session.restore(masked), following)
 
     def test_public_role_fused_with_surname_requires_a_separate_complete_native_person(self):
         import spacy
