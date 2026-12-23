@@ -1195,6 +1195,31 @@ class SourceFieldTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertFalse(any(r.entity_type in {"BANK_ACCOUNT_RF", "PASSPORT_RF"} for r in self.analyze(text)))
 
+    def test_validated_registration_id_ends_before_its_dated_annotation(self):
+        from presidio_ru_recognizers.checksums import ogrnip
+
+        ip = next(f"32799123456789{d}" for d in range(10) if ogrnip(f"32799123456789{d}"))
+        company = next(f"127991234567{d}" for d in range(10) if ogrn(f"127991234567{d}"))
+        for label, number, date in (("ОГРНИП", ip, "02.03.2024г"),
+                                    ("ОГРН", ip, "12Л3.2024г"),
+                                    ("ОГРН ИП", company, "01.04.2024г")):
+            with self.subTest(label=label, date=date):
+                text = f"{label} № {number} от {date}."
+                results = self.analyze(text)
+                start, end = text.index(number), text.index(number) + len(number)
+                self.assertTrue(any((r.start, r.end) == (start, end) for r in results))
+                masked = self.actual_mask(text, results)
+                self.assertNotIn(number, masked)
+                self.assertIn(f"от {date}", masked)
+        value = f"{ip} от 123456789012-2024"
+        self.assert_span(f"ОГРНИП № {value}.", "OGRNIP", value)
+        invalid = next(f"32799123456789{d}" for d in range(10) if not ogrnip(f"32799123456789{d}"))
+        value = f"{invalid} от 12Л3.2024г"
+        text = "ОГРНИП № " + value + "."
+        self.assert_span(text, "OGRNIP", value)
+        known = self.native_result(text, value, "OGRNIP", "KnownSession0", 1.0)
+        self.assertIn(known, SourceFieldContextEnhancer().enhance_using_context(text, [known], None, []))
+
     def test_inline_sensitive_dash_keeps_account_scope_local(self):
         ordinary, private = "40702810654321098765", "40817 810 2 ОООО 00421"
         for label in ("расчётный счёт получателя", "р / c"):
@@ -1700,6 +1725,35 @@ class SourceFieldTest(unittest.TestCase):
                 raw = self.native_result(text, text, "PERSON", "SpacyRecognizer")
                 SourceFieldContextEnhancer().enhance_using_context(text, [raw, *self.native_name_results(text)], self.native_sentence_artifacts(text), [self.native_name_grammar()])
                 self.assertEqual((raw.start, raw.end, raw.entity_type, raw.score), (0, len(text), "PERSON", .73))
+
+    def test_explicit_complete_person_keeps_its_exact_marker_and_residual_coverage(self):
+        first, second = "Серов Виктор Семёнович", "Романова Мария Никитична"
+        known_name = "Лебедева Анна Петровна"
+        signatures = f"{first}\nМ.П\nИП {second}\nМ.П"
+        text = signatures + f"\nОтдельное имя: {known_name}."
+        broad = self.native_result(text, signatures, "PERSON")
+        crossing = self.native_result(text, "Мария Никитична\nМ.П", "PERSON", "SpacyRecognizer")
+        declared = self.native_result(text, second, "PERSON", "EntrepreneurPerson", .8)
+        known = self.native_result(text, known_name, "PER", "KnownSession0", 1.0)
+        recognizers = [self.native_name_grammar()]
+        witnesses = self.native_name_results(text)
+        raw = [broad, crossing, declared, known, *witnesses]
+        coverage = {i for result in raw for i in range(result.start, result.end)}
+        output = SourceFieldContextEnhancer().enhance_using_context(text, raw, None, recognizers)
+        self.assertEqual({i for result in output for i in range(result.start, result.end)}, coverage)
+        self.assertIn(known, output)
+        self.assertIn(declared, output)
+        self.assertFalse(any(r.start < declared.start < r.end or r.start < declared.end < r.end for r in output))
+        masked = self.actual_mask(text, output)
+        session = self.actual_session()
+        self.assertIn(session.token(second, "PERSON"), masked)
+        self.assertIn(session.token(known_name, "PER"), masked)
+        # A nested native name alone does not establish a distinct source field.
+        broad = self.native_result(text, signatures, "PERSON")
+        output = SourceFieldContextEnhancer().enhance_using_context(
+            text, [broad, *self.native_name_results(text)], None, recognizers)
+        self.assertIn(broad, output)
+        self.assertEqual((broad.start, broad.end), (0, len(signatures)))
 
     def test_public_role_fused_with_surname_requires_a_separate_complete_native_person(self):
         import spacy
@@ -2718,6 +2772,23 @@ class PublicBusinessSpansTest(unittest.TestCase):
         self.assertNotIn(first, output)
         self.assertNotIn(second, output)
         self.assertIn(person, output)
+
+    def test_quoted_role_alias_across_lines_uses_existing_public_context(self):
+        for declaration in ('в дальнейшем\n«Поставщик»', 'далее — "Поставщик"'):
+            with self.subTest(declaration=declaration):
+                text = f"Сторона, {declaration}, принимает оплату. Документы переданы Поставщику. Громов Виктор Леонидович подтвердил получение."
+                role = self.native(text, "Поставщик")
+                use = self.native(text, "Поставщику")
+                person = self.native(text, "Громов Виктор Леонидович")
+                output = self.enhance(text, [role, use, person])
+                self.assertNotIn(role, output)
+                self.assertNotIn(use, output)
+                self.assertIn(person, output)
+                known = self.native(text, "Поставщик", owner="KnownSession0")
+                self.assertIn(known, self.enhance(text, [known]))
+        text = 'Сторона, далее «Поставщик", принимает оплату. Документы переданы Поставщику.'
+        use = self.native(text, "Поставщику")
+        self.assertIn(use, self.enhance(text, [use]))
 
     def test_transfer_clause_public_bounds_cover_only_party_tokens(self):
         text = "Поставщик передаёт документы Громову Виктору Леонидовичу Покупателю."

@@ -5,6 +5,7 @@ layout recovery or participant identity inference. A decoded JSON leaf has only
 its own field context; document-derived candidates never cross source items.
 """
 
+from copy import copy
 from dataclasses import dataclass
 import csv
 import re
@@ -14,8 +15,8 @@ from razdel import sentenize, tokenize
 from presidio_analyzer import EntityRecognizer, Pattern, PatternRecognizer, RecognizerResult
 from presidio_analyzer.context_aware_enhancers import ContextAwareEnhancer
 from presidio_analyzer.predefined_recognizers import PhoneRecognizer
-from presidio_ru_recognizers import inn10
-from presidio_ru_recognizers.checksums import ogrn
+from presidio_ru_recognizers import OgrnRecognizer, OgrnipRecognizer, inn10
+from presidio_ru_recognizers.checksums import ogrn, ogrnip
 
 
 ORG = r"(?:организация|компания|поставщик|покупатель|заказчик|банк|клиент|подрядчик|исполнитель|продавец|плательщик|отправитель|получатель|перевозчик)(?:[ \t]+(?:покупателя|поставщика|получателя|отправителя))?"
@@ -137,6 +138,17 @@ def configure_public_business_spans(nlp):
         {"label": "PARTY_TRANSFER", "pattern": [role, {"LOWER": {"REGEX": r"^(?:переда|направля|предоставля|поставля|возвраща)[а-яё]+$"}}, {"IS_ALPHA": True, "OP": "+"}, role]},
         {"label": "PARTY_DEFINITION", "pattern": [{"LOWER": {"IN": ["роль", "роли"]}}, {"LOWER": {"IN": ["называется", "называются", "обозначается", "обозначаются", "именуется", "именуются"]}}, role]},
     ])
+    # A quoted contractual role after an explicit alias introducer is a
+    # declaration even when the party's name occupies earlier physical lines.
+    space = {"IS_SPACE": True, "OP": "*"}
+    ruler.add_patterns([
+        {"label": "PARTY_DEFINITION", "pattern": prefix + [
+            space, {"ORTH": {"IN": ["—", "–", "-"]}, "OP": "?"}, space,
+            {"ORTH": opening}, space, role, space, {"ORTH": closing},
+        ]}
+        for prefix in ([{"LOWER": "далее"}], [{"LOWER": "в"}, space, {"LOWER": "дальнейшем"}])
+        for opening, closing in (("«", "»"), ('"', '"'))
+    ])
     # A type/purpose alone is ambiguous. A title additionally needs its printed
     # document number, date or reporting period and the first source position.
     document = [
@@ -188,8 +200,11 @@ def _public_business_fields(text, nlp_artifacts, private_bounds=()):
                 and _starts_field(text, span.start_char, sentenize(text), line_start=False)):
             fields.append(Field("DOCUMENT_HEADER", span.start_char,
                                 span[-2].idx + len(span[-2]), span.start_char))
-        for index in {"PARTY_PREDICATE": (0,), "PARTY_TRANSFER": (0, -1), "PARTY_DEFINITION": (-1,)}.get(span.label_, ()):
-            token = span[index]
+        if span.label_ == "PARTY_DEFINITION":
+            tokens = [token for token in span if re.fullmatch(PARTY_ROLE, token.text, re.I)]
+        else:
+            tokens = [span[index] for index in {"PARTY_PREDICATE": (0,), "PARTY_TRANSFER": (0, -1)}.get(span.label_, ())]
+        for token in tokens:
             end = token.idx + len(token)
             if span.label_ == "PARTY_DEFINITION":
                 if not any(a < end and token.idx < b for a, b in private_bounds):
@@ -986,6 +1001,40 @@ def _person_sentence_end(text, result, names, observed_people, sentences, nlp_ar
     return result.end
 
 
+def _preserve_declared_people(results, names, observed_people):
+    """Preserve an explicit full name and the residual native PERSON coverage."""
+    complete = set(names) & observed_people
+    anchors = sorted({(r.start, r.end) for r in results if r.entity_type == "PERSON"
+                      and not _known_result(r) and (r.start, r.end) in complete
+                      and (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY)
+                      in {"EntrepreneurPerson", "SignedFieldRecognizer"}})
+    if not anchors or any(end > next_start for (_, end), (next_start, _) in zip(anchors, anchors[1:])):
+        return results
+    separated = []
+    for result in results:
+        owner = (result.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY)
+        if (result.entity_type != "PERSON" or (result.start, result.end) in anchors
+                or _known_result(result) or owner not in {"SpacyRecognizer", "SlovnetRecognizer"}):
+            separated.append(result)
+            continue
+        start = result.start
+        for left, right in anchors:
+            if right <= start:
+                continue
+            if left >= result.end:
+                break
+            if start < left:
+                fragment = copy(result)
+                fragment.start, fragment.end = start, left
+                separated.append(fragment)
+            start = right
+        if start < result.end:
+            fragment = result if start == result.start else copy(result)
+            fragment.start = start
+            separated.append(fragment)
+    return separated
+
+
 class SignedFieldRecognizer(EntityRecognizer):
     """Complete explicitly typed source values, without identity inference."""
 
@@ -1192,6 +1241,23 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                             break
             if result.entity_type in {"KPP_RU", "BIK_RU"}:
                 continue
+            # A checksum-validated registration number ends before its separate
+            # dated annotation. Require a single date-like token after "от".
+            if owner == "SignedFieldRecognizer" and result.entity_type in {"OGRN", "OGRNIP"}:
+                for candidate in raw_results:
+                    if candidate.start != result.start or candidate.end >= result.end:
+                        continue
+                    if not re.fullmatch(r"(?i)[ \t]+от[ \t]+[0-9]{1,2}(?:[./-][0-9]{1,2}|[0-9A-Za-zА-Яа-яЁё][0-9])[./-][0-9]{4}(?:[ \t]*г\.?)?",
+                                        text[candidate.end:result.end]):
+                        continue
+                    native_owner = (candidate.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY)
+                    number = text[candidate.start:candidate.end]
+                    if ((native_owner == OgrnRecognizer.__name__ and candidate.entity_type == "OGRN"
+                         and re.fullmatch(r"[0-9]{13}", number) and ogrn(number))
+                            or (native_owner == OgrnipRecognizer.__name__ and candidate.entity_type == "OGRNIP"
+                                and re.fullmatch(r"[0-9]{15}", number) and ogrnip(number))):
+                        result.end = candidate.end
+                        break
             # Native checksum validators establish the intrinsic corporate
             # type for clean IDs. A personal declaration still owns its
             # printed value, even when a truncated/OCR value passes a checksum.
@@ -1242,6 +1308,7 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                 continue
             if result.end > result.start:
                 results.append(result)
+        results = _preserve_declared_people(results, names, observed_people)
         # Retain exact occurrences of newly confirmed personal addresses
         # with the same existing literal recognizer used by Session.
         occupied = {(r.start, r.end, r.entity_type) for r in results}
