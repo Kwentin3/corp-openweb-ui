@@ -1179,7 +1179,7 @@ class SourceFieldTest(unittest.TestCase):
             "БИК_123abc", "В протоколе БИК_012345678",
             "БИК_12345-ref", "БИК_012345678-ref", "БИК_1234 5678-ref",
             "БИК_12345.ref", "БИК_12345/ref",
-            f"В заметке л/с {ordinary}", "л/с 12345Б67890_ref", "л/с 12345Б67890-01_ref",
+            "л/с 12345Б67890_ref", "л/с 12345Б67890-01_ref",
         ):
             with self.subTest(text=text):
                 self.assertFalse(any(r.entity_type in {"BANK_ACCOUNT_RF", "BIK_RU"}
@@ -1194,6 +1194,34 @@ class SourceFieldTest(unittest.TestCase):
                      "Код детали: ПАСП0РТ-Г17"):
             with self.subTest(text=text):
                 self.assertFalse(any(r.entity_type in {"BANK_ACCOUNT_RF", "PASSPORT_RF"} for r in self.analyze(text)))
+
+    def test_paired_registration_captions_preserve_distinct_original_values(self):
+        for labels, values in (("ОГРНИП/ИНН", "327991234567890/500100732259"),
+                               ("ИНН / ОГРНИП:", "12О 345 / 32777О000000317")):
+            with self.subTest(labels=labels):
+                text = f"{labels} {values}"
+                expected = {"ИНН": "INN_RU", "ОГРНИП": "OGRNIP"}
+                self.assertEqual({(r.entity_type, text[r.start:r.end]) for r in self.analyze(text)},
+                                 {(expected[label.strip()], value.strip()) for label, value in
+                                  zip(labels.rstrip(":").split("/"), values.split("/"))})
+
+    def test_paired_registration_date_stays_visible_after_inn(self):
+        for date in ("21.02.2025", "21/02/2025"):
+            text = f"ОГРНИП/ИНН: 327991234567890/500100732259 от {date}"
+            self.assertEqual({(r.entity_type, text[r.start:r.end]) for r in self.analyze(text)},
+                             {("OGRNIP", "327991234567890"), ("INN_RU", "500100732259")})
+
+    def test_nearby_director_is_not_a_personal_inn_declaration(self):
+        name = "Иванова Ивана Ивановича"
+        number = "7707083893"
+        text = f"директора {name} ИНН {number}, ОГРН 1027700132195"
+        for owner in ("SlovnetRecognizer", "SpacyRecognizer", "SignedFieldRecognizer"):
+            with self.subTest(owner=owner):
+                raw = [self.native_result(text, name, "PERSON", owner),
+                       self.native_result(text, number, "INN_RU", "InnRecognizer")]
+                output = SourceFieldContextEnhancer().enhance_using_context(
+                    text, raw, None, self.analyzer.registry.recognizers)
+                self.assertEqual(any(r.entity_type == "INN_RU" for r in output), owner == "SignedFieldRecognizer")
 
     def test_validated_registration_id_ends_before_its_dated_annotation(self):
         from presidio_ru_recognizers.checksums import ogrnip
@@ -2710,6 +2738,18 @@ class PublicBusinessSpansTest(unittest.TestCase):
         title = self.native(text, 'А. Б.\nСоколова')
         signer = self.native(text, 'А. Б. Соколова', last=True)
         self.assertEqual(self.enhance(text, [title, signer]), [signer])
+
+    def test_public_headings_do_not_exempt_signers(self):
+        text = ('2. УСЛОВИЯ И СРОКИ ОПЛАТЫ\n'
+                'Исполнитель: ФГАОУ ВО «Институт им. П. А. Орлова»\n'
+                'Юридический адрес: г. Москва, ВН.ТЕР.Г. ГОРОДСКОЙ ОКРУГ СЕВЕРНЫЙ, дом 3\n'
+                'ПЕТРОВ ИВАН\nП. А. Орлова')
+        people = [self.native(text, 'ПЕТРОВ ИВАН'), self.native(text, 'П. А. Орлова', last=True)]
+        guesses = [self.native(text, part) for part in ('УСЛОВИЯ И', 'П. А. Орлова', 'Г. ГОРОДСКОЙ')]
+        from pymorphy3 import MorphAnalyzer
+        output = SourceFieldContextEnhancer().enhance_using_context(
+            text, guesses + people, self.engine.process_text(text, "ru"), [SignedFieldRecognizer(MorphAnalyzer())])
+        self.assertEqual(output, people)
 
     def test_untyped_quotes_and_crossing_person_are_not_public_titles(self):
         text = 'Письмо «Серов Виктор» и АО «Восток» Петров Иван'

@@ -16,7 +16,7 @@ from spacy.lang.lex_attrs import like_url
 from presidio_analyzer import EntityRecognizer, Pattern, PatternRecognizer, RecognizerResult
 from presidio_analyzer.context_aware_enhancers import ContextAwareEnhancer
 from presidio_analyzer.predefined_recognizers import EmailRecognizer, PhoneRecognizer, UrlRecognizer
-from presidio_ru_recognizers import OgrnRecognizer, OgrnipRecognizer, inn10
+from presidio_ru_recognizers import InnRecognizer, OgrnRecognizer, OgrnipRecognizer, inn10
 from presidio_ru_recognizers.checksums import ogrn, ogrnip
 
 
@@ -54,7 +54,13 @@ BANK_ACCOUNT_SHORT = (
 )
 PERSONAL_ACCOUNT_SHORT = rf"{_rf_label('л/с')}(?:[ \t]*ч)?\.?"
 PERSONAL_ACCOUNT_HEADING = rf"(?:{PERSONAL_ACCOUNT_SHORT}|лицевой[ \t]+сч[её]т)"
-PERSONAL_ACCOUNT_END = re.compile(rf"(?i)(?<!\w)(?P<label>{PERSONAL_ACCOUNT_HEADING})[ \t]*$")
+BANK_ACCOUNT_HEADING = (
+    rf"(?:{BANK_ACCOUNT_SHORT}|{PERSONAL_ACCOUNT_HEADING}|(?:номер[ \t]+)?{_rf_label('ЕКС')}"
+    r"|(?:номер[ \t]+)?казначейского[ \t]+сч[её]та"
+    r"|(?:расч[её]тный|корреспондентский|банковский|казначейский)[ \t]+сч[её]т"
+    r"|сч[её]т[ \t]+для[ \t]+перечисления)"
+)
+BANK_ACCOUNT_END = re.compile(rf"(?i)(?<!\w)(?P<label>{BANK_ACCOUNT_HEADING})[ \t]*$")
 PERSONAL_ID_CAPTION = re.compile(
     r"\b(?:физлица|физического[ \t]+лица|ИП|индивидуального[ \t]+предпринимателя|"
     r"гражданина|гражданки|представителя|сотрудника|сотрудницы|личный|персональный)\b", re.I)
@@ -64,7 +70,7 @@ SENSITIVE_TYPES = (
     ("INN_RU", _rf_label("ИНН")), ("KPP_RU", _rf_label("КПП")), ("BIK_RU", _rf_label("БИК")),
     ("OGRNIP", _rf_label("ОГРНИП")), ("OGRN", _rf_label("ОГРН")), ("SNILS", _rf_label("СНИЛС")),
     ("PASSPORT_RF", rf"(?:{_rf_label('паспорт')}(?:а|у|ом|е)?|серия[ \t]+паспорта)"),
-    ("BANK_ACCOUNT_RF", rf"(?:{BANK_ACCOUNT_SHORT}|номер[ \t]+{_rf_label('ЕКС')}|{PERSONAL_ACCOUNT_HEADING}|(?:расч[её]тный|корреспондентский|банковский)[ \t]+сч[её]т|сч[её]т[ \t]+для[ \t]+перечисления)"),
+    ("BANK_ACCOUNT_RF", BANK_ACCOUNT_HEADING),
     ("CREDIT_CARD", r"(?:карта|номер[ \t]+(?:банковской[ \t]+)?карты)"),
     ("PHONE_RF", r"(?:телефон|тел\.)"),
     ("EMAIL_ADDRESS", r"(?:(?:эл\.?[ \t]*)?почта|e-?mail)"),
@@ -79,12 +85,12 @@ COMPANY_SLOT = re.compile(rf'^[ \t]*(?P<label>(?i:{ORG}))[ \t]+(?=[А-ЯЁA-Z]{{
 # proper name. This lists legal forms, never company names or participant roles.
 LEGAL_FORM = r"(?:ООО|АО|ПАО|ОАО|ЗАО)"
 QUOTED_COMPANY = re.compile(rf'(?<!\w){LEGAL_FORM}[ \t]+(?:«(?P<guillemet>[^«»\n]+)»|"(?P<quoted>[^"\n]+)")')
-SENSITIVE_NUMBER = re.compile(rf"(?i)(?<!\w)(?!(?:{PERSONAL_ACCOUNT_SHORT})(?!\w))(?P<label>{SENSITIVE}|{BANK_CONTEXT})[ \t]+(?=[+0-9ОоOoІіIlLЗз])")
+SENSITIVE_NUMBER = re.compile(rf"(?i)(?<!\w)(?P<label>{SENSITIVE}|{BANK_CONTEXT})[ \t]+(?=[+0-9ОоOoІіIlLЗз])")
 # Compact printed fields have a line-start caption and a digit-start value.
 # Do not treat underscores in inline identifiers as general field separators.
 SIGNED_COMPACT_HEADER = re.compile(
     rf"(?i)^[ \t]*(?P<label>{SENSITIVE})"
-    r"(?P<sep>[ \t]*_[ \t]*|[ \t]*\([^\W\d_]+(?:[ \t]+[^\W\d_]+)*\)[ \t]+|[ \t]+)(?=[0-9])"
+    r"(?:[ \t]*_[ \t]*|[ \t]*\([^\W\d_]+(?:[ \t]+[^\W\d_]+)*\)[ \t]+)(?=[0-9])"
 )
 # A qualified account caption supplies only the existing native bank context,
 # not permission to declare arbitrary numeric/OCR values as a bank account.
@@ -93,7 +99,7 @@ SIGNED_COMPACT_HEADER = re.compile(
 BANK_SLOT = re.compile(rf"(?i)(?<!\w)(?P<label>{BANK_CONTEXT})(?!\w)[ \t]+[^:\r\n;!?]+:[ \t]*")
 # A printed number sign is internal grouping only when followed by another
 # numeric/OCR group; it never consumes a word or repairs source characters.
-RAW_NUMBER = re.compile(r"[+0-9ОоOoІіIlLЗз]+(?:[ \t\r\n()/№.-]+[0-9ОоOoІіIlLЗз]+)*")
+RAW_NUMBER = re.compile(r"[+0-9ОоOoІіIlLЗз]+(?:[ \t\r\n()/№.-]+[0-9ОоOoІіIlLЗз]+(?!\w))*")
 PASSPORT_PART = re.compile(r"(?i)(?:серия|номер)(?!\w)[ \t]*(?:[:№][ \t]*)?")
 NEXT_VALUE_HEADER = re.compile(r"[^\W\d_]+(?:[ \t]+[^\W\d_]+){0,4}[ \t]*:")
 SEPARATOR = r"[:№—–]"
@@ -121,6 +127,8 @@ DOCUMENT_LINE = re.compile(rf"^[ \t]*(?!{LEGAL_FORM}(?!\w))[А-ЯЁA-Z][А-ЯЁA
 # A complete typed party form is public without inferring any arbitrary title.
 PARTY_DOCUMENT_LINE = re.compile(rf"(?i)^[ \t]*(?:{DOCUMENT}|анкета)[ \t]+{PARTY_ROLE}[ \t]+№[ \t]*(?P<id>{IDENTIFIER})[ \t]*$")
 DOCUMENT_DATE = r"[0-9]{2}\.[0-9]{2}\.[0-9]{4}(?!\w)"
+REGISTRATION_DATE = re.compile(
+    r"(?i)[ \t]+от[ \t]+[0-9]{1,2}(?:[./-][0-9]{1,2}|[0-9A-Za-zА-Яа-яЁё][0-9])[./-][0-9]{4}(?:[ \t]*г\.?)?")
 ACCOUNT_SEPARATOR = re.compile(r"[ \t]*,[ \t]*(?:\r?\n[ \t]*)?")
 ACCOUNT_BOUNDARY = re.compile(r"[ \t]*(?:[,;)—–]|\.?(?:\r?\n|$))")
 METADATA_KINDS = {"METADATA", "DOCUMENT_HEADER", "BUSINESS_ID", "ROLE_CONTEXT"}
@@ -204,7 +212,7 @@ class Field:
 # A paired title owns only its printed bounds. A bare ORG prediction can
 # run into a signer, so it cannot establish these boundaries.
 TITLE = re.compile(
-    rf'(?<!\w)(?P<form>(?i:учреждение)|{LEGAL_FORM}|[А-ЯЁ]{{3,}})\s+'
+    rf'(?<!\w)(?P<form>(?i:учреждение)|{LEGAL_FORM}|[А-ЯЁ]{{2,}})\s+'
     r'(?:«[^«»",;:]+»|"[^«»",;:]+")'
 )
 BRANCH = re.compile(rf'(?i)\b[а-яё-]+[ \t]+филиал(?=[ \t]+{LEGAL_FORM}\b)')
@@ -215,8 +223,8 @@ def _public_titles(text, fields, morph):
     # An acronym alone is ambiguous. Reuse only the same quoted title from
     # a typed organization field, allowing PDF spacing changes.
     declared = {"".join(t.group().split()) for t in titles
-                if any(f.kind == "ORGANIZATION" and f.header < f.start == t.start()
-                       and t.end() <= f.end for f in fields)}
+                if any(f.kind == "ORGANIZATION" and f.header < f.start <= t.start()
+                       and t.end() <= f.end and re.fullmatch(r"(?:[А-ЯЁ]{2,}[ \t]+)*", text[f.start:t.start()]) for f in fields)}
     for title in titles:
         if re.search(r"\n[ \t\r]*\n", title.group()):
             continue
@@ -225,6 +233,14 @@ def _public_titles(text, fields, morph):
                 or "".join(title.group().split()) in declared):
             yield title.span()
     if morph is not None:
+        # Only complete, comma-delimited administrative components of
+        # a legal address. Never exempt the address or its tail wholesale.
+        for field in fields:
+            if field.kind != "LOCATION" or not re.search(r"(?i)\b(?:юр\.|юридический)\s+адрес\s*:\s*$", text[:field.start]):
+                continue
+            for part in re.finditer(r"(?<=,)[ \t]*((?:[А-ЯЁ]+\.){2,}[ \t]+[А-ЯЁ ]+)(?=,)", text[field.start:field.end]):
+                if _nominal_heading(part[1].split(".")[-1], morph):
+                    yield field.start + part.start(1), field.start + part.end(1)
         for branch in BRANCH.finditer(text):
             if morph.parse(branch.group().split()[0])[0].tag.POS == "ADJF":
                 yield branch.span()
@@ -362,6 +378,25 @@ def _nominal_attachment(word, morph):
             and any(parsed.tag.POS == "NOUN" and parsed.tag.animacy == "inan"
                     and not parsed.tag.grammemes & {"Name", "Surn", "Patr", "Geox", "Orgn"}
                     for parsed in morph.parse(word)))
+
+
+def _nominal_heading(value, morph):
+    # Require a complete nominal phrase, not just capitals or a noun
+    # somewhere inside a neural guess. Ambiguous personal names win.
+    words = re.findall(r"[А-ЯЁ]+", value)
+    if morph is None or len(words) < 2:
+        return False
+    noun = False
+    for word in words:
+        parses = morph.parse(word)
+        if not parses[0].is_known or any(p.tag.grammemes & {"Name", "Surn", "Patr"} and "Init" not in p.tag for p in parses):
+            return False
+        tag = parses[0].tag
+        if tag.POS == "NOUN" and tag.animacy == "inan":
+            noun = True
+        elif tag.POS not in {"ADJF", "CONJ", "PREP"}:
+            return False
+    return noun
 
 
 def _typed_document_heading(title, morph):
@@ -673,12 +708,10 @@ def _metadata_fields(text, lines, fields, table_rows, morph=None):
         body = line.group().rstrip("\r\n")
         if line.start() in table_rows or "|" in body:
             continue
+        heading = re.fullmatch(r"[ \t]*(?:(?:\d+|[ОЗІ])\.[ \t]+)?([А-ЯЁ][А-ЯЁ –—\-]*)(?:[ \t]+«[^«»]+»)?[ \t]*", body)
+        if heading and _nominal_heading(heading[1], morph):
+            output.append(Field("METADATA", line.start(), line.start() + heading.end(1), line.start()))
         if line.start() == first:
-            if morph is not None and re.fullmatch(r"[А-ЯЁ]+[ \t]+[А-ЯЁ]+", body.strip()):
-                modifier, noun = body.split()
-                if (_word_role(noun, morph)[0] == "DOCUMENT"
-                        and morph.parse(modifier)[0].tag.POS == "ADJF"):
-                    output.append(Field("METADATA", line.start(), line.start() + len(body), line.start()))
             document = DOCUMENT_LINE.match(body)
             dated = document is not None and (
                 re.match(rf"[ \t]+от[ \t]+{DOCUMENT_DATE}", body[document.end():])
@@ -796,12 +829,11 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
             continue
         headers = list(HEADER.finditer(body))
         compact = SIGNED_COMPACT_HEADER.match(body)
-        personal_account = compact is not None and re.fullmatch(PERSONAL_ACCOUNT_HEADING, compact.group("label"), re.I)
-        if compact and (compact.group("sep").strip() or personal_account):
+        if compact:
             headers.append(compact)
         # A printed caption can follow the account holder on the same line.
         if index + 1 < len(lines) and re.match(r"[ \t]*\d", lines[index + 1].group()):
-            if account := PERSONAL_ACCOUNT_END.search(body):
+            if account := BANK_ACCOUNT_END.search(body):
                 headers.append(account)
         bank_slots = [match for sentence in sentences
                       if sentence.start < line.start() + len(body) and line.start() < sentence.stop
@@ -842,6 +874,13 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
             headers = [standalone]
         for pos, header in enumerate(headers):
             label = header.group("label")
+            # A quantity followed by a unit and a preposition does not
+            # label the next number. A direct account value still wins.
+            if (header.re is SENSITIVE_NUMBER and morph is not None
+                    and re.search(r"\d[ \t]*$", body[:header.start()])
+                    and (unit := re.match(rf"{_rf_label('л/с')}\.?[ \t]+(\w+)", label, re.I))
+                    and morph.parse(unit[1])[0].tag.POS == "PREP"):
+                continue
             kind = _kind(label)
             entity = _field_entity(label)
             start = line.start() + header.end()
@@ -931,7 +970,7 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                 # Explicitly separated fields are complete declared values; a
                 # bare prose introducer owns only its following numeric run.
                 # Grouping is unbounded by digit counts and is never repaired.
-                if account:
+                if entity == "BANK_ACCOUNT_RF":
                     while start < end and text[start].isspace():
                         start += 1
                 if not re.search(SEPARATOR, header.group()):
@@ -1015,6 +1054,18 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                     continue
             if start < end:
                 field_header = line.start() + header.start()
+                # In paired captions the ordinary matcher owns the last label.
+                # Split only when both the labels and values share a separator.
+                if entity in {"INN_RU", "OGRNIP"} and "/" in text[start:end]:
+                    first = re.search(r"\b(\w+)[ \t]*/[ \t]*$", body[:header.start()])
+                    other = _field_entity(first[1]) if first else None
+                    if {other, entity} == {"INN_RU", "OGRNIP"}:
+                        left, _, right = text[start:end].partition("/")
+                        if left.strip() and right.strip() and "/" not in REGISTRATION_DATE.sub("", right):
+                            fields.append(Field(kind, start, start + len(left.rstrip()),
+                                                line.start() + first.start(), other))
+                            field_header = start + len(left)
+                            start = end - len(right.lstrip())
                 # An explicitly declared empty address parent still owns the
                 # value of its immediately following bare address introducer.
                 if kind == "LOCATION" and header.re is ADDRESS_SLOT and ":" not in header.group() and pos:
@@ -1367,7 +1418,11 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                 bounded.append(result)
         raw_results = bounded
         results = []
-        people = [r for r in raw_results if r.entity_type in {"PERSON", "PER"}]
+        # An adjacent NER name can be a signatory of a company. Only an
+        # explicit declaration supplies personal context for a corporate ID.
+        people = [r for r in raw_results if r.entity_type == "PERSON" and
+                  (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY)
+                  in {"EntrepreneurPerson", "SignedFieldRecognizer"}]
         emails = {i for r in raw_results if r.entity_type == "EMAIL_ADDRESS" for i in range(r.start, r.end)}
         for result in raw_results:
             # Known values are exact accepted source literals. All field bounds,
@@ -1418,7 +1473,8 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                     native = (candidate.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY)
                     tail = text[candidate.end:result.end]
                     if ((native == PhoneRecognizer.__name__ and re.fullmatch(r"\s*\n\s*\d+\s*", tail))
-                            or (native == "InnRecognizer" and re.fullmatch(r"\W+", tail))):
+                            or (native == InnRecognizer.__name__ and
+                                (re.fullmatch(r"\W+", tail) or REGISTRATION_DATE.fullmatch(tail)))):
                         result.end = candidate.end
                         break
             # A checksum-validated registration number ends before its separate
@@ -1427,8 +1483,8 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                 for candidate in raw_results:
                     if candidate.start != result.start or candidate.end >= result.end:
                         continue
-                    if not re.fullmatch(r"(?i)\)|[ \t]+от[ \t]+[0-9]{1,2}(?:[./-][0-9]{1,2}|[0-9A-Za-zА-Яа-яЁё][0-9])[./-][0-9]{4}(?:[ \t]*г\.?)?",
-                                        text[candidate.end:result.end]):
+                    tail = text[candidate.end:result.end]
+                    if tail != ")" and not REGISTRATION_DATE.fullmatch(tail):
                         continue
                     native_owner = (candidate.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY)
                     number = text[candidate.start:candidate.end]

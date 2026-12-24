@@ -758,7 +758,11 @@ without per-entity digit counts, checksum requirements or fixed separator
 patterns. Qualified labels and numeric continuation lines preserve the exact
 raw value. A numeric prose introducer owns only its following numeric run;
 commas, semicolons, native sentence boundaries and following colon fields stop
-the value. A list under a personal account caption can continue after a comma.
+the value. Bank captions can end a line or follow the payee inline. A list
+under a personal account caption can continue after a comma. Paired
+ОГРНИП/ИНН captions with slash-separated values keep separate source offsets
+so either value can recur independently. A director detected by NER alone
+does not make the company's validated ten-digit ИНН personal.
 A wrapped email uses Presidio syntax on joined text and returns the offsets of
 the original text, including its intervening whitespace. Native RF validators remain for unlabelled text, except for bank
 accounts: `BankAccountRfRecognizer` matches any standalone 20-digit sequence

@@ -43,6 +43,30 @@ class PersonalFieldScopeTest(unittest.TestCase):
         account = "30101810000001234567"
         self.assertEqual(self.spans(f"Кор.сч. {account} \nСрок: 3 дня"), {("BANK_ACCOUNT_RF", account)})
 
+    def test_inline_and_wrapped_bank_captions(self):
+        number = "40702810654321098765"
+        for caption in ("В заметке л/с ", "Получатель, р/с \n  ", "ЕКС ", "Номер казначейского счета\n"):
+            with self.subTest(caption=caption):
+                text = f"{caption}{number} в банке"
+                self.assertEqual(self.spans(text), {("BANK_ACCOUNT_RF", number)})
+        value = "12345Х67890"
+        text = f"(получатель л/с {value})\nУкажите договор и л/с {value}."
+        self.assertEqual(sorted((r.start, r.end) for r in self.analyze(text) if r.entity_type == "BANK_ACCOUNT_RF"),
+                         [(start, start + len(value)) for start in (text.index(value), text.rindex(value))])
+        self.assertFalse(self.spans("Мощность 150 л/с при 6000 об/мин"))
+
+    def test_account_between_number_and_prose(self):
+        for caption, number, tail in (
+            ("Договор № 42 Л/сч ", "40702810654321098765", ""),
+            ("Квартира 23 л/сч\n", "123456789", ""),
+            ("ЕКС ", "40102810045370000002", " открыт в банке"),
+            ("Л/сч ", "123456789", " от 10.02.2026"),
+            ("Квартира 23 л/с ", "123 ОО 456", " оформлен"),
+            ("Л/с получателя ", "123456789", " открыт"),
+        ):
+            with self.subTest(caption=caption):
+                self.assertEqual(self.spans(caption + number + tail), {("BANK_ACCOUNT_RF", number)})
+
     def test_account_repeat_keeps_type_without_overriding_signed_phone(self):
         value = "9123456789"
         text = f"Лицевой счёт № {value}\nПовтор: {value}\nТелефон: {value}"
