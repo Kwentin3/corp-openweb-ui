@@ -606,6 +606,19 @@ class SourceFieldTest(unittest.TestCase):
         self.assertEqual(results, [])
         self.assertEqual(self.actual_mask(text, self.analyze(text)), text)
 
+    def test_native_city_before_wrapped_bik_and_house_letter_keep_the_signer(self):
+        for text, guess in (
+            ("Банк, г. Тверь   БИК\n044525225", "Тверь   БИК"),
+            ("Фактический адрес: ул. Лесная, д. 12а, Лит. Б.", "Б."),
+            ("По адресу: ул. Полевая, д. 8 Литера Д. Далее по тексту.", "Д."),
+        ):
+            with self.subTest(text=text):
+                text += "\nДиректор Иванов И.И."
+                raw = [self.native_result(text, value, "PERSON") for value in (guess, "Иванов И.И.")]
+                result = SourceFieldContextEnhancer().enhance_using_context(
+                    text, raw, None, self.analyzer.registry.recognizers)
+                self.assertEqual([text[r.start:r.end] for r in result], ["Иванов И.И."])
+
     def test_native_context_trims_labels_for_location_and_person_spans(self):
         text = "Адрес покупателя: г. Пробный, ул. Учебная, д. 3.\nЗаявитель: Зотов\nПётр Ильич\nПаспорт: 37 82 938271"
         fields = source_fields(text)
@@ -2801,10 +2814,13 @@ class PublicBusinessSpansTest(unittest.TestCase):
                 'Организация: АБВ «Клуб имени А. Б. Соколова»\n'
                 'АБВ «Клуб имени А.Б. Соколова», директор Петров Иван.\n'
                 'Контакт: Любовь\n'
+                'Акт (далее —\nДокумент, Акт), в лице Генерального директора Орлова В.В. (далее — Орлов)\n'
                 'Ссылка WWW\n. MARKET\n. RU и MARKET.RU')
         public = [self.native(text, s) for s in
-                  ('передаче Заказа', 'А. Б. Соколова', 'А.Б. Соколова', '. MARKET', 'MARKET')]
+                  ('передаче Заказа', 'А. Б. Соколова', 'А.Б. Соколова', '. MARKET', 'MARKET',
+                   'Документ, Акт', 'Генерального')]
         private = [self.native(text, 'Петров Иван'), self.native(text, 'Любовь', last=True),
+                   self.native(text, 'Орлова В.В.'), self.native(text, 'Орлов', last=True),
                    self.native(text, 'Заказа', 'PER', 'KnownSession0')]
         result = SourceFieldContextEnhancer().enhance_using_context(
             text, public + private, self.engine.process_text(text, 'ru'), [signed])

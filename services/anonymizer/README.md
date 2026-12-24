@@ -400,12 +400,16 @@ targets personal data, including sole proprietors and company representatives.
 Keep company names, corporate identifiers, ordinary geography, field labels and
 commercial terms readable. Mask recognized phone numbers, email addresses and
 bank accounts regardless of ownership, including company contacts and explicitly
-labelled `Л/с` values. Keep the caption and separate account values. Restore every
+labelled `Л/с` values. Keep the caption and separate account values. After an empty
+phone caption, a lone digit on the next line stays visible unless the number
+continues. Resolve numeric continuations before matching repeats. Restore every
 original value exactly. Different placeholders may represent different recordings
 of the same contact; they alone cannot establish a discrepancy. Mask explicitly labelled personal
 addresses and exact known repeats. Keep generic registration addresses visible,
 including beside a name. Do not infer the owner from another section.
-Natasha determines address boundaries. In Research, a
+Natasha determines address boundaries. A masked name within a title or ambiguous
+Latin text is acceptable only when the party and terms remain unambiguous.
+Losing the whole title still fails acceptance. In Research, a
 new name from a public source is admissible, while internal data and exact
 repeats of confirmed masked values remain protected. See the [technical scope](../../docs/commercial/internal/DATA_ANONYMIZATION_CONTEXT_2026-11-21.md)
 for current criteria and the distinction between detection and masking.

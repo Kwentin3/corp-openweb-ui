@@ -62,10 +62,11 @@ BANK_ACCOUNT_HEADING = (
     r"|(?:расч[её]тный|корреспондентский|банковский|казначейский)[ \t]+сч[её]т"
     r"|сч[её]т[ \t]+для[ \t]+перечисления)"
 )
-BANK_ACCOUNT_END = re.compile(rf"(?i)(?<!\w)(?P<label>{BANK_ACCOUNT_HEADING})[ \t]*$")
+BANK_FIELD = rf"(?:{_rf_label('БИК')}|{BANK_ACCOUNT_HEADING})"
+BANK_FIELD_END = re.compile(rf"(?i)(?<!\w)(?P<label>{BANK_FIELD})[ \t]*$")
 BANK_ABBREVIATION = re.compile(r"(?i)(?<!\w)(?P<label>[клр]с)(?:[ \t]+|[ \t]*[:№][ \t]*|$)(?=\d|$)")
 BANK_DETAILS = re.compile(
-    rf"(?i)(?<!\w)(?:банковские[ \t]+реквизиты\b|(?:{_rf_label('БИК')}|{BANK_ACCOUNT_HEADING})"
+    rf"(?i)(?<!\w)(?:банковские[ \t]+реквизиты\b|{BANK_FIELD}"
     r"(?!\w)\s*[:№]?\s*\d)"
 )
 PERSONAL_ID_CAPTION = re.compile(
@@ -166,6 +167,7 @@ def configure_public_business_spans(nlp):
     patterns = [
         [{"LOWER": {"REGEX": r"^индивидуальн(?:ый|ого|ому|ым|ом)$"}}, {"IS_SPACE": True, "OP": "*"},
          {"LOWER": {"REGEX": r"^предпринимател(?:ь|я|ю|ем|е)$"}}],
+        [{"LOWER": "в"}, {"LOWER": "лице"}, {"LOWER": "генерального"}, {"LOWER": "директора"}],
         [{"LOWER": {"IN": ["со", "с", "на"]}}, {"LOWER": {"IN": ["стороны", "стороне"]}}, role],
         [{"LOWER": {"REGEX": r"^представител(?:ь|я|ю|ем|е|и|ей|ям|ями|ях)$"}}, role],
         [{"LOWER": {"IN": ["на", "со", "с"]}}, {"LOWER": {"IN": ["складе", "склада"]}}, role],
@@ -300,8 +302,11 @@ def _declared_titles(text, morph):
     # A quoted product and its explicit contract alias must agree. A
     # declaration alone cannot turn a person's name into a public alias.
     if morph is not None:
-        declared = {tuple(m[1].split()) for m in re.finditer(
-            r"\((?i:далее)\s*[-–—]\s*([^()]+)\)", text)}
+        declared = set()
+        for m in re.finditer(r"\((?i:далее)\s*[-–—]\s*([^()]+)\)", text):
+            declared.add(tuple(m[1].split()))
+            if all(_CONCEPTS.get(term.strip().lower(), (None,))[0] == "DOCUMENT" for term in m[1].split(",")):
+                yield Field("ROLE_CONTEXT", m.start(1), m.end(1), m.start(1))
         for title in re.finditer(r'\b(\w+)\s+«([\w -]+)»', text):
             words = tuple(title[2].split())
             if len(words) < 2 or words not in declared:
@@ -936,8 +941,8 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                 headers.append(item)
         # A printed caption can follow the account holder on the same line.
         if next_number:
-            if account := BANK_ACCOUNT_END.search(body):
-                headers.append(account)
+            if bank_field := BANK_FIELD_END.search(body):
+                headers.append(bank_field)
         bank_slots = [match for sentence in sentences
                       if sentence.start < line.start() + len(body) and line.start() < sentence.stop
                       for match in BANK_SLOT.finditer(body, max(0, sentence.start - line.start()),
@@ -1537,6 +1542,13 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                     geo = value.isalpha() and all("Geox" in p.tag for p in morph.parse(value))
                     stop = text.find("\n", result.end)
                     stop = len(text) if stop < 0 else stop
+                    # Natasha ends the house before its separately printed letter.
+                    letter = re.fullmatch(r"[А-ЯЁ]\.?", value) and not re.match(r"\w", text[result.end:stop])
+                    if letter and any(
+                            p.fact.type == "дом" and re.fullmatch(
+                                r"(?i)\s*,?\s*лит(?:\.|ера)\s*", text[line + p.stop:result.start])
+                            for p in signed.addresses(text[line:result.start])):
+                        continue
                     if geo or re.match(r"(?i)\s*,?\s*(?:д(?:ом\b|\.)|\d)", text[result.end:stop]):
                         parts = iter(signed.addresses(text[line:stop]))
                         part = next((p for p in parts if line + p.start < result.start and line + p.stop == result.end), None)
