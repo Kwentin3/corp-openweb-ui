@@ -11,6 +11,7 @@ from datetime import datetime
 import csv
 import re
 
+from pymorphy3.shapes import is_roman_number
 from razdel import sentenize, tokenize
 from spacy.lang.lex_attrs import like_url
 
@@ -82,7 +83,7 @@ PHONE_LABEL = r"(?:(?:телефон|тел\.)(?:(?:[ \t]*/)?[ \t]*(?:факс|�
 SENSITIVE_TYPES = (
     ("INN_RU", _rf_label("ИНН")), ("KPP_RU", _rf_label("КПП")), ("BIK_RU", _rf_label("БИК")),
     ("OGRNIP", _rf_label("ОГРНИП")), ("OGRN", _rf_label("ОГРН")), ("SNILS", _rf_label("СНИЛС")),
-    ("PASSPORT_RF", rf"(?:{_rf_label('паспорт')}(?:а|у|ом|е)?|серия[ \t]+паспорта)"),
+    ("PASSPORT_RF", rf"(?:{_rf_label('паспорт')}(?:а|у|ом|е|ные[ \t]+данные)?|серия[ \t]+паспорта)"),
     ("BANK_ACCOUNT_RF", BANK_ACCOUNT_HEADING),
     ("CREDIT_CARD", r"(?:карта|номер[ \t]+(?:банковской[ \t]+)?карты)"),
     ("PHONE_RF", PHONE_LABEL),
@@ -105,7 +106,7 @@ SENSITIVE_NUMBER = re.compile(
 # Do not treat underscores in inline identifiers as general field separators.
 SIGNED_COMPACT_HEADER = re.compile(
     rf"(?i)^[ \t]*(?P<label>{SENSITIVE})"
-    r"(?:[ \t]*_[ \t]*|[ \t]*\([^\W\d_]+(?:[ \t]+[^\W\d_]+)*\)[ \t]+)(?=[0-9])"
+    r"(?:[ \t]*_+[ \t]*|[ \t]*\([^\W\d_]+(?:[ \t]+[^\W\d_]+)*\)[ \t]+)(?=[0-9])"
 )
 # A qualified account caption supplies only the existing native bank context,
 # not permission to declare arbitrary numeric/OCR values as a bank account.
@@ -171,11 +172,12 @@ def configure_public_business_spans(nlp):
             {"POS": "NOUN", "IS_LOWER": True, "MORPH": {"IS_SUPERSET": ["Animacy=Inan"]}},
             {"LEMMA": {"IN": [w for w, (kind, _) in _CONCEPTS.items() if kind == "DOCUMENT"]}},
         ]}])
+    space = {"IS_SPACE": True, "OP": "*"}
     role = {"LOWER": {"REGEX": rf"^{PARTY_ROLE}$"}}
     patterns = [
-        [{"LOWER": {"REGEX": r"^индивидуальн(?:ый|ого|ому|ым|ом)$"}}, {"IS_SPACE": True, "OP": "*"},
+        [{"LOWER": {"REGEX": r"^индивидуальн(?:ый|ого|ому|ым|ом)$"}}, space,
          {"LOWER": {"REGEX": r"^предпринимател(?:ь|я|ю|ем|е)$"}}],
-        [{"LOWER": "в"}, {"LOWER": "лице"}, {"LOWER": "генерального"}, {"LOWER": "директора"}],
+        [{"LOWER": "в"}, space, {"LOWER": "лице"}, space, {"LOWER": "генерального"}, space, {"LOWER": "директора"}],
         [{"LOWER": {"IN": ["со", "с", "на"]}}, {"LOWER": {"IN": ["стороны", "стороне"]}}, role],
         [{"LOWER": {"REGEX": r"^представител(?:ь|я|ю|ем|е|и|ей|ям|ями|ях)$"}}, role],
         [{"LOWER": {"IN": ["на", "со", "с"]}}, {"LOWER": {"IN": ["складе", "склада"]}}, role],
@@ -190,7 +192,6 @@ def configure_public_business_spans(nlp):
     ])
     # A quoted contractual role after an explicit alias introducer is a
     # declaration even when the party's name occupies earlier physical lines.
-    space = {"IS_SPACE": True, "OP": "*"}
     ruler.add_patterns([
         {"label": "PARTY_DEFINITION", "pattern": prefix + [
             space, {"ORTH": {"IN": ["—", "–", "-"]}, "OP": "?"}, space,
@@ -821,7 +822,11 @@ def _metadata_fields(text, lines, fields, table_rows, morph, sentences):
         body = line.group().rstrip("\r\n")
         if line.start() in table_rows or "|" in body:
             continue
-        heading = re.fullmatch(r"[ \t]*(?:(?:\d+|[ОЗІ])\.[ \t]+)?([А-ЯЁ][А-ЯЁ –—\-]*)(?:[ \t]+«[^«»]+»)?[ \t]*", body)
+        heading = re.fullmatch(r"[ \t]*(?:(?:\d+|[ОЗІ])\.[ \t]+)?([А-ЯЁ][А-ЯЁ –—\-]*)(?:[ \t]+«[^«»]+»)?\.?[ \t]*", body)
+        number, dot, title = body.lstrip().partition(". ")
+        if (dot and len(number) > 1 and number.isupper() and number.isascii()
+                and is_roman_number(number) and _public_phrase(title.upper(), morph)):
+            output.append(Field("METADATA", line.start(), line.start() + body.index(". "), line.start()))
         if heading and _public_phrase(heading[1], morph):
             output.append(Field("METADATA", line.start(), line.start() + heading.end(1), line.start()))
         if line.start() == first:
@@ -1019,7 +1024,8 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                     continue
                 following = lines[index + 1]
                 value = following.group().strip()
-                if (not value or HEADER.search(value) or STANDALONE.fullmatch(value)
+                if (not value or HEADER.search(value) or STANDALONE.fullmatch(value) or SIGNED_COMPACT_HEADER.match(value)
+                        or re.match(rf"(?i){BANK_FIELD}[ \t]*_+(?=[ \t]*(?:[,;]|$))", value)
                         or (morph is not None and value.isalpha() and morph.parse(value)[0].tag.POS == "PREP")):
                     continue
                 start, end = following.start(), following.end()
@@ -1271,6 +1277,75 @@ def address_groups(fragment, parts, extra_units=()):
             yield group
 
 
+def _address_part(text, result, fields, sentences, signed, windows):
+    """Resolve a neural guess against one local view of the printed address."""
+    start, end = result.start, result.end
+    line = text.rfind("\n", 0, start) + 1
+    stop = text.find("\n", end)
+    stop = len(text) if stop < 0 else stop
+    value = text[start:end].rstrip(",")
+    end = start + len(value)
+    boundary = re.match(r"(?i)\s*(?:(д(?:ом\b|\.)|\d)|[,.]|$)", text[end:stop])
+    prefix = text[line:start].rstrip()
+    location = any(f.kind == "LOCATION" and f.start <= start < f.end for f in fields)
+    bank = stop < len(text) and not text[end:stop].strip() and any(
+        f.kind == "ORGANIZATION" and f.entity == "BANK_ACCOUNT_RF" and line <= f.start <= start < f.end
+        for f in fields)
+    if bank:
+        line, stop = start, stop + 1 + len(text[stop + 1:].partition("\n")[0])
+    elif not prefix and line and any(f.kind == "LOCATION" and not f.entity and f.end <= line
+                                    and re.fullmatch(r"\.?[ \t\r]*\n", text[f.end:line]) for f in fields):
+        line = text.rfind("\n", 0, line - 1) + 1
+        location = True
+    elif not location and not (boundary and boundary[1]) and not re.search(
+            r"(?i)\b(?:улица|ул\.|проспект|проезд|литера|лит\.)$", prefix
+    ):
+        city = value.rpartition(".")[-1].strip()
+        if not city.isalpha() or not any("Geox" in p.tag for p in signed.morph.parse(city)):
+            return False
+
+    if (line, stop) not in windows:
+        view = text[line:stop].replace("\n", " ")
+        if location and len(view.title()) == len(view):
+            view = view.title()
+        parts = list(signed.addresses(view))
+        windows[line, stop] = parts, list(address_groups(view, parts))
+    parts, groups = windows[line, stop]
+    if bank:
+        group = next(iter(groups), ())
+        return (group and group[0].start == 0 and group[0].fact.type in {"край", "область", "республика"}
+                and group[1].fact.type == "город" and group[1].start < len(value)
+                and text[end:line + group[1].stop].strip() == group[1].fact.value
+                and all("Geox" in p.tag for p in signed.morph.parse(group[1].fact.value)))
+    if re.fullmatch(r"[А-ЯЁ]\.?", value) and not re.match(r"\w", text[end:stop]):
+        return any(p.fact.type == "дом" and re.fullmatch(
+            r"(?i)\s*,?\s*лит(?:\.|ера)\s*", text[line + p.stop:start]) for p in parts)
+    part = next((p for p in parts if line + p.start <= start and line + p.stop == end), None)
+    if not part:
+        return False
+    if part.fact.type in {"город", "посёлок"} and part.fact.value:
+        city = part.fact.value
+        parses = signed.morph.parse(city)
+        if start == line + part.start or value.lstrip(". \t").casefold() == city.casefold():
+            return all("Geox" in p.tag for p in parses) or (
+                text[line + part.start:end] == "г." + city and any("Geox" in p.tag for p in parses)
+                and not any("Surn" in p.tag for p in parses)
+                and any(f.kind == "SENSITIVE" and f.entity == "BANK_ACCOUNT_RF"
+                        and line <= f.start < f.end <= start
+                        and any(s.start <= f.start and end <= s.stop for s in sentences) for f in fields))
+    group = next((g for g in groups if part in g), ())
+    if not group or not boundary:
+        return False
+    if part.fact.type in {"улица", "проезд", "проспект"}:
+        return any(p.fact.type == "дом" for p in group) or (
+            part is group[-1] and part.fact.value == value
+            and all(any("gent" in p.tag for p in signed.morph.parse(w)) for w in value.split()))
+    parses = signed.morph.parse(value) if location and value.isalpha() else ()
+    return location and (part.fact.type == value.lower() or (
+        any("Geox" in p.tag for p in parses)
+        and not any(p.tag.grammemes & {"Name", "Patr", "Surn"} for p in parses)))
+
+
 def _declared_location(text, field):
     if field.declared:
         return True
@@ -1512,6 +1587,7 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
         sentences = list(sentenize(text))
         bounded = []
         accounts = set()
+        address_windows = {}
         for result in raw_results:
             owner = (result.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY)
             # Resolve nested guesses before clipping. A title never cancels
@@ -1564,64 +1640,8 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                         and signed is not None and signed.addresses
                         and not any((f.kind == "PERSON" or f.entity == "ADDRESS")
                                     and f.start < result.end and result.start < f.end for f in fields)):
-                    line = text.rfind("\n", 0, result.start) + 1
-                    value = text[result.start:result.end]
-                    city = value.lstrip(". \t")
-                    parses = morph.parse(city) if city.isalpha() else ()
-                    geo = any("Geox" in p.tag for p in parses)
-                    stop = text.find("\n", result.end)
-                    stop = len(text) if stop < 0 else stop
-                    # A wrapped city heading can be fused with the preceding
-                    # region. Require the entire next name, never a surname.
-                    if stop < len(text) and not text[result.end:stop].strip() and any(
-                            f.kind == "ORGANIZATION" and f.entity == "BANK_ACCOUNT_RF"
-                            and line <= f.start <= result.start < f.end for f in fields):
-                        bank = value + " " + text[stop + 1:].partition("\n")[0]
-                        group = next(address_groups(bank, signed.addresses(bank)), ())
-                        if (group and group[0].start == 0 and group[0].fact.type in {"край", "область", "республика"}
-                                and group[1].fact.type == "город" and group[1].start < len(value)
-                                and bank[len(value):group[1].stop].strip() == group[1].fact.value
-                                and all("Geox" in p.tag for p in morph.parse(group[1].fact.value))):
-                            continue
-                    # Natasha ends the house before its separately printed letter.
-                    letter = re.fullmatch(r"[А-ЯЁ]\.?", value) and not re.match(r"\w", text[result.end:stop])
-                    if letter and any(
-                            p.fact.type == "дом" and re.fullmatch(
-                                r"(?i)\s*,?\s*лит(?:\.|ера)\s*", text[line + p.stop:result.start])
-                            for p in signed.addresses(text[line:result.start])):
+                    if _address_part(text, result, fields, sentences, signed, address_windows):
                         continue
-                    location = any(f.kind == "LOCATION" and f.start <= result.start and result.end <= f.end
-                                   for f in fields)
-                    boundary = re.match(r"(?i)\s*(?:(д(?:ом\b|\.)|\d)|[,.]|$)", text[result.end:stop])
-                    if geo or (boundary and (boundary[1] or location or "," in text[line:stop])):
-                        fragment = text[line:stop]
-                        # Natasha's native name grammar expects title case.
-                        view = fragment.title() if location and value.isupper() else fragment
-                        parts = list(signed.addresses(view if len(view) == len(fragment) else fragment))
-                        part = next((p for p in parts if line + p.start <= result.start and line + p.stop == result.end), None)
-                        if part and geo and part.fact.type in {"город", "посёлок"} and part.fact.value == city:
-                            # A first name may double as a city. Require a
-                            # joined city prefix in the same bank details.
-                            if all("Geox" in p.tag for p in parses) or (
-                                    text[line + part.start:result.end] == "г." + city
-                                    and not any("Surn" in p.tag for p in parses)
-                                    and any(f.kind == "SENSITIVE" and f.entity == "BANK_ACCOUNT_RF"
-                                            and line <= f.start < f.end <= result.start
-                                            and any(s.start <= f.start and result.end <= s.stop for s in sentences)
-                                            for f in fields)):
-                                continue
-                        if part and boundary:
-                            group = next((g for g in address_groups(fragment, parts) if part in g), ())
-                            if group and location and (part.fact.type == value.lower() or (
-                                    geo and not any(p.tag.grammemes & {"Name", "Patr", "Surn"} for p in parses))):
-                                continue
-                            if group and part.fact.type in {"улица", "проезд", "проспект"}:
-                                # Without a house, require a complete genitive
-                                # street name after another address component.
-                                if any(p.fact.type == "дом" for p in group) or (
-                                        part is group[-1] and part.fact.value == value
-                                        and all(any("gent" in p.tag for p in morph.parse(w)) for w in value.split())):
-                                    continue
                 if (result.entity_type == "PERSON" and id(result) not in known
                         and owner in {"SpacyRecognizer", "SlovnetRecognizer"}
                         and "\n" in text[result.start:result.end]):

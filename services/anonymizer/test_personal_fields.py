@@ -206,6 +206,7 @@ class PersonalFieldScopeTest(unittest.TestCase):
             ("ОГРН", "OGRN", "12777О0000317"),
             ("ОГРНИП", "OGRNIP", "32777О000000317"),
             ("Паспорт", "PASSPORT_RF", "45 О5 6789О1"),
+            ("Паспортные данные", "PASSPORT_RF", "12 34 567890"),
             ("Телефон", "PHONE_RF", "+7 925 234-56-78"),
             ("Почта", "EMAIL_ADDRESS", "person@example.org"),
         ):
