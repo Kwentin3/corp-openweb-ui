@@ -18,13 +18,16 @@ class AnalyzerApiTest(unittest.TestCase):
         self.assertEqual(self.client.post("/analyze", headers={"Authorization": "Bearer wrong"}, json={"text": "", "language": "ru"}).status_code, 401)
 
     def test_original_unicode_offsets_and_requisites(self):
-        text = "🙂 Почта user@example.org. ИНН 7707083893. БИК: 044525225; КПП 770701001; Паспорт 45 05 678901; карта Мир 2200 0000 0000 0004."
+        text = "🙂 Почта user@example.org. ИНН 7701234560. БИК: 044000123; КПП 770101001; Паспорт 45 05 678901; карта Мир 2200 0000 0000 0004."
         response = self.client.post("/analyze", headers=self.headers, json={"text": text, "language": "ru"})
         self.assertEqual(response.status_code, 200)
         results = response.get_json()
-        detected = {(item["entity_type"], text[item["start"]:item["end"]]) for item in results}
-        for entity in (("EMAIL_ADDRESS", "user@example.org"), ("INN_RU", "7707083893"), ("BIK_RU", "044525225"), ("KPP_RU", "770701001"), ("PASSPORT_RF", "45 05 678901"), ("CREDIT_CARD", "2200 0000 0000 0004")):
-            self.assertIn(entity, detected)
+        # Only these three values are private. No span may cover the valid
+        # corporate INN, BIK or KPP, even under a different entity type.
+        private = (("EMAIL_ADDRESS", "user@example.org"), ("PASSPORT_RF", "45 05 678901"),
+                   ("CREDIT_CARD", "2200 0000 0000 0004"))
+        self.assertEqual({(item["entity_type"], item["start"], item["end"]) for item in results},
+                         {(entity, text.index(value), text.index(value) + len(value)) for entity, value in private})
         for item in results:
             self.assertEqual(set(item), {"start", "end", "entity_type", "score"})
 
@@ -94,11 +97,17 @@ class AnalyzerApiTest(unittest.TestCase):
         self.assertEqual(response.status_code, 413)
 
     def test_native_sensitive_json_key_closes_first_unknown_ocr_and_invalid_value(self):
-        for key, entity, value in (("ИНН", "INN_RU", "77ОО 1234 56"), ("ИНН", "INN_RU", "7707083892"), ("КПП организации", "KPP_RU", "56AО  AB  12")):
-            with self.subTest(key=key, value=value):
-                response = self.client.post("/analyze", headers=self.headers, json={"text": [value], "language": "ru", "context": [key]})
+        for value in ("77ОО 1234 56", "7707083892"):
+            with self.subTest(value=value):
+                response = self.client.post("/analyze", headers=self.headers,
+                    json={"text": [value], "language": "ru", "context": ["ИНН"]})
                 self.assertEqual(response.status_code, 200)
-                self.assertTrue(any(r["entity_type"] == entity and r["start"] == 0 and r["end"] == len(value) for r in response.get_json()[0]))
+                self.assertIn(("INN_RU", 0, len(value)), {(r["entity_type"], r["start"], r["end"])
+                                                         for r in response.get_json()[0]})
+        response = self.client.post("/analyze", headers=self.headers,
+            json={"text": ["56AО  AB  12", "770101001"], "language": "ru", "context": ["КПП организации"]})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), [[], []])
         response = self.client.post("/analyze", headers=self.headers, json={"text": ["77ОО 1234 56"], "language": "ru", "context": ["Код заказа"]})
         self.assertEqual(response.status_code, 200)
         self.assertFalse(any(r["entity_type"] == "INN_RU" for r in response.get_json()[0]))
@@ -128,16 +137,21 @@ class AnalyzerApiTest(unittest.TestCase):
         response = self.client.post("/analyze", headers=self.headers,
             json={"text": values, "language": "ru", "source_kind": "json_key"})
         self.assertEqual(response.status_code, 200)
-        self.assertTrue(all(response.get_json()), "Private keys must still trigger fail-closed protection")
+        results = response.get_json()
+        self.assertEqual(len(results), len(values))
+        self.assertEqual(results[1], [], "The company name is public even as a JSON key")
+        for index, entity, start in ((0, "PERSON", 0), (2, "EMAIL_ADDRESS", 0),
+                                     (3, "PHONE_RF", 0), (4, "INN_RU", len("ИНН: "))):
+            with self.subTest(entity=entity):
+                self.assertIn((entity, start, len(values[index])),
+                              {(r["entity_type"], r["start"], r["end"]) for r in results[index]})
         literal = "opaque-private-entity-42"
         response = self.client.post("/analyze", headers=self.headers, json={
             "text": [literal], "language": "ru", "source_kind": "json_key",
             "ad_hoc_recognizers": [{"supported_entity": "ORGANIZATION", "deny_list": [literal]}]})
         self.assertEqual(response.status_code, 200)
-        self.assertTrue(any(r["start"] == 0 and r["end"] == len(literal) and r["score"] == 1
-                            for r in response.get_json()[0]))
-        # A supported English company must not lose the protection supplied by
-        # the ordinary path. Unsupported input is reported explicitly by QA.
+        self.assertTrue(any(r["entity_type"] == "ORGANIZATION" and r["start"] == 0
+                            and r["end"] == len(literal) and r["score"] == 1 for r in response.get_json()[0]))
         english = "Cedar Components Ltd"
         default = self.client.post("/analyze", headers=self.headers,
             json={"text": english, "language": "ru"})
@@ -145,9 +159,8 @@ class AnalyzerApiTest(unittest.TestCase):
             json={"text": english, "language": "ru", "source_kind": "json_key"})
         self.assertEqual(default.status_code, 200)
         self.assertEqual(key.status_code, 200)
-        self.english_key_support = {"text_detected": bool(default.get_json()), "key_detected": bool(key.get_json())}
-        if default.get_json():
-            self.assertTrue(key.get_json(), "English private key lost ordinary-path coverage")
+        self.assertEqual(default.get_json(), [])
+        self.assertEqual(key.get_json(), [])
 
 
 if __name__ == "__main__":
