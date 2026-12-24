@@ -2499,6 +2499,8 @@ class SourceFieldTest(unittest.TestCase):
         self.assert_span("Телефон:\n8\n123-45-67", "PHONE_RF", "8\n123-45-67")
         self.assert_span("Паспорт: серия\n1234", "PASSPORT_RF", "1234")
         self.assert_span("Телефон:\n42", "PHONE_RF", "42")
+        self.assert_span("Тел.:\n(ЗОІ)\n11-33", "PHONE_RF", "(ЗОІ)\n11-33")
+        self.assert_visible("Тел.:\nЭл. почта", "Эл. почта")
 
     def test_declared_local_phones_share_caption_but_not_dates_or_amounts(self):
         for caption, first, second, tail in (

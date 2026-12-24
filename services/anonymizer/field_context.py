@@ -823,6 +823,18 @@ def _metadata_fields(text, lines, fields, table_rows, morph, sentences):
         if line.start() in table_rows or "|" in body:
             continue
         heading = re.fullmatch(r"[ \t]*(?:(?:\d+|[ОЗІ])\.[ \t]+)?([А-ЯЁ][А-ЯЁ –—\-]*)(?:[ \t]+«[^«»]+»)?\.?[ \t]*", body)
+        # A standalone column caption may be abbreviated or hyphenated
+        # across two lines. Check the whole noun, keep original offsets.
+        cell = re.fullmatch(r"[ \t]*([А-ЯЁ][а-яё]+)([.-])[ \t]*", body)
+        if cell and morph is not None:
+            tail = lines[index + 1].group().strip() if cell[2] == "-" and index + 1 < len(lines) else ""
+            if (cell[2] == "." or (tail.isalpha() and tail.islower())) and all(
+                    p.is_known and p.tag.animacy == "inan" and (tail or "Abbr" in p.tag)
+                    for p in morph.parse(cell[1] + tail)):
+                output.append(Field("METADATA", line.start(), line.start() + cell.end(1), line.start()))
+        empty = re.fullmatch(rf"(?i)[ \t]*({PHONE_LABEL})[ \t]*\([^()\d]*\)[ \t]*:[ \t]*_+", body)
+        if empty:
+            output.append(Field("METADATA", line.start(), line.start() + empty.end(1), line.start()))
         number, dot, title = body.lstrip().partition(". ")
         if (dot and len(number) > 1 and number.isupper() and number.isascii()
                 and is_roman_number(number) and _public_phrase(title.upper(), morph)):
@@ -1151,7 +1163,8 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                 # line after an empty caption contains a value at all.
                 if entity == "PHONE_RF" and start >= line.end():
                     value = text[start:end].strip()
-                    if len(value) == 1 and value.isdecimal():
+                    if (len(value) == 1 and value.isdecimal()) or not re.search(
+                            rf"[0-9+]|(?<!\w)[{OCR_DIGITS}]+(?!\w)", value):
                         continue
                 comma = text.find(",", start, end)
                 if comma >= 0:
