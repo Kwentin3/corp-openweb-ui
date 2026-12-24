@@ -1240,7 +1240,10 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                 if account or entity == "PHONE_RF":
                     match_item = (ACCOUNT_IDENTIFIER if account else RAW_NUMBER).match
                     while separator := ACCOUNT_SEPARATOR.match(text, end):
+                        # A paired caption can otherwise borrow digits from the next field.
+                        head = re.compile(r"(\w+)/").match(text, separator.end()) if account else None
                         if account and (SENSITIVE_NUMBER.match(text, separator.end())
+                                        or (head and _field_entity(head[1]) and SENSITIVE_NUMBER.match(text, head.end()))
                                         or BANK_ABBREVIATION.match(text, separator.end())):
                             break
                         limit = text.find("\n", separator.end())

@@ -2523,6 +2523,11 @@ class SourceFieldTest(unittest.TestCase):
         self.assert_span("Тел. 15.03.25", "PHONE_RF", "15.03.25")
         self.assert_span("Л/с: 123456, 654321. Срок 5 дней.", "BANK_ACCOUNT_RF", "654321")
 
+    def test_account_list_stops_before_paired_fields(self):
+        text = "Л/с 123456, АБ/9876, ИНН/КПП 1234567890/123456789"
+        self.assertEqual([text[r.start:r.end] for r in sorted(self.analyze(text), key=lambda r: r.start)
+                          if r.entity_type == "BANK_ACCOUNT_RF"], ["123456", "АБ/9876"])
+
     def test_complete_repeated_contacts_stop_before_printed_separators(self):
         phone = "8(495)631-22-19"
         inn = "500100732259"
