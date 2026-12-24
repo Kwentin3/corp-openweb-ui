@@ -5,7 +5,7 @@ import re
 from presidio_analyzer import EntityRecognizer, RecognizerResult
 from razdel import sentenize
 
-from field_context import known_value_recognizer, source_fields
+from field_context import address_groups, known_value_recognizer, source_fields
 
 
 _ADDITIONAL_ROOM_TYPES = (
@@ -130,24 +130,7 @@ class NatashaAddressRecognizer(EntityRecognizer):
         for start, end in sorted(ranges):
             fragment = text[start:end]
             parts = self._extract_parts(fragment)
-            groups = []
-            for part in parts:
-                gap = "" if not groups else text[start + groups[-1][-1].stop:start + part.start]
-                if not groups or not re.fullmatch(r"[\s,]*", gap) or re.search(r"\n[ \t]*\n", gap):
-                    groups.append([])
-                groups[-1].append(part)
-            for group in groups:
-                # Any six-digit integer can be a native Index. An isolated
-                # amount/ID is not an address: require a structured cluster or
-                # an index immediately preceding another native address part.
-                # Added unit meanings extend an established native address;
-                # they cannot make an amount/index or two units an address.
-                # An unnumbered building cannot supply an anchor either.
-                anchors = [p for p in group if p.fact.type not in _ADDITIONAL_ROOM_TYPES
-                           and p.fact.value is not None]
-                non_index = [p for p in anchors if p.fact.type != "индекс"]
-                if len(non_index) < 2 and not (len(anchors) >= 2 and anchors[0].fact.type == "индекс" and non_index):
-                    continue
+            for group in address_groups(fragment, parts, _ADDITIONAL_ROOM_TYPES):
                 accepted.update((start + p.start, start + p.stop) for p in group)
                 for part in group:
                     # Only an accepted native CITY fact supplies a city literal.

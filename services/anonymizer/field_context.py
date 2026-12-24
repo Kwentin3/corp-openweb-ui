@@ -165,6 +165,12 @@ def configure_public_business_spans(nlp):
     ruler = nlp.add_pipe("span_ruler", name="public_business", config={
         "spans_key": "public_business", "annotate_ents": False, "validate": True,
     })
+    if "morphologizer" in nlp.pipe_names:
+        ruler.add_patterns([{"label": "CLAUSE_MODIFIER", "pattern": [
+            {"LIKE_NUM": True}, {"ORTH": "."}, {"POS": "ADJ", "IS_TITLE": True, "ENT_TYPE": ""},
+            {"POS": "NOUN", "IS_LOWER": True, "MORPH": {"IS_SUPERSET": ["Animacy=Inan"]}},
+            {"LEMMA": {"IN": [w for w, (kind, _) in _CONCEPTS.items() if kind == "DOCUMENT"]}},
+        ]}])
     role = {"LOWER": {"REGEX": rf"^{PARTY_ROLE}$"}}
     patterns = [
         [{"LOWER": {"REGEX": r"^индивидуальн(?:ый|ого|ому|ым|ом)$"}}, {"IS_SPACE": True, "OP": "*"},
@@ -334,7 +340,7 @@ def _declared_titles(text, morph):
             yield Field("ROLE_CONTEXT", match.start(), match.end(), match.start())
 
 
-def _public_business_fields(text, nlp_artifacts, private_bounds=()):
+def _public_business_fields(text, nlp_artifacts, private_bounds=(), morph=None):
     doc = getattr(nlp_artifacts, "tokens", None)
     if not hasattr(doc, "spans"):
         return []
@@ -353,6 +359,12 @@ def _public_business_fields(text, nlp_artifacts, private_bounds=()):
             if token.lower_ in hosts:
                 fields.append(Field("METADATA", token.idx, token.idx + len(token), token.idx))
     for span in doc.spans.get("public_business", ()):
+        if span.label_ == "CLAUSE_MODIFIER" and morph is not None:
+            adj, noun = span[2], span[3]
+            if (all(adj.morph.get(k) == noun.morph.get(k) for k in ("Case", "Gender", "Number"))
+                    and all(p.is_known and p.tag.POS == "ADJF" and not p.tag.grammemes & {"Name", "Surn", "Patr"}
+                            for p in morph.parse(adj.text))):
+                fields.append(Field("METADATA", adj.idx, adj.idx + len(adj), adj.idx))
         if span.label_ == "NAME_CAPTION":
             fields.append(Field("METADATA", span.start_char, span.end_char, span.start_char))
         if span.label_ == "ROLE_CONTEXT" or (span.label_ == "DOCUMENT_HEADER"
@@ -1044,11 +1056,8 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                 while value_start < end and text[value_start].isspace():
                     value_start += 1
                 number = RAW_NUMBER.match(text, value_start, end)
-                if number is not None:
-                    # A bare account cue supplies context, not an OCR value
-                    # declaration: a word starting with О/о is not a number.
-                    if kind == "BANK_CONTEXT" and not any(c.isdecimal() for c in number.group()):
-                        continue
+                # A leading OCR lookalike in a bank name is not a number.
+                if number is not None and any(c.isdecimal() for c in number.group()):
                     end = number.end()
                 elif kind == "BANK_CONTEXT":
                     continue
@@ -1245,6 +1254,21 @@ def known_value_recognizer(entity, values, name="KnownSourceValues"):
         deny_list=list(dict.fromkeys(values)), deny_list_score=1.0,
         global_regex_flags=0,
     )
+
+
+def address_groups(fragment, parts, extra_units=()):
+    """Contiguous Natasha facts with two anchors; an index cannot stand alone."""
+    groups = []
+    for part in parts:
+        gap = fragment[groups[-1][-1].stop:part.start] if groups else ""
+        if not groups or not re.fullmatch(r"[\s,]*", gap) or re.search(r"\n[ \t]*\n", gap):
+            groups.append([])
+        groups[-1].append(part)
+    for group in groups:
+        anchors = [p for p in group if p.fact.type not in extra_units and p.fact.value is not None]
+        non_index = [p for p in anchors if p.fact.type != "индекс"]
+        if len(non_index) >= 2 or (len(anchors) >= 2 and anchors[0].fact.type == "индекс" and non_index):
+            yield group
 
 
 def _declared_location(text, field):
@@ -1450,7 +1474,7 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
         private_bounds.extend((r.start, r.end) for r in raw_results if _known_result(r) or
             (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY) not in neural)
         titles = list(_public_titles(text, fields, morph)) if getattr(nlp_artifacts, "tokens", None) else []
-        public = _public_business_fields(text, nlp_artifacts, private_bounds)
+        public = _public_business_fields(text, nlp_artifacts, private_bounds, morph)
         if getattr(nlp_artifacts, "tokens", None):
             public.extend(_declared_titles(text, morph))
         known = {id(r) for r in raw_results if _known_result(r)}
@@ -1535,10 +1559,11 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                             result.start = min(starts)
                             break
                 # Let Natasha read the address after clipping the next label.
-                # A settlement needs geographic morphology, a street an
-                # adjacent house. Signed addresses still win.
+                # Never reinterpret a signed person or private address.
                 if (result.entity_type == "PERSON" and owner in neural and id(result) not in known
-                        and signed is not None and signed.addresses):
+                        and signed is not None and signed.addresses
+                        and not any((f.kind == "PERSON" or f.entity == "ADDRESS")
+                                    and f.start < result.end and result.start < f.end for f in fields)):
                     line = text.rfind("\n", 0, result.start) + 1
                     value = text[result.start:result.end]
                     city = value.lstrip(". \t")
@@ -1546,6 +1571,18 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                     geo = any("Geox" in p.tag for p in parses)
                     stop = text.find("\n", result.end)
                     stop = len(text) if stop < 0 else stop
+                    # A wrapped city heading can be fused with the preceding
+                    # region. Require the entire next name, never a surname.
+                    if stop < len(text) and not text[result.end:stop].strip() and any(
+                            f.kind == "ORGANIZATION" and f.entity == "BANK_ACCOUNT_RF"
+                            and line <= f.start <= result.start < f.end for f in fields):
+                        bank = value + " " + text[stop + 1:].partition("\n")[0]
+                        group = next(address_groups(bank, signed.addresses(bank)), ())
+                        if (group and group[0].start == 0 and group[0].fact.type in {"край", "область", "республика"}
+                                and group[1].fact.type == "город" and group[1].start < len(value)
+                                and bank[len(value):group[1].stop].strip() == group[1].fact.value
+                                and all("Geox" in p.tag for p in morph.parse(group[1].fact.value))):
+                            continue
                     # Natasha ends the house before its separately printed letter.
                     letter = re.fullmatch(r"[А-ЯЁ]\.?", value) and not re.match(r"\w", text[result.end:stop])
                     if letter and any(
@@ -1553,9 +1590,15 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                                 r"(?i)\s*,?\s*лит(?:\.|ера)\s*", text[line + p.stop:result.start])
                             for p in signed.addresses(text[line:result.start])):
                         continue
-                    if geo or re.match(r"(?i)\s*,?\s*(?:д(?:ом\b|\.)|\d)", text[result.end:stop]):
-                        parts = iter(signed.addresses(text[line:stop]))
-                        part = next((p for p in parts if line + p.start < result.start and line + p.stop == result.end), None)
+                    location = any(f.kind == "LOCATION" and f.start <= result.start and result.end <= f.end
+                                   for f in fields)
+                    boundary = re.match(r"(?i)\s*(?:(д(?:ом\b|\.)|\d)|[,.]|$)", text[result.end:stop])
+                    if geo or (boundary and (boundary[1] or location or "," in text[line:stop])):
+                        fragment = text[line:stop]
+                        # Natasha's native name grammar expects title case.
+                        view = fragment.title() if location and value.isupper() else fragment
+                        parts = list(signed.addresses(view if len(view) == len(fragment) else fragment))
+                        part = next((p for p in parts if line + p.start <= result.start and line + p.stop == result.end), None)
                         if part and geo and part.fact.type in {"город", "посёлок"} and part.fact.value == city:
                             # A first name may double as a city. Require a
                             # joined city prefix in the same bank details.
@@ -1567,10 +1610,18 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                                             and any(s.start <= f.start and result.end <= s.stop for s in sentences)
                                             for f in fields)):
                                 continue
-                        if part and part.fact.type in {"улица", "проезд", "проспект"}:
-                            house = next(parts, None)
-                            if house and house.fact.type == "дом":
+                        if part and boundary:
+                            group = next((g for g in address_groups(fragment, parts) if part in g), ())
+                            if group and location and (part.fact.type == value.lower() or (
+                                    geo and not any(p.tag.grammemes & {"Name", "Patr", "Surn"} for p in parses))):
                                 continue
+                            if group and part.fact.type in {"улица", "проезд", "проспект"}:
+                                # Without a house, require a complete genitive
+                                # street name after another address component.
+                                if any(p.fact.type == "дом" for p in group) or (
+                                        part is group[-1] and part.fact.value == value
+                                        and all(any("gent" in p.tag for p in morph.parse(w)) for w in value.split())):
+                                    continue
                 if (result.entity_type == "PERSON" and id(result) not in known
                         and owner in {"SpacyRecognizer", "SlovnetRecognizer"}
                         and "\n" in text[result.start:result.end]):

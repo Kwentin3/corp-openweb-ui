@@ -624,6 +624,39 @@ class SourceFieldTest(unittest.TestCase):
                     text, [hit], None, self.analyzer.registry.recognizers)
                 self.assertEqual(output, [] if public else [hit])
 
+    def test_native_address_groups_keep_private_names_and_ambiguous_prose(self):
+        for text, guess, public in (
+            ("деревня Лесная, улица Ивана Крылова.", "Ивана Крылова", True),
+            ("ул. Ивана Крылова д. 7", "Ивана Крылова", True),
+            ("Адрес: 123456, ПЕРМСКИЙ КРАЙ, УЛ И.А.КРЫЛОВА, Д. 9", "УЛ И.А.КРЫЛОВА", True),
+            ("Адрес: 123456, ПЕРМСКИЙ КРАЙ, УЛ И.А.КРЫЛОВА, Д. 9", "КРАЙ", True),
+            ("Адрес проживания: деревня Лесная, улица Ивана Крылова.", "Ивана Крылова", False),
+            ("г. Рязань, ул. Иван Крылов подписал акт", "Иван Крылов", False),
+            ("г. Рязань, ул. Иван Крылов", "Иван Крылов", False),
+            ("Банк: по Пермскому краю Г. Смирнов", "Пермскому краю Г.", False),
+        ):
+            with self.subTest(text=text, guess=guess):
+                hit = self.native_result(text, guess, "PERSON")
+                known = self.native_result(text, guess, "PER", "KnownSession0", 1.0)
+                output = SourceFieldContextEnhancer().enhance_using_context(
+                    text, [hit, known], None, self.analyzer.registry.recognizers)
+                self.assertEqual(output, [known] if public else [hit, known])
+
+    def test_bank_name_starting_with_ocr_lookalike_is_not_a_number(self):
+        text = "Банк: Отделение банка"
+        bank = next(f for f in source_fields(text) if f.kind == "ORGANIZATION")
+        self.assertEqual(text[bank.start:bank.end], "Отделение банка")
+
+    def test_wrapped_bank_region_needs_an_unambiguous_city(self):
+        guess = "Тверской области Г."
+        for tail, public in (("Тверь", True), ("Смирнов", False), ("Владимир", False), ("Тве", False), ("", False)):
+            with self.subTest(tail=tail):
+                text = f"Банк: Отделение по {guess}\n{tail}"
+                raw = self.native_result(text, guess, "PERSON")
+                output = SourceFieldContextEnhancer().enhance_using_context(
+                    text, [raw], None, self.analyzer.registry.recognizers)
+                self.assertEqual(output, [] if public else [raw])
+
     def test_native_city_before_wrapped_bik_and_house_letter_keep_the_signer(self):
         for text, guess in (
             ("Банк, г. Тверь   БИК\n044525225", "Тверь   БИК"),
