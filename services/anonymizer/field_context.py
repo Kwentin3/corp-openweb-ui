@@ -30,6 +30,7 @@ RESIDENCE_LABEL = (
     rf"(?:[ \t]+{PERSONAL_ADDRESS_OWNER})?(?:[ \t]*\((?:регистрации|при[ \t]+несовпадении|если[ \t]+отличается)\))?"
     r"(?:[ \t]+или[ \t]+места[ \t]+пребывания)?"
     rf"|адрес[ \t]+регистрации[ \t]+(?:{PERSONAL_ADDRESS_OWNER}|по[ \t]+месту[ \t]+жительства))"
+    r"(?:[ \t]*,[ \t]*(?:почтовый[ \t]+)?индекс)?"
 )
 RESIDENCE_SLOT = rf"(?:проживает[ \t]+по[ \t]+адресу|{RESIDENCE_LABEL}(?=[ \t]+\())"
 REGISTRATION_LABEL = r"адрес[ \t]+регистрации"
@@ -51,7 +52,8 @@ def _rf_label(token):
 
 
 BANK_ACCOUNT_SHORT = (
-    rf"(?:(?:{_rf_label('р')}|{_rf_label('к')})[ \t]*[/\\]|{_rf_label('кор')}[ \t]*[/\\.])"
+    rf"(?:(?:{_rf_label('р')}|{_rf_label('к')})[ \t]*[/\\]"
+    rf"|{_rf_label('кор')}(?:[ \t]*[/\\.]|[ \t]+(?={_rf_label('сч')})))"
     rf"[ \t]*{_rf_label('с')}(?:[ \t]*ч)?\.?"
 )
 PERSONAL_ACCOUNT_SHORT = rf"{_rf_label('л/с')}(?:[ \t]*ч)?\.?"
@@ -92,7 +94,7 @@ CITY = r"(?:город|city)"
 # A typed line can omit the colon before an abbreviated, quoted company.
 # The source heading supplies its meaning; no legal-form/name catalogue is used.
 COMPANY_SLOT = re.compile(rf'^[ \t]*(?P<label>(?i:{ORG}))[ \t]+(?=[А-ЯЁA-Z]{{2,}}[ \t]*[«"])')
-FULL_NAME_SLOT = re.compile(rf"(?<!\S)(?P<label>(?i:{FULL_NAME_LABEL}))[ \t]+(?=[А-ЯЁа-яё])")
+FULL_NAME_SLOT = re.compile(rf"(?<![^\s(])(?P<label>(?i:{FULL_NAME_LABEL}))[ \t]+(?=[А-ЯЁа-яё])")
 # A legal form plus paired source quotes is a declaration, unlike a bare NER
 # proper name. This lists legal forms, never company names or participant roles.
 LEGAL_FORM = r"(?:ООО|АО|ПАО|ОАО|ЗАО)"
@@ -1533,13 +1535,15 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                             result.start = min(starts)
                             break
                 # Let Natasha read the address after clipping the next label.
-                # A settlement also needs unambiguous geographic morphology;
-                # a street needs an adjacent house. Signed addresses still win.
+                # A settlement needs geographic morphology, a street an
+                # adjacent house. Signed addresses still win.
                 if (result.entity_type == "PERSON" and owner in neural and id(result) not in known
                         and signed is not None and signed.addresses):
                     line = text.rfind("\n", 0, result.start) + 1
                     value = text[result.start:result.end]
-                    geo = value.isalpha() and all("Geox" in p.tag for p in morph.parse(value))
+                    city = value.lstrip(". \t")
+                    parses = morph.parse(city) if city.isalpha() else ()
+                    geo = any("Geox" in p.tag for p in parses)
                     stop = text.find("\n", result.end)
                     stop = len(text) if stop < 0 else stop
                     # Natasha ends the house before its separately printed letter.
@@ -1552,8 +1556,17 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                     if geo or re.match(r"(?i)\s*,?\s*(?:д(?:ом\b|\.)|\d)", text[result.end:stop]):
                         parts = iter(signed.addresses(text[line:stop]))
                         part = next((p for p in parts if line + p.start < result.start and line + p.stop == result.end), None)
-                        if part and geo and part.fact.type in {"город", "посёлок"}:
-                            continue
+                        if part and geo and part.fact.type in {"город", "посёлок"} and part.fact.value == city:
+                            # A first name may double as a city. Require a
+                            # joined city prefix in the same bank details.
+                            if all("Geox" in p.tag for p in parses) or (
+                                    text[line + part.start:result.end] == "г." + city
+                                    and not any("Surn" in p.tag for p in parses)
+                                    and any(f.kind == "SENSITIVE" and f.entity == "BANK_ACCOUNT_RF"
+                                            and line <= f.start < f.end <= result.start
+                                            and any(s.start <= f.start and result.end <= s.stop for s in sentences)
+                                            for f in fields)):
+                                continue
                         if part and part.fact.type in {"улица", "проезд", "проспект"}:
                             house = next(parts, None)
                             if house and house.fact.type == "дом":

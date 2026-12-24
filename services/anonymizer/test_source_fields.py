@@ -451,10 +451,10 @@ class SourceFieldTest(unittest.TestCase):
         output = SourceFieldContextEnhancer().enhance_using_context(
             signer, [raw], None, self.analyzer.registry.recognizers)
         self.assertEqual([signer[r.start:r.end] for r in output], [signer])
-        heading = "№п/п  Ф.И.О. кандидата"
-        raw = self.native_result(heading, "Ф.И.", "PERSON")
-        self.assertFalse(SourceFieldContextEnhancer().enhance_using_context(
-            heading, [raw], None, self.analyzer.registry.recognizers))
+        for heading in ("№п/п  Ф.И.О. кандидата", "(Ф.И.О. представителя)"):
+            raw = self.native_result(heading, "Ф.И.", "PERSON")
+            self.assertFalse(SourceFieldContextEnhancer().enhance_using_context(
+                heading, [raw], None, self.analyzer.registry.recognizers))
 
     def test_full_name_caption_preserves_native_people_and_role(self):
         first, second = "Иванов Иван Иванович", "Петров Петр Петрович"
@@ -605,6 +605,24 @@ class SourceFieldTest(unittest.TestCase):
         results = [r for r in self.analyze(text) if r.entity_type == "ORGANIZATION"]
         self.assertEqual(results, [])
         self.assertEqual(self.actual_mask(text, self.analyze(text)), text)
+
+    def test_spaced_correspondent_caption_and_city_in_bank_details(self):
+        account = "30101810000001234567"
+        self.assert_span(f"Кор сч. {account}", "BANK_ACCOUNT_RF", account)
+        for text, guess, public in (
+            ("Банк Г. ТВЕРЬ", ". ТВЕРЬ", True),
+            (f"Р/с {account} в банке, г.Владимир.", "Владимир", True),
+            (f"Р/с {account} в банке, г.Александров", "Александров", False),
+            (f"Р/с {account} в банке, Г. Владимир", "Владимир", False),
+            ("Банк: Городской, г.Владимир", "Владимир", False),
+            (f"Р/с {account}. Представитель г.Владимир", "Владимир", False),
+            ("Представитель Г.Владимир", "Владимир", False),
+        ):
+            with self.subTest(text=text):
+                hit = self.native_result(text, guess, "PERSON")
+                output = SourceFieldContextEnhancer().enhance_using_context(
+                    text, [hit], None, self.analyzer.registry.recognizers)
+                self.assertEqual(output, [] if public else [hit])
 
     def test_native_city_before_wrapped_bik_and_house_letter_keep_the_signer(self):
         for text, guess in (

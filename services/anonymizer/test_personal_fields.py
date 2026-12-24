@@ -155,7 +155,7 @@ class PersonalFieldScopeTest(unittest.TestCase):
         address = "г. Киров, ул. Речная, д. 22, кв. 4"
         for heading in ("Адрес места жительства (если отличается)",
                         "Адрес места жительства (регистрации) или места пребывания",
-                        "Адрес фактического места жительства"):
+                        "Адрес проживания, почтовый индекс", "Адрес фактического места жительства"):
             with self.subTest(heading=heading):
                 text = f"Адрес регистрации: ул. Полевая, 5\n{heading}: {address}\nСрок: 3 дня"
                 self.assertEqual(self.spans(text), {("ADDRESS", address)})
