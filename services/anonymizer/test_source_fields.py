@@ -2843,6 +2843,21 @@ class PublicBusinessSpansTest(unittest.TestCase):
         self.assertIn(guesses[2], output)
         self.assertIn(person, output)
 
+    def test_product_alias_requires_typed_quotes_and_preserves_people(self):
+        from pymorphy3 import MorphAnalyzer
+        text = ('Услуги сервиса «Цифровой Вектор» по адресу https://example.org/ (далее — Цифровой Вектор).\n'
+                'Для оплаты Цифровой\nВектор. ИП Громов Иван.\n'
+                'Письмо «Орлов Пётр» (далее — Орлов Пётр).\n'
+                'Продукт «Серов Иван» (далее — Серов Иван).\n'
+                'Сервис «Доктор Смирнов» (далее — Доктор Смирнов). Доктор Смирнов подписал акт.')
+        private = [self.native(text, value) for value in ('Громов Иван', 'Орлов Пётр', 'Серов Иван')]
+        private.append(self.native(text, 'Смирнов', last=True))
+        known = self.native(text, 'Цифровой Вектор', 'PER', 'KnownSession0')
+        guesses = [self.native(text, 'Цифровой Вектор', last=True), self.native(text, 'Цифровой\nВектор')]
+        output = SourceFieldContextEnhancer().enhance_using_context(
+            text, guesses + private + [known], self.engine.process_text(text, "ru"), [SignedFieldRecognizer(MorphAnalyzer())])
+        self.assertEqual(output, private + [known])
+
     def test_untyped_quotes_and_crossing_person_are_not_public_titles(self):
         text = 'Письмо «Серов Виктор» и АО «Восток» Петров Иван'
         people = [self.native(text, 'Серов Виктор'), self.native(text, 'Восток» Петров Иван')]

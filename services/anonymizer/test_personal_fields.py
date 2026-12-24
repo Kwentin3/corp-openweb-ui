@@ -48,6 +48,11 @@ class PersonalFieldScopeTest(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertFalse(self.spans(f"{label} {account}"))
 
+    def test_quoted_bank_is_not_an_ocr_number_continuation(self):
+        value = "40702810654321098765"
+        for label in ("Р/С ", "Р/С: "):
+            self.assertEqual(self.spans(f'{label}{value} ООО «Банк»'), {("BANK_ACCOUNT_RF", value)})
+
     def test_inline_and_wrapped_bank_captions(self):
         number = "40702810654321098765"
         for caption in ("В заметке л/с ", "Получатель, р/с \n  ", "ЕКС ", "Номер казначейского счета\n"):

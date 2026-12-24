@@ -291,14 +291,34 @@ def _public_titles(text, fields, morph):
                 yield branch.span()
 
 
-def _dedications(text):
+def _declared_titles(text, morph):
+    aliases = set()
+    # A quoted product and its explicit contract alias must agree. A
+    # declaration alone cannot turn a person's name into a public alias.
+    if morph is not None:
+        declared = {tuple(m[1].split()) for m in re.finditer(
+            r"\((?i:далее)\s*[-–—]\s*([^()]+)\)", text)}
+        for title in re.finditer(r'\b(\w+)\s+«([\w -]+)»', text):
+            words = tuple(title[2].split())
+            if len(words) < 2 or words not in declared:
+                continue
+            if morph.parse(title[1])[0].normal_form not in {"сервис", "продукт", "товар", "изделие"}:
+                continue
+            parses = [morph.parse(word) for word in words]
+            if not any(group[0].tag.animacy == "anim" or any(
+                    p.tag.grammemes & {"Name", "Patr"} or (p.is_known and "Surn" in p.tag)
+                    for p in group) for group in parses):
+                aliases.add(words)
+
     # A paired full and short title establish the same eponym. A name
     # by itself (including «от имени ...») never becomes a public alias.
     for pair in re.finditer(
             r'«[^«»",;:\n]+ имени (?P<name>[^«»",;:\n]+)»\s*'
             r'\((?:[А-ЯЁ]+[ \t]+)+«(?P<short>[А-ЯЁ]+ им\. (?P=name))»\)', text):
         yield Field("ROLE_CONTEXT", pair.start("name"), pair.end("name"), pair.start("name"))
-        alias = r"\s+".join(map(re.escape, pair["short"].split()))
+        aliases.add(tuple(pair["short"].split()))
+    for words in aliases:
+        alias = r"\s+".join(map(re.escape, words))
         for match in re.finditer(r"(?<![\w-])" + alias + r"(?![\w-])", text):
             yield Field("ROLE_CONTEXT", match.start(), match.end(), match.start())
 
@@ -970,7 +990,7 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
             # or a newly signed field. No address-part catalogue is introduced.
             if kind == "LOCATION":
                 # A website address ends at the host, before the next clause.
-                host = re.match(r"[\w.-]+(?=,)", text[start:end])
+                host = re.match(r"[^\s,]+", text[start:end])
                 if not entity and host and like_url(host.group()):
                     end = start + host.end()
                 next_index = index + (2 if start >= line.end() else 1)
@@ -1041,6 +1061,11 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                 if entity == "BANK_ACCOUNT_RF":
                     while start < end and text[start].isspace():
                         start += 1
+                    # A quoted bank follows the value; its legal form may
+                    # also consist entirely of OCR lookalikes for zero.
+                    company = QUOTED_COMPANY.search(text, start, end)
+                    if company and any(c.isdecimal() for c in text[start:company.start()]):
+                        end = company.start()
                 if header.re is BANK_ABBREVIATION or not re.search(SEPARATOR, header.group()):
                     number = (ACCOUNT_IDENTIFIER if account else RAW_NUMBER).match(text, start, end)
                     if header is compact:
@@ -1389,7 +1414,7 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
         titles = list(_public_titles(text, fields, morph)) if getattr(nlp_artifacts, "tokens", None) else []
         public = _public_business_fields(text, nlp_artifacts, private_bounds)
         if getattr(nlp_artifacts, "tokens", None):
-            public.extend(_dedications(text))
+            public.extend(_declared_titles(text, morph))
         known = {id(r) for r in raw_results if _known_result(r)}
         fields.extend(public)
         metadata = [f for f in fields if f.kind in METADATA_KINDS]
