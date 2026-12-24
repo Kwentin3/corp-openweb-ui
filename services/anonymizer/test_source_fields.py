@@ -1211,6 +1211,16 @@ class SourceFieldTest(unittest.TestCase):
             self.assertEqual({(r.entity_type, text[r.start:r.end]) for r in self.analyze(text)},
                              {("OGRNIP", "327991234567890"), ("INN_RU", "500100732259")})
 
+    def test_declared_number_breaks_equal_validator_scores(self):
+        number = "123456789012345"
+        for label, expected in (("ОГРНИП", "OGRNIP"), ("Карта", "CREDIT_CARD")):
+            text = f"{label}: {number}"
+            raw = [self.native_result(text, number, entity, owner, 1.0)
+                   for entity, owner in (("OGRNIP", "OgrnipRecognizer"), ("CREDIT_CARD", "CreditCardRecognizer"))]
+            output = SourceFieldContextEnhancer().enhance_using_context(
+                text, raw, None, self.analyzer.registry.recognizers)
+            self.assertEqual([r.entity_type for r in output], [expected])
+
     def test_nearby_director_is_not_a_personal_inn_declaration(self):
         name = "Иванова Ивана Ивановича"
         number = "7707083893"
@@ -2371,6 +2381,24 @@ class SourceFieldTest(unittest.TestCase):
         for value in ("team@\nmail.example\n.ru", "office@sub.example.\nru", "help@sub.example.\nRU"):
             self.assert_span(f"Написать на {value}. Срок 5 дней", "EMAIL_ADDRESS", value)
 
+    def test_declared_local_phones_share_caption_but_not_dates_or_amounts(self):
+        for caption, first, second, tail in (
+            ("Тел. ф.", "11-22-33", "44-55-66", ""),
+            ("Телефон/факс: ", "231-45-67", "38 42 36", ", 500 рублей"),
+            ("Тел.", "23-45", "22-33", ", 21.02.2025"),
+            ("Тел. ", "11-22-33", "44-55-66", ". Срок 5 дней."),
+            ("Тел. ", "11-22-33", "44-55-66", " (бухгалтерия)"),
+            ("Тел. ", "11-22-33", "44.55.66", ", 15.03.25"),
+        ):
+            with self.subTest(caption=caption):
+                text = f"{caption}{first}, {second}{tail}"
+                self.assertEqual({(r.entity_type, text[r.start:r.end]) for r in self.analyze(text)},
+                                 {("PHONE_RF", first), ("PHONE_RF", second)})
+        self.assert_visible("Артикул 11-22-33, 44-55-66", "44-55-66")
+        self.assert_visible("Тел. 11-22-33, 15.03.25", "15.03.25")
+        self.assert_span("Тел. 15.03.25", "PHONE_RF", "15.03.25")
+        self.assert_span("Л/с: 123456, 654321. Срок 5 дней.", "BANK_ACCOUNT_RF", "654321")
+
     def test_complete_repeated_contacts_stop_before_printed_separators(self):
         phone = "8(495)631-22-19"
         inn = "500100732259"
@@ -2750,6 +2778,15 @@ class PublicBusinessSpansTest(unittest.TestCase):
         output = SourceFieldContextEnhancer().enhance_using_context(
             text, guesses + people, self.engine.process_text(text, "ru"), [SignedFieldRecognizer(MorphAnalyzer())])
         self.assertEqual(output, people)
+
+    def test_unambiguous_city_and_emphasis_keep_the_signer(self):
+        from pymorphy3 import MorphAnalyzer
+        text = ('Банк г.Томск БИК 123456789\nОплата – перевод на счёт. СРОК ОПЛАТЫ\nНЕ УСТАНОВЛЕН.\nГ. Соколов')
+        person = self.native(text, 'Соколов')
+        guesses = [self.native(text, word) for word in ('Томск БИК', 'Оплата', 'ОПЛАТЫ')]
+        output = SourceFieldContextEnhancer().enhance_using_context(
+            text, guesses + [person], self.engine.process_text(text, "ru"), [SignedFieldRecognizer(MorphAnalyzer())])
+        self.assertEqual(output, [person])
 
     def test_untyped_quotes_and_crossing_person_are_not_public_titles(self):
         text = 'Письмо «Серов Виктор» и АО «Восток» Петров Иван'

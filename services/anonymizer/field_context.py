@@ -7,6 +7,7 @@ its own field context; document-derived candidates never cross source items.
 
 from copy import copy
 from dataclasses import dataclass
+from datetime import datetime
 import csv
 import re
 
@@ -66,13 +67,14 @@ PERSONAL_ID_CAPTION = re.compile(
     r"гражданина|гражданки|представителя|сотрудника|сотрудницы|личный|персональный)\b", re.I)
 
 
+PHONE_LABEL = r"(?:(?:телефон|тел\.)(?:(?:[ \t]*/)?[ \t]*(?:факс|ф\.))?|факс)"
 SENSITIVE_TYPES = (
     ("INN_RU", _rf_label("ИНН")), ("KPP_RU", _rf_label("КПП")), ("BIK_RU", _rf_label("БИК")),
     ("OGRNIP", _rf_label("ОГРНИП")), ("OGRN", _rf_label("ОГРН")), ("SNILS", _rf_label("СНИЛС")),
     ("PASSPORT_RF", rf"(?:{_rf_label('паспорт')}(?:а|у|ом|е)?|серия[ \t]+паспорта)"),
     ("BANK_ACCOUNT_RF", BANK_ACCOUNT_HEADING),
     ("CREDIT_CARD", r"(?:карта|номер[ \t]+(?:банковской[ \t]+)?карты)"),
-    ("PHONE_RF", r"(?:телефон|тел\.)"),
+    ("PHONE_RF", PHONE_LABEL),
     ("EMAIL_ADDRESS", r"(?:(?:эл\.?[ \t]*)?почта|e-?mail)"),
 )
 SENSITIVE = r"(?:" + "|".join(head for _, head in SENSITIVE_TYPES) + r")(?:[ \t]+[а-яёa-z]+){0,4}"
@@ -85,7 +87,8 @@ COMPANY_SLOT = re.compile(rf'^[ \t]*(?P<label>(?i:{ORG}))[ \t]+(?=[А-ЯЁA-Z]{{
 # proper name. This lists legal forms, never company names or participant roles.
 LEGAL_FORM = r"(?:ООО|АО|ПАО|ОАО|ЗАО)"
 QUOTED_COMPANY = re.compile(rf'(?<!\w){LEGAL_FORM}[ \t]+(?:«(?P<guillemet>[^«»\n]+)»|"(?P<quoted>[^"\n]+)")')
-SENSITIVE_NUMBER = re.compile(rf"(?i)(?<!\w)(?P<label>{SENSITIVE}|{BANK_CONTEXT})[ \t]+(?=[+0-9ОоOoІіIlLЗз])")
+SENSITIVE_NUMBER = re.compile(
+    rf"(?i)(?<!\w)(?P<label>(?:{SENSITIVE}|{BANK_CONTEXT})(?=[ \t])|{PHONE_LABEL}(?<=\.))[ \t]*(?=[+0-9ОоOoІіIlLЗз])")
 # Compact printed fields have a line-start caption and a digit-start value.
 # Do not treat underscores in inline identifiers as general field separators.
 SIGNED_COMPACT_HEADER = re.compile(
@@ -99,7 +102,9 @@ SIGNED_COMPACT_HEADER = re.compile(
 BANK_SLOT = re.compile(rf"(?i)(?<!\w)(?P<label>{BANK_CONTEXT})(?!\w)[ \t]+[^:\r\n;!?]+:[ \t]*")
 # A printed number sign is internal grouping only when followed by another
 # numeric/OCR group; it never consumes a word or repairs source characters.
-RAW_NUMBER = re.compile(r"[+0-9ОоOoІіIlLЗз]+(?:[ \t\r\n()/№.-]+[0-9ОоOoІіIlLЗз]+(?!\w))*")
+NUMBER_SEPARATOR = r"[ \t\r\n()/№.-]+"
+OCR_DIGITS = r"0-9ОоOoІіIlLЗз"
+RAW_NUMBER = re.compile(rf"[+{OCR_DIGITS}]+(?:{NUMBER_SEPARATOR}[{OCR_DIGITS}]+(?!\w))*")
 PASSPORT_PART = re.compile(r"(?i)(?:серия|номер)(?!\w)[ \t]*(?:[:№][ \t]*)?")
 NEXT_VALUE_HEADER = re.compile(r"[^\W\d_]+(?:[ \t]+[^\W\d_]+){0,4}[ \t]*:")
 SEPARATOR = r"[:№—–]"
@@ -123,6 +128,10 @@ PARTY_ALIAS = re.compile(rf"(?i){QUOTED_COMPANY.pattern}[ \t]*\([ \t]*(?:дал�
 PARTY_NAMED = re.compile(rf"(?i){QUOTED_COMPANY.pattern}(?:[ \t]*\([^()\r\n]*\))?[ \t]*,[ \t]*(?:именуем(?:ый|ая|ое|ые)[ \t]+(?:(?:далее|в[ \t]+дальнейшем)[ \t]+)?|(?:далее|в[ \t]+дальнейшем)[ \t]+)(?P<role>{PARTY_ROLE})(?=[ \t]*(?:[,.;)]|$))")
 REQUISITES = re.compile(rf"(?i)(?<!\w)реквизиты[ \t]+{PARTY_ROLE}[ \t]*:")
 IDENTIFIER = r"[^\W_]+(?:[-/.][^\W_]+)*"
+# Each subsequent group must contain a digit or consist of OCR digits.
+ACCOUNT_IDENTIFIER = re.compile(
+    rf"\+*{IDENTIFIER}(?:{NUMBER_SEPARATOR}(?:(?=[^\W\d_]*\d){IDENTIFIER}|[{OCR_DIGITS}]+)(?!\w))*"
+)
 DOCUMENT_LINE = re.compile(rf"^[ \t]*(?!{LEGAL_FORM}(?!\w))[А-ЯЁA-Z][А-ЯЁA-Z \t-]{{1,79}}[ \t]+№[ \t]*(?P<id>{IDENTIFIER})(?!\w)")
 # A complete typed party form is public without inferring any arbitrary title.
 PARTY_DOCUMENT_LINE = re.compile(rf"(?i)^[ \t]*(?:{DOCUMENT}|анкета)[ \t]+{PARTY_ROLE}[ \t]+№[ \t]*(?P<id>{IDENTIFIER})[ \t]*$")
@@ -130,7 +139,7 @@ DOCUMENT_DATE = r"[0-9]{2}\.[0-9]{2}\.[0-9]{4}(?!\w)"
 REGISTRATION_DATE = re.compile(
     r"(?i)[ \t]+от[ \t]+[0-9]{1,2}(?:[./-][0-9]{1,2}|[0-9A-Za-zА-Яа-яЁё][0-9])[./-][0-9]{4}(?:[ \t]*г\.?)?")
 ACCOUNT_SEPARATOR = re.compile(r"[ \t]*,[ \t]*(?:\r?\n[ \t]*)?")
-ACCOUNT_BOUNDARY = re.compile(r"[ \t]*(?:[,;)—–]|\.?(?:\r?\n|$))")
+ACCOUNT_BOUNDARY = re.compile(r"[ \t]*(?:[,;()—–]|[.!?](?=\s|$)|\r?\n|$)")
 METADATA_KINDS = {"METADATA", "DOCUMENT_HEADER", "BUSINESS_ID", "ROLE_CONTEXT"}
 
 
@@ -239,7 +248,7 @@ def _public_titles(text, fields, morph):
             if field.kind != "LOCATION" or not re.search(r"(?i)\b(?:юр\.|юридический)\s+адрес\s*:\s*$", text[:field.start]):
                 continue
             for part in re.finditer(r"(?<=,)[ \t]*((?:[А-ЯЁ]+\.){2,}[ \t]+[А-ЯЁ ]+)(?=,)", text[field.start:field.end]):
-                if _nominal_heading(part[1].split(".")[-1], morph):
+                if _public_phrase(part[1].split(".")[-1], morph):
                     yield field.start + part.start(1), field.start + part.end(1)
         for branch in BRANCH.finditer(text):
             if morph.parse(branch.group().split()[0])[0].tag.POS == "ADJF":
@@ -380,8 +389,8 @@ def _nominal_attachment(word, morph):
                     for parsed in morph.parse(word)))
 
 
-def _nominal_heading(value, morph):
-    # Require a complete nominal phrase, not just capitals or a noun
+def _public_phrase(value, morph):
+    # Require a complete phrase, not just capitals or a noun
     # somewhere inside a neural guess. Ambiguous personal names win.
     words = re.findall(r"[А-ЯЁ]+", value)
     if morph is None or len(words) < 2:
@@ -394,7 +403,7 @@ def _nominal_heading(value, morph):
         tag = parses[0].tag
         if tag.POS == "NOUN" and tag.animacy == "inan":
             noun = True
-        elif tag.POS not in {"ADJF", "CONJ", "PREP"}:
+        elif tag.POS not in {"ADJF", "CONJ", "PREP", "PRCL", "PRTS"}:
             return False
     return noun
 
@@ -413,7 +422,7 @@ def _typed_document_heading(title, morph):
 
 # A definition binds the printed term, never the prose after the dash.
 DEFINITION = re.compile(
-    r'(?m)^[ \t]*(?:•|\d+(?:\.\d+)*\.)[ \t]+(?:«([^«»\r\n]+)»|([А-ЯЁа-яё ]+))[ \t]+[—–][ \t]+'
+    r'(?m)^[ \t]*(?:(?:•|\d+(?:\.\d+)*\.)[ \t]+)?(?:«([^«»\r\n]+)»|([А-ЯЁа-яё]+(?:[ \t]+[А-ЯЁа-яё]+)*))[ \t]+[—–][ \t]+'
 )
 
 
@@ -697,19 +706,24 @@ def _declared_role_uses(text, declared_roles):
     return fields
 
 
-def _metadata_fields(text, lines, fields, table_rows, morph=None):
+def _metadata_fields(text, lines, fields, table_rows, morph, sentences):
     """Exact local public syntax; never a whole-line/value allow-list."""
     output = []
     declared_roles = []
     typed = [f for f in fields if f.kind in {"PERSON", "ORGANIZATION", "LOCATION", "SENSITIVE"}]
     quoted = list(QUOTED_COMPANY.finditer(text))
     first = next((line.start() for line in lines if line.group().strip()), None)
+    # A PDF line break need not coincide with the emphasized sentence.
+    for sentence in sentences:
+        if (re.fullmatch(r"[А-ЯЁ\s–—\-]+[.!?]", sentence.text)
+                and _public_phrase(sentence.text, morph)):
+            output.append(Field("METADATA", sentence.start, sentence.stop, sentence.start))
     for index, line in enumerate(lines):
         body = line.group().rstrip("\r\n")
         if line.start() in table_rows or "|" in body:
             continue
         heading = re.fullmatch(r"[ \t]*(?:(?:\d+|[ОЗІ])\.[ \t]+)?([А-ЯЁ][А-ЯЁ –—\-]*)(?:[ \t]+«[^«»]+»)?[ \t]*", body)
-        if heading and _nominal_heading(heading[1], morph):
+        if heading and _public_phrase(heading[1], morph):
             output.append(Field("METADATA", line.start(), line.start() + heading.end(1), line.start()))
         if line.start() == first:
             document = DOCUMENT_LINE.match(body)
@@ -764,13 +778,14 @@ def _metadata_fields(text, lines, fields, table_rows, morph=None):
             and not any(owner.start() < f.end and f.start < owner.end() for owner in quoted)]
 
 
-def _account_number(text, start, end):
-    # A printed account can use grouped digits or a mixed identifier.
-    number = RAW_NUMBER.match(text, start, end)
-    token = re.compile(IDENTIFIER).match(text, start, end)
-    if token and (not number or token.end() > number.end()):
-        return token
-    return number
+def _is_calendar_date(value):
+    if value.count(".") != 2:
+        return False
+    try:
+        datetime.strptime(value, "%d.%m.%y" if len(value.rsplit(".", 1)[1]) == 2 else "%d.%m.%Y")
+    except ValueError:
+        return False
+    return True
 
 
 def source_fields(text, morph=None, *, nlp_artifacts=None):
@@ -974,7 +989,7 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                     while start < end and text[start].isspace():
                         start += 1
                 if not re.search(SEPARATOR, header.group()):
-                    number = _account_number(text, start, end) if account else RAW_NUMBER.match(text, start, end)
+                    number = (ACCOUNT_IDENTIFIER if account else RAW_NUMBER).match(text, start, end)
                     if header is compact:
                         identifier = re.compile(IDENTIFIER)
                         if number is not None:
@@ -1076,14 +1091,15 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                                  or re.fullmatch(CITY, parent.group("label"), re.I))):
                         field_header = line.start() + parent.start()
                 fields.append(Field(kind, start, end, field_header, entity, declared))
-                # Only a comma can extend the caption to another account.
+                # Only a comma can extend the caption to another account or phone.
                 # Keep dates and quantities followed by units public.
-                if account:
+                if account or entity == "PHONE_RF":
+                    match_item = (ACCOUNT_IDENTIFIER if account else RAW_NUMBER).match
                     while separator := ACCOUNT_SEPARATOR.match(text, end):
                         limit = text.find("\n", separator.end())
-                        item = _account_number(text, separator.end(), len(text) if limit < 0 else limit)
+                        item = match_item(text, separator.end(), len(text) if limit < 0 else limit)
                         if (not item or not any(c.isdecimal() for c in item.group())
-                                or re.fullmatch(DOCUMENT_DATE, item.group())
+                                or _is_calendar_date(item.group())
                                 or not ACCOUNT_BOUNDARY.match(text, item.end())):
                             break
                         fields.append(Field(kind, item.start(), item.end(), separator.start(), entity))
@@ -1092,7 +1108,7 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
     # A label-looking fragment inside an explicitly typed value cannot make
     # that value public. Keep one field owner, including multiline declarations.
     fields.extend(_identifier_fields(text, lines, fields, morph))
-    fields.extend(_metadata_fields(text, lines, fields, table_rows, morph))
+    fields.extend(_metadata_fields(text, lines, fields, table_rows, morph, sentences))
     typed = [f for f in fields if f.kind in {"PERSON", "ORGANIZATION", "LOCATION", "SENSITIVE"}]
     fields = [f for f in fields if f.kind not in {"BUSINESS", "BUSINESS_ID", "PHONE_ID"} or not any(
         owner.header < f.header and owner.start <= f.header and f.end <= owner.end
@@ -1409,6 +1425,12 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                         if starts and not any(a < field.end and result.start < b for a, b in protected):
                             result.start = min(starts)
                             break
+                # Check geography after clipping: a name parser may include
+                # the next field label in its proposed two-word name.
+                if (result.entity_type == "PERSON" and owner in neural and id(result) not in known
+                        and morph is not None and re.search(r"(?i)\bг\.[ \t]*$", text[text.rfind("\n", 0, result.start) + 1:result.start])
+                        and all("Geox" in p.tag for p in morph.parse(text[result.start:result.end]))):
+                    continue
                 if (result.entity_type == "PERSON" and id(result) not in known
                         and owner in {"SpacyRecognizer", "SlovnetRecognizer"}
                         and "\n" in text[result.start:result.end]):
@@ -1550,6 +1572,13 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
             if result.end > result.start:
                 results.append(result)
         results = _preserve_declared_people(results, names, observed_people)
+        # When two validators tie on the very same number, use the
+        # printed field type. Never drop a known value or a partial overlap.
+        signed_types = {(f.start, f.end): f.entity for f in fields if f.kind == "SENSITIVE"}
+        declared = {(r.start, r.end, r.score) for r in results
+                    if signed_types.get((r.start, r.end)) == r.entity_type}
+        results = [r for r in results if id(r) in known or (r.start, r.end, r.score) not in declared
+                   or signed_types[r.start, r.end] == r.entity_type]
         # Retain exact occurrences of newly confirmed personal addresses
         # with the same existing literal recognizer used by Session.
         occupied = {(r.start, r.end, r.entity_type) for r in results}
