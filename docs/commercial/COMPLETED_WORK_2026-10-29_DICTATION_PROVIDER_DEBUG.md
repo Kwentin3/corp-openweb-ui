@@ -49,7 +49,7 @@ OpenWebUI: инструкции, история, схемы инструмент
 
 Исходники поставлены через [PR #579](https://github.com/Kwentin3/corp-openweb-ui/pull/579).
 Образ, проверка и восстановление зафиксированы в
-[производственном runbook](../infra-ops/openwebui-0122-cutover.md#current-operator-snapshot-29-october-2026).
+[производственном runbook](https://github.com/Kwentin3/corp-openweb-ui/blob/4e1bba52e8105cd1bad58177c7503ebf2fbafd91/docs/infra-ops/openwebui-0122-cutover.md#current-operator-snapshot-29-october-2026).
 Разработчикам OpenWebUI направлено
 [предложение штатной диагностики](https://github.com/open-webui/open-webui/discussions/33385);
 ответ или принятие предложения пока не заявляются.
