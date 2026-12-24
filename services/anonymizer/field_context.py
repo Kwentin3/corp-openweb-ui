@@ -54,7 +54,7 @@ def _rf_label(token):
 BANK_ACCOUNT_SHORT = (
     rf"(?:(?:{_rf_label('р')}|{_rf_label('к')})[ \t]*[/\\]"
     rf"|{_rf_label('кор')}(?:[ \t]*[/\\.]|[ \t]+(?={_rf_label('сч')})))"
-    rf"[ \t]*{_rf_label('с')}(?:[ \t]*ч)?\.?"
+    rf"[ \t]*{_rf_label('с')}(?:[ \t]*ч(?:[её]т)?)?\.?"
 )
 PERSONAL_ACCOUNT_SHORT = rf"{_rf_label('л/с')}(?:[ \t]*ч)?\.?"
 PERSONAL_ACCOUNT_HEADING = rf"(?:{PERSONAL_ACCOUNT_SHORT}|лицевой[ \t]+сч[её]т)"
@@ -66,6 +66,7 @@ BANK_ACCOUNT_HEADING = (
 )
 BANK_FIELD = rf"(?:{_rf_label('БИК')}|{BANK_ACCOUNT_HEADING})"
 BANK_FIELD_END = re.compile(rf"(?i)(?<!\w)(?P<label>{BANK_FIELD})[ \t]*$")
+BANK_SEMICOLON = re.compile(rf"(?i)(?<!\w)(?P<label>{BANK_ACCOUNT_HEADING})[ \t]*;[ \t]*(?=\d)")
 BANK_ABBREVIATION = re.compile(r"(?i)(?<!\w)(?P<label>[клр]с)(?:[ \t]+|[ \t]*[:№][ \t]*|$)(?=\d|$)")
 BANK_DETAILS = re.compile(
     rf"(?i)(?<!\w)(?:банковские[ \t]+реквизиты\b|{BANK_FIELD}"
@@ -989,7 +990,7 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                       if sentence.start < line.start() + len(body) and line.start() < sentence.stop
                       for match in BANK_SLOT.finditer(body, max(0, sentence.start - line.start()),
                                                      min(len(body), sentence.stop - line.start()))]
-        for extra in [*ADDRESS_SLOT.finditer(body), *bank_slots,
+        for extra in [*ADDRESS_SLOT.finditer(body), *bank_slots, *BANK_SEMICOLON.finditer(body),
                       *SENSITIVE_NUMBER.finditer(body), *COMPANY_SLOT.finditer(body), *FULL_NAME_SLOT.finditer(body)]:
             if extra.re is BANK_SLOT:
                 if (any(company.start() < extra.start() < company.end() for company in QUOTED_COMPANY.finditer(body))

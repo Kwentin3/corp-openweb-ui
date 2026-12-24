@@ -2565,6 +2565,14 @@ class SourceFieldTest(unittest.TestCase):
         self.assert_span("Тел. 15.03.25", "PHONE_RF", "15.03.25")
         self.assert_span("Л/с: 123456, 654321. Срок 5 дней.", "BANK_ACCOUNT_RF", "654321")
 
+    def test_full_account_caption_keeps_semicolon_local(self):
+        value = "40702810654321098765"
+        for label in ("Р/счет ;", "К/счёт; ", "Кор/счет: ", "Р/с; "):
+            with self.subTest(label=label):
+                self.assert_span(f"{label}{value}; сумма 1200", "BANK_ACCOUNT_RF", value)
+        self.assert_visible(f"Счёт; {value}", value)
+        self.assert_visible(f"Р/счет;Номер заказа\n123456;{value}", value)
+
     def test_complete_account_stops_before_the_next_section(self):
         for label in ("Р/с:", "Р/с", "К/с —"):
             for value in ("40702810654321098765", "40702 810 6 5432 1098765", "4070281О654321098765"):
