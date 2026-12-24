@@ -714,6 +714,10 @@ class SourceFieldTest(unittest.TestCase):
             ("Юр. адрес: 123456 ТУЛА, УЛ. \nЛЕСНАЯ, Д. 8", "ЛЕСНАЯ", True),
             ("Адрес для корреспонденции:\n123456, г. Тула, проспект\nКрылова, 12", "Крылова", True),
             ("Юр. адрес: г. Тула, ул. Ивана Крылова,\n12", "Ивана Крылова,", True),
+            ("Почтовый адрес: г. Тула, Ивана Крылова\nул, дом № 7", "Ивана Крылова", True),
+            ("Юридический адрес: г. Тула, И.А.Крылова ул, дом №\n7", "И.А.Крылова", True),
+            ("Юридический адрес: г. Тула, И.А.Крылова ул, дом №\n7", "А.Крылова", True),
+            ("Адрес проживания: г. Тула, Ивана Крылова\nул, дом № 7", "Ивана Крылова", False),
             ("Г. ТУЛА", "Г. ТУЛА", True),
             ("Г.ТУЛА", "Г.ТУЛА", True),
             ("Г. СМИРНОВ", "Г. СМИРНОВ", False),
@@ -3087,10 +3091,15 @@ class PublicBusinessSpansTest(unittest.TestCase):
         from pymorphy3 import MorphAnalyzer
         text = ('ООО «Сосна», в дальнейшем «Переводчик». У Переводчика есть право.\n'
                 'Заказчику/Читателю. Читатель принимает решение. Далее «Иван».\n'
+                'именуемый далее – Потребитель, с другой стороны.\n'
+                'Заказчик (Потребитель) поручает. Потребитель оплачивает услуги.\n'
+                'Петрова Анна Ивановна, именуемая в дальнейшем — Петрова, подписала договор.\n'
                 'р/с 40702810654321098765 в ОТДЕЛЕНИЕ\nТОМСК БАНКА РОССИИ//УФК ПО\n'
                 'ТОМСКОЙ ОБЛАСТИ г. Томск\nИВАНОВ ПЁТР\nк/с 30101810000001234567')
         public = [self.native(text, value) for value in ('Переводчика', 'Читатель', 'ТОМСК БАНКА', 'ТОМСКОЙ')]
-        people = [self.native(text, value) for value in ('Иван', 'ИВАНОВ ПЁТР')]
+        public.extend(self.native(text, "Потребитель", last=last) for last in (False, True))
+        people = [self.native(text, value) for value in ('Иван', 'ИВАНОВ ПЁТР', 'Петрова Анна Ивановна')]
+        people.append(self.native(text, "Петрова", last=True))
         output = SourceFieldContextEnhancer().enhance_using_context(
             text, public + people, self.engine.process_text(text, "ru"), [SignedFieldRecognizer(MorphAnalyzer())])
         self.assertEqual(output, people)

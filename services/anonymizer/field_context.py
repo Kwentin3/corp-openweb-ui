@@ -519,10 +519,12 @@ def _defined_terms(text, morph, fields):
                     or re.fullmatch(PARTY_ROLE, word, re.I)):
                 forms.update(p.word for p in parses[0].lexeme)
     # Declared common roles can be inflected just like a defined term.
-    # Require a quoted declaration or a pair with an established role.
+    # An unquoted alias needs both the naming clause and a closing comma.
+    intro = r"(?:далее|в\s+дальнейшем)"
     for role in re.finditer(
-            rf'(?i)\b(?:(?:далее|в\s+дальнейшем)\s+«([а-яё]+)»|({PARTY_ROLE})/([а-яё]+)\b)', text):
-        word = role[1] or role[3]
+            rf'(?i)\b(?:{intro}\s+«([а-яё]+)»|({PARTY_ROLE})/([а-яё]+)\b'
+            rf'|именуем(?:ый|ая|ое|ые)\s+{intro}\s*[-–—]\s*([а-яё]+)(?=[ \t]*,))', text):
+        word = role[1] or role[3] or role[4]
         parses = morph.parse(word)
         if not any(p.tag.animacy == "anim" for p in parses) or not all(
                 p.is_known and p.tag.POS == "NOUN" and not p.tag.grammemes &
@@ -1337,6 +1339,8 @@ def _address_part(text, result, fields, sentences, signed, windows):
     end = start + len(value)
     boundary = re.match(r"(?i)\s*(?:(д(?:ом\b|\.)|\d)|[,.]|$)", text[end:stop])
     prefix = text[line:start].rstrip()
+    public_address = any(f.kind == "LOCATION" and not f.entity and f.start <= start and end <= f.end
+                         for f in fields)
     location = any(f.kind == "LOCATION" and f.start <= start < f.end for f in fields)
     bank = stop < len(text) and not text[end:stop].strip() and any(
         f.kind == "ORGANIZATION" and f.entity == "BANK_ACCOUNT_RF" and line <= f.start <= start < f.end
@@ -1354,13 +1358,18 @@ def _address_part(text, result, fields, sentences, signed, windows):
         if not city.isalpha() or not any("Geox" in p.tag for p in signed.morph.parse(city)):
             return False
 
+    # A postposed street type or house can wrap onto the next physical line.
+    if public_address and not bank and stop < len(text):
+        following = text[stop + 1:line + 600].partition("\n")[0]
+        if following.strip() and not HEADER.match(following.lstrip()):
+            stop += 1 + len(following)
     if (line, stop) not in windows:
         view = text[line:stop].replace("\n", " ")
         if location and len(view.title()) == len(view):
             view = view.title()
         parts = list(signed.addresses(view))
-        windows[line, stop] = parts, list(address_groups(view, parts))
-    parts, groups = windows[line, stop]
+        windows[line, stop] = view, parts, list(address_groups(view, parts))
+    view, parts, groups = windows[line, stop]
     if bank:
         group = next(iter(groups), ())
         return (group and group[0].start == 0 and group[0].fact.type in {"край", "область", "республика"}
@@ -1370,6 +1379,12 @@ def _address_part(text, result, fields, sentences, signed, windows):
     if re.fullmatch(r"[А-ЯЁ]\.?", value) and not re.match(r"\w", text[end:stop]):
         return any(p.fact.type == "дом" and re.fullmatch(
             r"(?i)\s*,?\s*лит(?:\.|ера)\s*", text[line + p.stop:start]) for p in parts)
+    if public_address and any(
+            street.fact.type == "улица" and house.fact.type == "дом"
+            and street.fact.value and view.startswith(street.fact.value, street.start)
+            and line + street.start <= start < result.end <= line + street.start + len(street.fact.value) < line + street.stop
+            for group in groups for street, house in zip(group, group[1:])):
+        return True
     part = next((p for p in parts if line + p.start <= start and line + p.stop == end), None)
     if not part:
         return False
