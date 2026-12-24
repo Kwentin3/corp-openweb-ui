@@ -1339,9 +1339,16 @@ def _address_part(text, result, fields, sentences, signed, windows):
     part = next((p for p in parts if line + p.start <= start and line + p.stop == end), None)
     if not part:
         return False
+    group = next((g for g in groups if part in g), ())
     if part.fact.type in {"город", "посёлок"} and part.fact.value:
         city = part.fact.value
         parses = signed.morph.parse(city)
+        # A declared address can identify a city missing the dictionary's Geox tag.
+        if (group and boundary and part.fact.type == "город" and value == city
+                and all(p.is_known and not p.tag.grammemes & {"Name", "Patr", "Surn"} for p in parses)
+                and any(f.kind == "LOCATION" and not f.entity and f.start <= line + group[0].start
+                        and line + group[-1].stop <= f.end and _declared_location(text, f) for f in fields)):
+            return True
         if start == line + part.start or value.lstrip(". \t").casefold() == city.casefold():
             return all("Geox" in p.tag for p in parses) or (
                 text[line + part.start:end] == "г." + city and any("Geox" in p.tag for p in parses)
@@ -1349,7 +1356,6 @@ def _address_part(text, result, fields, sentences, signed, windows):
                 and any(f.kind == "SENSITIVE" and f.entity == "BANK_ACCOUNT_RF"
                         and line <= f.start < f.end <= start
                         and any(s.start <= f.start and end <= s.stop for s in sentences) for f in fields))
-    group = next((g for g in groups if part in g), ())
     if not group or not boundary:
         return False
     if part.fact.type in {"улица", "проезд", "проспект"}:
