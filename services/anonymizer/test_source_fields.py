@@ -2421,6 +2421,14 @@ class SourceFieldTest(unittest.TestCase):
                 self.assertEqual([text[r.start:r.end] for r in self.analyze(text)
                                   if r.entity_type == "EMAIL_ADDRESS"], [value])
 
+    def test_empty_phone_field_does_not_claim_a_single_digit_line(self):
+        self.assert_visible("Телефон:\n4", "4")
+        self.assert_visible("Тел: \r\n  7  \r\n", "7")
+        self.assert_span("Телефон: 4", "PHONE_RF", "4")
+        self.assert_span("Телефон:\n8\n123-45-67", "PHONE_RF", "8\n123-45-67")
+        self.assert_span("Паспорт: серия\n1234", "PASSPORT_RF", "1234")
+        self.assert_span("Телефон:\n42", "PHONE_RF", "42")
+
     def test_declared_local_phones_share_caption_but_not_dates_or_amounts(self):
         for caption, first, second, tail in (
             ("Тел. ф.", "11-22-33", "44-55-66", ""),
@@ -2860,6 +2868,18 @@ class PublicBusinessSpansTest(unittest.TestCase):
         output = SourceFieldContextEnhancer().enhance_using_context(
             text, guesses + private + [known], self.engine.process_text(text, "ru"), [SignedFieldRecognizer(MorphAnalyzer())])
         self.assertEqual(output, private + [known])
+
+    def test_declared_common_roles_and_bank_preserve_individuals(self):
+        from pymorphy3 import MorphAnalyzer
+        text = ('ООО «Сосна», в дальнейшем «Переводчик». У Переводчика есть право.\n'
+                'Заказчику/Читателю. Читатель принимает решение. Далее «Иван».\n'
+                'р/с 40702810654321098765 в ОТДЕЛЕНИЕ\nТОМСК БАНКА РОССИИ//УФК ПО\n'
+                'ТОМСКОЙ ОБЛАСТИ г. Томск\nИВАНОВ ПЁТР\nк/с 30101810000001234567')
+        public = [self.native(text, value) for value in ('Переводчика', 'Читатель', 'ТОМСК БАНКА', 'ТОМСКОЙ')]
+        people = [self.native(text, value) for value in ('Иван', 'ИВАНОВ ПЁТР')]
+        output = SourceFieldContextEnhancer().enhance_using_context(
+            text, public + people, self.engine.process_text(text, "ru"), [SignedFieldRecognizer(MorphAnalyzer())])
+        self.assertEqual(output, people)
 
     def test_untyped_quotes_and_crossing_person_are_not_public_titles(self):
         text = 'Письмо «Серов Виктор» и АО «Восток» Петров Иван'

@@ -214,6 +214,26 @@ class PersonalFieldScopeTest(unittest.TestCase):
         self.assertIn(("INN_RU", "7707083893"), self.spans("7707083893", context=["ИНН физлица"]))
         self.assertIn(("INN_RU", "7707083893"), self.spans("ИП Иванов Иван Иванович, ИНН: 7707083893"))
 
+    def test_empty_passport_component_captions_are_not_values(self):
+        for caption in ("Серия:", "Номер:"):
+            self.assertFalse(self.spans(f"Паспорт РФ\n{caption}\nАдрес регистрации:"))
+        self.assertEqual(self.spans("Паспорт РФ\nСерия: 12О4, Номер: 987654"),
+                         {("PASSPORT_RF", "12О4"), ("PASSPORT_RF", "987654")})
+
+    def test_partial_neural_guess_in_dotted_address_component(self):
+        import spacy
+        from presidio_analyzer.nlp_engine import NlpArtifacts
+
+        text = "Фактический адрес: г. Омск,\nЗападный пр., С.З., 42\nПодпись: Орлов А.Б."
+        doc = spacy.blank("ru").make_doc(text)
+        artifacts = NlpArtifacts([], doc, [t.idx for t in doc], [], None, "ru")
+        results = [RecognizerResult("PERSON", text.index(v), text.index(v) + len(v), .85,
+                   recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: "SlovnetRecognizer"})
+                   for v in (".З.", "Орлов А.Б.")]
+        output = SourceFieldContextEnhancer().enhance_using_context(
+            text, results, artifacts, self.analyzer.registry.recognizers)
+        self.assertEqual([text[r.start:r.end] for r in output], ["Орлов А.Б."])
+
     def test_ordinary_entity_does_not_suppress_independent_person(self):
         text = "ООО «Учебная мастерская», Иванов Иван Иванович"
         name = "Иванов Иван Иванович"

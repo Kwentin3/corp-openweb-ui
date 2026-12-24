@@ -281,12 +281,14 @@ def _public_titles(text, fields, morph):
                     literal = r"\s+".join(map(re.escape, form))
                     yield from (m.span() for m in re.finditer(r"(?<!\w)" + literal + r"(?!\w)", text))
         # Only complete, comma-delimited administrative components of
-        # a legal address. Never exempt the address or its tail wholesale.
+        # a business address. Never exempt the address or its tail wholesale.
         for field in fields:
-            if field.kind != "LOCATION" or not re.search(r"(?i)\b(?:юр\.|юридический)\s+адрес\s*:\s*$", text[:field.start]):
+            if field.kind != "LOCATION" or not re.search(r"(?i)\b(?:юр\.|юридический|фактический)\s+адрес\s*:\s*$", text[:field.start]):
                 continue
-            for part in re.finditer(r"(?<=,)[ \t]*((?:[А-ЯЁ]+\.){2,}[ \t]+[А-ЯЁ ]+)(?=,)", text[field.start:field.end]):
-                if _public_phrase(part[1].split(".")[-1], morph):
+            for part in re.finditer(
+                    r"(?<=,)[ \t]*((?:[А-ЯЁ]+\.){2,}[ \t]+[А-ЯЁ ]+|(?:[А-ЯЁ]\.){2,}(?=,\s*\d))(?=,)",
+                    text[field.start:field.end]):
+                if part[1].endswith(".") or _public_phrase(part[1].split(".")[-1], morph):
                     yield field.start + part.start(1), field.start + part.end(1)
         for branch in BRANCH.finditer(text):
             if morph.parse(branch.group().split()[0])[0].tag.POS == "ADJF":
@@ -495,6 +497,19 @@ def _defined_terms(text, morph, fields):
                     and not p.tag.grammemes & {"Name", "Surn", "Patr", "Geox", "Orgn"} for p in parses)
                     or re.fullmatch(PARTY_ROLE, word, re.I)):
                 forms.update(p.word for p in parses[0].lexeme)
+    # Declared common roles can be inflected just like a defined term.
+    # Require a quoted declaration or a pair with an established role.
+    for role in re.finditer(
+            rf'(?i)\b(?:(?:далее|в\s+дальнейшем)\s+«([а-яё]+)»|({PARTY_ROLE})/([а-яё]+)\b)', text):
+        word = role[1] or role[3]
+        parses = morph.parse(word)
+        if not any(p.tag.animacy == "anim" for p in parses) or not all(
+                p.is_known and p.tag.POS == "NOUN" and not p.tag.grammemes &
+                {"Name", "Surn", "Patr", "Geox", "Orgn"} for p in parses):
+            continue
+        if role[2] and not any(a.tag.case == b.tag.case for a in morph.parse(role[2]) for b in parses):
+            continue
+        forms.update(p.word for p in parses[0].lexeme)
     return forms
 
 
@@ -771,6 +786,13 @@ def _metadata_fields(text, lines, fields, table_rows, morph, sentences):
     typed = [f for f in fields if f.kind in {"PERSON", "ORGANIZATION", "LOCATION", "SENSITIVE"}]
     quoted = list(QUOTED_COMPANY.finditer(text))
     first = next((line.start() for line in lines if line.group().strip()), None)
+    # Uppercase branch names printed between bank fields can span
+    # multiple lines. Only complete, non-person phrases are public.
+    for left, right in zip(typed, typed[1:]):
+        if left.entity == "BANK_ACCOUNT_RF" and right.entity in {"BANK_ACCOUNT_RF", "BIK_RU"}:
+            for part in re.finditer(r"\b[А-ЯЁ]+(?:[ \t]+[А-ЯЁ]+)+\b", text[left.end:right.header]):
+                if _public_phrase(part.group(), morph):
+                    output.append(Field("METADATA", left.end + part.start(), left.end + part.end(), left.end))
     # A PDF line break need not coincide with the emphasized sentence.
     for sentence in sentences:
         if (re.fullmatch(r"[А-ЯЁ\s–—\-]+[.!?]", sentence.text)
@@ -1047,6 +1069,7 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                         while value_end > value_start and (text[value_end - 1].isspace() or text[value_end - 1] in ".,"):
                             value_end -= 1
                         if value_start == value_end:
+                            start = part.end()
                             break
                         components.append(Field(kind, value_start, value_end,
                             line.start() + header.start() if not components else part.start(), entity))
@@ -1102,6 +1125,12 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                         next_index += 1
                         if raw[number.end():].strip():
                             break
+                # Resolve numeric continuations before deciding whether the
+                # line after an empty caption contains a value at all.
+                if entity == "PHONE_RF" and start >= line.end():
+                    value = text[start:end].strip()
+                    if len(value) == 1 and value.isdecimal():
+                        continue
                 comma = text.find(",", start, end)
                 if comma >= 0:
                     end = comma
