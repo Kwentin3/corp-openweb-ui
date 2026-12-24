@@ -2424,6 +2424,8 @@ class SourceFieldTest(unittest.TestCase):
     def test_declared_local_phones_share_caption_but_not_dates_or_amounts(self):
         for caption, first, second, tail in (
             ("Тел. ф.", "11-22-33", "44-55-66", ""),
+            ("Тел: ", "231-45-67", "8-903-551-42-68", ""),
+            ("телефон: Тел ", "+7 (4952) 12-34-56", "8-903-551-42-68", ""),
             ("Телефон/факс: ", "231-45-67", "38 42 36", ", 500 рублей"),
             ("Тел.", "23-45", "22-33", ", 21.02.2025"),
             ("Тел. ", "11-22-33", "44-55-66", ". Срок 5 дней."),
@@ -2435,6 +2437,7 @@ class SourceFieldTest(unittest.TestCase):
                 self.assertEqual({(r.entity_type, text[r.start:r.end]) for r in self.analyze(text)},
                                  {("PHONE_RF", first), ("PHONE_RF", second)})
         self.assert_visible("Артикул 11-22-33, 44-55-66", "44-55-66")
+        self.assert_visible("В выборке твёрдых тел 47 образцов", "47")
         self.assert_visible("Тел. 11-22-33, 15.03.25", "15.03.25")
         self.assert_span("Тел. 15.03.25", "PHONE_RF", "15.03.25")
         self.assert_span("Л/с: 123456, 654321. Срок 5 дней.", "BANK_ACCOUNT_RF", "654321")

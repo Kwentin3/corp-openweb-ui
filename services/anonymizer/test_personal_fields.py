@@ -182,6 +182,15 @@ class PersonalFieldScopeTest(unittest.TestCase):
         text = "Организация: ООО «Учебная мастерская»; Адрес офиса: Складская, 4; Адрес поставки: Новая, 5."
         self.assertFalse(any(entity in {"ORGANIZATION", "LOCATION", "ADDRESS"} for entity, _ in self.spans(text)))
 
+    def test_signed_valid_inn_overrides_only_the_local_phone_guess(self):
+        value = "9123456784"
+        text = f"ИНН {value} КПП 770701001\nТелефон: {value}"
+        self.assertEqual([(r.entity_type, r.start, r.end) for r in self.analyze(text)],
+                         [("PHONE_RF", text.rindex(value), len(text))])
+        self.assertEqual(self.spans(value), {("PHONE_RF", value)})
+        self.assertEqual(self.spans(f"ИНН ИП: {value}"), {("INN_RU", value)})
+        self.assertIn(("INN_RU", "9123456785"), self.spans("ИНН: 9123456785"))
+
     def test_corporate_intrinsic_ids_and_personal_ocr_remain_distinct(self):
         text = "ИНН: 7707083893; КПП: 770701001; БИК: 044525225; ОГРН: 1027700132195"
         self.assertFalse(any(entity in {"INN_RU", "KPP_RU", "BIK_RU", "OGRN"}

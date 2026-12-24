@@ -73,7 +73,9 @@ PERSONAL_ID_CAPTION = re.compile(
     r"гражданина|гражданки|представителя|сотрудника|сотрудницы|личный|персональный)\b", re.I)
 
 
-PHONE_LABEL = r"(?:(?:телефон|тел\.)(?:(?:[ \t]*/)?[ \t]*(?:факс|ф\.))?|факс)"
+# The undotted abbreviation is also a common noun. Require a colon, an
+# international prefix or the end of an isolated caption.
+PHONE_LABEL = r"(?:(?:телефон|тел\.)(?:(?:[ \t]*/)?[ \t]*(?:факс|ф\.))?|факс|тел(?=[ \t]*:|[ \t]+\+\d|$))"
 SENSITIVE_TYPES = (
     ("INN_RU", _rf_label("ИНН")), ("KPP_RU", _rf_label("КПП")), ("BIK_RU", _rf_label("БИК")),
     ("OGRNIP", _rf_label("ОГРНИП")), ("OGRN", _rf_label("ОГРН")), ("SNILS", _rf_label("СНИЛС")),
@@ -1605,7 +1607,15 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
             # type for clean IDs. A personal declaration still owns its
             # printed value, even when a truncated/OCR value passes a checksum.
             value = text[result.start:result.end]
-            corporate_id = ((result.entity_type == "INN_RU" and re.fullmatch(r"[0-9]{10}", value) and inn10(value))
+            baseline_phone = (result.entity_type == "PHONE_RF" and owner == PhoneRecognizer.__name__
+                              and result.score == PhoneRecognizer.SCORE)
+            valid_inn = ((result.entity_type == "INN_RU" or baseline_phone)
+                         and re.fullmatch(r"[0-9]{10}", value) and inn10(value))
+            # The signed INN owns this exact span, including personal declarations.
+            if baseline_phone and valid_inn and any(
+                    f.entity == "INN_RU" and f.start == result.start and f.end == result.end for f in fields):
+                continue
+            corporate_id = ((result.entity_type == "INN_RU" and valid_inn)
                             or (result.entity_type == "OGRN" and re.fullmatch(r"[0-9]{13}", value) and ogrn(value)))
             if corporate_id and not (
                     (context and len(context) == 1 and PERSONAL_ID_CAPTION.search(context[0]))
@@ -1640,8 +1650,7 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
             # This weaker identifier role changes only the native parser's
             # baseline phone candidate. It never clips or excludes RF/NER,
             # signed contact results or previously issued known literals.
-            if (result.entity_type == "PHONE_RF" and owner == PhoneRecognizer.__name__
-                    and result.score == PhoneRecognizer.SCORE):
+            if baseline_phone:
                 if any(f.kind == "PHONE_ID" and f.start <= result.start and result.end <= f.end for f in fields):
                     continue
                 # Session owns plain repeats. A baseline guess must not give
