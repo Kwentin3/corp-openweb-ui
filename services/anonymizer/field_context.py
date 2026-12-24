@@ -646,6 +646,8 @@ TABLE_BREAK = re.compile(r"<br[ \t]*/?[ \t]*>", re.I)
 
 
 def _column_kind(label):
+    if label.casefold() in {"примечание", "примечания"}:
+        return "BOUNDARY"  # May still contain independently signed values.
     exact = _kind(label) or ("BUSINESS" if label.casefold() in _ORDINARY_COLUMNS else None)
     if exact:
         return exact
@@ -694,10 +696,12 @@ def _table_fields(lines):
             # Do this before trimming empty cells for the key/value case.
             if delimiter == separator and len(cells) == len(columns):
                 first = int(delimiter == "|" and body.lstrip().startswith("|"))
-                if (columns[first][0] is None and ("ORGANIZATION", None) in columns
-                        and _field_role(cells[first][0]) == ("SENSITIVE", "BANK_ACCOUNT_RF")):
-                    row_role = ("SENSITIVE", "BANK_ACCOUNT_RF")
-                    break
+                caption = STANDALONE.fullmatch(cells[first][0])
+                if columns[first][0] is None and caption:
+                    role = _field_role(caption["label"])
+                    if role == ("SENSITIVE", "BANK_ACCOUNT_RF"):
+                        row_role = role
+                        break
             labels = [value for value, _, _ in cells if value]
             pair = list(cells)
             while pair and not pair[0][0]:
@@ -745,11 +749,14 @@ def _table_fields(lines):
             if value and not re.fullmatch(r"[\s:\-]+", value):
                 if row_role and start == cells[first][1]:
                     kind = "HEADER"
-                elif row_role and kind == "ORGANIZATION" and entity is None:
-                    # Inline captions still own their own values.
+                elif row_role and kind in {None, "ORGANIZATION"} and entity is None:
+                    # A party can have any title. Inline fields retain their own captions.
                     scalar = TABLE_BREAK.sub(" ", value)
-                    kind, entity = row_role if ACCOUNT_IDENTIFIER.fullmatch(scalar) and any(
-                        c.isdecimal() for c in scalar) else ("BOUNDARY", None)
+                    if (ACCOUNT_IDENTIFIER.fullmatch(scalar) and any(c.isdecimal() for c in scalar)
+                            and not BUSINESS_HEADER.match(scalar) and not SENSITIVE_NUMBER.match(scalar)):
+                        kind, entity = row_role
+                    else:
+                        kind = "BOUNDARY"
                 # Keep existing coordinates even for an unclassified column.
                 # This is only a boundary; it declares no person/entity type.
                 fields.append(Field(kind or "BOUNDARY", line.start() + start, line.start() + end, line.start() + start, entity))
@@ -839,14 +846,12 @@ def _metadata_fields(text, lines, fields, table_rows, morph, sentences):
         if line.start() in table_rows or "|" in body:
             continue
         heading = re.fullmatch(r"[ \t]*(?:(?:\d+|[ОЗІ])\.[ \t]+)?([А-ЯЁ][А-ЯЁ –—\-]*)(?:[ \t]+«[^«»]+»)?\.?[ \t]*", body)
-        # A standalone column caption may be abbreviated or hyphenated
-        # across two lines. Check the whole noun, keep original offsets.
-        cell = re.fullmatch(r"[ \t]*([А-ЯЁ][а-яё]+)([.-])[ \t]*", body)
-        if cell and morph is not None:
-            tail = lines[index + 1].group().strip() if cell[2] == "-" and index + 1 < len(lines) else ""
-            if (cell[2] == "." or (tail.isalpha() and tail.islower())) and all(
-                    p.is_known and p.tag.animacy == "inan" and (tail or "Abbr" in p.tag)
-                    for p in morph.parse(cell[1] + tail)):
+        # Check a column caption hyphenated across two lines as a whole noun.
+        cell = re.fullmatch(r"[ \t]*([А-ЯЁ][а-яё]+)-[ \t]*", body)
+        if cell and morph is not None and index + 1 < len(lines):
+            tail = lines[index + 1].group().strip()
+            if tail.isalpha() and tail.islower() and all(
+                    p.is_known and p.tag.animacy == "inan" for p in morph.parse(cell[1] + tail)):
                 output.append(Field("METADATA", line.start(), line.start() + cell.end(1), line.start()))
         empty = re.fullmatch(rf"(?i)[ \t]*({PHONE_LABEL})[ \t]*\([^()\d]*\)[ \t]*:[ \t]*_+", body)
         if empty:
@@ -1159,6 +1164,11 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                         following = lines[next_index]
                         raw = following.group().rstrip("\r\n")
                         padding = len(raw) - len(raw.lstrip())
+                        # A complete RF bank number ends here. Personal accounts
+                        # have no fixed length, even when split over lines.
+                        if (entity == "BANK_ACCOUNT_RF" and not re.match(PERSONAL_ACCOUNT_HEADING, label, re.I)
+                                and re.fullmatch(rf"(?:[{OCR_DIGITS}](?:{NUMBER_SEPARATOR})?){{20}}", text[start:end])):
+                            break
                         # A numbered paragraph starts a new field boundary, even after a short account.
                         if entity == "BANK_ACCOUNT_RF" and NUMBERED_PARAGRAPH.match(raw, padding):
                             break
@@ -1258,6 +1268,7 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                         # A paired caption can otherwise borrow digits from the next field.
                         head = re.compile(r"(\w+)/").match(text, separator.end()) if account else None
                         if account and (SENSITIVE_NUMBER.match(text, separator.end())
+                                        or ORDER_SLOT.match(text, separator.end())
                                         or ("\n" in separator.group() and NUMBERED_PARAGRAPH.match(text, separator.end()))
                                         or (head and _field_entity(head[1]) and SENSITIVE_NUMBER.match(text, head.end()))
                                         or BANK_ABBREVIATION.match(text, separator.end())):
@@ -1268,10 +1279,12 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                                 or _is_calendar_date(item.group())
                                 or not ACCOUNT_BOUNDARY.match(text, item.end())):
                             break
-                        # A free word cannot borrow the next quantity to become a list item.
+                        # An account prefix can change within the list. Stop at
+                        # a business caption before it borrows the next number.
                         if account:
                             first = item.group().split(maxsplit=1)[0]
-                            if not any(c.isdecimal() for c in first) and not RAW_NUMBER.fullmatch(first):
+                            if first.isalpha() and (first.casefold() in _ORDINARY_COLUMNS
+                                    or _word_role(first, morph)[0] in {"BUSINESS", "DOCUMENT", "IDENTIFIER"}):
                                 break
                         fields.append(Field(kind, item.start(), item.end(), separator.start(), entity))
                         end = item.end()
@@ -1469,37 +1482,74 @@ def _person_sentence_end(text, result, names, observed_people, sentences, nlp_ar
     return result.end
 
 
-def _preserve_declared_people(results, names, observed_people):
+def _preserve_declared_people(results, names, observed_people, cells, text, morph):
     """Preserve an explicit full name and the residual native PERSON coverage."""
     complete = set(names) & observed_people
-    anchors = sorted({(r.start, r.end) for r in results if r.entity_type == "PERSON"
-                      and not _known_result(r) and (r.start, r.end) in complete
-                      and (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY)
-                      in {"EntrepreneurPerson", "SignedFieldRecognizer"}})
-    if not anchors or any(end > next_start for (_, end), (next_start, _) in zip(anchors, anchors[1:])):
+    declared = sorted({(r.start, r.end) for r in results if r.entity_type == "PERSON"
+                       and not _known_result(r) and (r.start, r.end) in complete
+                       and (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY)
+                       in {"EntrepreneurPerson", "SignedFieldRecognizer"}})
+    if any(end > start for (_, end), (start, _) in zip(declared, declared[1:])):
+        declared = []
+
+    # Only subtract names that survived all earlier field and context checks.
+    lists = {}
+    if cells:
+        confirmed = {(r.start, r.end) for r in results if
+                     (r.entity_type == "PER" and _known_result(r)) or
+                     (r.entity_type == "PERSON" and ((r.start, r.end) in complete
+                         or (r.recognition_metadata or {}).get("name_pair")))}
+        ordered = sorted(confirmed, key=lambda span: (span[0], -span[1]))
+        for left, right in cells:
+            parts = []
+            for a, b in ordered:
+                if not left <= a < b <= right or (parts and b <= parts[-1][1]):
+                    continue  # A pair inside a full name is not a second person.
+                if parts and a <= parts[-1][1]:
+                    break
+                parts.append((a, b))
+            else:
+                if len(parts) >= 2:
+                    lists[left, right] = parts
+    if not declared and not lists:
         return results
+
     separated = []
     for result in results:
         owner = (result.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY)
-        if (result.entity_type != "PERSON" or (result.start, result.end) in anchors
-                or _known_result(result) or owner not in {"SpacyRecognizer", "SlovnetRecognizer"}):
+        cell = next((parts for (left, right), parts in lists.items()
+                     if left <= result.start and result.end <= right), None)
+        anchors = cell or declared
+        if (not anchors or result.entity_type != "PERSON" or (result.start, result.end) in anchors
+                or _known_result(result) or (owner not in {"SpacyRecognizer", "SlovnetRecognizer"}
+                                             and not (cell and owner == "SignedFieldRecognizer"))):
             separated.append(result)
             continue
         start = result.start
-        for left, right in anchors:
+        for left, right in [*anchors, (result.end, result.end)]:
             if right <= start:
                 continue
-            if left >= result.end:
+            end = min(left, result.end)
+            if start < end:
+                if cell:
+                    # Keep separators outside the private residual. An unknown
+                    # name or initial must still be covered in its own right.
+                    between = cell[0][1] <= start and end <= cell[-1][0]
+                    rest = [t for t in tokenize(text[start:end]) if any(c.isalnum() for c in t.text)
+                            and not (between and morph is not None and t.text.isalpha() and t.text.islower()
+                                     and morph.parse(t.text)[0].tag.POS == "CONJ")]
+                    if rest:
+                        end = start + rest[-1].stop
+                        start += rest[0].start
+                    else:
+                        start = end
+                if start < end:
+                    fragment = copy(result)
+                    fragment.start, fragment.end = start, end
+                    separated.append(fragment)
+            if right >= result.end:
                 break
-            if start < left:
-                fragment = copy(result)
-                fragment.start, fragment.end = start, left
-                separated.append(fragment)
             start = right
-        if start < result.end:
-            fragment = result if start == result.start else copy(result)
-            fragment.start = start
-            separated.append(fragment)
     return separated
 
 
@@ -1552,7 +1602,7 @@ class SignedFieldRecognizer(EntityRecognizer):
             # Labels such as "Контакт" can also contain phone/email only.
             if field.kind == "PERSON":
                 # Keep the signed fallback for a punctuated list in a table cell.
-                names = re.sub(r"[,;]", " ", value) if field.header == field.start else value
+                names = re.sub(r"[,;!?]", " ", value) if field.header == field.start else value
                 if not re.fullmatch(r"[А-ЯЁа-яё][А-ЯЁа-яё .\-]+", names):
                     continue
             results.append(RecognizerResult(entity, field.start, field.end, 0.8))
@@ -1624,26 +1674,9 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                              role_field(f) and f.start <= r.start < f.end < r.end for f in metadata)))]
         observed_people = {(r.start, r.end) for r in raw_results if r.entity_type == "PERSON" and id(r) not in known
                            and (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY) in {"SpacyRecognizer", "SlovnetRecognizer"}}
-        # A signed cell is a fallback for an unknown or incomplete name.
-        # Let distinct native full names own a cell they span together.
-        cells = {f.start: f.end for f in fields if f.kind == "PERSON" and f.header == f.start}
-        affected.extend((a, cells[a]) for a, b in observed_people if a in cells and b < cells[a])
+        cells = [(f.start, f.end) for f in fields if f.kind == "PERSON" and f.header == f.start]
+        affected.extend(cells)
         names = _complete_name_spans(text, recognizers, affected) if affected else []
-        complete = [span for span in names if span in observed_people]
-        multiple = set()
-        head = None
-        for (a, end), (start, b) in zip(complete, complete[1:]):
-            if a in cells:
-                head = a
-            if head is None:
-                continue
-            if (b > cells[head] or end >= start or any(
-                    not word.islower() or morph is None or morph.parse(word)[0].tag.POS != "CONJ"
-                    for word in re.split(r"[\s,;]+", text[end:start]) if word)):
-                head = None
-            elif b == cells[head]:
-                multiple.add((head, b))
-                head = None
         protected = [*private_bounds, *names]
         sentences = list(sentenize(text))
         bounded = []
@@ -1695,11 +1728,6 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                         if starts and not any(a < field.end and result.start < b for a, b in protected):
                             result.start = min(starts)
                             break
-                if (multiple and result.entity_type == "PERSON" and id(result) not in known
-                        and (owner == "SignedFieldRecognizer" or owner in neural)
-                        and (result.start, result.end) not in complete
-                        and any(a <= result.start and result.end <= b for a, b in multiple)):
-                    continue
                 # Let Natasha read the address after clipping the next label.
                 # Never reinterpret a signed person or private address.
                 if (result.entity_type == "PERSON" and owner in neural and id(result) not in known
@@ -1856,7 +1884,7 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                 continue
             if result.end > result.start:
                 results.append(result)
-        results = _preserve_declared_people(results, names, observed_people)
+        results = _preserve_declared_people(results, names, observed_people, cells, text, morph)
         # When two validators tie on the very same number, use the
         # printed field type. Never drop a known value or a partial overlap.
         signed_types = {(f.start, f.end): f.entity for f in fields if f.kind == "SENSITIVE"}

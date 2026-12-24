@@ -124,7 +124,8 @@ class SlovnetRecognizer(EntityRecognizer):
         if "PERSON" in entities:
             people = [r for r in results if r.entity_type == "PERSON"]
             if use_person_provider:
-                results.extend(RecognizerResult("PERSON", start, end, 0.85) for start, end in pairs)
+                results.extend(RecognizerResult("PERSON", start, end, 0.85,
+                    recognition_metadata={"name_pair": True}) for start, end in pairs)
             # A complete three-part native fact is sufficient on its own.
             # Unconfirmed one/two-part grammar parses remain the NER's decision.
             # Keep source offsets and the native grammar's field boundaries.

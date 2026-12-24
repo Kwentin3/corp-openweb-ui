@@ -470,6 +470,7 @@ class SourceFieldTest(unittest.TestCase):
         third = "Серов Виктор Семёнович"
         recognizers = [*self.analyzer.registry.recognizers, self.native_name_grammar()]
         for people, value in (([first, second], f"{first} и {second}"),
+                              ([first, second], f"{first}, {second}."),
                               ([first, second, third], f"{first}, {second} и {third}")):
             text = f"| ФИО | Роль |\n|---|---|\n| {value} | Подписанты |"
             raw = self.native_name_results(text) + self.analyze(text)
@@ -492,7 +493,44 @@ class SourceFieldTest(unittest.TestCase):
                 text, [*raw, *self.analyze(text)], None, recognizers)
             session = self.actual_session()
             masked = self.actual_mask(text, output, session)
-            self.assertIn(session.token(value, "PERSON"), masked)
+            for name in (first, second, third):
+                self.assertIn(session.token(name, "PERSON"), masked)
+            unknown = "Трофимова" if "Трофимова" in value else ("И" if " И " in value else "А")
+            self.assertIn(session.token(unknown, "PERSON"), masked)
+
+    def test_confirmed_name_pairs_and_session_survive_cell_punctuation(self):
+        from field_context import known_value_recognizer
+
+        first, second = "Иван Иванов", "Пётр Петров"
+        text = f"| ФИО | Роль |\n|---|---|\n| {first}, {second} | Подписанты |"
+        raw = [self.native_result(text, person, "PERSON") for person in (first, second)]
+        for result in raw:
+            result.recognition_metadata["name_pair"] = True
+        output = SourceFieldContextEnhancer().enhance_using_context(
+            text, [*raw, *self.analyze(text)], None, self.analyzer.registry.recognizers)
+        session = self.actual_session()
+        masked = self.actual_mask(text, output, session)
+        self.assertEqual([text[r.start:r.end] for r in output], [first, second])
+        for suffix in (".", "!", "; Трофимова!"):
+            following = text.replace(second, second + suffix)
+            known = [known_value_recognizer(p["supported_entity"], p["deny_list"], name=f"KnownSession{i}")
+                     for i, p in enumerate(session.known_recognizers([following]))]
+            raw = self.analyzer.analyze(following, "ru", ad_hoc_recognizers=known)
+            broad = self.native_result(following, f"{first}, {second}{suffix}", "PERSON")
+            output = SourceFieldContextEnhancer().enhance_using_context(
+                following, [*raw, broad], None, self.analyzer.registry.recognizers)
+            actual = self.actual_mask(following, output, session)
+            if "Трофимова" in suffix:
+                suffix = "; " + session.token("Трофимова", "PERSON") + "!"
+            self.assertEqual(actual, masked.replace(" | Подписанты", suffix + " | Подписанты"))
+
+        # Crossing known spans do not identify independent people.
+        value = f"{first}, {second}"
+        crossing = [self.native_result(text, part, "PER", "KnownSession0")
+                    for part in (first + ", Пётр", second)]
+        output = SourceFieldContextEnhancer().enhance_using_context(
+            text, [*crossing, *self.analyze(text)], None, self.analyzer.registry.recognizers)
+        self.assertIn(session.token(value, "PERSON"), self.actual_mask(text, output, session))
 
     def test_label_own_line_and_multiline_address_with_boundary(self):
         company = "Северная испытательная компания"
@@ -621,6 +659,14 @@ class SourceFieldTest(unittest.TestCase):
                 f"| Номер заказа | {other} | | |")
         accounts = sorted((r.start, r.end) for r in self.analyze(text) if r.entity_type == "BANK_ACCOUNT_RF")
         self.assertEqual(accounts, [(m.start(), m.end()) for m in re.finditer(f"{left}|{right}", text)])
+
+        for titles in ("Покупатель | Поставщик", "Арендодатель | Арендатор", "ООО „Альфа“ | ООО „Бета“"):
+            with self.subTest(titles=titles):
+                text = (f"| Реквизит | {titles} | Примечания | Номер заказа |\n|---|---|---|---|---|\n"
+                        f"| Р/с: | {left} | {right} | 42 | {other} |\n"
+                        f"| К/с | Заказ № 42 | Р/с: {left} | | |")
+                accounts = sorted((r.start, r.end) for r in self.analyze(text) if r.entity_type == "BANK_ACCOUNT_RF")
+                self.assertEqual(accounts, [(m.start(), m.end()) for m in re.finditer(f"{left}|{right}", text)])
 
     def test_pipe_and_tsv_columns_keep_empty_cells_and_repeated_offsets(self):
         for separator in ("|", "\t"):
@@ -2580,18 +2626,35 @@ class SourceFieldTest(unittest.TestCase):
                     text = f"{label} {value}\n5. Оплата товара\nПовтор {value}"
                     self.assert_span(text, "BANK_ACCOUNT_RF", value)
                     self.assert_visible(text, "5. Оплата товара")
+        wrapped = "4070281065\n4321098765"
+        for label in ("Р/с:", "К/с:"):
+            for value in (wrapped, "40702810654321098765", "40702.810.6.5432.1098765"):
+                for section in ("5.1 Условия оплаты", "5. 60 000 ₽ в течение 3 дней"):
+                    with self.subTest(label=label, value=value, section=section):
+                        text = f"{label} {value}\n{section}\nПовтор {value}"
+                        self.assert_span(text, "BANK_ACCOUNT_RF", value)
+                        self.assert_visible(text, section)
         self.assert_visible("Л/с: 123456,\n7. Оплата товара", "7. Оплата товара")
         value = "12345678901234567890\n987"
         self.assert_span(f"Л/с: {value}\n2.1) Условия оплаты", "BANK_ACCOUNT_RF", value)
 
     def test_account_list_keeps_following_business_terms(self):
-        for item in ("АБ-987654", "123 АБ981 456", "ОО 456"):
-            for condition in ("сумма 7 500", "заказ № 42", "договор № 42"):
+        for item in ("654321", "АБ-987654", "123 АБ981 456", "ОО 456"):
+            for condition in ("сумма 7 500", "заказ № 42", "Заказ-наряд № 42", "договор № 42"):
                 with self.subTest(item=item, condition=condition):
                     text = f"Л/с: 123456, {item}, {condition}"
                     self.assert_span(text, "BANK_ACCOUNT_RF", "123456")
                     self.assert_span(text, "BANK_ACCOUNT_RF", item)
                     self.assert_visible(text, condition)
+
+    def test_personal_account_list_allows_different_prefixes(self):
+        values = ("АБ 987654", "АБ 987655", "ВГ 123О45", "123456")
+        for condition in ("Сумма 7 500", "ЗАКАЗ № 42", "Договор № 42"):
+            text = "Л/с: " + ", ".join((*values, condition))
+            with self.subTest(condition=condition):
+                for value in values:
+                    self.assert_span(text, "BANK_ACCOUNT_RF", value)
+                self.assert_visible(text, condition)
 
     def test_account_list_stops_before_paired_fields(self):
         text = "Л/с 123456, АБ/9876, ИНН/КПП 1234567890/123456789"
