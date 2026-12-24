@@ -465,6 +465,35 @@ class SourceFieldTest(unittest.TestCase):
                 text, raw, None, self.analyzer.registry.recognizers)
             self.assertEqual([text[r.start:r.end] for r in output], names)
 
+    def test_full_name_cell_keeps_separate_native_signers_and_single_name_fallback(self):
+        first, second = "Иванов Иван Иванович", "Петров Петр Петрович"
+        third = "Серов Виктор Семёнович"
+        recognizers = [*self.analyzer.registry.recognizers, self.native_name_grammar()]
+        for people, value in (([first, second], f"{first} и {second}"),
+                              ([first, second, third], f"{first}, {second} и {third}")):
+            text = f"| ФИО | Роль |\n|---|---|\n| {value} | Подписанты |"
+            raw = self.native_name_results(text) + self.analyze(text)
+            raw.append(self.native_result(text, value, "PERSON", "SpacyRecognizer"))
+            crossing = value[:value.index(second) + len("Петров")]
+            raw.append(self.native_result(text, crossing, "PERSON", "SpacyRecognizer"))
+            output = SourceFieldContextEnhancer().enhance_using_context(text, raw, None, recognizers)
+            session = self.actual_session()
+            masked = self.actual_mask(text, output, session)
+            self.assertEqual([text[r.start:r.end] for r in output], people)
+            self.assertEqual(masked, session.mask_known(text))
+            self.assertEqual(session.mask_known(second), session.token(second, "PERSON"))
+        self.assert_span("| ФИО | Роль |\n| Трофимова | Подписант |", "PERSON", "Трофимова")
+        for value in (f"{first}, Трофимова, {second} и {third}",
+                      f"{first}; {second} и Трофимова и {third}",
+                      f"{first} И {second} и {third}", f"{first} и {second} А {third}"):
+            text = f"| ФИО | Роль |\n| {value} | Подписанты |"
+            raw = [self.native_result(text, name, "PERSON") for name in (first, second, third)]
+            output = SourceFieldContextEnhancer().enhance_using_context(
+                text, [*raw, *self.analyze(text)], None, recognizers)
+            session = self.actual_session()
+            masked = self.actual_mask(text, output, session)
+            self.assertIn(session.token(value, "PERSON"), masked)
+
     def test_label_own_line_and_multiline_address_with_boundary(self):
         company = "Северная испытательная компания"
         address = "654321, Новая область,\nг. Испытательный, ул. Пробная,\nд. 42, корпус 7"
@@ -582,6 +611,16 @@ class SourceFieldTest(unittest.TestCase):
                 output = SourceFieldContextEnhancer().enhance_using_context(text, [raw], None, [])
                 self.assertEqual(output, [])
                 self.assertEqual(self.actual_mask(text, output), text)
+
+    def test_account_row_types_party_cells_only_and_keeps_column_positions(self):
+        left, right, other = "40702810654321098765", "40702810654321098766", "40702810654321098767"
+        text = ("| Реквизит | Покупатель | Поставщик | Примечание |\n|---|---|---|---|\n"
+                f"| Р/с | {left} | {right} | {other} |\n"
+                f"| К/с | {right} | | |\n"
+                f"| Р/с | | Р/с: {left} | |\n"
+                f"| Номер заказа | {other} | | |")
+        accounts = sorted((r.start, r.end) for r in self.analyze(text) if r.entity_type == "BANK_ACCOUNT_RF")
+        self.assertEqual(accounts, [(m.start(), m.end()) for m in re.finditer(f"{left}|{right}", text)])
 
     def test_pipe_and_tsv_columns_keep_empty_cells_and_repeated_offsets(self):
         for separator in ("|", "\t"):
@@ -2525,6 +2564,26 @@ class SourceFieldTest(unittest.TestCase):
         self.assert_visible("Тел. 11-22-33, 15.03.25", "15.03.25")
         self.assert_span("Тел. 15.03.25", "PHONE_RF", "15.03.25")
         self.assert_span("Л/с: 123456, 654321. Срок 5 дней.", "BANK_ACCOUNT_RF", "654321")
+
+    def test_complete_account_stops_before_the_next_section(self):
+        for label in ("Р/с:", "Р/с", "К/с —"):
+            for value in ("40702810654321098765", "40702 810 6 5432 1098765", "4070281О654321098765"):
+                with self.subTest(label=label, value=value):
+                    text = f"{label} {value}\n5. Оплата товара\nПовтор {value}"
+                    self.assert_span(text, "BANK_ACCOUNT_RF", value)
+                    self.assert_visible(text, "5. Оплата товара")
+        self.assert_visible("Л/с: 123456,\n7. Оплата товара", "7. Оплата товара")
+        value = "12345678901234567890\n987"
+        self.assert_span(f"Л/с: {value}\n2.1) Условия оплаты", "BANK_ACCOUNT_RF", value)
+
+    def test_account_list_keeps_following_business_terms(self):
+        for item in ("АБ-987654", "123 АБ981 456", "ОО 456"):
+            for condition in ("сумма 7 500", "заказ № 42", "договор № 42"):
+                with self.subTest(item=item, condition=condition):
+                    text = f"Л/с: 123456, {item}, {condition}"
+                    self.assert_span(text, "BANK_ACCOUNT_RF", "123456")
+                    self.assert_span(text, "BANK_ACCOUNT_RF", item)
+                    self.assert_visible(text, condition)
 
     def test_account_list_stops_before_paired_fields(self):
         text = "Л/с 123456, АБ/9876, ИНН/КПП 1234567890/123456789"
