@@ -25,6 +25,39 @@ class PersonalFieldScopeTest(unittest.TestCase):
         return {(result.entity_type, text[result.start:result.end])
                 for result in self.analyze(text, **kwargs)}
 
+    def test_signed_account_lists_and_correspondent_account(self):
+        first, second = "123456789", "987654321"
+        for heading, separator in (("«Пример»Л/сч  \n", ","), ("Л/с: ", ", "), ("л/сч. ", ",")):
+            with self.subTest(heading=heading):
+                text = f"{heading}{first}{separator}{second})\nСумма: 7300"
+                self.assertEqual(self.spans(text), {("BANK_ACCOUNT_RF", first), ("BANK_ACCOUNT_RF", second)})
+        text = f"Лицевой счёт {first}, 7300 рублей к оплате."
+        self.assertEqual(self.spans(text), {("BANK_ACCOUNT_RF", first)})
+        for separator, value, tail in ((", ", "987 654 321", ""), (", ", second, " — основной"),
+                                       (", ", "АБ-987654", ""), (",\n  ", "987О54321", "")):
+            with self.subTest(value=value):
+                text = f"Л/с: {first}{separator}{value}{tail}"
+                self.assertEqual(self.spans(text), {("BANK_ACCOUNT_RF", first), ("BANK_ACCOUNT_RF", value)})
+        text = f"Л/с: {first}, 01.02.2026, сумма 300 рублей"
+        self.assertEqual(self.spans(text), {("BANK_ACCOUNT_RF", first)})
+        account = "30101810000001234567"
+        self.assertEqual(self.spans(f"Кор.сч. {account} \nСрок: 3 дня"), {("BANK_ACCOUNT_RF", account)})
+
+    def test_account_repeat_keeps_type_without_overriding_signed_phone(self):
+        value = "9123456789"
+        text = f"Лицевой счёт № {value}\nПовтор: {value}\nТелефон: {value}"
+        results = self.analyze(text)
+        self.assertEqual(sorted(r.start for r in results if r.entity_type == "BANK_ACCOUNT_RF"),
+                         [text.index(value), text.index(value, text.index("\n"))])
+        repeat = [r for r in results if r.start == text.index(value, text.index("\n"))]
+        self.assertEqual(max(repeat, key=lambda r: r.score).entity_type, "BANK_ACCOUNT_RF")
+        self.assertTrue(any(r.start == text.rindex(value) and r.entity_type == "PHONE_RF" for r in results))
+
+    def test_residence_parentheses_never_release_private_values(self):
+        address = 'г. Омск, ул. Ленина, д. 3'
+        for value in ('(тел. +7 999 123-45-67): ' + address, '(' + address + ')'):
+            self.assertIn(('ADDRESS', value), self.spans('Адрес проживания ' + value))
+
     def test_residence_without_colon_and_following_terms(self):
         address = "654321, г. Киров, ул. Учебная, д. 42, кв. 7"
         for qualifier in ("до", "после"):
@@ -57,6 +90,15 @@ class PersonalFieldScopeTest(unittest.TestCase):
                         self.assertFalse(any(entity in {"ADDRESS", "LOCATION"} for entity, _ in spans))
                         if party.startswith("ИП"):
                             self.assertIn(("PERSON", "Иванов Иван Иванович"), spans)
+
+    def test_residence_caption_qualifiers(self):
+        address = "г. Киров, ул. Речная, д. 22, кв. 4"
+        for heading in ("Адрес места жительства (если отличается)",
+                        "Адрес места жительства (регистрации) или места пребывания",
+                        "Адрес фактического места жительства"):
+            with self.subTest(heading=heading):
+                text = f"Адрес регистрации: ул. Полевая, 5\n{heading}: {address}\nСрок: 3 дня"
+                self.assertEqual(self.spans(text), {("ADDRESS", address)})
 
     def test_explicit_address_and_exact_repetition(self):
         address = "Садовая, 12, кв. 3"

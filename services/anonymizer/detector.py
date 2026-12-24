@@ -36,7 +36,9 @@ class SlovnetRecognizer(EntityRecognizer):
     def load(self):
         from natasha import NamesExtractor
         from natasha.extractors import Extractor
-        from natasha.grammars.name import FIRST, LAST, FIRST_MIDDLE_LAST, LAST_FIRST_MIDDLE, Name
+        from natasha.grammars.name import (
+            FIRST, LAST, FIRST_ABBR, MIDDLE_ABBR, FIRST_MIDDLE_LAST, LAST_FIRST_MIDDLE, Name,
+        )
         from pymorphy3 import MorphAnalyzer
         from yargy import or_, rule
 
@@ -57,6 +59,11 @@ class SlovnetRecognizer(EntityRecognizer):
             # Use its actual first-name and surname predicates in both cases.
             self.pair_names = Extractor(
                 or_(rule(FIRST, LAST), rule(LAST, FIRST)).interpretation(Name), self.morph
+            )
+            # Native LAST/initial predicates, with just the final OCR dot absent.
+            # Used only to complete a model span already confirmed by NamesExtractor.
+            self.undotted_initial_names = Extractor(
+                rule(LAST, FIRST_ABBR, ".", MIDDLE_ABBR).interpretation(Name), self.morph
             )
         self.ner = NER.load(self.model_dir / "slovnet_ner_news_v1.tar", batch_size=1)
         self.ner.navec(
@@ -126,10 +133,10 @@ class SlovnetRecognizer(EntityRecognizer):
                 if match.fact.first and match.fact.last and match.fact.middle
                 and not re.search(r"\n[ \t\r]*\n", text[match.start:match.stop])
             )
-            results.extend(self.complete_person_names(text, people))
+            results.extend(self.complete_person_names(text, people, complete_undotted=use_person_provider))
         return results
 
-    def complete_person_names(self, text, people):
+    def complete_person_names(self, text, people, *, complete_undotted=False):
         """Ready grammar completion of supplied native PERSON spans only."""
         completions = set()
         for person in people:
@@ -148,7 +155,20 @@ class SlovnetRecognizer(EntityRecognizer):
             # preposition parsed as a name cannot consume the real surname.
             starts = [m.start() + left for m in re.finditer(r"\S+", text[left:person.start])][-2:]
             for window_start in set(starts + [person.start]):
-                for match in self.names(text[window_start:right]):
+                window = text[window_start:right]
+                matches = list(self.names(window))
+                # Only the window starting at this prediction can extend its
+                # exact, independently confirmed surname + initial prefix.
+                if complete_undotted and window_start == person.start and matches:
+                    prefix = matches[0]
+                    if (prefix.start == 0 and prefix.stop == person.end - person.start
+                            and prefix.fact.first and prefix.fact.last and not prefix.fact.middle):
+                        matches.extend(
+                            m for m in self.undotted_initial_names(window)
+                            if m.start == 0 and m.stop > prefix.stop
+                            and m.fact.first == prefix.fact.first and m.fact.last == prefix.fact.last
+                        )
+                for match in matches:
                     start, end = window_start + match.start, window_start + match.stop
                     # Only a complete three-part fact may extend a span. The
                     # ready grammar can interpret a patronymic as a surname in

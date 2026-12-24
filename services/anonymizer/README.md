@@ -1,6 +1,6 @@
 # Russian detection runtime candidate
 
-GOAL #623, stage 1. This is a detector for a separate VPS. It returns
+[Goal #654](https://github.com/Kwentin3/corp-openweb-ui/issues/654) continues #623. This is a detector for a separate VPS. It returns
 spans in the submitted text. It does not mask text, issue replacement IDs,
 resolve identities, store mappings or call an external model.
 The gateway owns replacements, overlap resolution and failure policy.
@@ -395,15 +395,17 @@ identity/inflection rules were imported.
 
 ### Current scope of acceptance
 
-The [22 December revision of #623](https://github.com/Kwentin3/corp-openweb-ui/issues/623)
+[Goal #654](https://github.com/Kwentin3/corp-openweb-ui/issues/654)
 targets personal data, including sole proprietors and company representatives.
 Keep company names, corporate identifiers, ordinary geography, field labels and
 commercial terms readable. Mask recognized phone numbers, email addresses and
-bank accounts regardless of ownership, including company contacts. Restore every
+bank accounts regardless of ownership, including company contacts and explicitly
+labelled `Л/с` values. Keep the caption and separate account values. Restore every
 original value exactly. Different placeholders may represent different recordings
 of the same contact; they alone cannot establish a discrepancy. Mask explicitly labelled personal
 addresses and exact known repeats. Keep generic registration addresses visible,
-including beside a name. Natasha determines address boundaries. In Research, a
+including beside a name. Do not infer the owner from another section.
+Natasha determines address boundaries. In Research, a
 new name from a public source is admissible, while internal data and exact
 repeats of confirmed masked values remain protected. See the [technical scope](../../docs/commercial/internal/DATA_ANONYMIZATION_CONTEXT_2026-11-21.md)
 for current criteria and the distinction between detection and masking.
@@ -756,7 +758,9 @@ without per-entity digit counts, checksum requirements or fixed separator
 patterns. Qualified labels and numeric continuation lines preserve the exact
 raw value. A numeric prose introducer owns only its following numeric run;
 commas, semicolons, native sentence boundaries and following colon fields stop
-the value. Native RF validators remain for unlabelled text, except for bank
+the value. A list under a personal account caption can continue after a comma.
+A wrapped email uses Presidio syntax on joined text and returns the offsets of
+the original text, including its intervening whitespace. Native RF validators remain for unlabelled text, except for bank
 accounts: `BankAccountRfRecognizer` matches any standalone 20-digit sequence
 at score 0.3 and has no checksum or format validator. Its upstream documentation
 recommends bank-account context through `ContextAwareEnhancer`. The source-field

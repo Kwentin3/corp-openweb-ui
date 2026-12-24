@@ -2334,6 +2334,28 @@ class SourceFieldTest(unittest.TestCase):
                 hits = [r for r in self.analyze(text) if r.entity_type == "PASSPORT_RF"]
                 self.assertFalse(any(r.start <= text.index("638492") < r.end for r in hits))
 
+    def test_wrapped_email_keeps_original_coordinates_with_and_without_caption(self):
+        value = "team+qa\n \n @\n  example\n \n . test"
+        text = f"Написать на {value}.\nПочта: {value}\nСрок: 10 дней"
+        hits = {(r.start, r.end) for r in self.analyze(text) if r.entity_type == "EMAIL_ADDRESS"}
+        self.assertEqual(hits, {(m.start(), m.end()) for m in re.finditer(re.escape(value), text)})
+        self.assertFalse(any(r.entity_type == "EMAIL_ADDRESS" for r in self.analyze("team\n@\n-bad\n. test")))
+        for value in ("team@\nmail.example\n.ru", "office@sub.example.\nru", "help@sub.example.\nRU"):
+            self.assert_span(f"Написать на {value}. Срок 5 дней", "EMAIL_ADDRESS", value)
+
+    def test_complete_repeated_contacts_stop_before_printed_separators(self):
+        phone = "8(495)631-22-19"
+        inn = "500100732259"
+        for entity, caption, value, tail in (
+            ("PHONE_RF", "Телефон для связи", phone, "\n7\n"),
+            ("INN_RU", "ИНН", inn, " · ОГРНИП: 123456789012345"),
+        ):
+            with self.subTest(entity=entity):
+                text = f"{caption}: {value}\n{caption}: {value}{tail}"
+                hits = {(r.start, r.end) for r in self.analyze(text) if r.entity_type == entity}
+                self.assertEqual(hits, {(m.start(), m.end()) for m in re.finditer(re.escape(value), text)})
+        self.assert_span("Телефон: 8(495)631\n22-19", "PHONE_RF", "8(495)631\n22-19")
+
     def test_native_email_caption_beats_only_a_proven_statistical_extension(self):
         value = "engineer@sample.example"
         # Exercise the existing registry's native-pattern owner, including its
@@ -2662,6 +2684,41 @@ class PublicBusinessSpansTest(unittest.TestCase):
         artifacts = self.engine.process_text(text, "ru")
         self.assertEqual(artifacts.tokens.text, text)
         return SourceFieldContextEnhancer().enhance_using_context(text, results, artifacts, [])
+
+    def test_declared_terms_and_titles_do_not_release_signers_or_known_values(self):
+        from pymorphy3 import MorphAnalyzer
+        signed = SignedFieldRecognizer(MorphAnalyzer())
+        text = ('1.1. Передача Заказа — действие сторон.\n'
+                '1.2. Любовь — имя.\n'
+                'При передаче Заказа Продавец уведомляет клиента.\n'
+                'Организация: АБВ «Клуб имени А. Б. Соколова»\n'
+                'АБВ «Клуб имени А.Б. Соколова», директор Петров Иван.\n'
+                'Контакт: Любовь\n'
+                'Ссылка WWW\n. MARKET\n. RU и MARKET.RU')
+        public = [self.native(text, s) for s in
+                  ('передаче Заказа', 'А. Б. Соколова', 'А.Б. Соколова', '. MARKET', 'MARKET')]
+        private = [self.native(text, 'Петров Иван'), self.native(text, 'Любовь', last=True),
+                   self.native(text, 'Заказа', 'PER', 'KnownSession0')]
+        result = SourceFieldContextEnhancer().enhance_using_context(
+            text, public + private, self.engine.process_text(text, 'ru'), [signed])
+        self.assertCountEqual(result, private)
+
+    def test_only_the_declared_short_title_can_repeat_an_eponym(self):
+        text = ('«Театр имени А. Б. Соколова» (ГАУ «ТК им. А. Б. Соколова»).\n'
+                'ТК им. А. Б.\nСоколова\n«Заявление от имени А. Б. Соколова»\n'
+                'Представитель действует от имени А. Б. Соколова.')
+        title = self.native(text, 'А. Б.\nСоколова')
+        signer = self.native(text, 'А. Б. Соколова', last=True)
+        self.assertEqual(self.enhance(text, [title, signer]), [signer])
+
+    def test_untyped_quotes_and_crossing_person_are_not_public_titles(self):
+        text = 'Письмо «Серов Виктор» и АО «Восток» Петров Иван'
+        people = [self.native(text, 'Серов Виктор'), self.native(text, 'Восток» Петров Иван')]
+        expected = [(r.start, r.end) for r in people]
+        self.assertEqual([(r.start, r.end) for r in self.enhance(text, people)], expected)
+        text = 'ООО «Север", директор Петров Иван, и АО "Восток»'
+        person = self.native(text, 'Петров Иван', owner='SlovnetRecognizer')
+        self.assertEqual([text[r.start:r.end] for r in self.enhance(text, [person])], ['Петров Иван'])
 
     def test_relational_roles_keep_the_adjacent_person_and_source_offsets(self):
         for phrase, role in (("Со стороны Заказчика", "Заказчика"),
@@ -3029,6 +3086,26 @@ class NativeRubertBoundaryTest(unittest.TestCase):
         ])
         key = recognizer.analyze("Петров", ["PERSON"], SimpleNamespace(tokens=[]))
         self.assertEqual({(r.start, r.end) for r in key}, {(0, 6)})
+
+    def test_native_initial_completion_requires_a_confirmed_prefix(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from detector import SlovnetRecognizer
+
+        with patch("detector.NER.load"), patch("detector.Navec.load"):
+            recognizer = SlovnetRecognizer(Path("unused-models"), person_provider=lambda text: [])
+        text = "Петров А.Б"
+        prefix = RecognizerResult("PERSON", 0, len(text) - 1, .99)
+        # This is a stock surname and first initial, plus a second native
+        # initial without the final OCR dot.
+        completed = recognizer.complete_person_names(text, [prefix], complete_undotted=True)
+        self.assertEqual([(r.start, r.end) for r in completed], [(0, len(text))])
+        self.assertFalse(recognizer.complete_person_names(text, [prefix]))
+        # Independent known prefix is necessary; no extra name inferred from
+        # a surname-only NER result or an ordinary following word.
+        surname = RecognizerResult("PERSON", 0, len("Петров"), .99)
+        self.assertFalse(recognizer.complete_person_names(text, [surname], complete_undotted=True))
+        self.assertFalse(recognizer.complete_person_names("Петров А. товар", [prefix], complete_undotted=True))
 
     def test_missing_or_wrong_model_manifest_fails_before_inference(self):
         from pathlib import Path
