@@ -82,6 +82,27 @@ class PersonalFieldScopeTest(unittest.TestCase):
         self.assertEqual(max(repeat, key=lambda r: r.score).entity_type, "BANK_ACCOUNT_RF")
         self.assertTrue(any(r.start == text.rindex(value) and r.entity_type == "PHONE_RF" for r in results))
 
+    def test_bank_abbreviations_need_local_context(self):
+        for label, value in (("ЛС", "12345678901"), ("КС", "30101810000001234567"), ("РС", "40702810654321098765")):
+            with self.subTest(label=label):
+                field = f"{label} {value}"
+                self.assertEqual(self.spans(f"{field},\nБИК 044525225"), {("BANK_ACCOUNT_RF", value)})
+                self.assertFalse(self.spans(f"БИК 044525225. Код проекта: {field}"))
+                self.assertFalse(self.spans(field))
+        text = "Банковские реквизиты: ЛС 12345678901, РС 40702810654321098765"
+        self.assertEqual(self.spans(text), {("BANK_ACCOUNT_RF", "12345678901"),
+                                            ("BANK_ACCOUNT_RF", "40702810654321098765")})
+        self.assertEqual(self.spans("БИК 044525225, КС\n30101810000001234567"),
+                         {("BANK_ACCOUNT_RF", "30101810000001234567")})
+        self.assertEqual(self.spans("Банковские реквизиты:\nЛС:\n1234567890\nБИК 044525225"),
+                         {("BANK_ACCOUNT_RF", "1234567890")})
+        self.assertFalse(self.spans("КС\n30101810000001234567"))
+
+    def test_empty_fields_do_not_bind_a_preposition_or_another_caption(self):
+        for label in ("р/с", "Телефон:", "ИНН", "ОГРНИП", "Паспорт", "Адрес проживания"):
+            with self.subTest(label=label):
+                self.assertFalse(self.spans(f"{label}\nв\nк/с\nБИК"))
+
     def test_residence_parentheses_never_release_private_values(self):
         address = 'г. Омск, ул. Ленина, д. 3'
         for value in ('(тел. +7 999 123-45-67): ' + address, '(' + address + ')'):

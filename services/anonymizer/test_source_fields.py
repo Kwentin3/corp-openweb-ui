@@ -437,6 +437,30 @@ class SourceFieldTest(unittest.TestCase):
         self.assert_visible(f"Реквизиты заказчика {value}", value)
         self.assert_span(f"ИНН физлица: {value}", "INN_RU", value)
 
+    def test_full_name_caption_is_not_part_of_the_signer(self):
+        name = "Иванов Иван Иванович"
+        for label in ("Ф. И. О. ", "Ф.И.О.: ", "ФИО\n"):
+            with self.subTest(label=label):
+                text = label + name
+                raw = self.native_result(text, text, "PERSON")
+                output = SourceFieldContextEnhancer().enhance_using_context(
+                    text, [raw], None, self.analyzer.registry.recognizers)
+                self.assertEqual([text[r.start:r.end] for r in output], [name])
+        signer = "Ф. И. Орлов"
+        raw = self.native_result(signer, signer, "PERSON")
+        output = SourceFieldContextEnhancer().enhance_using_context(
+            signer, [raw], None, self.analyzer.registry.recognizers)
+        self.assertEqual([signer[r.start:r.end] for r in output], [signer])
+
+    def test_full_name_caption_preserves_native_people_and_role(self):
+        first, second = "Иванов Иван Иванович", "Петров Петр Петрович"
+        for tail, names in ((" - представитель поставщика", [first]), (" и " + second, [first, second])):
+            text = "ФИО " + first + tail
+            raw = self.native_name_results(text) + self.analyze(text)
+            output = SourceFieldContextEnhancer().enhance_using_context(
+                text, raw, None, self.analyzer.registry.recognizers)
+            self.assertEqual([text[r.start:r.end] for r in output], names)
+
     def test_label_own_line_and_multiline_address_with_boundary(self):
         company = "Северная испытательная компания"
         address = "654321, Новая область,\nг. Испытательный, ул. Пробная,\nд. 42, корпус 7"
@@ -2787,6 +2811,21 @@ class PublicBusinessSpansTest(unittest.TestCase):
         output = SourceFieldContextEnhancer().enhance_using_context(
             text, guesses + [person], self.engine.process_text(text, "ru"), [SignedFieldRecognizer(MorphAnalyzer())])
         self.assertEqual(output, [person])
+
+    def test_declared_full_and_short_names_end_before_signer(self):
+        from pymorphy3 import MorphAnalyzer
+        text = ('Исполнитель: ГОСУДАРСТВЕННОЕ УЧРЕЖДЕНИЕ\nКУЛЬТУРЫ ГОРОДА ТОМСКА '
+                '(сокращённое наименование — ГУК ГОРОДА  ТОМСКА), в лице Иванова Ивана\n'
+                'ГОСУДАРСТВЕННОЕ УЧРЕЖДЕНИЕ КУЛЬТУРЫ ГОРОДА ТОМСКА')
+        person = self.native(text, 'Иванова Ивана')
+        guesses = [self.native(text, 'УЧРЕЖДЕНИЕ', last=True), self.native(text, 'ГОРОДА  ТОМСКА'),
+                   self.native(text, 'ТОМСКА), в лице Иванова Ивана')]
+        output = SourceFieldContextEnhancer().enhance_using_context(
+            text, guesses + [person], self.engine.process_text(text, "ru"), [SignedFieldRecognizer(MorphAnalyzer())])
+        self.assertNotIn(guesses[0], output)
+        self.assertNotIn(guesses[1], output)
+        self.assertIn(guesses[2], output)
+        self.assertIn(person, output)
 
     def test_untyped_quotes_and_crossing_person_are_not_public_titles(self):
         text = 'Письмо «Серов Виктор» и АО «Восток» Петров Иван'

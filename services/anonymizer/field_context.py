@@ -22,7 +22,8 @@ from presidio_ru_recognizers.checksums import ogrn, ogrnip
 
 
 ORG = r"(?:организация|компания|поставщик|покупатель|заказчик|банк|клиент|подрядчик|исполнитель|продавец|плательщик|отправитель|получатель|перевозчик)(?:[ \t]+(?:покупателя|поставщика|получателя|отправителя))?"
-PERSON = r"(?:представитель|заявитель|менеджер|секретарь|контакт(?:ное лицо)?)(?:[ \t]+(?:покупателя|продавца|поставщика|получателя))?"
+FULL_NAME_LABEL = r"(?:фио|ф\.[ \t]*и\.[ \t]*о\.)"
+PERSON = rf"(?:{FULL_NAME_LABEL}|представитель|заявитель|менеджер|секретарь|контакт(?:ное лицо)?)(?:[ \t]+(?:покупателя|продавца|поставщика|получателя))?"
 PERSONAL_ADDRESS_OWNER = r"(?:физлица|физического[ \t]+лица|ИП)"
 RESIDENCE_LABEL = (
     r"(?:(?:адрес[ \t]+проживания|(?:адрес[ \t]+)?(?:фактического[ \t]+)?мест[оа][ \t]+жительства)"
@@ -62,6 +63,11 @@ BANK_ACCOUNT_HEADING = (
     r"|сч[её]т[ \t]+для[ \t]+перечисления)"
 )
 BANK_ACCOUNT_END = re.compile(rf"(?i)(?<!\w)(?P<label>{BANK_ACCOUNT_HEADING})[ \t]*$")
+BANK_ABBREVIATION = re.compile(r"(?i)(?<!\w)(?P<label>[клр]с)(?:[ \t]+|[ \t]*[:№][ \t]*|$)(?=\d|$)")
+BANK_DETAILS = re.compile(
+    rf"(?i)(?<!\w)(?:банковские[ \t]+реквизиты\b|(?:{_rf_label('БИК')}|{BANK_ACCOUNT_HEADING})"
+    r"(?!\w)\s*[:№]?\s*\d)"
+)
 PERSONAL_ID_CAPTION = re.compile(
     r"\b(?:физлица|физического[ \t]+лица|ИП|индивидуального[ \t]+предпринимателя|"
     r"гражданина|гражданки|представителя|сотрудника|сотрудницы|личный|персональный)\b", re.I)
@@ -83,6 +89,7 @@ CITY = r"(?:город|city)"
 # A typed line can omit the colon before an abbreviated, quoted company.
 # The source heading supplies its meaning; no legal-form/name catalogue is used.
 COMPANY_SLOT = re.compile(rf'^[ \t]*(?P<label>(?i:{ORG}))[ \t]+(?=[А-ЯЁA-Z]{{2,}}[ \t]*[«"])')
+FULL_NAME_SLOT = re.compile(rf"^[ \t]*(?P<label>(?i:{FULL_NAME_LABEL}))[ \t]+(?=[А-ЯЁ])")
 # A legal form plus paired source quotes is a declaration, unlike a bare NER
 # proper name. This lists legal forms, never company names or participant roles.
 LEGAL_FORM = r"(?:ООО|АО|ПАО|ОАО|ЗАО)"
@@ -224,6 +231,10 @@ TITLE = re.compile(
     rf'(?<!\w)(?P<form>(?i:учреждение)|{LEGAL_FORM}|[А-ЯЁ]{{2,}})\s+'
     r'(?:«[^«»",;:]+»|"[^«»",;:]+")'
 )
+SHORT_TITLE = re.compile(
+    r"([А-ЯЁ][А-ЯЁ№0-9\s-]+)\((?i:сокращ[её]нное\s+наименование)\s*[-–—:]\s*"
+    r"([А-ЯЁ№0-9\s-]+)\)"
+)
 BRANCH = re.compile(rf'(?i)\b[а-яё-]+[ \t]+филиал(?=[ \t]+{LEGAL_FORM}\b)')
 
 
@@ -242,6 +253,29 @@ def _public_titles(text, fields, morph):
                 or "".join(title.group().split()) in declared):
             yield title.span()
     if morph is not None:
+        # A declared short name bounds an unquoted full name even across
+        # PDF lines. Only repeat the complete title, never isolated words.
+        for field in fields:
+            if field.kind != "ORGANIZATION" or field.header == field.start:
+                continue
+            pair = SHORT_TITLE.match(text, field.start)
+            if pair and _public_phrase(pair[1], morph):
+                # Initials plus the unchanged remainder must reproduce
+                # the printed abbreviation before it can be reused.
+                full, short = pair[1].split(), pair[2].split()
+                forms = [full]
+                prefix = 0
+                for index, word in enumerate(short, 1):
+                    prefix += len(word)
+                    if prefix > len(full) or not word.isalpha():
+                        break
+                    if (short[index:] == full[prefix:]
+                            and "".join(short[:index]) == "".join(w[0] for w in full[:prefix])):
+                        forms.append(short)
+                        break
+                for form in forms:
+                    literal = r"\s+".join(map(re.escape, form))
+                    yield from (m.span() for m in re.finditer(r"(?<!\w)" + literal + r"(?!\w)", text))
         # Only complete, comma-delimited administrative components of
         # a legal address. Never exempt the address or its tail wholesale.
         for field in fields:
@@ -846,8 +880,16 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
         compact = SIGNED_COMPACT_HEADER.match(body)
         if compact:
             headers.append(compact)
+        next_number = index + 1 < len(lines) and re.match(r"[ \t]*\d", lines[index + 1].group())
+        # Without a slash these abbreviations have non-banking meanings.
+        for item in BANK_ABBREVIATION.finditer(body):
+            if item.end() == len(body) and not next_number:
+                continue
+            offset = line.start() + item.start()
+            if any(s.start <= offset < s.stop and BANK_DETAILS.search(s.text) for s in sentences):
+                headers.append(item)
         # A printed caption can follow the account holder on the same line.
-        if index + 1 < len(lines) and re.match(r"[ \t]*\d", lines[index + 1].group()):
+        if next_number:
             if account := BANK_ACCOUNT_END.search(body):
                 headers.append(account)
         bank_slots = [match for sentence in sentences
@@ -855,7 +897,7 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                       for match in BANK_SLOT.finditer(body, max(0, sentence.start - line.start()),
                                                      min(len(body), sentence.stop - line.start()))]
         for extra in [*ADDRESS_SLOT.finditer(body), *bank_slots,
-                      *SENSITIVE_NUMBER.finditer(body), *COMPANY_SLOT.finditer(body)]:
+                      *SENSITIVE_NUMBER.finditer(body), *COMPANY_SLOT.finditer(body), *FULL_NAME_SLOT.finditer(body)]:
             if extra.re is BANK_SLOT:
                 if (any(company.start() < extra.start() < company.end() for company in QUOTED_COMPANY.finditer(body))
                         or any(business.start() == extra.start() for business in BUSINESS_HEADER.finditer(body))):
@@ -889,6 +931,8 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
             headers = [standalone]
         for pos, header in enumerate(headers):
             label = header.group("label")
+            if header.re is BANK_ABBREVIATION:
+                label = label[0] + "/" + label[1]
             # A quantity followed by a unit and a preposition does not
             # label the next number. A direct account value still wins.
             if (header.re is SENSITIVE_NUMBER and morph is not None
@@ -909,9 +953,16 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                 if pos + 1 < len(headers):
                     continue
                 following = lines[index + 1]
-                if not following.group().strip() or HEADER.search(following.group()):
+                value = following.group().strip()
+                if (not value or HEADER.search(value) or STANDALONE.fullmatch(value)
+                        or (morph is not None and value.isalpha() and morph.parse(value)[0].tag.POS == "PREP")):
                     continue
                 start, end = following.start(), following.end()
+            # The caption may precede several signers or a role. Leave their
+            # individual spans to the existing native name recognizers.
+            if kind == "PERSON" and re.fullmatch(FULL_NAME_LABEL, label, re.I):
+                fields.append(Field("BOUNDARY", start, start, line.start() + header.start()))
+                continue
             # Addresses may continue while the previous line ends in a comma.
             # This explicit continuation does not consume a following body line
             # or a newly signed field. No address-part catalogue is introduced.
@@ -988,7 +1039,7 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                 if entity == "BANK_ACCOUNT_RF":
                     while start < end and text[start].isspace():
                         start += 1
-                if not re.search(SEPARATOR, header.group()):
+                if header.re is BANK_ABBREVIATION or not re.search(SEPARATOR, header.group()):
                     number = (ACCOUNT_IDENTIFIER if account else RAW_NUMBER).match(text, start, end)
                     if header is compact:
                         identifier = re.compile(IDENTIFIER)
@@ -1096,6 +1147,9 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                 if account or entity == "PHONE_RF":
                     match_item = (ACCOUNT_IDENTIFIER if account else RAW_NUMBER).match
                     while separator := ACCOUNT_SEPARATOR.match(text, end):
+                        if account and (SENSITIVE_NUMBER.match(text, separator.end())
+                                        or BANK_ABBREVIATION.match(text, separator.end())):
+                            break
                         limit = text.find("\n", separator.end())
                         item = match_item(text, separator.end(), len(text) if limit < 0 else limit)
                         if (not item or not any(c.isdecimal() for c in item.group())
@@ -1428,7 +1482,7 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                 # Check geography after clipping: a name parser may include
                 # the next field label in its proposed two-word name.
                 if (result.entity_type == "PERSON" and owner in neural and id(result) not in known
-                        and morph is not None and re.search(r"(?i)\bг\.[ \t]*$", text[text.rfind("\n", 0, result.start) + 1:result.start])
+                        and morph is not None and re.search(r"(?i)\b(?:г\.[ \t]*|город(?:а|у|е|ом)?[ \t]+)$", text[text.rfind("\n", 0, result.start) + 1:result.start])
                         and all("Geox" in p.tag for p in morph.parse(text[result.start:result.end]))):
                     continue
                 if (result.entity_type == "PERSON" and id(result) not in known
