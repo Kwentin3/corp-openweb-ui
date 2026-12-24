@@ -41,7 +41,12 @@ class PersonalFieldScopeTest(unittest.TestCase):
         text = f"Л/с: {first}, 01.02.2026, сумма 300 рублей"
         self.assertEqual(self.spans(text), {("BANK_ACCOUNT_RF", first)})
         account = "30101810000001234567"
-        self.assertEqual(self.spans(f"Кор.сч. {account} \nСрок: 3 дня"), {("BANK_ACCOUNT_RF", account)})
+        for label in ("р/с", "к/с", "Кор/с", "Кор.сч.", "Кор / сч"):
+            with self.subTest(label=label):
+                self.assertEqual(self.spans(f"{label} {account} \nСрок: 3 дня"), {("BANK_ACCOUNT_RF", account)})
+        for label in ("К.С.", "Код_Кор/с", "Корпус"):
+            with self.subTest(label=label):
+                self.assertFalse(self.spans(f"{label} {account}"))
 
     def test_inline_and_wrapped_bank_captions(self):
         number = "40702810654321098765"

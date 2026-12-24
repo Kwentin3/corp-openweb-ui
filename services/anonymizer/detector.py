@@ -23,6 +23,7 @@ class SlovnetRecognizer(EntityRecognizer):
     """Adapt native spans and respect a confirmed following address field."""
 
     LABELS = {"PER": "PERSON", "ORG": "ORGANIZATION", "LOC": "LOCATION"}
+    WORD_BREAK = re.compile(r"(?<=[А-Яа-яЁё])-[ \t]*\r?\n[ \t]*([а-яё]+)\b")
 
     def __init__(self, model_dir: Path, morph=None, primary_entities=(), person_provider=None):
         self.model_dir = model_dir
@@ -142,7 +143,7 @@ class SlovnetRecognizer(EntityRecognizer):
         for person in people:
             # Bounded local context, not a second whole-document pass.
             left = max(text.rfind("\n", 0, person.start) + 1, person.start - 100)
-            right = min(len(text), person.end + 100)
+            right = limit = min(len(text), person.end + 100)
             newline = text.find("\n", person.end, right)
             if newline >= 0:
                 right = newline
@@ -154,8 +155,13 @@ class SlovnetRecognizer(EntityRecognizer):
             # start and at most two preceding token boundaries as well, so a
             # preposition parsed as a name cannot consume the real surname.
             starts = [m.start() + left for m in re.finditer(r"\S+", text[left:person.start])][-2:]
+            # Join only the word split at this prediction's edge, in the
+            # existing grammar window. A complete name must validate it.
+            wrap = self.WORD_BREAK.match(text, person.end)
+            if wrap and wrap.end() > limit:
+                wrap = None
             for window_start in set(starts + [person.start]):
-                window = text[window_start:right]
+                window = text[window_start:person.end] + wrap[1] if wrap else text[window_start:right]
                 matches = list(self.names(window))
                 # Only the window starting at this prediction can extend its
                 # exact, independently confirmed surname + initial prefix.
@@ -175,6 +181,8 @@ class SlovnetRecognizer(EntityRecognizer):
                     # two-part ambiguous parses; those are left to the NER.
                     if not (match.fact.first and match.fact.last and match.fact.middle):
                         continue
+                    if wrap and match.stop == len(window):
+                        end = wrap.end()
                     overlapping = [r for r in people if r.start < end and start < r.end]
                     if overlapping and all(start <= r.start and r.end <= end for r in overlapping):
                         completions.add((start, end))

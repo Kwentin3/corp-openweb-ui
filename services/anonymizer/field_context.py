@@ -51,8 +51,8 @@ def _rf_label(token):
 
 
 BANK_ACCOUNT_SHORT = (
-    rf"(?:(?:{_rf_label('р')}|{_rf_label('к')})[ \t]*[/\\][ \t]*{_rf_label('с')}(?:[ \t]*ч)?"
-    rf"|{_rf_label('кор')}\.[ \t]*{_rf_label('сч')})\.?"
+    rf"(?:(?:{_rf_label('р')}|{_rf_label('к')})[ \t]*[/\\]|{_rf_label('кор')}[ \t]*[/\\.])"
+    rf"[ \t]*{_rf_label('с')}(?:[ \t]*ч)?\.?"
 )
 PERSONAL_ACCOUNT_SHORT = rf"{_rf_label('л/с')}(?:[ \t]*ч)?\.?"
 PERSONAL_ACCOUNT_HEADING = rf"(?:{PERSONAL_ACCOUNT_SHORT}|лицевой[ \t]+сч[её]т)"
@@ -89,7 +89,7 @@ CITY = r"(?:город|city)"
 # A typed line can omit the colon before an abbreviated, quoted company.
 # The source heading supplies its meaning; no legal-form/name catalogue is used.
 COMPANY_SLOT = re.compile(rf'^[ \t]*(?P<label>(?i:{ORG}))[ \t]+(?=[А-ЯЁA-Z]{{2,}}[ \t]*[«"])')
-FULL_NAME_SLOT = re.compile(rf"^[ \t]*(?P<label>(?i:{FULL_NAME_LABEL}))[ \t]+(?=[А-ЯЁ])")
+FULL_NAME_SLOT = re.compile(rf"(?<!\S)(?P<label>(?i:{FULL_NAME_LABEL}))[ \t]+(?=[А-ЯЁа-яё])")
 # A legal form plus paired source quotes is a declaration, unlike a bare NER
 # proper name. This lists legal forms, never company names or participant roles.
 LEGAL_FORM = r"(?:ООО|АО|ПАО|ОАО|ЗАО)"
@@ -162,6 +162,8 @@ def configure_public_business_spans(nlp):
     })
     role = {"LOWER": {"REGEX": rf"^{PARTY_ROLE}$"}}
     patterns = [
+        [{"LOWER": {"REGEX": r"^индивидуальн(?:ый|ого|ому|ым|ом)$"}}, {"IS_SPACE": True, "OP": "*"},
+         {"LOWER": {"REGEX": r"^предпринимател(?:ь|я|ю|ем|е)$"}}],
         [{"LOWER": {"IN": ["со", "с", "на"]}}, {"LOWER": {"IN": ["стороны", "стороне"]}}, role],
         [{"LOWER": {"REGEX": r"^представител(?:ь|я|ю|ем|е|и|ей|ям|ями|ях)$"}}, role],
         [{"LOWER": {"IN": ["на", "со", "с"]}}, {"LOWER": {"IN": ["складе", "склада"]}}, role],
@@ -1055,7 +1057,7 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                         if number.end() < end and (text[number.end()].isalnum() or text[number.end()] == "_"):
                             continue
                         end = number.end()
-                else:
+                elif entity != "EMAIL_ADDRESS":
                     next_index = index + (2 if start >= line.end() else 1)
                     while next_index < len(lines):
                         following = lines[next_index]
@@ -1318,14 +1320,16 @@ class SignedFieldRecognizer(EntityRecognizer):
                 compact = "".join(value.split())
                 if len(compact) == len(value):
                     continue
-                # A dot followed by whitespace after an already complete
-                # domain may end the sentence. Extend across it only when
-                # Presidio recognizes the longer host (including uppercase).
-                domain = compact.rsplit("@", 1)[1]
-                prefix, _, suffix = value.rpartition(".")
-                if (domain.count(".") > 1 and suffix[0].isspace()
-                        and not any(re.fullmatch(p.regex, domain) for p in UrlRecognizer.PATTERNS)):
-                    value = prefix.rstrip()
+                # A sentence or section number may follow a complete domain.
+                # Keep a wrapped extension when the native host grammar confirms it.
+                first_dot = value.index(".", value.index("@"))
+                for stop in reversed(list(re.finditer(r"\.\s+", value))):
+                    if stop.start() <= first_dot:
+                        break
+                    domain = compact.rsplit("@", 1)[1]
+                    if any(re.fullmatch(p.regex, domain) for p in UrlRecognizer.PATTERNS):
+                        break
+                    value = value[:stop.start()].rstrip()
                     compact = "".join(value.split())
                 for pattern in EmailRecognizer.PATTERNS:
                     if match := re.search(pattern.regex, compact):
@@ -1423,18 +1427,6 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
         accounts = set()
         for result in raw_results:
             owner = (result.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY)
-            # Natasha can prove a street name inside a printed street/house
-            # pair. Explicit personal addresses are masked by their own field.
-            if (result.entity_type == "PERSON" and owner in neural and id(result) not in known
-                    and signed is not None and signed.addresses):
-                line = text.rfind("\n", 0, result.start) + 1
-                street = re.search(r"(?i)\b(?:ул\.|улица)\s*$", text[line:result.start])
-                if street:
-                    parts = iter(signed.addresses(text[line + street.start():].split("\n", 1)[0]))
-                    first, second = next(parts, None), next(parts, None)
-                    if (first and second and first.fact.type == "улица" and second.fact.type == "дом"
-                            and line + street.start() + first.stop == result.end):
-                        continue
             # Resolve nested guesses before clipping. A title never cancels
             # known values, signed people or a span crossing into a signer.
             if (result.entity_type == "PERSON" and owner in neural and id(result) not in known
@@ -1479,12 +1471,25 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                         if starts and not any(a < field.end and result.start < b for a, b in protected):
                             result.start = min(starts)
                             break
-                # Check geography after clipping: a name parser may include
-                # the next field label in its proposed two-word name.
+                # Let Natasha read the address after clipping the next label.
+                # A settlement also needs unambiguous geographic morphology;
+                # a street needs an adjacent house. Signed addresses still win.
                 if (result.entity_type == "PERSON" and owner in neural and id(result) not in known
-                        and morph is not None and re.search(r"(?i)\b(?:г\.[ \t]*|город(?:а|у|е|ом)?[ \t]+)$", text[text.rfind("\n", 0, result.start) + 1:result.start])
-                        and all("Geox" in p.tag for p in morph.parse(text[result.start:result.end]))):
-                    continue
+                        and signed is not None and signed.addresses):
+                    line = text.rfind("\n", 0, result.start) + 1
+                    value = text[result.start:result.end]
+                    geo = value.isalpha() and all("Geox" in p.tag for p in morph.parse(value))
+                    stop = text.find("\n", result.end)
+                    stop = len(text) if stop < 0 else stop
+                    if geo or re.match(r"(?i)\s*,?\s*(?:д(?:ом\b|\.)|\d)", text[result.end:stop]):
+                        parts = iter(signed.addresses(text[line:stop]))
+                        part = next((p for p in parts if line + p.start < result.start and line + p.stop == result.end), None)
+                        if part and geo and part.fact.type in {"город", "посёлок"}:
+                            continue
+                        if part and part.fact.type in {"улица", "проезд", "проспект"}:
+                            house = next(parts, None)
+                            if house and house.fact.type == "дом":
+                                continue
                 if (result.entity_type == "PERSON" and id(result) not in known
                         and owner in {"SpacyRecognizer", "SlovnetRecognizer"}
                         and "\n" in text[result.start:result.end]):
@@ -1541,7 +1546,7 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                 continue
             # A complete native value ends before a separate numeric line
             # or a printed field separator. Keep unvalidated OCR tails intact.
-            if owner == "SignedFieldRecognizer" and result.entity_type in {"PHONE_RF", "INN_RU"}:
+            if owner == "SignedFieldRecognizer" and result.entity_type in {"PHONE_RF", "INN_RU", "EMAIL_ADDRESS"}:
                 for candidate in raw_results:
                     if (candidate.entity_type != result.entity_type or candidate.start != result.start
                             or candidate.end >= result.end):
@@ -1549,6 +1554,7 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                     native = (candidate.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY)
                     tail = text[candidate.end:result.end]
                     if ((native == PhoneRecognizer.__name__ and re.fullmatch(r"\s*\n\s*\d+\s*", tail))
+                            or (native == EmailRecognizer.__name__ and re.fullmatch(r"\s+\W+", tail))
                             or (native == InnRecognizer.__name__ and
                                 (re.fullmatch(r"\W+", tail) or REGISTRATION_DATE.fullmatch(tail)))):
                         result.end = candidate.end

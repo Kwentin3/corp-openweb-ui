@@ -451,6 +451,10 @@ class SourceFieldTest(unittest.TestCase):
         output = SourceFieldContextEnhancer().enhance_using_context(
             signer, [raw], None, self.analyzer.registry.recognizers)
         self.assertEqual([signer[r.start:r.end] for r in output], [signer])
+        heading = "№п/п  Ф.И.О. кандидата"
+        raw = self.native_result(heading, "Ф.И.", "PERSON")
+        self.assertFalse(SourceFieldContextEnhancer().enhance_using_context(
+            heading, [raw], None, self.analyzer.registry.recognizers))
 
     def test_full_name_caption_preserves_native_people_and_role(self):
         first, second = "Иванов Иван Иванович", "Петров Петр Петрович"
@@ -2405,6 +2409,18 @@ class SourceFieldTest(unittest.TestCase):
         for value in ("team@\nmail.example\n.ru", "office@sub.example.\nru", "help@sub.example.\nRU"):
             self.assert_span(f"Написать на {value}. Срок 5 дней", "EMAIL_ADDRESS", value)
 
+    def test_email_ends_before_section_numbers_and_field_separators(self):
+        for caption, value, tail in (
+            ("Написать на ", "team@example.ru", ".\n3.2. Срок 5 дней"),
+            ("Почта: ", "team@example.ru", ".\n12.4.1. Условия"),
+            ("Почта: ", "team@sub.example.\nru", ".\n3.2. Срок"),
+            ("Почта: ", "team@example.ru", " · Телефон: 23-45"),
+        ):
+            with self.subTest(value=value, tail=tail):
+                text = caption + value + tail
+                self.assertEqual([text[r.start:r.end] for r in self.analyze(text)
+                                  if r.entity_type == "EMAIL_ADDRESS"], [value])
+
     def test_declared_local_phones_share_caption_but_not_dates_or_amounts(self):
         for caption, first, second, tail in (
             ("Тел. ф.", "11-22-33", "44-55-66", ""),
@@ -3202,6 +3218,22 @@ class NativeRubertBoundaryTest(unittest.TestCase):
         ])
         key = recognizer.analyze("Петров", ["PERSON"], SimpleNamespace(tokens=[]))
         self.assertEqual({(r.start, r.end) for r in key}, {(0, 6)})
+
+    def test_native_name_completion_preserves_hyphenated_line_offsets(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from detector import SlovnetRecognizer
+
+        with patch("detector.NER.load"), patch("detector.Navec.load"):
+            recognizer = SlovnetRecognizer(Path("unused-models"), person_provider=lambda text: [])
+        for name in ("Иванов Иван Ивано-\nвич", "Петров Петр Пет-\r\n  рович"):
+            text = "Директор " + name + ", подпись"
+            prefix = RecognizerResult("PERSON", text.index(name), text.index("-"), .99)
+            output = recognizer.complete_person_names(text, [prefix])
+            self.assertEqual([text[r.start:r.end] for r in output], [name])
+        for text in ("Иванов Иван Иванович-\nподпись", "Иванов Иван Ивано-\n\nвич"):
+            prefix = RecognizerResult("PERSON", 0, text.index("-"), .99)
+            self.assertFalse(recognizer.complete_person_names(text, [prefix]))
 
     def test_native_initial_completion_requires_a_confirmed_prefix(self):
         from pathlib import Path
