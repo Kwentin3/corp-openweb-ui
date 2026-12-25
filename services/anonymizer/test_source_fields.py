@@ -680,6 +680,120 @@ class SourceFieldTest(unittest.TestCase):
                 self.assert_span(text, "PERSON", "Зотов Пётр Ильич")
                 self.assertFalse(any(text[r.start:r.end] in {"заказчик", "исполнитель", "3405073817"} for r in results))
 
+    def test_wide_adjacent_caption_binds_its_own_value_without_rebuilding_split_heading(self):
+        correspondent, other = "30101810987654321098", "40702810654321098765"
+        text = ("🙂\n| ПАО «Учебный банк», 2026 | КПП | 123456789 |\n|---|---|---|\n"
+                f"| Банк получателя | Кор. счет | {correspondent} (RUB) |\n"
+                f"| ИНН 1234567890 КПП 123456789 | Расчетный | {other} |\n"
+                "| Получатель | счет | |")
+        fields = source_fields(text)
+        self.assertEqual([(f.start, f.end) for f in fields if f.entity == "BANK_ACCOUNT_RF"],
+                         [(text.index(correspondent), text.index(correspondent) + len(correspondent))])
+        first_row = text.index("| ПАО")
+        self.assertFalse(any(f.kind == "HEADER" and f.start == first_row and
+                             f.end == text.index("\n", first_row) for f in fields))
+        masked = self.actual_mask(text, self.analyze(text))
+        self.assertNotIn(correspondent, masked)
+        for ordinary in ("Кор. счет", "(RUB)", "Расчетный", "счет", other):
+            self.assertIn(ordinary, masked)
+        wrapped = correspondent[:10] + "<br>" + correspondent[10:]
+        text = f"| метка | Кор. счет | {wrapped} (RUB), {other} (руб.) | Сумма | 60 000 руб. |"
+        hits = self.analyze(text)
+        self.assertEqual([text[r.start:r.end] for r in sorted(hits, key=lambda r: r.start)
+                          if r.entity_type == "BANK_ACCOUNT_RF"], [wrapped, other])
+        masked = self.actual_mask(text, hits)
+        for public in ("(RUB)", "(руб.)", "60 000 руб."):
+            self.assertIn(public, masked)
+
+    def test_wide_adjacent_fields_keep_multiple_private_types_and_business_cells(self):
+        person, phone, ordinary = "Громов Виктор Леонидович", "+7 912 345-67-89", "40702810654321098765"
+        for separator in ("|", "\t"):
+            text = separator.join(("метка", "ФИО", person, "Телефон", phone, "Номер заказа", ordinary))
+            with self.subTest(separator=separator):
+                fields = source_fields(text)
+                for entity, value in (("PERSON", person), ("PHONE_RF", phone)):
+                    self.assert_span(text, entity, value)
+                    self.assertTrue(any(f.start == text.index(value) and f.end == text.index(value) + len(value)
+                                        for f in fields))
+                masked = self.actual_mask(text, self.analyze(text))
+                self.assertIn(ordinary, masked)
+                self.assertIn("метка", masked)
+                self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in self.analyze(text)))
+                for caption in ("Счет на оплату", "Номер заказа", "Сумма", "Примечание"):
+                    control = separator.join(("метка", caption, ordinary))
+                    self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in self.analyze(control)))
+                    self.assert_visible(control, ordinary)
+
+    def test_wide_adjacent_pair_preserves_other_typed_columns_and_rejects_type_conflict(self):
+        account, ordinary, company = "30101810987654321098", "40702810654321098765", "ООО «Учебный стенд»"
+        for separator in ("|", "\t"):
+            for extra in ((), ("Получатель",)):
+                header = ("Название", "Реквизит", "Значение", "Сумма", *extra)
+                row = ("Банк получателя", "Кор. счет", account, "60000", *((company,) if extra else ()))
+                text = separator.join(header) + "\n" + separator.join(row)
+                text += "\n" + separator.join(("Другая строка", "Свободно", ordinary, "70000", *((company,) if extra else ())))
+                with self.subTest(separator=separator, extra=extra):
+                    fields = source_fields(text)
+                    self.assertEqual([(f.start, f.end) for f in fields if f.entity == "BANK_ACCOUNT_RF"],
+                                     [(text.index(account), text.index(account) + len(account))])
+                    for value in ("60000", "70000"):
+                        self.assertTrue(any(f.kind == "BUSINESS" and text[f.start:f.end] == value for f in fields))
+                    if extra:
+                        self.assertTrue(any(f.kind == "ORGANIZATION" and text[f.start:f.end] == company for f in fields))
+                    masked = self.actual_mask(text, self.analyze(text))
+                    self.assertNotIn(account, masked)
+                    for public in (ordinary, "60000", "70000"):
+                        self.assertIn(public, masked)
+            # An existing amount column is not a bank value merely because
+            # its preceding untyped cell happens to contain a bank caption.
+            text = (separator.join(("Название", "Реквизит", "Сумма", "Получатель")) + "\n" +
+                    separator.join(("Банк получателя", "Кор. счет", account, company)))
+            self.assertFalse(any(f.entity == "BANK_ACCOUNT_RF" for f in source_fields(text)))
+            self.assert_visible(text, account)
+
+    def test_wide_adjacent_account_lists_preserve_conditions_and_session_repeats(self):
+        from field_context import known_value_recognizer
+
+        values = ("АБ 987654", "АБ 987655", "ВГ 123О45", "123456")
+        ordinary = "40702810654321098765"
+        value = ", ".join(values) + ", аванс 60 000, НДС 12 000"
+        for separator in ("|", "\t"):
+            text = (separator.join(("Банк получателя", "Л/с", value, "Номер заказа", ordinary)) + "\n" +
+                    separator.join(("другая строка", ordinary, "Сумма", "60 000 руб.", "без изменений")))
+            with self.subTest(separator=separator):
+                hits = self.analyze(text)
+                self.assertEqual([text[r.start:r.end] for r in sorted(hits, key=lambda r: r.start)
+                                  if r.entity_type == "BANK_ACCOUNT_RF"], list(values))
+                session = self.actual_session()
+                masked = self.actual_mask(text, hits, session)
+                for public in ("аванс 60 000, НДС 12 000", ordinary, "60 000 руб.", "без изменений"):
+                    self.assertIn(public, masked)
+                following = "Согласован аванс 60 000. Повтор 123456"
+                known = [known_value_recognizer(item["supported_entity"], item["deny_list"], name=f"KnownSession{i}")
+                         for i, item in enumerate(session.known_recognizers([following]))]
+                output = self.analyzer.analyze(following, "ru", ad_hoc_recognizers=known)
+                actual = self.actual_mask(following, output, session)
+                self.assertEqual(actual, "Согласован аванс 60 000. Повтор " + session.token("123456", "BANK_ACCOUNT_RF"))
+
+    def test_wide_column_heading_precedes_local_caption_value_association(self):
+        account = "40702810987654321098"
+        for separator in ("|", "\t"):
+            for markdown_separator in ((False, True) if separator == "|" else (False,)):
+                joiner = " | " if separator == "|" else separator
+                header = joiner.join(("Расчетный счет", "Детали", "Комментарий"))
+                row = joiner.join((account, "x", "y"))
+                if separator == "|":
+                    header, row = "| " + header + " |", "| " + row + " |"
+                text = header + "\n" + ("|---|---|---|\n" if markdown_separator else "") + row
+                with self.subTest(separator=separator, markdown_separator=markdown_separator):
+                    self.assertEqual([(f.start, f.end) for f in source_fields(text) if f.entity == "BANK_ACCOUNT_RF"],
+                                     [(text.index(account), text.index(account) + len(account))])
+                    masked = self.actual_mask(text, self.analyze(text))
+                    self.assertNotIn(account, masked)
+                    for public in ("Расчетный счет", "Детали", "Комментарий", "x", "y"):
+                        self.assertIn(public, masked)
+                    self.assertTrue(masked.endswith(" | x | y |" if separator == "|" else "\tx\ty"))
+
     def test_no_field_context_is_invented_for_prose_or_json_scalar(self):
         self.assertEqual(source_fields("Рассмотрели Тестовую мастерскую и пригласили представителя."), [])
         self.assertEqual(source_fields("8724651093"), [])

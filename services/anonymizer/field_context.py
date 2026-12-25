@@ -769,19 +769,6 @@ def _table_fields(lines):
                 pair.pop(0)
             while pair and not pair[-1][0]:
                 pair.pop()
-            # A lone semicolon also separates ordinary prose. Its CSV path
-            # below still requires a real multi-column header/data structure.
-            if delimiter in {"|", "\t"} and len(pair) == 2:
-                label, caption_start, caption_end = pair[0]
-                value, value_start, value_end = pair[1]
-                kind, entity = _field_role(label)
-                if (kind is not None and _column_kind(value) is None
-                        and not any(c in ":№@" for c in label)):
-                    fields.extend((Field("HEADER", line.start() + caption_start, line.start() + caption_end, line.start() + caption_start),
-                                   Field(kind, line.start() + value_start, line.start() + value_end, line.start() + value_start, entity)))
-                    rows.add(line.start())
-                    columns = separator = None
-                    break
             exact = [kind for label in labels if (kind := _kind(label) or ("BUSINESS" if label.casefold() in _ORDINARY_COLUMNS else None))]
             # Unknown pipe/TSV headings still establish physical cell bounds
             # when the next row has the same native unquoted structure. They
@@ -793,6 +780,40 @@ def _table_fields(lines):
                     and (not any(c.isdigit() for c in label) or _kind(label) is not None)
                     for label in labels):
                 header = (delimiter, [(_column_kind(value), _field_entity(value)) for value, _, _ in cells])
+                # Wide column headings precede local associations. A two-cell
+                # scalar keeps its established key/value priority below.
+                if len(pair) > 2:
+                    break
+            # A lone semicolon also separates ordinary prose. Its CSV path
+            # below still requires a real multi-column header/data structure.
+            cell_roles = ({start: role for (_, start, _), role in zip(cells, columns)}
+                          if delimiter == separator and len(cells) == len(columns) else {})
+            if delimiter in {"|", "\t"}:
+                bindings = {}
+                for position, (caption, scalar) in enumerate(zip(pair, pair[1:])):
+                    label = caption[0]
+                    value = scalar[0]
+                    kind, entity = _field_role(label)
+                    caption_kind = cell_roles.get(caption[1], (None, None))[0]
+                    value_role = cell_roles.get(scalar[1], (None, None))
+                    if (value and kind is not None and _column_kind(value) is None
+                            and not any(c in ":№@" for c in label)
+                            and (len(pair) == 2 or (caption_kind in {None, "BOUNDARY"}
+                                 and (value_role[0] in {None, "BOUNDARY"} or value_role == (kind, entity))))):
+                        bindings[position] = ("HEADER", None)
+                        bindings[position + 1] = (kind, entity)
+                if bindings:
+                    for position, (value, start, end) in enumerate(pair):
+                        if value:
+                            column_kind, column_entity = cell_roles.get(start, (None, None))
+                            kind, entity = bindings.get(position, (column_kind or "BOUNDARY", column_entity))
+                            fields.append(Field(kind, line.start() + start, line.start() + end, line.start() + start, entity))
+                    rows.add(line.start())
+                    # Preserve existing column roles, never inherit a binding.
+                    if len(pair) == 2 or not cell_roles:
+                        columns = separator = None
+                    break
+            if header:
                 break
         if line.start() in rows:
             continue
