@@ -1035,7 +1035,8 @@ def create_app(
         bearer = authenticated_bearer(authorization)
         if request.format == "xlsx" and request.page != 1:
             raise HTTPException(status_code=422, detail="XLSX screenshot covers the active sheet only; page is not a sheet selector")
-        if not render_slot.acquire(blocking=False):
+        # Slot waiting has its own bound, alongside the download and CLI timeouts.
+        if not render_slot.acquire(timeout=active_settings.timeout_seconds):
             raise HTTPException(status_code=409, detail="A screenshot is already running; retry after it finishes")
         try:
             with TemporaryDirectory(prefix="officecli-render-") as directory:

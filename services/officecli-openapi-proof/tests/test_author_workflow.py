@@ -1,8 +1,12 @@
 """Expose the upstream lazy skill workflow without executing arbitrary CLI input."""
 
-import pytest
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
+from threading import BoundedSemaphore, Event, Lock
+
+import pytest
 from PIL import Image
 from fastapi.testclient import TestClient
 
@@ -100,6 +104,63 @@ def test_screenshot_returns_native_image_without_publishing_another_document():
     with Image.open(BytesIO(response.content)) as image:
         assert image.getpixel((0, 0)) == (0, 0, 255)
     assert files.calls == [("download", "result-id")]
+
+
+@pytest.mark.parametrize("expired", [False, True], ids=["waits-for-render", "slot-timeout"])
+def test_concurrent_screenshots_share_one_render_slot(monkeypatch, expired):
+    first_started, waiting, release = Event(), Event(), Event()
+    rendering = Lock()
+    slot_timeout = 1 if expired else 5
+
+    class ObservedSlot(BoundedSemaphore):
+        def acquire(self, blocking=True, timeout=None):
+            if first_started.is_set() and not release.is_set():
+                waiting.set()
+                assert blocking and timeout == slot_timeout
+            return super().acquire(blocking=blocking, timeout=timeout)
+
+    class ScreenshotCli(RecordingOfficeCli):
+        def run(self, *args, input_text=None):
+            assert rendering.acquire(blocking=False), "two screenshots reached the renderer together"
+            try:
+                output = super().run(*args, input_text=input_text)
+                if len(self.calls) == 1:
+                    first_started.set()
+                    assert release.wait(8)
+                Image.new("RGB", (16, 16), "blue").save(Path(args[4]))
+                return output
+            finally:
+                rendering.release()
+
+    monkeypatch.setattr("officecli_openapi_proof.app.BoundedSemaphore", ObservedSlot)
+    cli, files = ScreenshotCli(), RecordingOpenWebUi()
+    client = TestClient(create_app(cli, files, replace(settings(), timeout_seconds=slot_timeout)))
+
+    def render(file_id):
+        return client.post("/v1/officecli/render", headers=HEADERS,
+                           json={"file_id": file_id, "format": "docx"})
+
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        first = threads.submit(render, "first")
+        try:
+            assert first_started.wait(5)
+            second = threads.submit(render, "second")
+            assert waiting.wait(5)
+            if expired:
+                response = second.result(timeout=5)
+                assert response.status_code == 409
+                assert response.json() == {"detail": "A screenshot is already running; retry after it finishes"}
+            else:
+                assert not second.done()
+            assert files.calls == [("download", "first")]
+            assert len(cli.calls) == 1
+        finally:
+            release.set()
+        assert first.result(timeout=5).status_code == 200
+        assert (render("after-timeout") if expired else second.result(timeout=5)).status_code == 200
+
+    assert files.calls == [("download", "first"), ("download", "after-timeout" if expired else "second")]
+    assert len(cli.calls) == 2
 
 
 def test_missing_screenshot_is_not_a_success_and_releases_the_slot():
