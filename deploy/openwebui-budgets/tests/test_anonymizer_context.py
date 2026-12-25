@@ -722,6 +722,63 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
         inventory.assert_called_once_with(None, digest)
         classified.assert_awaited_once_with(CHAT, SimpleNamespace(id=USER), ROOT_CHAT, SECRET)
 
+    async def test_inspection_keeps_only_the_inspected_final_files_issued_source(self):
+        apply, inspect = "apply_office_batch", "inspect_office_document"
+        specs = {name: {"name": name, "parameters": {"type": "object"}} for name in (apply, inspect)}
+
+        async def native_tool(**kwargs):
+            return {}
+
+        def exchange(api, name, call_id, data):
+            if api == "chat":
+                return [
+                    {"role": "assistant", "tool_calls": [{"id": call_id,
+                     "function": {"name": name, "arguments": "{}"}}]},
+                    {"role": "tool", "tool_call_id": call_id, "content": json.dumps(data)},
+                ]
+            return [
+                {"type": "function_call", "call_id": call_id, "name": name, "arguments": "{}"},
+                {"type": "function_call_output", "call_id": call_id,
+                 "output": [{"type": "output_text", "text": json.dumps(data)}]},
+            ]
+
+        final_sha, masked_sha, older_sha = "a" * 64, "b" * 64, "c" * 64
+        issued = {"result_file_id": CHAT, "result_sha256": final_sha,
+                  "source_file_id": ANSWER, "source_sha256": masked_sha}
+        older = {"result_file_id": OTHER, "result_sha256": older_sha}
+        history = {"trusted_inputs": {
+            "issued": {"kind": "office_response", "file_id": ANSWER, "source_sha256": masked_sha,
+                       "text_sha256": hashlib.sha256(json.dumps(issued).encode()).hexdigest()},
+            "older": {"kind": "office_response", "file_id": OTHER, "source_sha256": older_sha,
+                      "text_sha256": hashlib.sha256(json.dumps(older).encode()).hexdigest()},
+        }}
+        files = {CHAT: (final_sha, "final"), ANSWER: (masked_sha, "masked"), OTHER: (older_sha, "masked")}
+
+        async def classified(file_id, *args):
+            digest, stage = files[file_id]
+            return None, digest, {"file_id": file_id, "sha256": digest, "format": "docx", "stage": stage}
+
+        for api in ("chat", "responses"):
+            for scenario in ("issued", "missing", "interposed"):
+                with self.subTest(api=api, scenario=scenario):
+                    metadata = {"tools": {name: {"tool_id": "server:officecli", "type": "external",
+                                                 "callable": native_tool, "spec": spec}
+                                          for name, spec in specs.items()}}
+                    outputs = exchange(api, apply, "older", older)
+                    if scenario != "missing":
+                        outputs += exchange(api, apply, "issued", issued)
+                    if scenario == "interposed":
+                        outputs += exchange(api, apply, "newer", older)
+                    outputs += exchange(api, inspect, "inspection", {"file_id": CHAT, "source_sha256": final_sha})
+                    body = {"messages" if api == "chat" else "input": outputs}
+                    with patch.dict(sys.modules, {"employee_budget_provenance": protocol}), \
+                            patch.object(issuer, "_office_file", AsyncMock(side_effect=classified)), \
+                            patch.object(issuer, "_office_marker_inventory", return_value=[]):
+                        permissions = await issuer._office_permissions(
+                            body, metadata, SimpleNamespace(state=SimpleNamespace()),
+                            SimpleNamespace(id=USER), ROOT_CHAT, SECRET, specs, history=history)
+                    self.assertEqual(permissions[apply]["files"], {ANSWER: masked_sha} if scenario == "issued" else {})
+
     async def test_value_refs_require_owned_masked_actor_chat_source_and_current_sha_before_execution(self):
         spec = {"name": "apply_office_batch", "parameters": {"type": "object"}}
         called = AsyncMock(return_value={})

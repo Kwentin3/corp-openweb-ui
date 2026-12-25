@@ -1297,7 +1297,12 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
         if (tool.get("spec") or {}).get("name") in {*creates, *applies, *inspects, "render_office_file"}
         and _native_schema_roles({name: tool}, {name: advertised[name]}, request, user, metadata).get(name)}
     bindings, inventories, seen = {}, {}, set()
+    inspected_final_id = None
     for file_id, explicit, data, call_id, text_sha256 in _office_current_file_ids(body, mutations, selections):
+        if inspected_final_id is not None and file_id != inspected_final_id:
+            if explicit:
+                break
+            continue
         if (file_id, explicit) in seen:
             continue
         seen.add((file_id, explicit))
@@ -1319,6 +1324,10 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
         if binding["stage"] == "approved_baseline" and not explicit:
             continue  # Inspecting the template does not select a different draft.
         if binding["stage"] == "final":
+            if not explicit:
+                # Only the issuance of this inspected file can select its source.
+                inspected_final_id = file_id
+                continue
             # A real issued result binds its exact masked source in the existing
             # execution receipt. Never search backwards for a convenient draft.
             source_id, source_sha256 = data.get("source_file_id"), data.get("source_sha256")
