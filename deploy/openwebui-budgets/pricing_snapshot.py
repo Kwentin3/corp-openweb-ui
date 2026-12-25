@@ -10,10 +10,13 @@ provider reported usage or native code estimated it.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 from collections.abc import Mapping
+from contextlib import suppress
 from datetime import datetime, timezone
 import math
+import os
 import re
 from urllib.parse import unquote, urlsplit
 
@@ -424,4 +427,52 @@ class PricingSnapshot(CustomLogger):
         return None
 
 
-handler = PricingSnapshot()
+class BufferedResponsesPricingSnapshot(PricingSnapshot):
+    # LiteLLM finds overrides on the concrete callback class.
+    async_pre_call_hook = PricingSnapshot.async_pre_call_hook
+
+    async def async_post_call_streaming_iterator_hook(self, user_api_key_dict, response, request_data):
+        """Let LiteLLM log an already-started buffered Responses call after Stop."""
+        from litellm.proxy.utils import _UpstreamStreamBoundary
+        from litellm.responses.streaming_iterator import BaseResponsesAPIStreamingIterator
+        from litellm.types.router import Deployment
+
+        source = response._source if type(response) is _UpstreamStreamBoundary else response
+        route = getattr(user_api_key_dict, "request_route", None)
+        deployment = request_data.get("deployment") if isinstance(request_data, dict) else None
+        if (isinstance(source, BaseResponsesAPIStreamingIterator)
+                and type(route) is str and route in _RESPONSES_ROUTES
+                and isinstance(deployment, Deployment)
+                and request_data.get("stream") is True
+                and getattr(deployment.model_info, "supports_native_streaming", None) is False
+                and getattr(deployment.model_info, "mode", None) == "responses"
+                and deployment.litellm_params.model.startswith("openai/")
+                and deployment.litellm_params.custom_llm_provider in (None, "openai")):
+            # The provider already returns one full HTTP response. Let its native
+            # iterator reach completion and own accounting even if the client stops.
+            async def drain():
+                buffered = [item async for item in response]
+                if getattr(source.completed_response, "type", None) in ("response.completed", "response.incomplete"):
+                    source.has_buffered_provider_output = True
+                return buffered
+
+            pending = asyncio.create_task(drain())
+            try:
+                buffered = await asyncio.shield(pending)
+            except asyncio.CancelledError:
+                with suppress(Exception):
+                    await pending
+                raise
+            for item in buffered:
+                yield item
+            return
+
+        async for item in response:
+            yield item
+
+
+handler = (
+    BufferedResponsesPricingSnapshot()
+    if os.environ.get("OWUI_FINISH_BUFFERED_RESPONSES") == "1"
+    else PricingSnapshot()
+)

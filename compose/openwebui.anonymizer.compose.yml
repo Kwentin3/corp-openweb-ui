@@ -13,6 +13,8 @@ services:
     extra_hosts:
       - "${ANONYMIZER_API_HOST:?Exact approved API hostname}:${ANONYMIZER_API_HOST_IP:?Approved address from portal host mapping}"
     environment:
+      # This profile already wraps native streams through the registered Guard.
+      OWUI_FINISH_BUFFERED_RESPONSES: "1"
       ANONYMIZER_API_URL: ${ANONYMIZER_API_URL:?Authenticated direct HTTPS detector URL}
       ANONYMIZER_CA_FILE: /app/anonymizer-ca.pem
       # Preserve all current exclusions and append the exact detector host.
