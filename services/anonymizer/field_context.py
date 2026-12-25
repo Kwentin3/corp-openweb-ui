@@ -798,7 +798,8 @@ def _table_fields(lines):
                     value_role = cell_roles.get(scalar[1], (None, None))
                     if (value and kind is not None and _column_kind(value) is None
                             and not any(c in ":№@" for c in label)
-                            and (len(pair) == 2 or (caption_kind in {None, "BOUNDARY"}
+                            and (len(pair) == 2 or ((kind, entity) == ("SENSITIVE", "BANK_ACCOUNT_RF")
+                                 and caption_kind in {None, "BOUNDARY"}
                                  and (value_role[0] in {None, "BOUNDARY"} or value_role == (kind, entity))))):
                         bindings[position] = ("HEADER", None)
                         bindings[position + 1] = (kind, entity)

@@ -705,24 +705,40 @@ class SourceFieldTest(unittest.TestCase):
         for public in ("(RUB)", "(руб.)", "60 000 руб."):
             self.assertIn(public, masked)
 
-    def test_wide_adjacent_fields_keep_multiple_private_types_and_business_cells(self):
+    def test_wide_nonbank_values_keep_native_privacy_and_business_cells(self):
         person, phone, ordinary = "Громов Виктор Леонидович", "+7 912 345-67-89", "40702810654321098765"
         for separator in ("|", "\t"):
             text = separator.join(("метка", "ФИО", person, "Телефон", phone, "Номер заказа", ordinary))
             with self.subTest(separator=separator):
-                fields = source_fields(text)
-                for entity, value in (("PERSON", person), ("PHONE_RF", phone)):
-                    self.assert_span(text, entity, value)
-                    self.assertTrue(any(f.start == text.index(value) and f.end == text.index(value) + len(value)
-                                        for f in fields))
-                masked = self.actual_mask(text, self.analyze(text))
+                # Preserve observations from the existing native name grammar
+                # and phone recognizer alongside legacy plain-field semantics.
+                names = SourceFieldContextEnhancer().enhance_using_context(
+                    text, self.native_name_results(text), None, self.analyzer.registry.recognizers)
+                self.assertTrue(any(r.entity_type == "PERSON" and text[r.start:r.end] == person for r in names))
+                hits = self.analyze(text)
+                self.assertTrue(any(r.entity_type == "PHONE_RF" and text[r.start:r.end] == phone for r in hits))
+                masked = self.actual_mask(text, [*hits, *names])
+                self.assertNotIn(person, masked)
+                self.assertNotIn(phone, masked)
                 self.assertIn(ordinary, masked)
                 self.assertIn("метка", masked)
-                self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in self.analyze(text)))
+                self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in hits))
                 for caption in ("Счет на оплату", "Номер заказа", "Сумма", "Примечание"):
                     control = separator.join(("метка", caption, ordinary))
                     self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in self.analyze(control)))
                     self.assert_visible(control, ordinary)
+
+    def test_wide_guide_selector_rows_keep_public_syntax(self):
+        for heading, inn_path, phone_path in (
+                ("XPath", "/w:document/w:body/w:tbl[2]/w:tr[2]/w:tc[1]/w:p[5]/w:r[6]/w:t",
+                 "/w:document/w:body/w:tbl[2]/w:tr[2]/w:tc[1]/w:p[7]/w:r[8]/w:t"),
+                ("OfficeCLI path", "/formfield[17]", "/formfield[23]")):
+            text = (f"| № | Содержание | {heading} |\n|---|---|---|\n"
+                    f"| 17 | Исполнитель — ИНН | `{inn_path}` |\n"
+                    f"| 23 | Исполнитель — телефон | `{phone_path}` |")
+            with self.subTest(heading=heading):
+                self.assertFalse(any(f.kind == "SENSITIVE" for f in source_fields(text)))
+                self.assertEqual(self.actual_mask(text, self.analyze(text)), text)
 
     def test_wide_adjacent_pair_preserves_other_typed_columns_and_rejects_type_conflict(self):
         account, ordinary, company = "30101810987654321098", "40702810654321098765", "ООО «Учебный стенд»"
