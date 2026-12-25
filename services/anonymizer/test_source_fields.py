@@ -2695,6 +2695,54 @@ class SourceFieldTest(unittest.TestCase):
                     self.assertEqual([text[r.start:r.end] for r in self.analyze(text)
                                       if r.entity_type == "BANK_ACCOUNT_RF"], ["АБ 987654"])
 
+    def test_residence_softwrap_does_not_expand_bank_caption_authority(self):
+        from field_context import _softwrap_captions
+
+        for text in ("Лицевой счет Плательщика", "Лицевой\nсчет Плательщика",
+                     "Расчетный\nсчет Плательщика", "Счет для\nперечисления Плательщика"):
+            with self.subTest(text=text):
+                self.assertEqual(_softwrap_captions(text, list(re.finditer(r"[^\n]*(?:\n|$)", text)), set()), (text, {}))
+                self.assertFalse(any(f.entity == "BANK_ACCOUNT_RF" for f in source_fields(text)))
+                self.assert_visible(text, "Плательщика")
+
+    def test_softwrapped_residence_qualifier_keeps_actual_layout_and_original_offsets(self):
+        address = "654321, г. Киров, ул. Учебная, д. 42"
+        for newline in ("\n", "\r\n"):
+            # The frozen PDF's caption shape, with a separate synthetic value,
+            # and another clean wrap of the same existing strict grammar.
+            for caption in (f"  Адрес регистрации{newline}по месту жительства,", f"Место{newline}жительства:"):
+                text = f"{caption}       {address}{newline}индекс"
+                with self.subTest(newline=newline, caption=caption):
+                    fields = [f for f in source_fields(text) if f.entity == "ADDRESS"]
+                    self.assertEqual([(f.start, f.end) for f in fields],
+                                     [(text.index(address), text.index(address) + len(address))])
+                    self.assert_span(text, "ADDRESS", address)
+                    masked = self.actual_mask(text, self.analyze(text))
+                    self.assertIn(caption, masked)
+                    self.assertTrue(masked.endswith(newline + "индекс"))
+
+    def test_softwrap_rejects_blank_interleaved_unqualified_and_multiple_breaks(self):
+        from field_context import _softwrap_captions
+
+        account, address = "40702810654321098765", "г. Киров, ул. Учебная, д. 42"
+        for text in (f"Расчетный\n\nсчет: {account}", f"Расчетный {account}\nсчет",
+                     f"Расчетный\nООО «Учебный стенд» счет: {account}",
+                     f"Адрес\nрегистрации: {address}", f"Адрес регистрации\n{address}",
+                     f"Адрес регистрации\nпо месту\nжительства: {address}",
+                     f"Оплата на Расчетный\nсчет: {account}", f"Счет на\nоплату: {account}",
+                     f"| Расчетный |\n| счет | {account} |",
+                     f"\nРасчетный счет: {account}"):
+            with self.subTest(text=text):
+                lines = list(re.finditer(r"[^\n]*(?:\n|$)", text))
+                self.assertEqual(_softwrap_captions(text, lines, set()), (text, {}))
+                if not text.startswith("\n"):
+                    self.assertFalse(any(f.entity == "ADDRESS" or
+                        (f.kind == "SENSITIVE" and f.entity == "BANK_ACCOUNT_RF") for f in source_fields(text)))
+        text = "Л/с\n123456, АБ 987654"
+        self.assertEqual(_softwrap_captions(text, list(re.finditer(r"[^\n]*(?:\n|$)", text)), set()), (text, {}))
+        self.assertEqual([text[f.start:f.end] for f in source_fields(text)
+                          if f.kind == "SENSITIVE" and f.entity == "BANK_ACCOUNT_RF"], ["123456", "АБ 987654"])
+
     def test_nonpersonal_bank_prose_rejects_connected_ocr_words(self):
         for heading, word in (("расчетный счет", "Заказчика"),
                               ("счет для перечисления денежных средств", "Заказчиком"),
@@ -3465,6 +3513,24 @@ class SourceFieldsDocReuseTest(unittest.TestCase):
 
         doc = self.nlp.make_doc(text)
         return NlpArtifacts([], doc, [token.idx for token in doc], [], None, "ru")
+
+    def test_softwrap_view_keeps_original_doc_and_cached_field_coordinates(self):
+        import field_context
+        from unittest.mock import patch
+
+        value = "г. Киров, ул. Учебная, д. 42"
+        text = f"Адрес регистрации\r\nпо месту жительства, {value}"
+        artifacts = self.artifacts(text)
+        with patch("field_context._table_fields", wraps=field_context._table_fields) as work:
+            first = source_fields(text, self.morph, nlp_artifacts=artifacts)
+            second = source_fields(text, self.morph, nlp_artifacts=artifacts)
+            self.assertEqual(first, second)
+            self.assertIsNot(first, second)
+            self.assertEqual(work.call_count, 1)
+        self.assertEqual(artifacts.tokens.text, text)
+        self.assertEqual(artifacts.tokens.user_data[("corp_anonymizer", "source_fields", id(self.morph))][0], text)
+        self.assertEqual([(f.start, f.end) for f in first if f.entity == "ADDRESS"],
+                         [(text.index(value), text.index(value) + len(value))])
 
     def test_morph_identity_views_and_mutable_results_are_isolated(self):
         import field_context

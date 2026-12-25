@@ -11,6 +11,7 @@ from datetime import datetime
 import csv
 import re
 import unicodedata
+import regex
 
 from razdel import sentenize, tokenize
 from spacy.lang.lex_attrs import like_url
@@ -125,6 +126,8 @@ SEPARATOR = r"[:№—–]"
 HEADER = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS}|{CITY}|{ORG}|{PERSON}|{BUSINESS}|{SENSITIVE}|{BANK_CONTEXT})(?!\w)[ \t]*(?P<sep>{SEPARATOR})[ \t]*")
 BUSINESS_HEADER = re.compile(rf"(?i)(?<!\w)(?P<label>{BUSINESS})(?!\w)[ \t]+(?:{SEPARATOR}[ \t]*)?")
 STANDALONE = re.compile(rf"(?i)^[ \t]*(?P<label>{ADDRESS}|{CITY}|{ORG}|{PERSON}|{SENSITIVE}|{BANK_CONTEXT})[ \t]*{SEPARATOR}?[ \t]*$")
+RESIDENCE_CAPTION = regex.compile(
+    rf"(?P<label>{RESIDENCE_LABEL})(?!\w)[ \t]*(?:{SEPARATOR}|,)?[ \t]*", regex.I)
 
 # These are grammatical forms of existing field concepts, not names/IDs from a
 # document. A public declaration always needs its following local structure.
@@ -980,6 +983,32 @@ def _is_calendar_date(value):
     return True
 
 
+def _softwrap_captions(text, lines, table_rows):
+    """Complete one strict residence caption; only its line break gets a view."""
+    view, headers, consumed = list(text), {}, -1
+    for index, line in enumerate(lines[:-1]):
+        if index == consumed or line.start() in table_rows:
+            continue
+        body = line.group().rstrip("\r\n")
+        if not body.strip():
+            continue
+        prefix = RESIDENCE_CAPTION.fullmatch(body.strip(" \t"), partial=True)
+        if prefix is None or not prefix.partial:
+            continue
+        following = lines[index + 1]
+        suffix = following.group().rstrip("\r\n")
+        if not suffix.strip() or following.start() in table_rows or "|" in suffix:
+            continue
+        gap = " " * (line.end() - line.start() - len(body))
+        header = RESIDENCE_CAPTION.match(body + gap + suffix, len(body) - len(body.lstrip(" \t")))
+        if header is None or header.end() <= len(body):
+            continue
+        headers[line.start()] = header
+        view[line.start() + len(body):line.end()] = gap
+        consumed = index + 1
+    return "".join(view), headers
+
+
 def source_fields(text, morph=None, *, nlp_artifacts=None):
     """Only explicitly signed values; offsets always refer to untouched input."""
     doc = getattr(nlp_artifacts, "tokens", None)
@@ -1029,12 +1058,16 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
         for f in children:
             fields.append(Field(f.kind, cell.start + f.start, cell.start + f.end,
                                 cell.start + f.header, f.entity, f.declared or f.kind == "LOCATION"))
+    view, soft_headers = _softwrap_captions(text, lines, table_rows)
+    lines = list(re.finditer(r"[^\n]*(?:\n|$)", view))
     sentences = list(sentenize(text))
     for index, line in enumerate(lines):
         body = line.group().rstrip("\r\n")
         if not body.strip() or line.start() in table_rows or "|" in body:
             continue
         headers = list(HEADER.finditer(body))
+        if wrapped := soft_headers.get(line.start()):
+            headers = [wrapped] + [h for h in headers if h.start() >= wrapped.end()]
         compact = SIGNED_COMPACT_HEADER.match(body)
         if compact:
             headers.append(compact)
