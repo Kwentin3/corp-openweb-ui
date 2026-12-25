@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 import csv
 import re
+import unicodedata
 
 from razdel import sentenize, tokenize
 from spacy.lang.lex_attrs import like_url
@@ -155,6 +156,61 @@ ACCOUNT_SEPARATOR = re.compile(r"[ \t]*,[ \t]*(?:\r?\n[ \t]*)?")
 NUMBERED_PARAGRAPH = re.compile(r"\d+(?:\.\d+)*[.)][ \t]+[^\W\d_]")
 ACCOUNT_BOUNDARY = re.compile(r"[ \t]*(?:[,;()—–]|[.!?](?=\s|$)|\r?\n|$)")
 METADATA_KINDS = {"METADATA", "DOCUMENT_HEADER", "BUSINESS_ID", "ROLE_CONTEXT"}
+
+
+def _account_item(text, start, end, *, morph=None):
+    """A list item needs numeric/code syntax, not just a word before digits."""
+    # Reuse the existing explicit-caption boundaries in every source geometry.
+    head = re.compile(r"(\w+)/").match(text, start, end)
+    if (SENSITIVE_NUMBER.match(text, start, end) or ORDER_SLOT.match(text, start, end)
+            or (head and _field_entity(head[1]) and SENSITIVE_NUMBER.match(text, head.end(), end))
+            or BANK_ABBREVIATION.match(text, start, end)):
+        return None
+    item = ACCOUNT_IDENTIFIER.match(text, start, end)
+    if (item is None or not any(c.isdecimal() for c in item.group())
+            or _is_calendar_date(item.group()) or not ACCOUNT_BOUNDARY.match(text, item.end(), end)):
+        return None
+    first, *following = item.group().split()
+    if first.isalpha() and not re.fullmatch(rf"[{OCR_DIGITS}]+", first):
+        # A separated series is printed in capitals and owns one serial token.
+        # Its form does not depend on a different account earlier in the list.
+        if not first.isupper() or len(following) != 1:
+            return None
+    if first.isalpha() and (first.casefold() in _ORDINARY_COLUMNS
+            or _word_role(first, morph)[0] in {"BUSINESS", "DOCUMENT", "IDENTIFIER"}):
+        return None
+    return item
+
+
+def _bank_value_fields(text, field, morph):
+    """Narrow a declared bank field to its values, retaining source coordinates."""
+    if field.kind != "SENSITIVE" or field.entity != "BANK_ACCOUNT_RF":
+        return [field]
+    value = text[field.start:field.end]
+    view = TABLE_BREAK.sub(lambda match: " " * len(match.group()), value)
+    first = ACCOUNT_IDENTIFIER.match(view)
+    if (first is None or not any(c.isdecimal() for c in first.group())
+            or first.end() < len(view) and (view[first.end()].isalnum() or view[first.end()] == "_")):
+        return [field]
+    values = [Field(field.kind, field.start, field.start + first.end(), field.header, field.entity)]
+    cursor = first.end()
+    while cursor < len(view):
+        # Parenthetical annotations and Unicode currency signs remain public;
+        # the comma still has to introduce another complete identifier.
+        annotation = re.match(r"[ \t]*(?:\([^()\d\r\n]*\))?[ \t]*", view[cursor:])
+        cursor += annotation.end()
+        if cursor < len(view) and unicodedata.category(view[cursor]) == "Sc":
+            cursor += 1
+        separator = ACCOUNT_SEPARATOR.match(view, cursor)
+        if separator is None:
+            break
+        item = _account_item(view, separator.end(), len(view), morph=morph)
+        if item is None:
+            break
+        values.append(Field(field.kind, field.start + item.start(), field.start + item.end(),
+                            field.start + separator.start(), field.entity))
+        cursor = item.end()
+    return values
 
 
 def configure_public_business_spans(nlp):
@@ -754,7 +810,8 @@ def _table_fields(lines):
                 elif row_role and kind in {None, "ORGANIZATION"} and entity is None:
                     # A party can have any title. Inline fields retain their own captions.
                     scalar = TABLE_BREAK.sub(" ", value)
-                    if (ACCOUNT_IDENTIFIER.fullmatch(scalar) and any(c.isdecimal() for c in scalar)
+                    number = ACCOUNT_IDENTIFIER.match(scalar)
+                    if (number and any(c.isdecimal() for c in number.group())
                             and not BUSINESS_HEADER.match(scalar) and not SENSITIVE_NUMBER.match(scalar)):
                         kind, entity = row_role
                     else:
@@ -1098,8 +1155,7 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                     end = number.end()
                 elif kind == "BANK_CONTEXT":
                     continue
-            account = (kind == "SENSITIVE" and entity == "BANK_ACCOUNT_RF"
-                       and re.fullmatch(PERSONAL_ACCOUNT_HEADING, label, re.I))
+            account = kind == "SENSITIVE" and entity == "BANK_ACCOUNT_RF"
             if kind == "SENSITIVE" and entity:
                 # A passport parent can declare comma-separated components.
                 # Their captions stay public. Like other signed RF fields, each
@@ -1265,32 +1321,23 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                 # Only a comma can extend the caption to another account or phone.
                 # Keep dates and quantities followed by units public.
                 if account or entity == "PHONE_RF":
-                    match_item = (ACCOUNT_IDENTIFIER if account else RAW_NUMBER).match
                     while separator := ACCOUNT_SEPARATOR.match(text, end):
-                        # A paired caption can otherwise borrow digits from the next field.
-                        head = re.compile(r"(\w+)/").match(text, separator.end()) if account else None
-                        if account and (SENSITIVE_NUMBER.match(text, separator.end())
-                                        or ORDER_SLOT.match(text, separator.end())
-                                        or ("\n" in separator.group() and NUMBERED_PARAGRAPH.match(text, separator.end()))
-                                        or (head and _field_entity(head[1]) and SENSITIVE_NUMBER.match(text, head.end()))
-                                        or BANK_ABBREVIATION.match(text, separator.end())):
+                        if account and "\n" in separator.group() and NUMBERED_PARAGRAPH.match(text, separator.end()):
                             break
                         limit = text.find("\n", separator.end())
-                        item = match_item(text, separator.end(), len(text) if limit < 0 else limit)
-                        if (not item or not any(c.isdecimal() for c in item.group())
+                        limit = len(text) if limit < 0 else limit
+                        item = (_account_item(text, separator.end(), limit, morph=morph)
+                                if account else RAW_NUMBER.match(text, separator.end(), limit))
+                        if not item:
+                            break
+                        if not account and (not any(c.isdecimal() for c in item.group())
                                 or _is_calendar_date(item.group())
                                 or not ACCOUNT_BOUNDARY.match(text, item.end())):
                             break
-                        # An account prefix can change within the list. Stop at
-                        # a business caption before it borrows the next number.
-                        if account:
-                            first = item.group().split(maxsplit=1)[0]
-                            if first.isalpha() and (first.casefold() in _ORDINARY_COLUMNS
-                                    or _word_role(first, morph)[0] in {"BUSINESS", "DOCUMENT", "IDENTIFIER"}):
-                                break
                         fields.append(Field(kind, item.start(), item.end(), separator.start(), entity))
                         end = item.end()
 
+    fields = [value for field in fields for value in _bank_value_fields(text, field, morph)]
     # A label-looking fragment inside an explicitly typed value cannot make
     # that value public. Keep one field owner, including multiline declarations.
     fields.extend(_identifier_fields(text, lines, fields, morph))

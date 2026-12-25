@@ -2665,6 +2665,88 @@ class SourceFieldTest(unittest.TestCase):
         self.assertEqual([text[r.start:r.end] for r in sorted(self.analyze(text), key=lambda r: r.start)
                           if r.entity_type == "BANK_ACCOUNT_RF"], ["123456", "АБ/9876"])
 
+    def test_account_list_requires_identifier_syntax_before_payment_prose(self):
+        for condition in ("аванс 60 000, НДС 12 000", "Аванс 60 000", "АВАНС 60 000",
+                          "НДС 12 000",
+                          "пеня 0,5% в день", "Пеня 0,5% в день",
+                          "скидка 2%", "комиссия 800 рублей"):
+            text = f"Л/с:123456, {condition}"
+            with self.subTest(condition=condition):
+                self.assertEqual([text[r.start:r.end] for r in self.analyze(text)
+                                  if r.entity_type == "BANK_ACCOUNT_RF"], ["123456"])
+                masked = self.actual_mask(text, self.analyze(text))
+                self.assertIn(condition, masked)
+
+    def test_account_lists_protect_new_series_after_numeric_or_prefixed_opening(self):
+        for values in (("АБ 987654", "АБ 987655", "ВГ 123О45", "123456"),
+                       ("МК 12345", "АБ 987654321", "ВГ 123О45", "123456"),
+                       ("123456", "АБ 987654", "ВГ 123О45", "МК 987654321")):
+            text = "Л/с: " + ", ".join(values)
+            with self.subTest(values=values):
+                self.assertEqual([text[r.start:r.end] for r in sorted(self.analyze(text), key=lambda r: r.start)
+                                  if r.entity_type == "BANK_ACCOUNT_RF"], list(values))
+
+    def test_account_continuations_share_caption_bounds_in_plain_and_table_fields(self):
+        for following in ("ЗАКАЗ № 42", "СУММА 7500", "ИНН 1234567890", "ИНН/КПП 1234567890/123456789"):
+            for template in ("Л/с: АБ 987654, {following}",
+                             "| Поле | Покупатель |\n| Л/с | АБ 987654, {following} |"):
+                text = template.format(following=following)
+                with self.subTest(following=following, template=template):
+                    self.assertEqual([text[r.start:r.end] for r in self.analyze(text)
+                                      if r.entity_type == "BANK_ACCOUNT_RF"], ["АБ 987654"])
+
+    def test_account_list_payment_prose_does_not_seed_session_literals(self):
+        from field_context import known_value_recognizer
+
+        text = "Л/с: 123456, аванс 60 000, НДС 12 000"
+        session = self.actual_session()
+        self.actual_mask(text, self.analyze(text), session)
+        following = "Согласован аванс 60 000. Повтор 123456"
+        known = [known_value_recognizer(item["supported_entity"], item["deny_list"], name=f"KnownSession{i}")
+                 for i, item in enumerate(session.known_recognizers([following]))]
+        hits = self.analyzer.analyze(following, "ru", ad_hoc_recognizers=known)
+        masked = self.actual_mask(following, hits, session)
+        self.assertEqual(masked, "Согласован аванс 60 000. Повтор " + session.token("123456", "BANK_ACCOUNT_RF"))
+
+    def test_bank_captions_keep_currency_outside_account_values(self):
+        first, second = "40702810654321098765", "30101810987654321098"
+        wrapped = first[:10] + "<br>" + first[10:]
+        for value, expected in ((first + " (руб.)", [first]),
+                                (first + " (RUB)", [first]),
+                                (first + " ₽", [first]),
+                                (first + " (руб.), " + second + " (RUB)", [first, second]),
+                                (wrapped + " (руб.)", [wrapped])):
+            for template in ("| Р/с | {value} |\n| Сумма | 60 000 руб. |",
+                             "| Поле | Покупатель |\n| Р/с | {value} |\n| Сумма | 60 000 руб. |",
+                             "| Р/с | Сумма |\n|---|---|\n| {value} | 60 000 руб. |"):
+                text = template.format(value=value)
+                with self.subTest(value=value, template=template):
+                    hits = [r for r in self.analyze(text) if r.entity_type == "BANK_ACCOUNT_RF"]
+                    self.assertEqual([text[r.start:r.end] for r in sorted(hits, key=lambda r: r.start)], expected)
+                    masked = self.actual_mask(text, hits)
+                    self.assertIn("60 000 руб.", masked)
+                    for annotation in ("(руб.)", "(RUB)", "₽"):
+                        if annotation in value:
+                            self.assertIn(annotation, masked)
+        for caption in ("Р/с:", "Р/с"):
+            for annotation in ("(руб.)", "(RUB)", "₽"):
+                text = f"{caption} {first} {annotation}; Сумма: 60 000 руб."
+                self.assert_span(text, "BANK_ACCOUNT_RF", first)
+                self.assert_visible(text, annotation)
+                self.assert_visible(text, "60 000 руб.")
+        # Narrow only understood account syntax, never a prefix of a connected
+        # source identifier or an arbitrary wholly alphabetic declared value.
+        for value in ("40702_810_5432", "AB CDE"):
+            self.assert_span("Р/с: " + value, "BANK_ACCOUNT_RF", value)
+
+    def test_bank_annotation_does_not_grant_role_to_ordinary_numbers(self):
+        value = "40702810654321098765"
+        for text in (value, value + " (руб.)", f"Счёт на оплату № {value} (руб.)",
+                     f"Номер заказа: {value} ₽", f"Примечание: {value} (RUB)",
+                     f"| Поле | Значение |\n| Сумма | {value} руб. |"):
+            with self.subTest(text=text):
+                self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in self.analyze(text)))
+
     def test_complete_repeated_contacts_stop_before_printed_separators(self):
         phone = "8(495)631-22-19"
         inn = "500100732259"
