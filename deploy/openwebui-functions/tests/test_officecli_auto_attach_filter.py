@@ -1200,6 +1200,13 @@ def native_014_delegate(native_office_context, monkeypatch):
     import sys
     state = native_office_context
     sys.modules["open_webui.env"].VERSION = "0.14.0"
+    skill_files = sys.modules["open_webui.utils.skill_files"]
+    sync_overview = skill_files.skill_overview
+
+    async def overview(content, files, tools_enabled=True):
+        return sync_overview(content, files, tools_enabled=tools_enabled)
+
+    monkeypatch.setattr(skill_files, "skill_overview", overview)
 
     async def delegate(task, context, *, title="", file_ids=None, model_id=None,
                        request, user_data, metadata, parent_chat_id, parent_message_id):

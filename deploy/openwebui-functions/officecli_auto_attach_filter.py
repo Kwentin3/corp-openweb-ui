@@ -471,6 +471,8 @@ async def _template_handoff_snapshot(prompt: str, metadata: dict, user: dict) ->
             or files[0].get("encoding") or files[0].get("content") != content):
         raise ValueError("Template handoff requires the published text-only SKILL.md snapshot, with no omitted supporting files.")
     overview = skill_overview(content, [], tools_enabled=False)
+    if inspect.isawaitable(overview):
+        overview = await overview
     if overview.get("next_offset") is not None or overview.get("content") != content:
         raise ValueError("The native Skill formatter cannot transfer the complete template; delegation was not started.")
     formatted = format_skill_content(overview, skill_id, False)
