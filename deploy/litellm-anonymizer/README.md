@@ -551,9 +551,15 @@ producers' exact raw calls and opaque proofs as well as the cumulative maps.
 The prefix is covered by the existing signed digest and must agree with the
 encrypted schema. Native history follows the stock `get_message_list` parent
 chain selected by the current native message/user identity, excludes alternate
-branches, and sends the latest complete snapshot plus any later retained v1
-packets. A v1 packet still contains producer-local replay state, so a purely
-legacy chain keeps all its necessary packets. Model messages, instructions,
+branches, and sends the latest complete snapshot plus necessary replay packets.
+A supplemental child v2 packet can be omitted only when another retained,
+verified snapshot's receipt lists its exact digest in checkpoint_inputs.
+The existing Gateway signer issues this optional proof after the Guard imports
+all input packets; Session includes their replay sources in the new snapshot.
+Missing proof keeps the earlier packet, including a concurrent child's distinct
+source. The proof shares the existing 64 KiB receipt bound and is omitted if it
+would exceed that bound. A v1 packet still contains producer-local replay state,
+so a purely legacy chain keeps all its necessary packets. Model messages, instructions,
 documents and tools are not truncated. A genuinely oversized legacy bundle
 fails before continuation and retains history; no new recovery store is added.
 
@@ -561,7 +567,11 @@ Only the active history's inventory and authenticated replay sources enter a
 new snapshot, including when sibling branch state remains in the shared RAM
 cache. Missing or stale checkpoint inventory is checked against the imported
 packets, independently of warm RAM. Release the native history adapter and
-Session/guardrail reader-writer together. A pre-v2 worker cannot read v2; a
+Session/guardrail reader-writer together. When staging components separately,
+update the WebUI receipt reader before the emitting Gateway. After a receipt
+with checkpoint_inputs is saved, both owners must retain a compatible provenance
+reader during rollback; stopping new proof emission does not make old strict
+readers compatible with those signed records. A pre-v2 worker cannot read v2; a
 rollback must retain a compatible reader for chats that have issued v2.
 
 The full Session and raw replay share the existing 4 MiB budget. The signed

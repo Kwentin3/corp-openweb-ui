@@ -136,12 +136,24 @@ def anonymizer_receipt_signer(auth, *, inventory: list, protocol_calls: dict | N
         _require(not api and not service and scope.get("saved_checkpoint") is True,
                  403, "Saved checkpoints require a selected personal response consumer")
         value["checkpoint_sha256"] = checkpoint_sha256
+        # The Guard emits this snapshot only after importing every verified
+        # input packet, and projects their source keys into the new snapshot.
+        inputs = sorted({item["receipt"]["checkpoint_sha256"] for item in (scope.get("checkpoints") or ())
+                         if item["checkpoint"].startswith("v2:")})
+        if inputs:
+            value["checkpoint_inputs"] = inputs
     if opaque_protocol:
         value["opaque_protocol"] = opaque_protocol
     if response_terminal is not None:
         value["response_terminal"] = response_terminal
     secret = os.environ.get("OWUI_BUDGET_GATEWAY_SECRET", "")
     _require(bool(secret), 503, "Anonymizer receipt signing secret unavailable")
+    if "checkpoint_inputs" in value:
+        fits = get_instance_fn("provenance.anonymizer_receipt_fits", config_file_path=__file__)
+        if not fits(value):
+            # Keep the snapshot and every predecessor if a coverage proof
+            # would exceed the existing receipt envelope.
+            del value["checkpoint_inputs"]
     return get_instance_fn("provenance.sign_anonymizer_receipt", config_file_path=__file__)(secret, value)
 
 

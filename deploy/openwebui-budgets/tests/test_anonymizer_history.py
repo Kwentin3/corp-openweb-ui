@@ -18,7 +18,7 @@ from uuid import uuid4
 
 from test_anonymizer_context import issuer
 from test_anonymizer_receipts import grammar_owner
-from test_provenance import protocol, SECRET, USER, OTHER, CHAT, MODEL
+from test_provenance import auth, protocol, request as native_request, SECRET, USER, OTHER, CHAT, MODEL
 
 
 MAPPING_SECRET = b"synthetic-state-history-owner-secret-at-least-32bytes"
@@ -103,6 +103,96 @@ class NativeHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cold.values, self.session.values)
         self.assertEqual(protocol.anonymizer_checkpoint_bundle_digest(bundle), result["checkpoint_sha256"])
 
+    async def test_six_cold_child_rounds_keep_one_snapshot_and_exact_sources(self):
+        parent, _ = self.save(None)
+        child_chat, child_answer = str(uuid4()), str(uuid4())
+        metadata = {"chat_id": child_chat, "message_id": child_answer, "internal": True}
+        self.request.state.internal = True
+        self.store.get_chat_by_id_and_user_id.side_effect = lambda cid, uid: (
+            self.chat if uid == USER and cid in {CHAT, child_chat} else None)
+        meta = self.messages[parent]["meta"]
+        body = {"messages": [{"role": "user", "content": "Complete the approved Office document"}]}
+        names = ("_RequestState", "_get", "_set", "_release")
+        path = Path(__file__).parents[2] / "litellm-anonymizer/guardrail.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        guard = next(node for node in tree.body if getattr(node, "name", None) == "CorporateAnonymizer")
+        nodes = [node for node in tree.body if getattr(node, "name", None) in names]
+        nodes += [node for node in guard.body if getattr(node, "name", None) in {"async_pre_call_hook", "_attach_receipt"}]
+        native = {"copy": SimpleNamespace(deepcopy=deepcopy), "hashlib": hashlib, "json": json,
+                  "ContextUnavailable": self.context.ContextUnavailable}
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"), native)
+        loader = ModuleType("litellm.proxy.types_utils.utils")
+        loader.get_instance_fn = lambda name, **kwargs: getattr(protocol, name.split(".")[-1])
+        proxy = ModuleType("litellm.proxy")
+        proxy.proxy_server = SimpleNamespace(user_custom_auth=auth.gateway_auth)
+        utilities = ModuleType("litellm.proxy.utils")
+        utilities.unified_guardrail = SimpleNamespace(
+            async_pre_call_hook=AsyncMock(side_effect=lambda **kwargs: kwargs["data"]))
+        proxies = {"litellm.proxy": proxy, "litellm.proxy.types_utils.utils": loader, "litellm.proxy.utils": utilities}
+        with patch.dict(sys.modules, proxies), patch.dict(auth.os.environ, {"OWUI_BUDGET_GATEWAY_SECRET": SECRET}):
+            async def enter(bundle, history):
+                request = native_request()
+                scope_anonymizer = {"operations": {}, "url_hashes": [], "saved_checkpoint": True}
+                if bundle:
+                    scope_anonymizer.update(checkpoint_sha256=history["checkpoint_sha256"],
+                                            inventory=sorted(history["inventory"]), protocol_calls=history["protocol_calls"])
+                transport = {"litellm_metadata": {auth.PROVENANCE_FIELD: protocol.encode_call(SECRET,
+                    user_id=USER, chat_id=child_chat, answer_id=child_answer, root_chat_id=CHAT,
+                    root_answer_id=parent, model=MODEL, anonymizer=scope_anonymizer)}}
+                if bundle:
+                    transport["litellm_metadata"][protocol.ANONYMIZER_CHECKPOINT_INPUT] = bundle
+                auth._apply_provenance(request, transport, shared_gateway=True, required=True,
+                    secret=SECRET, user_id=USER, model=MODEL, decoder=protocol.decode_call,
+                    chain_id=None, metadata_slot="metadata", metadata_session_id=None)
+                _, claims = request.state._corp_anonymizer_claims
+                scope = auth._anonymizer_context(claims, transport, validate=protocol.validate_anonymizer_context,
+                                                digest=protocol.tool_schema_digest)
+                scope["checkpoints"] = request.state._corp_anonymizer_checkpoints or []
+                principal = SimpleNamespace(authenticated_by_custom_auth=True,
+                    _corp_anonymizer_verified=(auth._ANONYMIZER_MARKER, scope))
+                owner = SimpleNamespace()
+                boundary = SimpleNamespace(contexts=self.context.ContextCache(MAPPING_SECRET, ttl=1800,
+                    max_contexts=1, max_bytes=32 * 1024 * 1024), _images=lambda data: (),
+                    _opaque_bindings=lambda data, state: (), _saved_call_slots=lambda data, state: (),
+                    _finish_input=lambda data, state, replay: setattr(state, "input_sha256", "f" * 64))
+                await native["async_pre_call_hook"](boundary, principal, None, {"litellm_logging_obj": owner}, "acompletion")
+                return owner._corp_anonymizer_request
+
+            def save_calls(state, calls):
+                for call_id, raw, served in calls:
+                    state.session.record_call(state.checkpoint_producer, call_id, "apply_office_batch", raw, served)
+                    state.protocol_calls[call_id] = {"name": "apply_office_batch",
+                        "arguments_sha256": protocol.execution_arguments_digest(json.loads(served))}
+                    body["messages"].append({"role": "assistant", "tool_calls": [{"id": call_id,
+                        "function": {"name": "apply_office_batch", "arguments": served}}]})
+                output = native["_attach_receipt"]({"choices": []}, state)["provider_specific_fields"]
+                receipt, checkpoint = output["corporate_anonymizer_receipt"], output[protocol.ANONYMIZER_CHECKPOINT_FIELD]
+                meta[issuer.RECEIPT_META_KEY].append(receipt)
+                meta[issuer.CHECKPOINT_META_KEY][receipt["producer"]["call_id"]] = checkpoint
+                self.request.state._corp_anonymizer_native_producers = {
+                    id(metadata): {"root_message_id": parent, "receipt": receipt}}
+
+            expected = [(f"start-{i}", '{"contents":"' + "x" * 79985 + '"}', '{"contents":"' + "x" * 79985 + '"}')
+                        for i in range(10)]
+            self.assertTrue(all(len(raw.encode()) == 80000 for _, raw, _ in expected))
+            save_calls(await enter([], {}), expected)
+            bundle_sizes = []
+            for index in range(6):
+                before = deepcopy(body["messages"])
+                history = await issuer.native_history_context(body, self.request, self.user, CHAT, SECRET, metadata=metadata)
+                bundle = body["litellm_metadata"][protocol.ANONYMIZER_CHECKPOINT_INPUT]
+                bundle_sizes.append((len(bundle), sum(len(packet["checkpoint"]) for packet in bundle)))
+                self.assertEqual(body["messages"], before)
+                state = await enter(bundle, history)
+                for call_id, raw, served in expected:
+                    self.assertEqual(state.session.replay_arguments(call_id, "apply_office_batch", served,
+                                                                    sources=state.replay_sources), raw)
+                if index < 5:
+                    call = (f"next-{index}", '{ "stage" : "synthetic" }', '{"stage":"synthetic"}')
+                    save_calls(state, [call])
+                    expected.append(call)
+            self.assertTrue(all(count == 1 and size < 1200000 for count, size in bundle_sizes))
+
     async def test_concurrent_lead_snapshot_keeps_only_the_active_childs_replay_source(self):
         first, _ = self.save(None)
         parent, lead = self.save(first)
@@ -126,6 +216,23 @@ class NativeHistoryTests(unittest.IsolatedAsyncioTestCase):
         owner = child_packet(child_chat, child_answer, owns_call=True)
         later_child = child_packet(child_chat, child_answer)
         sibling = child_packet(sibling_chat, sibling_answer, owns_call=True)
+        # The lead imported the later child snapshot, which did not contain
+        # the earlier worker source despite both being saved in one answer.
+        lead_session = self.context.Session(MAPPING_SECRET, USER, CHAT)
+        later_receipt = later_child["receipt"]
+        lead_sources = lead_session.import_checkpoint(later_child["checkpoint"], later_receipt["producer"])
+        lead_producer = lead["receipt"]["producer"]
+        lead_call_id, lead_name = "call_lead", "inspect_office_document"
+        lead_raw, lead_served = '{ "mode" : "text" }', '{"mode":"text"}'
+        lead_session.record_call(lead_producer, lead_call_id, lead_name, lead_raw, lead_served)
+        lead_checkpoint = lead_session.checkpoint(lead_producer, sources=lead_sources)
+        lead_descriptor = {"name": lead_name, "arguments_sha256": protocol.execution_arguments_digest(json.loads(lead_served))}
+        lead_receipt = {key: value for key, value in lead["receipt"].items() if key != "signature"}
+        lead_receipt.update(protocol_calls={lead_call_id: lead_descriptor},
+            checkpoint_sha256=protocol.anonymizer_checkpoint_digest(lead_checkpoint),
+            request_sha256="a" * 64, native_api="acompletion",
+            checkpoint_inputs=[later_receipt["checkpoint_sha256"]])
+        lead = {"receipt": protocol.sign_anonymizer_receipt(SECRET, lead_receipt), "checkpoint": lead_checkpoint}
         meta = self.messages[parent]["meta"]
         for packet in (owner, later_child, sibling, lead):
             meta[issuer.CHECKPOINT_META_KEY][packet["receipt"]["producer"]["call_id"]] = packet["checkpoint"]
@@ -134,7 +241,9 @@ class NativeHistoryTests(unittest.IsolatedAsyncioTestCase):
             self.chat if uid == USER and cid in {CHAT, child_chat, sibling_chat} else None)
         body = {"messages": [{"role": "assistant", "tool_calls": [{"id": call_id,
             "function": {"name": name, "arguments": arguments}}]},
-            {"role": "tool", "tool_call_id": call_id, "content": "Loaded"}]}
+            {"role": "tool", "tool_call_id": call_id, "content": "Loaded"},
+            {"role": "assistant", "tool_calls": [{"id": lead_call_id,
+                "function": {"name": lead_name, "arguments": lead_served}}]}]}
         child_metadata = {"chat_id": child_chat, "message_id": child_answer, "internal": True}
         self.request.state.internal = True
         self.request.state._corp_anonymizer_native_producers = {
@@ -144,14 +253,67 @@ class NativeHistoryTests(unittest.IsolatedAsyncioTestCase):
 
         bundle = body["litellm_metadata"][protocol.ANONYMIZER_CHECKPOINT_INPUT]
         self.assertEqual(bundle, [lead, owner])
-        self.assertEqual(result["protocol_calls"], {call_id: descriptor})
+        self.assertEqual(result["protocol_calls"], {call_id: descriptor, lead_call_id: lead_descriptor})
         self.assertEqual(result["checkpoint_sha256"], protocol.anonymizer_checkpoint_bundle_digest(bundle))
+        cold = self.context.Session(MAPPING_SECRET, USER, CHAT)
+        sources = set()
+        for packet in bundle:
+            receipt = protocol.verify_anonymizer_receipt(SECRET, packet["receipt"], actor_id=USER, root_chat_id=CHAT)
+            sources.update(cold.import_checkpoint(packet["checkpoint"], receipt["producer"]))
+        self.assertEqual(cold.replay_arguments(call_id, name, arguments, sources=sources), arguments)
+        self.assertEqual(cold.replay_arguments(lead_call_id, lead_name, lead_served, sources=sources), lead_raw)
         _, parent_body = await self.history(parent, deepcopy(body))
         self.assertEqual(parent_body["litellm_metadata"][protocol.ANONYMIZER_CHECKPOINT_INPUT], [lead])
 
         meta[issuer.RECEIPT_META_KEY] = [lead["receipt"], owner["receipt"]]
+        body["messages"].pop()
         await issuer.native_history_context(body, self.request, self.user, CHAT, SECRET, metadata=child_metadata)
         self.assertEqual(body["litellm_metadata"][protocol.ANONYMIZER_CHECKPOINT_INPUT], [owner])
+
+    async def test_checkpoint_input_proof_respects_signed_receipt_limit_and_stays_with_its_snapshot(self):
+        _, checkpoint = self.save(None)
+        prior_digest = checkpoint["receipt"]["checkpoint_sha256"]
+        producer = checkpoint["receipt"]["producer"]
+        scope = {"category": "personal", "actor_id": USER, "context_id": CHAT, "root_chat_id": CHAT,
+                 "call_id": producer["call_id"], "chat_id": CHAT, "message_id": producer["message_id"],
+                 "model": MODEL, "url_hashes": [], "saved_checkpoint": True, "checkpoints": [checkpoint]}
+        principal = SimpleNamespace(authenticated_by_custom_auth=True,
+            _corp_anonymizer_verified=(auth._ANONYMIZER_MARKER, scope))
+        loader = ModuleType("litellm.proxy.types_utils.utils")
+        loader.get_instance_fn = lambda name, **kwargs: getattr(protocol, name.split(".")[-1])
+
+        def sign(call_id):
+            return auth.gateway_auth.anonymizer_receipt_signer(principal, inventory=[],
+                protocol_calls={call_id: {"name": "inspect_office_document", "arguments_sha256": "b" * 64}},
+                request_sha256="c" * 64, native_api="acompletion", checkpoint_sha256="d" * 64)
+
+        with patch.dict(sys.modules, {"litellm.proxy.types_utils.utils": loader}), \
+                patch.dict(auth.os.environ, {"OWUI_BUDGET_GATEWAY_SECRET": SECRET}):
+            small = sign("x")
+            size = len(json.dumps(small, ensure_ascii=False, separators=(",", ":")).encode())
+            largest_id = "x" * (1 + protocol.MAX_PROVENANCE_TOKEN_BYTES - size)
+            exact = sign(largest_id)
+            fallback = sign(largest_id + "x")
+        self.assertEqual(len(json.dumps(exact, separators=(",", ":")).encode()), protocol.MAX_PROVENANCE_TOKEN_BYTES)
+        self.assertEqual(exact["checkpoint_inputs"], [prior_digest])
+        self.assertNotIn("checkpoint_inputs", fallback)
+        self.assertEqual(fallback["checkpoint_sha256"], exact["checkpoint_sha256"])
+        self.assertEqual(protocol.verify_anonymizer_receipt(SECRET, fallback, actor_id=USER, root_chat_id=CHAT), fallback)
+        execution = {key: value for key, value in exact.items() if key not in {"signature", "checkpoint_inputs"}}
+        update = protocol.sign_anonymizer_receipt(SECRET, {**execution, "protocol_calls": {}, "url_hashes": ["a" * 64]})
+        merged = protocol.merge_anonymizer_receipts(SECRET, exact, update)
+        self.assertNotIn("checkpoint_inputs", merged)
+        self.assertEqual(merged["url_hashes"], update["url_hashes"])
+        self.assertEqual(merged["checkpoint_sha256"], exact["checkpoint_sha256"])
+
+        later = {key: value for key, value in small.items() if key not in {"signature", "checkpoint_inputs"}}
+        same = protocol.sign_anonymizer_receipt(SECRET, later)
+        self.assertEqual(protocol.merge_anonymizer_receipts(SECRET, small, same)["checkpoint_inputs"], [prior_digest])
+        changed = protocol.sign_anonymizer_receipt(SECRET, {**later, "checkpoint_sha256": "e" * 64})
+        self.assertNotIn("checkpoint_inputs", protocol.merge_anonymizer_receipts(SECRET, small, changed))
+        conflicting = protocol.sign_anonymizer_receipt(SECRET, {**later, "checkpoint_inputs": ["f" * 64]})
+        with self.assertRaises(ValueError):
+            protocol.merge_anonymizer_receipts(SECRET, small, conflicting)
 
     async def test_selected_branch_ignores_sibling_receipts_and_uses_native_pending_answer_parent(self):
         original = self.session.token("Common company", "ORG")

@@ -155,12 +155,21 @@ def _anonymizer_response_roles(value):
     return {"schema_id": identifier, "schema_sha256": value["schema_sha256"], "projection": normalized}
 
 
+def _encode_anonymizer_receipt(value: dict) -> bytes:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+
+def anonymizer_receipt_fits(value: dict) -> bool:
+    return len(_encode_anonymizer_receipt({**value, "signature": "0" * 64})) <= MAX_PROVENANCE_TOKEN_BYTES
+
+
 def _anonymizer_receipt_payload(value: dict) -> dict:
     """One bounded representation for model inventory and native source proofs."""
     required = {"schema", "actor_id", "root_chat_id", "context_id", "producer", "inventory",
                 "url_hashes", "protocol_calls", "executions"}
     _check(isinstance(value, dict) and required <= set(value)
-           and set(value) <= required | {"request_sha256", "native_api", "checkpoint_sha256", "opaque_protocol", "response_terminal"})
+           and set(value) <= required | {"request_sha256", "native_api", "checkpoint_sha256", "checkpoint_inputs",
+                                        "opaque_protocol", "response_terminal"})
     if "response_terminal" in value:
         terminal = value["response_terminal"]
         _check(isinstance(terminal, dict))
@@ -177,6 +186,12 @@ def _anonymizer_receipt_payload(value: dict) -> dict:
         _check("native_api" not in value or value["native_api"] == api)
     if "checkpoint_sha256" in value:
         _sha256(value["checkpoint_sha256"])
+    if "checkpoint_inputs" in value:
+        inputs = value["checkpoint_inputs"]
+        _check("checkpoint_sha256" in value and "request_sha256" in value and isinstance(inputs, list))
+        for digest in inputs:
+            _sha256(digest)
+        _check(inputs == sorted(set(inputs)) and value["checkpoint_sha256"] not in inputs)
     if "opaque_protocol" in value:
         _check(isinstance(value["opaque_protocol"], list) and "checkpoint_sha256" in value
                and "request_sha256" in value and all(isinstance(item, str) for item in value["opaque_protocol"]))
@@ -243,7 +258,7 @@ def _anonymizer_receipt_payload(value: dict) -> dict:
         else:
             validate_anonymizer_context({"operations": {}, "url_hashes": descriptor["url_hashes"]})
             _check(set(descriptor["url_hashes"]) <= set(value["url_hashes"]))
-    encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    encoded = _encode_anonymizer_receipt(value)
     _check(len(encoded) + len(',"signature":"') + 65 <= MAX_PROVENANCE_TOKEN_BYTES)
     return json.loads(encoded)
 
@@ -327,6 +342,9 @@ def merge_anonymizer_receipts(secret: str, left: dict, right: dict) -> dict:
         result.update(request_sha256=first["request_sha256"], native_api=first["native_api"])
     if "checkpoint_sha256" not in second and "checkpoint_sha256" in first:
         result["checkpoint_sha256"] = first["checkpoint_sha256"]
+    if "checkpoint_inputs" in first and result.get("checkpoint_sha256") == first["checkpoint_sha256"]:
+        _check("checkpoint_inputs" not in second or first["checkpoint_inputs"] == second["checkpoint_inputs"])
+        result["checkpoint_inputs"] = first["checkpoint_inputs"]
     if "opaque_protocol" in first or "opaque_protocol" in second:
         result["opaque_protocol"] = sorted(set(first.get("opaque_protocol", [])) | set(second.get("opaque_protocol", [])))
     for field in ("inventory", "url_hashes"):
@@ -334,6 +352,8 @@ def merge_anonymizer_receipts(secret: str, left: dict, right: dict) -> dict:
     for field in ("protocol_calls", "executions"):
         _check(all(key not in second[field] or second[field][key] == item for key, item in first[field].items()))
         result[field] = {**first[field], **second[field]}
+    if "checkpoint_inputs" in result and not anonymizer_receipt_fits(result):
+        del result["checkpoint_inputs"]
     return sign_anonymizer_receipt(secret, result)
 
 

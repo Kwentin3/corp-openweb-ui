@@ -722,9 +722,14 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
         if checkpoints:
             bundle = list(checkpoints)
             digests = {packet["receipt"]["checkpoint_sha256"] for packet in bundle}
+            # Only signed input packets establish coverage. Later snapshots
+            # from other requests may never have imported the child's source.
+            covered = {digest for packet in (*bundle, *child_replay.values())
+                       if packet["checkpoint"].startswith("v2:")
+                       for digest in packet["receipt"].get("checkpoint_inputs", ())}
             for packet in child_replay.values():
                 digest = packet["receipt"]["checkpoint_sha256"]
-                if digest not in digests:
+                if digest not in digests and not (packet["checkpoint"].startswith("v2:") and digest in covered):
                     bundle.append(packet)
                     digests.add(digest)
             try:
