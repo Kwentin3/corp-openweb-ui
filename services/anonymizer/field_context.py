@@ -1000,8 +1000,9 @@ def _softwrap_captions(text, lines, table_rows):
         if not suffix.strip() or following.start() in table_rows or "|" in suffix:
             continue
         gap = " " * (line.end() - line.start() - len(body))
-        header = RESIDENCE_CAPTION.match(body + gap + suffix, len(body) - len(body.lstrip(" \t")))
-        if header is None or header.end() <= len(body):
+        joined = body + gap + suffix
+        header = RESIDENCE_CAPTION.match(joined, len(body) - len(body.lstrip(" \t")))
+        if header is None or header.end() <= len(body) or not joined[header.end():].strip():
             continue
         headers[line.start()] = header
         view[line.start() + len(body):line.end()] = gap

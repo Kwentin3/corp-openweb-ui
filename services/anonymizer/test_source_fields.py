@@ -2743,6 +2743,28 @@ class SourceFieldTest(unittest.TestCase):
         self.assertEqual([text[f.start:f.end] for f in source_fields(text)
                           if f.kind == "SENSITIVE" and f.entity == "BANK_ACCOUNT_RF"], ["123456", "АБ 987654"])
 
+    def test_empty_softwrapped_residence_does_not_seed_descriptor_in_session(self):
+        from field_context import known_value_recognizer
+
+        address = "654321, г. Киров, ул. Учебная, д. 42"
+        for descriptor in ("индекс", "пояснение"):
+            empty = f"Адрес регистрации\nпо месту жительства,\n{descriptor}"
+            text = f"{empty}\n\nАдрес регистрации\nпо месту жительства, {address}\n{descriptor}"
+            with self.subTest(descriptor=descriptor):
+                self.assertFalse(any(f.entity == "ADDRESS" for f in source_fields(empty)))
+                self.assertEqual([(f.start, f.end) for f in source_fields(text) if f.entity == "ADDRESS"],
+                                 [(text.index(address), text.index(address) + len(address))])
+                session = self.actual_session()
+                masked = self.actual_mask(text, self.analyze(text), session)
+                self.assertIn(empty, masked)
+                self.assertEqual(masked.count(descriptor), 2)
+                following = f"Проверить {descriptor}. Повтор {address}"
+                known = [known_value_recognizer(item["supported_entity"], item["deny_list"], name=f"KnownSession{i}")
+                         for i, item in enumerate(session.known_recognizers([following]))]
+                hits = self.analyzer.analyze(following, "ru", ad_hoc_recognizers=known)
+                actual = self.actual_mask(following, hits, session)
+                self.assertEqual(actual, f"Проверить {descriptor}. Повтор " + session.token(address, "ADDRESS"))
+
     def test_nonpersonal_bank_prose_rejects_connected_ocr_words(self):
         for heading, word in (("расчетный счет", "Заказчика"),
                               ("счет для перечисления денежных средств", "Заказчиком"),
