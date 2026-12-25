@@ -577,6 +577,10 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
     messages = await Chats.get_messages_map_by_chat_id(root_chat_id)
     require(isinstance(messages, dict), "anonymizer_history_messages")
     metadata = metadata if metadata is not None else getattr(request.state, "metadata", None)
+    child_scope = None
+    if (isinstance(metadata, dict) and metadata.get("internal") is True
+            and getattr(request.state, "internal", False) is True and metadata.get("chat_id") != root_chat_id):
+        child_scope = metadata.get("chat_id"), metadata.get("message_id")
     producer = getattr(request.state, "_corp_anonymizer_native_producers", {}).get(id(metadata), {})
     if producer.get("root_message_id") and (producer.get("receipt", {}).get("producer") or {}).get("chat_id") != root_chat_id:
         metadata = {"chat_id": root_chat_id, "message_id": producer["root_message_id"]}
@@ -604,6 +608,7 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
                 continue
     result = {"inventory": set(), "url_hashes": set(), "protocol_calls": {}, "trusted_inputs": {}, "continuity": "new"}
     checkpoints = []
+    child_replay = {}
     opaque_origins = set()
     source_messages = {(root_chat_id, mid): message for mid, message in messages.items()}
     message_ids = {id(message): mid for mid, message in messages.items()}
@@ -615,23 +620,23 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
         container_active = bool(set(_native_output_slots(message)) & set(prepared))
         for receipt in receipts:
             receipt = verify_anonymizer_receipt(secret, receipt, actor_id=user.id, root_chat_id=root_chat_id)
-            if receipt["producer"]["chat_id"] == root_chat_id:
-                require(receipt["producer"]["message_id"] == message_ids[id(message)],
-                    "anonymizer_history_receipt_message_owner")
+            producer = receipt["producer"]
+            is_child = child_scope == (producer["chat_id"], producer["message_id"])
+            if producer["chat_id"] == root_chat_id:
+                require(producer["message_id"] == message_ids[id(message)], "anonymizer_history_receipt_message_owner")
             result["continuity"] = "existing"
             result["inventory"].update(receipt["inventory"])
+            packet = None
             if checkpoints_enabled and "checkpoint_sha256" in receipt:
                 require(message.get("role") == "assistant", "anonymizer_checkpoint_message_owner")
                 saved = (message.get("meta") or {}).get(CHECKPOINT_META_KEY)
                 require(isinstance(saved, dict), "anonymizer_checkpoint_missing")
                 checkpoint = saved.get(receipt["producer"]["call_id"])
                 require(anonymizer_checkpoint_digest(checkpoint) == receipt["checkpoint_sha256"], "anonymizer_checkpoint_binding")
-                # Complete snapshots retain earlier producers' raw replay and
-                # opaque state. Legacy v1 packets remain additive until the
-                # next complete snapshot; never discard those call-local facts.
+                packet = {"receipt": receipt, "checkpoint": checkpoint}
                 if checkpoint.startswith("v2:"):
                     checkpoints.clear()
-                checkpoints.append({"receipt": receipt, "checkpoint": checkpoint})
+                checkpoints.append(packet)
                 if model is None or receipt["producer"]["model"] == model:
                     opaque_origins.update(receipt.get("opaque_protocol", []))
             for call_id, descriptor in receipt["protocol_calls"].items():
@@ -639,7 +644,10 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
                     require(call_id not in result["protocol_calls"] or result["protocol_calls"][call_id] == descriptor,
                             "anonymizer_conflicting_protocol_receipt")
                     result["protocol_calls"][call_id] = descriptor
-            producer = receipt["producer"]
+                    if packet is not None and is_child and prepared[call_id][0] == descriptor["name"]:
+                        # A complete snapshot from a concurrent request may not
+                        # contain this child's exact source even if saved later.
+                        child_replay[call_id] = packet
             source_key = producer["chat_id"], producer["message_id"]
             if source_key not in source_messages:
                 require(await Chats.get_chat_by_id_and_user_id(producer["chat_id"], user.id) is not None,
@@ -712,7 +720,13 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
         require(not (set(anonymizer_opaque_bindings(body)) - opaque_origins),
                 "anonymizer_history_opaque_origin: hidden state has no verified source on protected input; history is retained")
         if checkpoints:
-            bundle = checkpoints
+            bundle = list(checkpoints)
+            digests = {packet["receipt"]["checkpoint_sha256"] for packet in bundle}
+            for packet in child_replay.values():
+                digest = packet["receipt"]["checkpoint_sha256"]
+                if digest not in digests:
+                    bundle.append(packet)
+                    digests.add(digest)
             try:
                 result["checkpoint_sha256"] = anonymizer_checkpoint_bundle_digest(bundle)
             except ValueError:
