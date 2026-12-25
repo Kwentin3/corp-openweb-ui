@@ -2695,6 +2695,34 @@ class SourceFieldTest(unittest.TestCase):
                     self.assertEqual([text[r.start:r.end] for r in self.analyze(text)
                                       if r.entity_type == "BANK_ACCOUNT_RF"], ["АБ 987654"])
 
+    def test_nonpersonal_bank_prose_rejects_connected_ocr_words(self):
+        for heading, word in (("расчетный счет", "Заказчика"),
+                              ("счет для перечисления денежных средств", "Заказчиком"),
+                              ("расчетный счет", "OZON")):
+            text = f"{word} уведомили. Оплата на {heading} {word}. Повтор {word}."
+            with self.subTest(heading=heading, word=word):
+                self.assertEqual([r for r in self.analyze(text) if r.entity_type == "BANK_ACCOUNT_RF"], [])
+                self.assert_visible(text, word)
+
+    def test_nonpersonal_bank_prose_does_not_seed_role_words_in_session(self):
+        from field_context import known_value_recognizer
+
+        account = "40702810654321098765"
+        for heading, word in (("расчетный счет", "Заказчика"),
+                              ("счет для перечисления денежных средств", "Заказчиком"),
+                              ("расчетный счет", "OZON")):
+            text = f"Р/с: {account}; Оплата на {heading} {word}. Повтор {word}."
+            with self.subTest(heading=heading, word=word):
+                session = self.actual_session()
+                masked = self.actual_mask(text, self.analyze(text), session)
+                self.assertIn(f"{heading} {word}", masked)
+                following = f"{word} уведомили. Повтор {account}"
+                known = [known_value_recognizer(item["supported_entity"], item["deny_list"], name=f"KnownSession{i}")
+                         for i, item in enumerate(session.known_recognizers([following]))]
+                hits = self.analyzer.analyze(following, "ru", ad_hoc_recognizers=known)
+                actual = self.actual_mask(following, hits, session)
+                self.assertEqual(actual, f"{word} уведомили. Повтор " + session.token(account, "BANK_ACCOUNT_RF"))
+
     def test_account_list_payment_prose_does_not_seed_session_literals(self):
         from field_context import known_value_recognizer
 

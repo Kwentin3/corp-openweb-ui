@@ -1201,7 +1201,11 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                     if company and any(c.isdecimal() for c in text[start:company.start()]):
                         end = company.start()
                 if header.re is BANK_ABBREVIATION or not re.search(SEPARATOR, header.group()):
-                    number = (ACCOUNT_IDENTIFIER if account else RAW_NUMBER).match(text, start, end)
+                    # A prose introducer can be followed by an OCR-looking
+                    # ordinary word. Only personal accounts own code prefixes;
+                    # other unsigned bank runs keep the numeric token guard.
+                    number = (ACCOUNT_IDENTIFIER if account and re.fullmatch(PERSONAL_ACCOUNT_HEADING, label, re.I)
+                              else RAW_NUMBER).match(text, start, end)
                     if header is compact:
                         identifier = re.compile(IDENTIFIER)
                         if number is not None:
