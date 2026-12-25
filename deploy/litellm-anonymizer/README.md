@@ -150,21 +150,19 @@ The existing auth owner rejects body/metadata/key/team guardrail opt-outs.
 production policy helper while substituting identity/DB; this is not production
 database end-to-end acceptance.
 
-## Source delivery and post-write rollback (21 December 2026)
+## Source delivery and post-write rollback
 
-The current source candidate is
-`ad2c5aaf0d8fd7e1d744566eb935e18e6edb4202`. Saved tool intent uses the existing native masking batch.
-Complete PERSON Research privacy and release acceptance remain open in
-[GOAL #623](https://github.com/Kwentin3/corp-openweb-ui/issues/623).
-The earlier 15 December snapshot
-`2d56d7756932e6e4bbe0755c85b9ab22806f3ff1` and qualified Research/Office reader
-floor `4c0fb7a1ae14460b4eb8f3622a63eec4acea96de` remain historical rollback
-references; they do not select the current candidate. Git is the source
-artifact; use a detached checkout under the existing operator release directory.
-A separate bundle, installer or state manifest is unnecessary.
+Set `GOAL623_SOURCE_SHA` to the full commit recorded for the reviewed
+[GOAL #654 candidate](https://github.com/Kwentin3/corp-openweb-ui/issues/654).
+Use Git as the source artifact and a detached checkout under the existing
+operator release directory. Confirm the printed HEAD matches the reviewed SHA.
+The 21 December source `ad2c5aaf0d8fd7e1d744566eb935e18e6edb4202`, the
+15 December source `2d56d7756932e6e4bbe0755c85b9ab22806f3ff1` and the
+Research/Office reader floor `4c0fb7a1ae14460b4eb8f3622a63eec4acea96de`
+are historical qualification references.
 
 ```sh
-git worktree add --detach "$GOAL623_SOURCE_RELEASE" ad2c5aaf0d8fd7e1d744566eb935e18e6edb4202
+git worktree add --detach "$GOAL623_SOURCE_RELEASE" "${GOAL623_SOURCE_SHA:?Set the reviewed full commit SHA}"
 git -C "$GOAL623_SOURCE_RELEASE" rev-parse HEAD
 ```
 
@@ -176,11 +174,11 @@ and `EMPLOYEE_BUDGET_MODULES_DIR=$GOAL623_SOURCE_RELEASE/deploy/openwebui-budget
 
 For the 0.14.0 WebUI candidate, use the existing
 [native build profile](../openwebui-upgrade-0140/README.md) and its resulting
-immutable image identity. That image packages the reviewed 0.14 core adaptations;
-the shared budget/Guard modules remain the ordinary Compose binds below. The
-three `/qualification/...` codec aliases in the private HOME profile are not
-additional installation requirements. The following image table records the
-retained 0.12.2 qualification, not the 0.14 image selection:
+immutable image identity. The image packages the reviewed 0.14 core adaptations.
+The shared budget/Guard modules use the ordinary Compose binds below. The
+three `/qualification/...` codec aliases belong to the private HOME profile.
+The following digests record the retained 0.12.2 qualification. Use the approved
+image identities for the selected release.
 
 | Owner | Immutable image |
 | --- | --- |
@@ -188,64 +186,63 @@ retained 0.12.2 qualification, not the 0.14 image selection:
 | WebUI, pinned 0.12.2 with the separately approved core overlays | `sha256:d875b83fcb28164a8c0216e974f5a6b250efdd6500bca48ea16951e9ff57562f` |
 | Office API / OfficeCLI 1.0.152 | `sha256:2e83ce97da743aed3f18c0a8331a54c265d1a1ef5edd9f2d11e7d09eb9c112ba` |
 
-`runtime.Dockerfile` and `requirements-morphology.txt` did not change between
-`7fec77f1` and this snapshot. Reuse the reviewed images. The new behavior is in
-the existing read-only binds from
+Use the Compose overlays from the selected checkout and their existing
+read-only binds from
 [`openwebui.employee-budgets.compose.yml`](../../compose/openwebui.employee-budgets.compose.yml)
 and [`openwebui.anonymizer.compose.yml`](../../compose/openwebui.anonymizer.compose.yml):
 
 | Git source | Native mount target | Required agreement after new writes |
 | --- | --- | --- |
-| `deploy/litellm-anonymizer/guardrail.py` | Gateway `/app/corporate_anonymizer.py` | Whole-result URL qualification, at least the 4c0 reader |
-| `deploy/openwebui-budgets/anonymizer_native.py` | WebUI `/app/backend/employee_budget_anonymizer_native.py` | Native result admission and exact issued-final→masked-source selection, at least the 4c0 reader |
+| `deploy/litellm-anonymizer/guardrail.py` | Gateway `/app/corporate_anonymizer.py` | Whole-result URL qualification |
+| `deploy/openwebui-budgets/anonymizer_native.py` | WebUI `/app/backend/employee_budget_anonymizer_native.py` | Native result admission, exact issued-final→masked-source selection and current Office worker's signed replay source |
+| `deploy/openwebui-budgets/pricing_snapshot.py` | Gateway `/app/pricing_snapshot.py` | Buffered Responses accounting after Stop uses `OWUI_FINISH_BUFFERED_RESPONSES=1` from the anonymizer overlay |
 | `deploy/openwebui-budgets/provenance.py` | Gateway `/app/provenance.py` **and** WebUI `/app/backend/employee_budget_provenance.py` | One codec from the selected source release; both aliases accept `research_fetch` and CALL_AUDIENCE up to 512 KiB; other provenance audiences, receipts and opaque IDs remain 64 KiB |
-| `deploy/litellm-anonymizer/anonymizer_context.py` | Gateway/Office `/app/anonymizer_context.py`, WebUI `/app/backend/anonymizer_context.py` | Same grammar and authenticated v2 reader; unchanged from 7fec |
+| `deploy/litellm-anonymizer/anonymizer_context.py` | Gateway/Office `/app/anonymizer_context.py`, WebUI `/app/backend/anonymizer_context.py` | One shared grammar and compatible authenticated v2 reader from the selected source |
 
-The detector client, morphology module and `litellm_auth.py` also remain
-unchanged from 7fec. Retain the matching existing callback/configuration and
-native Tool Server schema. This source update changes no Office HTTP schema.
-Detector deployment remains with its
-[existing operator owner](../anonymizer/README.md); it is not an implicit part of
-this mounted-source change.
+Keep the matching reviewed callback/configuration. If
+`deploy/openwebui-functions/officecli_auto_attach_filter.py` changed, import the
+selected revision into the existing WebUI Function using the
+[OfficeCLI operator instructions](../../docs/infra-ops/officecli-openapi-docx-release.md#владельцы-и-конфигурация).
+The separately operated detector uses its
+[systemd deployment instructions](../anonymizer/README.md), including the
+candidate's pinned ruBERT requirements and model files. Coordinate detector and
+gateway source selections for their shared `/analyze` contract.
 
-For an authorized cutover, first finish or address the affected active native
-requests and tool effects. In-flight partial responses are not a saved
-checkpoint. Use the existing reviewed Compose invocation to quiesce the Gateway
-and WebUI together, select both source directories, validate with native
-`docker compose ... config --quiet`, and recreate only those two owners with
-`up -d --no-build --no-deps --force-recreate`. Their release names are
-`google-gateway-0122` and `openwebui-0122`; the HOME qualification Compose uses
-`gateway` and `webui`. Retain the target's existing project/arguments and service
-mapping. Recreating binds also avoids serving a stale Python import or an old
-inode after a host file replacement. Before reopening work, compare the resolved
-image/mount identities and loaded source files with the selected Git revision.
-Office and data services need no change for this delivery.
+For an authorized cutover, first resolve affected active native requests and
+tool effects. Use persisted checkpoints for recovery. Quiesce the affected owners
+through the existing reviewed Compose invocation, select both source directories, validate with
+`docker compose ... config --quiet`, and recreate the Gateway and WebUI with
+`up -d --no-build --no-deps --force-recreate`. Include the Office API when its
+shared grammar mount changes. The 0.12.2 release uses `google-gateway-0122`,
+`openwebui-0122` and `officecli-0122`; use the actual service names and existing
+project arguments for the selected target. Reuse the reviewed Office image and
+existing Tool Server schema for a grammar-only mount change. Before reopening
+work, compare the resolved image and mount identities and loaded source files
+with the selected release.
 
 ### Rollback boundary after post-cutover writes
 
-An offline witness produced a signed v1 receipt with a full 1627-link native
-Fetch result and **zero URL hashes**, plus issued Office 7 and Office 7R results,
-five Files/bindings and a v2 checkpoint. Actual current and7fec reader functions
-read the same post-write state. The SQL/Files I/O are fixture leaves; this
-qualifies the component compatibility boundary, not a production rollback or a
-finished document.
+The 21 December offline witness produced a signed v1 receipt with a full
+1627-link native Fetch result and **zero URL hashes**, plus issued Office 7 and
+Office 7R results, five Files/bindings and a v2 checkpoint. The qualified and
+7fec reader functions read the same post-write state through SQL and Files
+fixtures. This evidence covers the historical component compatibility boundary.
 
 | Reader selection | Observed result |
 | --- | --- |
 | All 7fec readers | Receipt signature and v2 checkpoint remain readable, but the native history reader supplies no trusted Fetch source. The sensitive late URL cannot be restored. The issued 7R final stops Office source selection instead of recovering the exact masked 7R source. |
 | New native adapter with 7fec codec | The legacy validator rejects `trusted_inputs.kind=research_fetch`; continuation stops. |
-| Current native scope with 7fec guardrail | The old consumer still requires a URL hash; the new whole-result qualification cannot restore the sensitive URL. |
-| Current codec/guardrail with 7fec native projection | Preserved Session URL pairs alone do not grant Fetch permission; continuation still refuses the URL. |
+| Qualified native scope with 7fec guardrail | The old consumer still requires a URL hash; the new whole-result qualification cannot restore the sensitive URL. |
+| Qualified codec/guardrail with 7fec native projection | Preserved Session URL pairs alone do not grant Fetch permission; continuation still refuses the URL. |
 | Matched 4c0 floor | The exact source-backed URL restores, and Office selects the masked 7R source and its current SHA rather than the earlier draft. Post-write chat metadata, checkpoint and all File bytes/bindings remain unchanged. |
 
-Therefore **a full downgrade to 7fec is not a functional rollback** after those
-writes. Preserving data is necessary but does not preserve the new Research and
-Office continuation permissions. Any rollback of an independent component must
-retain the matched three-file reader floor above and the unchanged v2 grammar
-on all listed mounts. The floor itself is available as the existing Git commit;
-its gateway/budget runtime files already equal this published snapshot. A
-rollback of these three behaviors below that floor needs an approved compatible
-reader fix; until then hold the affected protected work and preserve its state.
+Keep the matched three-file reader floor and compatible v2 grammar across all
+listed mounts for the post-write state in this witness. A downgrade to 7fec
+loses the Research and Office continuation described above. For the selected
+candidate, verify recovery with its post-cutover writes and the current Office
+worker's signed replay source before accepting a fallback. If the previous
+selection cannot read that state, hold the affected protected work and preserve
+its data until a compatible reader is available.
 
 Keep the current Chats database, Files storage, Office metadata, receipts,
 checkpoints, ACLs, native credential/budget rows and spend/audit history, including
@@ -255,10 +252,14 @@ existing protected owners. An old database/Files restore loses postwrites; key
 replacement breaks authenticated mappings or bindings. Neither is a rollback
 of source. Guardrail OFF or another raw provider route is not a privacy fallback.
 
-This is a source/operator artifact boundary. The remaining 15s PDF/turn gate,
-live Research→Office/model/browser acceptance and required CI are separate open
-gates. No proposed numerical SLA, paid step, deployment or production enable is
-approved by this delivery.
+Before release, record the verified TLS route from the actual Gateway and the
+detector certificate renewal owner in the private operations record by
+2027-02-16. The frontend administrator has confirmed the DNS/HTTPS entry and
+owns its certificate renewal. Backend TLS verification and the detector leaf's
+renewal owner remain unconfirmed. GOAL #654 also requires recovery on the
+selected release, the full-turn SLA, `active-ci`, administrator handoff and
+user acceptance.
+Activation requires separate approval.
 
 ## Replacement and restoration
 
