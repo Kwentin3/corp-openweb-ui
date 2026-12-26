@@ -24,6 +24,7 @@ import yaml
 import pytest
 import office_fixture as office
 import build_office_profile as builder
+import prove_office_compatibility as compatibility
 from prove_pricing_browser import PricingFixture, ROOT
 from prove_native_budgets import ProofError
 
@@ -688,13 +689,13 @@ class TerminalTopologyTests(unittest.TestCase):
 
 
 class ReadbackWorld(DockerWorld):
-    """Actual container Python/verifier bytes; only Docker/Git/CLI IO is doubled."""
+    """Actual container inspection; external IO and package-source pins are fixtures."""
     def __init__(self, fixture, root):
         super().__init__(fixture)
         self.root, self.execs, self.cli_calls = root, [], []
         self.platform = {'os': 'linux', 'architecture': 'amd64'}
         self.revision = 'a' * 40
-        self.verifier = (ROOT / 'deploy/openwebui-upgrade-0122/verify_frontend_artifact.py').read_bytes()
+        self.verifier = (ROOT / 'deploy/openwebui-upgrade-0140/verify_frontend_artifact.py').read_bytes()
         inputs = {'source_commit': self.revision, 'upstream_commit': builder.UPSTREAM,
             'source_archive_sha256': 'a' * 64, 'git_inputs_sha256': 'b' * 64, 'frontend_sources_sha256': 'c' * 64}
         identity = hashlib.sha256((json.dumps(inputs, indent=2, sort_keys=True) + '\n').encode()).hexdigest()
@@ -726,13 +727,31 @@ class ReadbackWorld(DockerWorld):
         binary = self.path('office', '/usr/local/bin/officecli'); binary.parent.mkdir(parents=True)
         binary.write_bytes(b'fixed synthetic CLI bytes')
         self.receipt['office'].update(binary_sha256=builder.sha(binary), version='1.0.152')
+        # This inspection world owns synthetic module bytes. Its source packages
+        # pin those bytes; built-candidate tests use the real public package pins.
+        self.proof_source = root / 'source/scripts/goal584-budget-proof/prove_office_compatibility.py'
+        for index in (1, 6, 7, 8):
+            package = json.loads((ROOT / builder.INPUTS[index] / 'manifest.json').read_bytes())
+            files = package.get('files')
+            if isinstance(files, dict):
+                entries = files.items()
+            elif isinstance(files, list):
+                entries = ((item['path'], item) for item in files)
+            else:
+                entries = ((package['path'], package),)
+            for path, item in entries:
+                if path.startswith('backend/open_webui/'):
+                    item['candidate_sha256'] = self.receipt['webui']['modules'][path.removeprefix('backend/open_webui/')]
+            target = root / 'source' / builder.INPUTS[index] / 'manifest.json'
+            target.parent.mkdir(parents=True, exist_ok=True)
+            builder.write(target, package)
 
     def path(self, name, value): return self.root / name / str(value).lstrip('/')
 
     def run(self, command, **kwargs):
         if command[:3] == ['git', '-c', 'gc.auto=0']:
             self.calls.append(command)
-            assert command[3:] == ['show', self.revision + ':deploy/openwebui-upgrade-0122/verify_frontend_artifact.py']
+            assert command[3:] == ['show', self.revision + ':deploy/openwebui-upgrade-0140/verify_frontend_artifact.py']
             assert kwargs['env']['GIT_NO_LAZY_FETCH'] == '1' and kwargs['timeout'] == 15
             return SimpleNamespace(returncode=0, stdout=self.verifier)
         if command[:4] == ['docker', 'image', 'inspect', '--format']:
@@ -776,7 +795,8 @@ class OfficeReadbackTests(unittest.TestCase):
                 if fail and fail(command): return SimpleNamespace(returncode=1, stdout=SECRET.encode())
                 return world.run(command, **kwargs)
             output = io.StringIO(); error = None; result = None
-            with patch.object(office.subprocess, 'run', side_effect=run), contextlib.redirect_stdout(output):
+            with patch.object(office.subprocess, 'run', side_effect=run), \
+                    patch.object(compatibility, '__file__', str(world.proof_source)), contextlib.redirect_stdout(output):
                 try: result = fixture.running_readback(BASE, world.receipt, world.revision)
                 except (AssertionError, ProofError) as caught: error = caught
             self.assertEqual(output.getvalue(), ''); self.assertFalse((path / 'output').exists())
@@ -1384,7 +1404,7 @@ class PrepareWorld(DockerWorld):
             image = self.receipt['images'][name]['id']
             self.config['services'][name]['image'] = image
             self.rows[self.ids[name]].update(image_ref=image, image_id=image)
-        self.verifier = self.git('deploy/openwebui-upgrade-0122/verify_frontend_artifact.py')
+        self.verifier = self.git('deploy/openwebui-upgrade-0140/verify_frontend_artifact.py')
         self.pipe = self.git('deploy/openwebui-budgets/service_pipe.py')
         self.pipe_path = root / 'trusted-git-service-pipe.py'; self.pipe_path.write_bytes(self.pipe)
         self.phases, self.provider_reads, self.git_calls = [], 0, []

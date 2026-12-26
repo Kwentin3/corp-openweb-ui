@@ -1,0 +1,31 @@
+{
+  "upstream_version": "0.14.0",
+  "upstream_commit": "f8e9e6cef585b4bb83029d717ac4bef47ddb2a28",
+  "baseline_sha256": "8fb6809f2548120eaeabc29d99ab76bf6cd16bc51beab465496b707e9d5f8ff9",
+  "candidate_sha256": "100a74540e6baf619fd0d5995330559e458dbe8b4fda36a4169c1eb0d2401abe",
+  "patch_sha256": "4f88d20c7107f82acc65c248c022fb4a7b730886fd8caad679c783e32ba462d9",
+  "scope": "existing response admission/checkpoint package: pre-effects completion and SQL-first admitted partial output; generic client-owned API stream EOF finalization; adapter disabled by default",
+  "files": [
+    {
+      "path": "backend/open_webui/utils/middleware.py",
+      "baseline_sha256": "8fb6809f2548120eaeabc29d99ab76bf6cd16bc51beab465496b707e9d5f8ff9",
+      "candidate_sha256": "100a74540e6baf619fd0d5995330559e458dbe8b4fda36a4169c1eb0d2401abe",
+      "patch_sha256": "4f88d20c7107f82acc65c248c022fb4a7b730886fd8caad679c783e32ba462d9",
+      "retirement": "pinned upstream owns equivalent pre-output selection, terminal propagation and durable tool checkpoints; affected native SQL/history acceptance passes without this part"
+    },
+    {
+      "path": "backend/open_webui/routers/openai.py",
+      "baseline_sha256": "b2e82e57dd6282c20f7ec069e511f6cadd14971c5653ffd4a143ba7b9e018ac3",
+      "candidate_sha256": "53d21367542f6d5e7e9f2c14226f1a2af29b155c54f59ac8dda41b97324d8c24",
+      "patch_sha256": "2ca3f969b23e0909166a9481181f757f663e707dcd1a7c49844d539e8ebb378b",
+      "retirement": "upstream retains the Responses carrier and owns native raw-response cleanup even when a response Filter rejects before first stream read; affected actual transport/session reuse/once cases pass without this part"
+    },
+    {
+      "path": "backend/open_webui/main.py",
+      "baseline_sha256": "5154780c835fab27e0e1ad9f1ee78fd661246dda73d5778d3e190e7f590728c0",
+      "candidate_sha256": "ba228647c9d9ce4947849e17acc2e3da1c9bb3505479d6923fa0af11b4ec092a",
+      "patch_sha256": "d672a37578df5604ae1136f1875c773dc9b0f785cca7e35572f6aec695bf9114",
+      "retirement": "upstream native asynchronous route owner passes a private event-error contract into its response handler; addressed partial SQL/UI/cleanup acceptance passes without this refinement"
+    }
+  ]
+}

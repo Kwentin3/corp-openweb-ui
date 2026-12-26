@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from enum import StrEnum
 from threading import BoundedSemaphore
 from hashlib import sha256
 from pathlib import Path
@@ -10,7 +11,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import Response
-from pydantic import BaseModel, Field, computed_field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SerializeAsAny, StrictStr, ValidationError, WrapValidator, computed_field, field_validator, model_validator
 
 from .config import Settings, load_settings
 from .discovery import ObjectReadPayload, bounded_result, help_arguments, object_arguments
@@ -21,7 +22,14 @@ from .officecli import (
     SubprocessOfficeCliExecutor,
 )
 from .rendering import RenderOfficeRequest, checked_png
-from .docx_text import body_paragraphs, require_preserved_text
+from .word_text_response import (
+    OfficeCliDocumentResult, validate_word_result,
+)
+from .docx_text import (FORMTEXT_LOCK_COMMAND, body_paragraphs, require_locked_formtext,
+                        require_preserved_text, synchronize_formtext_defaults,
+                        is_cached_text_replacement, require_cached_text_replacements)
+from xml.etree import ElementTree
+from zipfile import BadZipFile, ZipFile
 from .openwebui_client import (
     HttpOpenWebUiClient,
     native_file_content_path,
@@ -36,6 +44,175 @@ from .openwebui_client import (
 PPTX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 ATTACHED_IMAGE_SOURCE = "attachment://image"
 PRESENTATION_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
+
+
+def _anonymizer_markers():
+    try:
+        from anonymizer_context import MARKER, MARKER_LIKE
+    except ImportError as error:
+        raise OfficeCliFailure("shared anonymizer marker contract is unavailable; final restoration is stopped") from error
+    return MARKER, MARKER_LIKE
+
+
+def _native_text_at(officecli, source: Path, path: str) -> str:
+    result = _officecli_json(officecli.run("get", str(source), path, "--depth", "0", "--json"), "get")
+    rows = result.get("data", {}).get("results") if isinstance(result, dict) else None
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0].get("text"), str):
+        raise OfficeCliFailure("final restoration requires exactly one existing native text target")
+    return rows[0]["text"]
+
+
+def _native_batch_commands(request):
+    if not request.anonymizer_finalize:
+        return request.commands
+    return [{key: value for key, value in command.items() if key != "expected_masked_value"}
+            for command in request.commands]
+
+
+def _resolve_formfield_values(request, source: Path, officecli) -> list[dict[str, Any]]:
+    """Read complete cached values from this exact source before any writes."""
+    references = []
+    for command in request.commands or []:
+        if "value_ref" not in command:
+            continue
+        try:
+            WordFormFieldValueRefCommand.model_validate(command)
+        except ValidationError as error:
+            raise OfficeCliFailure("value_ref requires one exact source formfield and target formfield") from error
+        if request.anonymizer_finalize or not request.file_id or not request.expected_source_sha256:
+            raise OfficeCliFailure("value_ref must select the same explicit file_id and current source SHA256")
+        references.append(command["value_ref"])
+    if not references:
+        return _native_batch_commands(request)
+    result = _officecli_json(officecli.run("query", str(source), "formfield", "--json"), "query")
+    data = result.get("data", {})
+    rows = data.get("results") if isinstance(data, dict) else None
+    if (not isinstance(rows, list) or data.get("matches") != len(rows)
+            or any(not isinstance(row, dict) or not isinstance(row.get("path"), str) for row in rows)
+            or len({row["path"] for row in rows}) != len(rows)):
+        raise OfficeCliFailure("value_ref requires a complete native formfield enumeration")
+    fields = {row["path"]: row for row in rows}
+    for command in request.commands:
+        if "value_ref" not in command:
+            continue
+        for path in (command["path"], command["value_ref"]):
+            row = fields.get(path, {})
+            if (row.get("type") != "formfield" or not isinstance(row.get("format"), dict)
+                    or row["format"].get("type") != "text"
+                    or not isinstance(row.get("text"), str)):
+                raise OfficeCliFailure("value_ref requires existing native text formfields")
+    return [{"command": "set", "path": command["path"],
+             "props": {"text": fields[command["value_ref"]]["text"]}}
+            if "value_ref" in command else command for command in request.commands]
+
+
+def _check_finalization_source(request, source_sha256: str, format: str, source=None, officecli=None) -> None:
+    """Check the exact native file snapshot before the existing batch executor."""
+    expected = request.expected_source_sha256
+    if expected is not None and expected != source_sha256:
+        raise OpenWebUiFailure("selected Office source changed; inspect the current file before applying")
+    if not request.anonymizer_finalize:
+        return
+    marker, _ = _anonymizer_markers()
+    if not request.file_id or expected is None:
+        raise OpenWebUiFailure("final restoration requires an explicit file_id and its source SHA256")
+    if not request.commands:
+        raise OfficeCliFailure("final restoration commands must be materialized by the authorized anonymizer")
+    for index, command in enumerate(request.commands):
+        if (format == "docx" and index == len(request.commands) - 1
+                and command == FORMTEXT_LOCK_COMMAND):
+            continue
+        props = command.get("props")
+        path = command.get("path")
+        keys = {"command", "path", "props"} | ({"expected_masked_value"} if format != "docx" else set())
+        if command.get("command") != "set" or set(command) != keys or not isinstance(props, dict):
+            raise OfficeCliFailure("final restoration accepts only plain text set operations")
+        if format == "docx":
+            if (path != "/body" or set(props) != {"find", "replace"}
+                    or not isinstance(props.get("find"), str)
+                    or marker.fullmatch(props["find"]) is None
+                    or not isinstance(props.get("replace"), str)):
+                raise OfficeCliFailure("DOCX final restoration requires literal marker find/replace at /body")
+        elif format == "xlsx":
+            if (not isinstance(path, str) or re.fullmatch(r"/[^/]+/[A-Z]{1,3}[1-9][0-9]*", path) is None
+                    or set(props) - {"value", "type"} or not isinstance(props.get("value"), str)):
+                raise OfficeCliFailure("XLSX final restoration requires one explicit cell and literal text value")
+            # Requisites and strings that resemble formulas stay literal values.
+            props["type"] = "string"
+        elif (not isinstance(path, str)
+              or re.fullmatch(r"/slide\[[1-9][0-9]*\]/shape\[(?:[1-9][0-9]*|@id=[0-9]+)\](?:/(?:p|paragraph)\[[1-9][0-9]*\]/(?:r|run)\[[1-9][0-9]*\])?", path) is None
+              or set(props) != {"text"} or not isinstance(props.get("text"), str)):
+            raise OfficeCliFailure("PPTX final restoration requires one explicit existing shape or text run")
+        if format == "pptx" and path.count("/") > 2 and any(char in props["text"] for char in "\r\n\t"):
+            raise OfficeCliFailure("multiline PPTX final restoration requires the complete shape")
+        if format != "docx":
+            expected_text = command.get("expected_masked_value")
+            if (not isinstance(expected_text, str) or not any(marker.finditer(expected_text))
+                    or source is None or officecli is None
+                    or _native_text_at(officecli, source, path) != expected_text):
+                raise OfficeCliFailure("final restoration target does not match its expected masked participant text")
+
+
+def _check_finalized_copy(request, result: Path, format: str, *, source=None, officecli=None) -> None:
+    """Inspect actual OpenXML text locally; no restored PNG is sent to a model."""
+    if not request.anonymizer_finalize:
+        return
+    marker, marker_like = _anonymizer_markers()
+    if format == "docx" and request.commands[-1] == FORMTEXT_LOCK_COMMAND:
+        if source is None:
+            raise OfficeCliFailure("locked FORMTEXT restoration requires its actual source snapshot")
+        require_locked_formtext(source, result, request.commands)
+    prefix = {"docx": "word/", "xlsx": "xl/", "pptx": "ppt/"}[format]
+    try:
+        with ZipFile(result) as archive:
+            texts = []
+            for name in archive.namelist():
+                if name.startswith(prefix) and name.endswith(".xml"):
+                    texts.extend(ElementTree.fromstring(archive.read(name)).itertext())
+    except (BadZipFile, ElementTree.ParseError, KeyError) as error:
+        raise OfficeCliFailure("Office final restoration could not read the actual result text") from error
+    text = "".join(texts)
+    # A LIT marker may restore a literal marker-looking string. Allow only the
+    # exact number produced by explicitly restored LIT source fields, rather
+    # than declaring every marker-looking result an unresolved sensitive value.
+    allowed_literals = {}
+    for command in request.commands:
+        if format == "docx" and command == FORMTEXT_LOCK_COMMAND:
+            continue
+        props = command["props"]
+        before = props["find"] if format == "docx" else command["expected_masked_value"]
+        if not any(found.group("kind") == "LIT" for found in marker.finditer(before)):
+            continue
+        value = props["replace"] if format == "docx" else props["value"] if format == "xlsx" else props["text"]
+        multiplier = 1
+        if format == "docx":
+            if source is None:
+                raise OfficeCliFailure("literal restoration requires its actual source snapshot")
+            with ZipFile(source) as archive:
+                original_text = "".join("".join(ElementTree.fromstring(archive.read(name)).itertext())
+                    for name in archive.namelist() if name.startswith(prefix) and name.endswith(".xml"))
+            multiplier = original_text.count(before)
+        for found in marker_like.finditer(value):
+            allowed_literals[found.group()] = allowed_literals.get(found.group(), 0) + multiplier
+    unresolved = []
+    for found in marker_like.finditer(text):
+        if allowed_literals.get(found.group(), 0):
+            allowed_literals[found.group()] -= 1
+        else:
+            unresolved.append(found.group())
+    if unresolved:
+        raise OfficeCliFailure("Office final restoration left unresolved markers; no final copy was published")
+    for command in request.commands:
+        if format == "docx" and command == FORMTEXT_LOCK_COMMAND:
+            continue
+        props = command["props"]
+        value = props["replace"] if format == "docx" else props["value"] if format == "xlsx" else props["text"]
+        # PPTX paragraph boundaries are not XML text nodes. Native get keeps
+        # their LF separators and is the authoritative selected-target check.
+        if format != "pptx" and value not in text:
+            raise OfficeCliFailure("Office final restoration did not preserve the requested text")
+        if format != "docx" and (officecli is None or _native_text_at(officecli, result, command["path"]) != value):
+            raise OfficeCliFailure("Office final restoration changed the selected participant target")
 
 
 AUTHOR_WORKFLOW_TRIGGER = (
@@ -178,26 +355,118 @@ class InspectPresentationRequest(NativePptxReference):
     command_payload: InspectPresentationCommandPayload
 
 
+class WordBodyFindReplaceProps(BaseModel):
+    model_config = ConfigDict(strict=True, extra="allow")
+    find: StrictStr
+    replace: StrictStr
+
+
+class WordBodyFindReplaceCommand(BaseModel):
+    """Existing native Word Set/ProcessFind form; text remains document data."""
+    model_config = ConfigDict(
+        strict=True, extra="allow",
+    )
+    command: Literal["set"] = Field(json_schema_extra={"enum": ["set"]})
+    path: Literal["/body"] = Field(json_schema_extra={"enum": ["/body"]})
+    props: WordBodyFindReplaceProps
+
+
+class WordFormFieldTextProps(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    text: StrictStr = Field(description="The complete field value; preserve any supplied anonymizer marker and suffix.")
+
+
+class WordFormFieldTextCommand(BaseModel):
+    """Existing native legacy form-field draft set, without an XML selector."""
+    model_config = ConfigDict(strict=True, extra="forbid")
+    command: Literal["set"] = Field(json_schema_extra={"enum": ["set"]})
+    path: StrictStr = Field(
+        pattern=r"^/formfield\[[1-9][0-9]*\]$",
+        description="Exact one-based /formfield[N] path from native query formfield or the qualified template map. Empty/repeated field names are not selectors.",
+        examples=["/formfield[1]"],
+    )
+    props: WordFormFieldTextProps
+
+
+class WordFormFieldValueRefCommand(BaseModel):
+    """An input variant of native set; the server supplies its literal text."""
+    model_config = ConfigDict(strict=True, extra="forbid")
+    command: Literal["set"] = Field(json_schema_extra={"enum": ["set"]})
+    path: StrictStr = Field(pattern=r"^/formfield\[[1-9][0-9]*\]$",
+        description="Exact native destination formfield path.")
+    value_ref: StrictStr = Field(pattern=r"^/formfield\[[1-9][0-9]*\]$",
+        description="Exact native source field in this batch's classified masked file_id/expected_source_sha256. Copies its complete current text, including empty text. Choose its meaning from the source conditions; a marker type or number does not identify a party.")
+
+
+class WordCachedTextReplaceCommand(BaseModel):
+    """The existing cache-only draft operation; docx_text validates real nodes."""
+    model_config = ConfigDict(strict=True, extra="forbid")
+    command: Literal["raw-set"] = Field(json_schema_extra={"enum": ["raw-set"]})
+    part: Literal["/document"] = Field(json_schema_extra={"enum": ["/document"]})
+    action: Literal["replace"] = Field(json_schema_extra={"enum": ["replace"]})
+    xpath: StrictStr
+    xml: StrictStr
+
+
+def _retain_batch_item_json(value, handler):
+    # Validate through the public union, retain actual HTTP JSON and the
+    # existing arbitrary-batch fallback without model dumps or coercion.
+    validated = handler(value)
+    return value if isinstance(value, dict) else validated
+
+
+NativeWordBatchItem = SerializeAsAny[Annotated[
+    WordFormFieldValueRefCommand | WordFormFieldTextCommand | WordBodyFindReplaceCommand | WordCachedTextReplaceCommand | dict[str, Any],
+    WrapValidator(_retain_batch_item_json)
+]]
+
+
 class ApplyOfficeBatchRequest(NativeDocxReference):
+    anonymizer_finalize: bool = Field(default=False, description="Final local restoration after inspecting the masked layout. Pass file_id, its exact expected_source_sha256 and output_name, and omit commands: the authorized server enumerates this file's actual markers and restores them locally. Completed legacy FORMTEXT values also become their defaults; the existing explicit lock variant preserves original defaults. Never send the restored preview to an external model.")
+    expected_source_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$",
+        description="For every masked FORMTEXT draft batch and final restoration, pass the current file_id and its SHA256. Start with the inspected source_sha256. For each next batch use the preceding result_file_id and result_sha256.")
     output_name: str = Field(min_length=6, max_length=120)
-    commands: list[dict[str, Any]] = Field(
+    commands: list[NativeWordBatchItem] | None = Field(
+        default=None,
         min_length=1,
         max_length=64,
         description=(
-            "Official OfficeCLI batch items. Each item has a bare verb in command and its "
+            "Split longer edits at maxItems. Each OfficeCLI item has a bare verb in command and its "
             "arguments as sibling fields, for example command=set with path and props. The official "
             "CLI help writes the corresponding flag as --prop; that singular JSON spelling is accepted "
             "and translated to props. "
-            "Obtain the exact command details from OfficeCLI help before calling."
+            "For draft legacy form fields, use native set with the exact /formfield[N] path. Copy a known whole "
+            "field with value_ref=/formfield[N] instead of retyping markers; the source must be "
+            "this same classified masked file and SHA. Public text still uses props.text. Do not infer a party "
+            "from marker type or number or compose missing requisites from fragments; clarify missing meaning. "
+            "Obtain complete one-based paths from native query formfield (follow pagination) or a qualified "
+            "template map bound to the verified source; preserve supplied markers. Pure batches of body formfield "
+            "text/value sets keep each edited result and its default together for Word open/F9. Use installed help for other command shapes. "
+            "DOCX draft batches made entirely of exact raw-set /document action=replace items, with "
+            "command/part/xpath/action/xml only, absolute body paragraph or table-cell paragraph/run/w:t "
+            "selectors and one plain w:t with xmlns:w and xml:space=preserve, are cache-only: every target "
+            "must be an existing FORMTEXT cached node; an ordinal may be omitted only when its actual "
+            "parent has exactly one same-name Word child. Other Word text, layout/field metadata and Word "
+            "parts are preserved, accepting equivalent native table-style flag representations. "
+            "Native OfficeCLI audit properties, including OfficeCLI.LastModified, may update. "
+            "This exact shape on ordinary non-cached text is refused. Other native raw-set shapes keep "
+            "their existing behavior and do not grant masked-preview permission."
         ),
     )
 
     @field_validator("commands")
     @classmethod
     def translate_official_prop_alias(
-        cls, value: list[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
-        return _translate_official_prop_alias(value)
+        cls, value: list[dict[str, Any]] | None
+    ) -> list[dict[str, Any]] | None:
+        return _translate_official_prop_alias(value) if value is not None else None
+
+    @model_validator(mode="after")
+    def require_commands_or_finalization_intent(self):
+        if self.commands is None and not (
+                self.anonymizer_finalize and self.file_id and self.expected_source_sha256):
+            raise ValueError("commands are required except for explicit anonymizer finalization of a current file")
+        return self
 
     @field_validator("output_name")
     @classmethod
@@ -261,6 +530,8 @@ class ExportOfficeAnswerRequest(CreateOfficeDocumentRequest):
 
 
 class ApplySpreadsheetBatchRequest(NativeXlsxReference):
+    anonymizer_finalize: bool = Field(default=False, description="Final local restoration after masked preview; final layout is checked by the employee.")
+    expected_source_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     output_name: str = Field(min_length=6, max_length=120)
     commands: list[dict[str, Any]] = Field(
         min_length=1,
@@ -268,7 +539,8 @@ class ApplySpreadsheetBatchRequest(NativeXlsxReference):
         description=(
             "Up to 256 ordered official OfficeCLI batch items for the current XLSX attachment. "
             "Use this operation for a later conversational edit; do not create a new "
-            "workbook when continuing an existing one."
+            "workbook when continuing an existing one. For anonymizer_finalize each set item must also carry "
+            "expected_masked_value copied exactly from that cell before restoration."
         ),
     )
 
@@ -318,11 +590,18 @@ class CreateSpreadsheetRequest(BaseModel):
 
 
 class ApplyPresentationBatchRequest(NativePptxReference):
+    anonymizer_finalize: bool = Field(default=False, description="Final local restoration after masked preview; final layout is checked by the employee.")
+    expected_source_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     output_name: str = Field(min_length=6, max_length=120)
     # A polished multi-slide deck commonly has more than 64 operations (slide,
     # text boxes, shapes, table/chart, and notes).  This remains bounded while
     # allowing a complete ordinary presentation in one atomic OfficeCLI batch.
-    commands: list[dict[str, Any]] = Field(min_length=1, max_length=256)
+    commands: list[dict[str, Any]] = Field(min_length=1, max_length=256, description=(
+        "Ordered official batch items. For anonymizer_finalize each text set item must also carry "
+        "expected_masked_value copied exactly from that existing target before restoration. "
+        "Prefer a complete existing /slide[N]/shape[@id=ID] with its full masked text, preserving all paragraphs. "
+        "This restoration scope supports uniform-style text shapes; mixed-run formatting preservation is not guaranteed. "
+        "Legacy paragraph/run targets accept only single-line restored text without tabs."))
 
     @field_validator("commands")
     @classmethod
@@ -339,9 +618,14 @@ class ApplyPresentationBatchRequest(NativePptxReference):
         return value
 
 
+class PresentationSourceIntent(StrEnum):
+    # Native Gemini tool schemas retain enum, but omit Literal's const keyword.
+    NEW_INDEPENDENT_PRESENTATION = "new_independent_presentation"
+
+
 class CreatePresentationRequest(BaseModel):
     output_name: str = Field(min_length=6, max_length=120)
-    source_intent: Literal["new_independent_presentation"] | None = Field(
+    source_intent: PresentationSourceIntent | None = Field(
         default=None,
         description=(
             "Set only when the user explicitly requests a new presentation independent of "
@@ -410,17 +694,33 @@ def _normalize_presentation_commands(
 class InspectionResponse(BaseModel):
     source: str
     file_id: str
+    source_sha256: str
     officecli_result: Any
     officecli_result_sha256: str
     auto_resident_disabled: bool
 
 
+class DocumentInspectionResponse(InspectionResponse):
+    officecli_result: OfficeCliDocumentResult
+
+
 class ApplyResponse(BaseModel):
+    cached_text_only: bool = Field(default=False,
+        description="The Office API verified that only existing FORMTEXT cached text changed.",
+        json_schema_extra={"readOnly": True})
     source: str
     source_file_id: str
     result_file_id: str
     result_file: dict[str, Any]
-    batch_result: Any
+    # OfficeCLI 1.0.152 CommandBuilder.Batch.cs emits data.results[].output.
+    # Keep the complete native JSON. Only these member positions are fixed.
+    batch_result: dict[str, Any] = Field(json_schema_extra={"properties": {
+        "data": {"type": "object", "properties": {
+            "results": {"type": "array", "items": {"type": "object", "properties": {
+                "index": {"type": "integer"}, "success": {"type": "boolean"}, "output": {},
+            }}},
+        }},
+    }})
     validation_result: Any
     source_sha256: str
     result_sha256: str
@@ -513,7 +813,30 @@ def _invalid_pptx_source_detail(validation: dict[str, Any]) -> dict[str, Any]:
 def _inspection_result(output: OfficeCliOutput, payload: ObjectReadPayload) -> Any:
     if payload.command == "view" and payload.mode in {"html", "svg"}:
         return {"format": payload.mode, "content": output.text, "adapter_diagnostics": output.diagnostics}
-    return _officecli_json(output, payload.command)
+    result = _officecli_json(output, payload.command)
+    data = result.get("data") if isinstance(result, dict) else None
+    if payload.command not in {"query", "get"} or not isinstance(data, dict) or not isinstance(data.get("results"), list):
+        return result
+
+    def complete_node(node):
+        if not isinstance(node, dict):
+            return node
+        complete = dict(node)
+        text, path = node.get("text"), node.get("path")
+        if (node.get("type") in {"title", "placeholder", "textbox", "shape"}
+                and isinstance(path, str) and re.fullmatch(
+                    r"/slide\[[1-9]\d*\](?:/group\[(?:[1-9]\d*|@id=\d+)\])*/shape\[(?:[1-9]\d*|@id=\d+)\]", path)
+                and isinstance(text, str)):
+            # OfficeCLI 1.0.152 ShapeToNode derives this display-only field
+            # from exactly 50 UTF-16 units. It can cut an intact marker in Text.
+            utf16 = text.encode("utf-16-le", errors="surrogatepass")
+            if len(utf16) > 100 and node.get("preview") == utf16[:100].decode("utf-16-le", errors="replace") + "...":
+                complete.pop("preview")
+        if isinstance(node.get("children"), list):
+            complete["children"] = [complete_node(child) for child in node["children"]]
+        return complete
+
+    return {**result, "data": {**data, "results": [complete_node(node) for node in data["results"]]}}
 
 
 def _bearer(authorization: str | None) -> str:
@@ -712,7 +1035,8 @@ def create_app(
         bearer = authenticated_bearer(authorization)
         if request.format == "xlsx" and request.page != 1:
             raise HTTPException(status_code=422, detail="XLSX screenshot covers the active sheet only; page is not a sheet selector")
-        if not render_slot.acquire(blocking=False):
+        # Slot waiting has its own bound, alongside the download and CLI timeouts.
+        if not render_slot.acquire(timeout=active_settings.timeout_seconds):
             raise HTTPException(status_code=409, detail="A screenshot is already running; retry after it finishes")
         try:
             with TemporaryDirectory(prefix="officecli-render-") as directory:
@@ -730,7 +1054,8 @@ def create_app(
                 if not output.is_file():
                     raise OfficeCliFailure("OfficeCLI did not produce a screenshot; document is not visually verified")
                 return Response(checked_png(output.read_bytes()), media_type="image/png",
-                    headers={"Cache-Control": "no-store"})
+                    headers={"Cache-Control": "no-store",
+                             "X-OfficeCLI-Source-SHA256": sha256(source.read_bytes()).hexdigest()})
         except (OfficeCliFailure, OpenWebUiFailure, OSError) as error:
             raise _http_error(error) from error
         finally:
@@ -738,7 +1063,8 @@ def create_app(
 
     @app.post(
         "/v1/officecli/documents/inspect",
-        response_model=InspectionResponse,
+        response_model=DocumentInspectionResponse,
+        response_model_exclude_unset=True,
         operation_id="inspect_office_document",
         description=(
             "Read the single nearest DOCX attachment from the native current-message ancestry and return "
@@ -754,7 +1080,7 @@ def create_app(
         message_id: Annotated[
             str | None, Header(alias="X-OpenWebUI-Message-Id")
         ] = None,
-    ) -> InspectionResponse:
+    ) -> DocumentInspectionResponse:
         bearer = authenticated_bearer(authorization)
         native_chat_id, native_message_id = _native_chat_message_ids(
             chat_id, message_id
@@ -769,9 +1095,19 @@ def create_app(
             with TemporaryDirectory(prefix="officecli-proof-") as directory:
                 source = Path(directory) / "source.docx"
                 openwebui.download(source_file_id, bearer, source)
+                source_sha256 = sha256(source.read_bytes()).hexdigest()
                 payload = request.command_payload
                 annotated_output = officecli.run(*object_arguments(str(source), payload))
                 result = _inspection_result(annotated_output, payload)
+                try:
+                    result = validate_word_result(
+                        result, version=active_settings.expected_version,
+                        command=payload.command, mode=payload.mode, path=payload.path, source=source,
+                    )
+                except ValidationError as error:
+                    raise OfficeCliFailure(
+                        "native Word view output does not match its pinned response contract"
+                    ) from error
                 auto_resident_disabled = annotated_output.auto_resident_disabled
                 result = bounded_result(result, payload)
                 result_sha256 = sha256(
@@ -779,9 +1115,10 @@ def create_app(
                 ).hexdigest()
         except (OfficeCliFailure, OpenWebUiFailure, OSError) as error:
             raise _http_error(error) from error
-        return InspectionResponse(
+        return DocumentInspectionResponse(
             source=f"officecli v{active_settings.expected_version}",
             file_id=source_file_id,
+            source_sha256=source_sha256,
             officecli_result=result,
             officecli_result_sha256=result_sha256,
             auto_resident_disabled=auto_resident_disabled,
@@ -822,6 +1159,7 @@ def create_app(
             with TemporaryDirectory(prefix="officecli-proof-") as directory:
                 source = Path(directory) / "source.xlsx"
                 openwebui.download(source_file_id, bearer, source)
+                source_sha256 = sha256(source.read_bytes()).hexdigest()
                 payload = request.command_payload
                 if payload.command == "view":
                     if payload.range and payload.mode != "text":
@@ -842,6 +1180,7 @@ def create_app(
         return InspectionResponse(
             source=f"officecli v{active_settings.expected_version}",
             file_id=source_file_id,
+            source_sha256=source_sha256,
             officecli_result=result,
             officecli_result_sha256=output.content_sha256,
             auto_resident_disabled=output.auto_resident_disabled,
@@ -886,6 +1225,12 @@ def create_app(
                 source_after_path = workspace / "source-after-check.docx"
                 openwebui.download(source_file_id, bearer, source_path)
                 source_sha256 = sha256(source_path.read_bytes()).hexdigest()
+                _check_finalization_source(request, source_sha256, "docx", source_path, officecli)
+                native_commands = _resolve_formfield_values(request, source_path, officecli)
+                cached_draft = (not request.anonymizer_finalize
+                                and all(is_cached_text_replacement(command) for command in request.commands))
+                if cached_draft:
+                    require_cached_text_replacements(source_path, request.commands)
                 result_path.write_bytes(source_path.read_bytes())
 
                 batch_output = officecli.run(
@@ -894,10 +1239,23 @@ def create_app(
                     "--stop-on-error",
                     "--json",
                     input_text=json.dumps(
-                        request.commands, ensure_ascii=False, separators=(",", ":")
+                        native_commands, ensure_ascii=False, separators=(",", ":")
                     ),
                 )
                 batch_result = _officecli_json(batch_output, "batch")
+                if cached_draft:
+                    require_cached_text_replacements(source_path, request.commands, result_path)
+                if request.anonymizer_finalize:
+                    if request.commands[-1] != FORMTEXT_LOCK_COMMAND:
+                        synchronize_formtext_defaults(result_path, officecli)
+                elif all(command.get("command") == "set"
+                         and isinstance(command.get("path"), str)
+                         and re.fullmatch(r"/formfield\[[1-9][0-9]*\]", command["path"])
+                         and isinstance(command.get("props"), dict)
+                         and any(key in command["props"] for key in ("text", "value"))
+                         for command in native_commands):
+                    synchronize_formtext_defaults(result_path, officecli,
+                        field_paths={command["path"] for command in native_commands})
                 validation_output = officecli.run(
                     "validate", str(result_path), "--json"
                 )
@@ -906,6 +1264,7 @@ def create_app(
                 if not result_path.is_file() or result_path.stat().st_size == 0:
                     raise OfficeCliFailure("officecli did not leave a DOCX result")
                 result_sha256 = sha256(result_path.read_bytes()).hexdigest()
+                _check_finalized_copy(request, result_path, "docx", source=source_path, officecli=officecli)
                 if result_sha256 == source_sha256:
                     raise OfficeCliFailure("officecli result bytes did not change")
 
@@ -929,6 +1288,7 @@ def create_app(
             raise _http_error(error) from error
 
         return ApplyResponse(
+            cached_text_only=cached_draft,
             source=f"officecli v{active_settings.expected_version}",
             source_file_id=source_file_id,
             result_file_id=native_file["id"],
@@ -1201,6 +1561,7 @@ def create_app(
                 source_after = workspace / "source-after-check.xlsx"
                 openwebui.download(source_file_id, bearer, source)
                 source_sha256 = sha256(source.read_bytes()).hexdigest()
+                _check_finalization_source(request, source_sha256, "xlsx", source, officecli)
                 result.write_bytes(source.read_bytes())
                 batch_output = officecli.run(
                     "batch",
@@ -1208,7 +1569,7 @@ def create_app(
                     "--stop-on-error",
                     "--json",
                     input_text=json.dumps(
-                        request.commands, ensure_ascii=False, separators=(",", ":")
+                        _native_batch_commands(request), ensure_ascii=False, separators=(",", ":")
                     ),
                 )
                 batch_result = _officecli_json(batch_output, "batch")
@@ -1217,6 +1578,7 @@ def create_app(
                 if not result.is_file() or result.stat().st_size == 0:
                     raise OfficeCliFailure("officecli did not leave an XLSX result")
                 result_sha256 = sha256(result.read_bytes()).hexdigest()
+                _check_finalized_copy(request, result, "xlsx", source=source, officecli=officecli)
                 if result_sha256 == source_sha256:
                     raise OfficeCliFailure("officecli result bytes did not change")
                 openwebui.download(source_file_id, bearer, source_after)
@@ -1292,6 +1654,7 @@ def create_app(
             with TemporaryDirectory(prefix="officecli-proof-") as directory:
                 source = Path(directory) / "source.pptx"
                 openwebui.download(source_file_id, bearer, source)
+                source_sha256 = sha256(source.read_bytes()).hexdigest()
                 payload = request.command_payload
                 output = officecli.run(*object_arguments(str(source), payload))
                 result = bounded_result(
@@ -1304,6 +1667,7 @@ def create_app(
         return InspectionResponse(
             source=f"officecli v{active_settings.expected_version}",
             file_id=source_file_id,
+            source_sha256=source_sha256,
             officecli_result=result,
             officecli_result_sha256=output.content_sha256,
             auto_resident_disabled=output.auto_resident_disabled,
@@ -1456,6 +1820,7 @@ def create_app(
                 source_after = workspace / "source-after-check.pptx"
                 openwebui.download(source_file_id, bearer, source)
                 source_sha256 = sha256(source.read_bytes()).hexdigest()
+                _check_finalization_source(request, source_sha256, "pptx", source, officecli)
                 source_validation = _officecli_json(
                     officecli.run("validate", str(source), "--json"),
                     "validate",
@@ -1468,7 +1833,7 @@ def create_app(
                     )
                 result.write_bytes(source.read_bytes())
                 commands = _materialize_presentation_images(
-                    request.commands,
+                    _native_batch_commands(request),
                     workspace,
                     openwebui,
                     native_chat_id,
@@ -1490,6 +1855,7 @@ def create_app(
                 if not result.is_file() or result.stat().st_size == 0:
                     raise OfficeCliFailure("officecli did not leave a PPTX result")
                 result_sha256 = sha256(result.read_bytes()).hexdigest()
+                _check_finalized_copy(request, result, "pptx", source=source, officecli=officecli)
                 if result_sha256 == source_sha256:
                     raise OfficeCliFailure("officecli result bytes did not change")
                 openwebui.download(source_file_id, bearer, source_after)
@@ -1532,10 +1898,37 @@ def create_app(
 
     native_openapi = app.openapi
 
+    def official_word_root_properties():
+        # The installed binary embeds these raw help schemas. Read once during
+        # normal OpenAPI construction; no document, per-property CLI calls or
+        # second catalog/cache. Command availability flags do not classify a
+        # producer's fixed property name (some emitted fields have get=false).
+        if active_settings.expected_version != "1.0.152":
+            return None
+        names = set()
+        try:
+            for element in ("document", "section"):
+                output = officecli.run("help", "docx", element, "--json")
+                description = json.loads(output.text)
+                if (not isinstance(description, dict) or description.get("format") != "docx"
+                        or description.get("element") != element
+                        or not isinstance(description.get("properties"), dict)
+                        or not description["properties"]):
+                    return None
+                names.update(description["properties"])
+        except (OfficeCliFailure, ValueError, TypeError):
+            # Unavailable help grants no get-root roles. Other native commands
+            # and their existing response contracts remain available.
+            return None
+        return {name: {} for name in sorted(names)}
+
     def openapi_with_official_workflow():
         if app.openapi_schema is None:
             workflow = official_workflow()
             schema = native_openapi()
+            root_properties = official_word_root_properties()
+            if root_properties:
+                schema["components"]["schemas"]["OfficeCliWordRootFormat"]["properties"] = root_properties
             operation = schema["paths"]["/v1/officecli/help"]["post"]
             operation["description"] += (
                 "\n\nInstalled OfficeCLI workflow (applies to all Office tools):\n"

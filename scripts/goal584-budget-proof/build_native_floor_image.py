@@ -179,7 +179,19 @@ def main():
     parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument("--variant", choices=(native_identity.VARIANT, native_identity.STREAM_VARIANT),
                         default=native_identity.VARIANT)
+    parser.add_argument("--builder", help="Explicit existing Buildx builder; requires --docker-config")
+    parser.add_argument("--docker-config", type=Path, help="Task-owned Docker configuration for the explicit builder")
     args = parser.parse_args()
+    if (args.builder is None) != (args.docker_config is None):
+        parser.error("--builder and --docker-config must be supplied together")
+    if args.builder is not None:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", args.builder):
+            parser.error("Invalid Buildx builder name")
+        if not args.docker_config.is_absolute() or not args.docker_config.is_dir():
+            parser.error("--docker-config must be an existing absolute directory")
+        os.environ["DOCKER_CONFIG"] = str(args.docker_config)
+    docker_build = (["docker", "buildx", "build", "--builder", args.builder, "--load"]
+                    if args.builder else ["docker", "build"])
     assert args.context.is_absolute() and not args.context.exists(), "Use a new dedicated build context"
     assert not args.receipt.exists() and args.receipt.parent.is_dir()
     args.context.mkdir(mode=0o700, parents=True)
@@ -243,7 +255,7 @@ def main():
                   "RUN python -B -c " + json.dumps(install) + "\n")
     (args.context / "Dockerfile").write_text(dockerfile, encoding="utf-8")
     iidfile = args.context / "image-id.txt"
-    subprocess.run(["docker", "build", "--network=none", "--iidfile", str(iidfile), str(args.context)],
+    subprocess.run([*docker_build, "--network=none", "--iidfile", str(iidfile), str(args.context)],
                    check=True, timeout=300)
     image_id = iidfile.read_text(encoding="ascii").strip()
     assert re.fullmatch("sha256:[0-9a-f]{64}", image_id), "Derivative image ID missing"

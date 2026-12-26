@@ -33,8 +33,10 @@ def main(frontend, output):
         'tool-context': 'tool-context-v0.12.2',
         'media-upload': 'media-upload-v0.12.2',
         'provider-context': 'provider-context-v0.12.2',
+        'provider-response': 'provider-response-v0.12.2',
         'web-pdf-probe': 'web-pdf-probe-v0.12.2',
         'web-file-handoff': 'web-file-handoff-v0.12.2',
+        'web-link-metadata': 'web-link-metadata-v0.12.2',
         'brotli-compat': 'brotli-compat-v0.12.2',
     }
     for destination, source in bundles.items():

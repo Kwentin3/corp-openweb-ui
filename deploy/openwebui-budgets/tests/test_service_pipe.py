@@ -5,6 +5,7 @@ import copy
 from enum import Enum
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 from types import ModuleType, SimpleNamespace
@@ -29,7 +30,9 @@ def load(name, path):
 protocol = load("employee_budget_provenance", HERE / "provenance.py")
 load("employee_budget_webui_model_binding", HERE / "webui_model_binding.py")
 extension = load("service_pipe_under_test", HERE / "service_pipe.py")
-native_ids = HERE.parents[1] / "local/goal584/cost-display/open-webui/backend/open_webui/utils/model_ids.py"
+native_root = Path(os.environ.get("GOAL584_NATIVE_SOURCE_ROOT", str(
+    HERE.parents[1] / "local/goal584/cost-display/open-webui/backend/open_webui")))
+native_ids = native_root / "utils/model_ids.py"
 if not native_ids.exists():
     native_ids = Path("/app/backend/open_webui/utils/model_ids.py")
 prefix_owner = load("native_model_ids_for_service_test", native_ids) if native_ids.exists() else None
@@ -117,6 +120,117 @@ class ServicePipeTests(unittest.IsolatedAsyncioTestCase):
         inputs.update(overrides)
         return await self.pipe.pipe(**inputs)
 
+    def privacy(self):
+        load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")
+        self.common_config["anonymizer_response_barrier"] = True
+        self.chats.get_chat_by_id_and_user_id = AsyncMock(return_value=self.chat)
+        self.chats.get_messages_map_by_chat_id = AsyncMock(return_value={})
+
+    def service_response(self, prepared, task, *, change=None):
+        claims = protocol.decode_service_call(prepared["litellm_metadata"]["owui_budget_provenance"],
+            SECRET, user_id=USER, model=WIRE, task=task)
+        payload = {"schema": 1, "actor_id": USER, "root_chat_id": CHAT, "context_id": CHAT,
+            "producer": {"call_id": claims["jti"], "model": WIRE, "chat_id": CHAT,
+                         "message_id": None, "service_task": task},
+            "inventory": [], "url_hashes": [], "protocol_calls": {}, "executions": {}}
+        if change:
+            change(payload)
+        return {**copy.deepcopy(self.response), "provider_specific_fields": {
+            "native_unrelated": "preserve", "corporate_anonymizer_receipt": protocol.sign_anonymizer_receipt(SECRET, payload)}}
+
+    async def test_privacy_admits_actual_native_task_result_and_preserves_service_input(self):
+        self.privacy()
+        for task in sorted(protocol.SERVICE_TASKS):
+            self.background(task)
+            source = copy.deepcopy(self.body)
+            metadata = copy.deepcopy(self.metadata)
+            async def complete(_request, prepared, user):
+                return self.service_response(prepared, task)
+            self.dispatch.side_effect = complete
+            self.dispatch.reset_mock()
+            result = await self.invoke(__task__=task)
+            self.assertEqual(result["choices"], self.response["choices"])
+            self.assertEqual(result["provider_specific_fields"], {"native_unrelated": "preserve"})
+            self.dispatch.assert_awaited_once()
+            actual = self.dispatch.await_args.args[1]
+            claims = protocol.decode_service_call(actual["litellm_metadata"]["owui_budget_provenance"],
+                SECRET, user_id=USER, model=WIRE, task=task)
+            self.assertEqual((claims["sub"], claims["payer_id"], claims["chat_id"], claims["task"], claims["model"]),
+                (USER, PAYER, CHAT, task, WIRE))
+            self.assertEqual(claims["anonymizer"], {"operations": {}, "url_hashes": [],
+                "inventory": [], "protocol_calls": {}, "continuity": "new"})
+            expected = {**source, "model": TARGET, "metadata": metadata,
+                "litellm_metadata": {**source.get("litellm_metadata", {}),
+                    "owui_budget_provenance": actual["litellm_metadata"]["owui_budget_provenance"]}}
+            self.assertEqual(actual, expected)
+            self.assertFalse(hasattr(self.request.state, "_corp_anonymizer_native_producers"))
+            self.assertEqual(self.body, source)
+            self.chats.get_accessible_chat_by_id.assert_awaited_with(CHAT, self.user, permission="write")
+
+    async def test_privacy_missing_or_foreign_receipt_never_reaches_native_task_consumer(self):
+        self.privacy()
+        self.background("query_generation")
+        consumed = []
+        changes = [
+            lambda p: p.update(actor_id=OTHER),
+            lambda p: p.update(root_chat_id=OTHER, context_id=OTHER,
+                               producer={**p["producer"], "chat_id": OTHER}),
+            lambda p: p["producer"].update(call_id=ANSWER),
+            lambda p: p["producer"].update(model="foreign-model"),
+            lambda p: p["producer"].update(service_task="title_generation"),
+            lambda p: p["producer"].pop("service_task") or None,
+        ]
+        # A valid saved-personal receipt remains invalid for a service task.
+        def personal(p):
+            p["producer"].pop("service_task")
+            p["producer"]["message_id"] = ANSWER
+        changes[-1] = personal
+        for change in [None, *changes, "bad_signature", "request_token"]:
+            async def complete(_request, prepared, user):
+                if change is None:
+                    return copy.deepcopy(self.response)
+                result = self.service_response(prepared, "query_generation", change=change if callable(change) else None)
+                if change == "bad_signature":
+                    result["provider_specific_fields"]["corporate_anonymizer_receipt"]["signature"] = "0" * 64
+                if change == "request_token":
+                    result["provider_specific_fields"]["corporate_anonymizer_receipt"] = prepared["litellm_metadata"]["owui_budget_provenance"]
+                return result
+            self.dispatch.side_effect = complete
+            with self.subTest(change=change), self.assertRaises(extension.ServiceTaskError):
+                consumed.append(await self.invoke(__task__="query_generation"))
+        self.assertEqual(consumed, [])
+
+    async def test_privacy_cannot_be_disabled_by_task_model_or_client_metadata(self):
+        self.privacy()
+        for task in sorted(protocol.SERVICE_TASKS):
+            self.background(task)
+            self.body["litellm_metadata"] = {"anonymizer_response_barrier": False, "category": "personal"}
+            self.dispatch.side_effect = None
+            with self.subTest(task=task), self.assertRaises(extension.ServiceTaskError):
+                await self.invoke(__task__=task)
+
+    async def test_privacy_rejects_unverified_executor_or_image_before_native_dispatch(self):
+        self.privacy()
+        # The old OFF fixture deliberately has tools; native task templates do not.
+        with self.assertRaises(extension.ServiceTaskError):
+            await self.invoke()
+        self.body.pop("tools")
+        self.body["messages"][1]["content"] = [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]
+        with self.assertRaises(extension.ServiceTaskError):
+            await self.invoke()
+        self.dispatch.assert_not_awaited()
+
+    async def test_privacy_flag_change_while_history_is_read_stops_before_dispatch(self):
+        self.privacy()
+        self.background()
+        async def changed_history(*args):
+            self.common_config["anonymizer_response_barrier"] = False
+            return {}
+        self.chats.get_messages_map_by_chat_id.side_effect = changed_history
+        with self.assertRaises(extension.ServiceTaskError):
+            await self.invoke()
+        self.dispatch.assert_not_awaited()
+
     def background(self, task="title_generation", path="/api/chat/completions", source=None):
         """Execute the pinned native task payload constructor, not a hand-made marker."""
         native = native_ids.parent.parent
@@ -124,7 +238,7 @@ class ServicePipeTests(unittest.IsolatedAsyncioTestCase):
         if not tasks_path.exists() or not constants_path.exists():
             self.skipTest("Exact native task constructor unavailable; installed-image proof is still required")
         controller = {"title_generation": "generate_title", "tags_generation": "generate_chat_tags",
-                      "follow_up_generation": "generate_follow_ups"}[task]
+                      "follow_up_generation": "generate_follow_ups", "query_generation": "generate_queries"}[task]
         owner = next(node for node in ast.parse(tasks_path.read_text(encoding="utf-8")).body
                      if isinstance(node, ast.AsyncFunctionDef) and node.name == controller)
         payload = next(node for node in owner.body if isinstance(node, ast.Assign)
@@ -143,6 +257,8 @@ class ServicePipeTests(unittest.IsolatedAsyncioTestCase):
                                        {"id": ANSWER, "role": "assistant", "content": "Proof"}]}
         if task == "follow_up_generation":
             self.task_body["message_id"] = ANSWER
+        if task == "query_generation":
+            self.task_body.update(type="web_search", prompt="Hi")
         namespace = {"Enum": Enum, "request": self.request, "form_data": self.task_body,
                      "task_model_id": extension.FUNCTION_ID, "content": "NATIVE TASK USER: Hi\nASSISTANT: Proof"}
         exec(compile(ast.Module(body=[native_tasks, payload], type_ignores=[]), str(tasks_path), "exec"), namespace)
@@ -150,6 +266,23 @@ class ServicePipeTests(unittest.IsolatedAsyncioTestCase):
         prepared.update(max_tokens=5, temperature=0, response_format={"type": "json_object"})
         self.metadata = prepared.pop("metadata")  # native Functions extraction
         self.body = prepared
+
+    async def test_query_generation_uses_native_constructor_actor_chat_and_service_payer_without_bypass(self):
+        for path in ("/api/chat/completions", extension.QUERY_PATH):
+            self.background("query_generation", path=path)
+            original = copy.deepcopy(self.body["messages"])
+            await self.invoke(__task__="query_generation")
+            prepared = self.dispatch.await_args.args[1]
+            claims = protocol.decode_service_call(prepared["litellm_metadata"]["owui_budget_provenance"],
+                SECRET, user_id=USER, model=WIRE, task="query_generation")
+            self.assertEqual((claims["sub"], claims["payer_id"], claims["chat_id"]), (USER, PAYER, CHAT))
+            self.assertNotIn("anonymizer", claims)
+            self.assertEqual(prepared["messages"], original)
+        self.task_body["type"] = "caller-invented-operation"
+        self.dispatch.reset_mock()
+        with self.assertRaises(extension.ServiceTaskError):
+            await self.invoke(__task__="query_generation")
+        self.dispatch.assert_not_awaited()
 
     async def test_prepared_task_context_restored_verbatim_and_only_target_and_signed_capsule_change(self):
         source = copy.deepcopy({**self.body, "metadata": self.metadata})

@@ -598,6 +598,7 @@
     <div class="brand">
       <h1>corp-openweb-ui · Карта архитектуры и воркфлоу</h1>
       <div class="sub">Срез: OpenWebUI 0.12.2 (gpt.alpha-soft.ru) · Extension-first: 6 действующих патчей ядра + штатные расширения + Docker-сервисы</div>
+      <div class="sub">HOME, 16.12.2026: исходный кандидат 0.14.0 — семь прежних пакетов, нативные Continue/PDF-probe/Brotli; миграция чатов на копии данных, прежний откат сохранён. Образ ещё не принят, production остаётся на 0.12.2. <a href="infra-ops/patch-registry.md">Учёт патчей</a> · <a href="reports/2026-12-15/GOAL623_NATIVE_SOURCE_REFINEMENT.md">Различия кандидата</a></div>
     </div>
     <div class="controls">
       <input id="search" class="search-input" type="search" placeholder="Поиск по узлам и путям..." />
@@ -682,7 +683,7 @@
           </div>
 
           <div class="subzone">
-            <div class="subzone-label">6 действующих патчей ядра (проверять при апгрейде OpenWebUI)</div>
+            <div class="subzone-label">6 патчей в production и 2 согласованных кандидата (проверять при апгрейде)</div>
             <div class="subgrid-2">
               <div class="node cat-patch" id="node-patch-toolctx" data-id="patch-toolctx">
                 <div class="node-top"><div class="node-title">tool-context-v0.12.2</div><span class="badge">Патч · 3 backend</span></div>
@@ -699,6 +700,14 @@
               <div class="node cat-patch" id="node-patch-capture" data-id="patch-capture">
                 <div class="node-top"><div class="node-title">provider-context-v0.12.2</div><span class="badge">Патч · default-off</span></div>
                 <div class="node-desc">Операторская запись финального JSON-запроса к провайдеру</div>
+              </div>
+              <div class="node cat-patch" id="node-patch-response" data-id="patch-response">
+                <div class="node-top"><div class="node-title">provider-response-v0.12.2</div><span class="badge">Изолированный backend PASS</span></div>
+                <div class="node-desc">Выбор барьера по запросу, обработка ответа и сохранение tool progress перед следующим раундом</div>
+              </div>
+              <div class="node cat-patch" id="node-patch-weblinks" data-id="patch-weblinks">
+                <div class="node-top"><div class="node-title">web-link-metadata-v0.12.2</div><span class="badge">Кандидат · отдельно согласован</span></div>
+                <div class="node-desc">Тот же response и DOM → final URL / href в native Documents; подключён к сборке, не в production</div>
               </div>
               <div class="node cat-patch" id="node-patch-webpdf" data-id="patch-webpdf">
                 <div class="node-top"><div class="node-title">web-pdf-probe-v0.12.2</div><span class="badge">Патч · 2 backend</span></div>
@@ -864,6 +873,10 @@
             <div class="node-top"><div class="node-title">hermes-corporate-v1</div><span class="badge">Задел</span></div>
             <div class="node-desc">Шаблоны Authelia / node-registry, не часть текущего стека OpenWebUI</div>
           </div>
+          <div class="node cat-frozen" id="node-anonymizer" data-id="anonymizer">
+            <div class="node-top"><div class="node-title">Обезличивание · GOAL #623</div><span class="badge">API работает · чаты не включены</span></div>
+            <div class="node-desc">HTTPS API запущен под systemd. Кандидат маскирует динамику schema; только точный строковый выбор текущего подписанного enum возвращается native-инструменту с проверенными правами. Полный UI и продукт ещё проходят приёмку. Защита портала OFF.</div>
+          </div>
         </div>
       </div>
     </div>
@@ -967,6 +980,25 @@ const NODES = {
     workflows: ["patches"],
     notes: "ЗОНА АПГРЕЙДА: включается только точечно для отладки и обязательно отключается после снятия дампа."
   },
+  "patch-response": {
+    title: "Кандидат: provider-response-v0.12.2",
+    cat: "Патч ядра, изолированный backend PASS",
+    summary: "Согласованный 03.12 кандидат #630: обработка ответа до выдачи и инструментов; сохранение принятого tool progress перед следующим раундом штатным Chats owner.",
+    coreLink: "Пакет сопровождает middleware/main/router OpenWebUI 0.12.2. Middleware4e5586d7 добавляет generic HTTP client-tools-v1 EOF completion: тот же Filter допускает объекты по receipt и завершение перед успешным [DONE], без сервера-исполнителя API tools. Main551/router3f9b неизменны. Локальные installer/nativeAST11 + completion5 PASS; native52821e затем принял JWT CC/Responses × JSON/SSE (57checks), fullcontext/receipt/restoredtext+Tool/ID/usage/terminal/4ephemeral/noChatwrites. Streamusage — стандартный opt-in, Responses converter удаляет CC-only поле. Exact760/a621 sourceoverlay, внешние leaves fixed; production/paid/directResponses не приняты. Error+[DONE] завершает ошибку. Новый сервис, БД, буфер ответа и SSE-парсер не добавляются.",
+    paths: ["deploy/openwebui-patches/provider-response-v0.12.2/README.md", "deploy/openwebui-patches/provider-response-v0.12.2/manifest.json", "docs/infra-ops/patch-registry.md"],
+    externalRefs: [{ label: "Ревью и разрешённый объём #630", url: "https://github.com/Kwentin3/corp-openweb-ui/issues/630" }],
+    workflows: ["patches"],
+    notes: "На рабочем портале отсутствует; защита чатов OFF, качество распознавания FAIL. Изолированно подтверждены SQL checkpoint/следующий payload и HTTP cleanup; browser/полный gateway E2E этим не приняты. Удалять после штатной точки до выдачи/исполнения и сохранения tool progress при отказе следующего раунда без overlay."
+  },
+  "patch-weblinks": {
+    title: "Согласованный кандидат: web-link-metadata-v0.12.2",
+    cat: "Патч ядра; отдельно согласован 12.12.2026",
+    summary: "GOAL #623: один native SafeWebBaseLoader возвращает конечный URL и href через Document.metadata из уже загруженных response/DOM. Копия HTTP/downloader и второй HTML-парсер удалены из Research-адаптера.",
+    coreLink: "Research вызывает async get_content_from_url с настоящим user; существующий #640 владеет Files/ACL/OCR. Адаптер только проецирует metadata, сохраняет file_id каждого источника и прежний лимит URL. Нового HTTP, провайдера, storage, cache или monkeypatch нет.",
+    paths: ["deploy/openwebui-patches/web-link-metadata-v0.12.2/README.md", "deploy/openwebui-patches/web-link-metadata-v0.12.2/metadata.patch", "docs/infra-ops/patch-registry.md"],
+    workflows: ["search", "patches"],
+    notes: "Точный diff22d2a62e (+20/−3) отдельно разрешён 12.12, подключён к существующим Dockerfile/context/build/active-ci. В production не установлен. Offline native-body цепочка и прежние handoff failure/cancellation проверки PASS; image/UI/живой Research не приняты. Удалить после квалифицированного upstream-эквивалента native Documents."
+  },
   "patch-webpdf": {
     title: "Backport: web-pdf-probe-v0.12.2",
     cat: "Патч ядра (overlay)",
@@ -998,10 +1030,10 @@ const NODES = {
     title: "Office Filters, Actions & Tools",
     cat: "Штатное расширение",
     summary: "Связка штатных расширений для офисной работы: автоприкрепление файлов для OfficeCLI, экспорт выделенного ответа в Word, передача файлов в Open Terminal и публикация корп-шаблонов.",
-    coreLink: "Работает полностью через штатные Filter, Action и Tool API OpenWebUI без правок ядра.",
-    paths: ["deploy/openwebui-functions/officecli_auto_attach_filter.py", "deploy/openwebui-functions/officecli_word_export_action.py", "deploy/openwebui-tools/terminal_file_transfer.py", "deploy/openwebui-tools/corporate_templates.py", "deploy/openwebui-tools/office_workflow_release.py"],
+    coreLink: "Работает через штатные Filter, Action и Tool API. Кандидат native_corporate_delegation (default OFF) передаёт корпоративный handoff штатному foreground subagents.delegate с отдельными template guards. Вне Office scope оба exposed метода existing corporate_document_delegation (single/parallel) используют тот же stock delegate; exact cached bound Tool, прежний worker selector и selected Tools/exclusions/Skills/files, signed actor/root. Parallel — asyncio.gather, прежний порядок/per-task errors, без community RAM loop. Native Workspace profile владеет builtin settings; legacy ENABLE_* Tool valves native ветвью не управляют. Native Config владеет concurrency; isolated candidate: max_iterations=12/max_output=30000 символов, truncation marker сохраняется; foreground возвращает summary/error string, child IDs принадлежат Chats. Production config/activation не менялись. Native gateway child phase 1 приняла corporate, parallel, child503 и saved API/no-SID: 15 fixed provider calls, SQL receipt/checkpoint до output/effects, полный parent context. LLM/detector/financial/Office IO — fixed leaves; реальный OfficeCLI/File artifact ещё не принят. Дополнительных core-правок нет.",
+    paths: ["deploy/openwebui-functions/officecli_auto_attach_filter.py", "deploy/openwebui-functions/officecli_word_export_action.py", "deploy/openwebui-tools/terminal_file_transfer.py", "deploy/openwebui-tools/corporate_templates.py", "deploy/openwebui-tools/office_workflow_release.py", "deploy/openwebui-tools/sub-agent-provider-response.patch", "deploy/openwebui-budgets/anonymizer_native.py"],
     workflows: ["office"],
-    notes: "При добавлении новой LLM-модели её нужно добавить в allowlist OfficeCLI Filter (см. чек-лист в officecli-openapi-docx-release.md)."
+    notes: "При добавлении новой LLM-модели её нужно добавить в allowlist OfficeCLI Filter (см. чек-лист в officecli-openapi-docx-release.md). Прежняя ветвь native child приняла Responses/IDs/root/SQL/foreground с fixed Office IO. Текущий изолированный stock-кандидат09.12 использует community loop6331070: maintained-source patch вызывает существующий response consumer #630 до choices/tools, квалифицированный cached Tool получает saved checkpoint, прежний receipt owner сохраняет SQL до effects. Полный guide/71commands/14Office schemas сохраняются. Нет нового parser/writer/service/DB/core patch; сборка штатным upstream release builder. Full Office-файл/пользовательская приёмка этого пути не приняты; production privacy OFF."
   },
   "ext-ocr": {
     title: "luna_pdf_ocr (Event Function)",
@@ -1043,10 +1075,10 @@ const NODES = {
     title: "OfficeCLI (officecli-0122)",
     cat: "Docker-сервис (OpenAPI)",
     summary: "Изолированный read-only контейнер с OpenAPI для штатных операций над DOCX, XLSX и PPTX (создание, правка, рендер страниц, пересчёт формул).",
-    coreLink: "Подключён к OpenWebUI как OpenAPI Tool Server. Исходные файлы не перезаписываются; результат возвращается пользователю как обычное вложение OpenWebUI.",
+    coreLink: "Кандидат19.12 добавляет whole-field value_ref в существующий batch: native query/set той же File/SHA без ручного копирования меток. Финализацию готовит Gateway Session, существующий Office default-sync сохраняется. Подключён к OpenWebUI как OpenAPI Tool Server. Исходный кандидат14.12 передаёт ровно один уже открытый skill в native POST /v1/officecli/skills/load по подписанному server/route/schema-разрешению: только stateless Responses без opaque, без расшифровки меток или path/extra. Snapshot сохраняет masked-проекцию и digest выданных аргументов; документы и следующий LLM-вход защищаются как прежде. Живой DOCX после исправления ещё не принят. Исходные файлы не перезаписываются; результат возвращается пользователю как обычное вложение OpenWebUI. Изолированный кандидат описывает Word1.0.152/view/text result типами у того же HTTP owner. Native issuer выводит публичные позиции ключей из actual executor/OpenAPI и передаёт их через existing execution receipt/Chats history/checkpoint с actor/root, аргументами, File SHA и result text SHA. Guardrail освобождает только эти позиции; значения, неизвестные ключи и пользовательский JSON остаются под NER. Projection имеет размер схемы, anyOf/oneOf дают общие позиции. Новый сервис, БД и core patch не добавлены; actual child→готовый файл ещё не принят.",
     paths: ["services/officecli-openapi-proof/", "compose/openwebui.release-0122.compose.yml", "docs/infra-ops/officecli-openapi-docx-release.md"],
     workflows: ["office"],
-    notes: "Покрыт обязательным active-ci при каждом PR в main."
+    notes: "Существующие operation IDs, native Files/ACL, OfficeCLI и worker ownership сохранены. Source-кандидат12.12 убирает ручной enum14CLI-глаголов, версионные URN и image/schema admission pins; административный серверный контракт доверенный. Typed cached-draft branch публикует постоянные raw-set /document replace controls, а xpath/xml и остальные рабочие значения остаются данными. Прежний docx_text owner проверяет исходный и итоговый ZIP/FORMTEXT/Word parts и возвращает cached_text_only только по фактической операции. WebUI потребляет этот результат вместе с actor/chat/source SHA и текущим File ID, не повторяя XPath/XML-валидацию. Поставлять Office API schema/result + WebUI/proxy + native Tool Server OpenAPI refresh вместе: stale schema может оставить raw-set→ORG отказ; caller flags его не обходят. Actual retained64-command source replay и targeted negatives не заменяют живой DOCX/рендер и ordinary-user приёмку. Production privacy OFF, новая версия образа ещё не развёрнута."
   },
   terminal: {
     title: "Open Terminal (open-terminal-0122)",
@@ -1219,6 +1251,16 @@ const NODES = {
     workflows: ["onec"],
     notes: "Лицензирование сервиса и бюджеты LiteLLM — разные механизмы: общий токен лицензии относит расход к общему плательщику (владельцу токена), а не к персональным бюджетам сотрудников 1С. Сквозная бюджетная приёмка реального клиента 1С не проводилась."
   },
+  anonymizer: {
+    title: "Обезличивание · GOAL #623 (внедрение, ещё не включено)",
+    cat: "API запущен / чаты не переключены",
+    summary: "Source-кандидат15.12 сохраняет существующих владельцев: native Search/Fetch result связывает выбранный URL без отдельного лимита512хешей, Office final — точный masked-источник для следующей правки. Рабочие данные остаются под NER. Штатный SpanRuler сохраняет роли/заголовки: seen extra0,231%, защита121/121. Реальный Search/PDF/OCR14.12 выполнен; полезное Research-резюме, готовый DOCX/Mini и полный SLA ещё не приняты. Первый PDF18,686s, следующий18,403s. Защита production-портала OFF.",
+    coreLink: "Кандидат20.12: Guard/Session возвращает native-инструменту только точный строковый выбор текущего подписанного enum с native ACL; выбранное значение может пойти его сервису по решению владельца. LLM видит маски, остальные аргументы прежние, следующий обычный ход повторно защищает историю. JSON внутри description остаётся данными; реальные schema/argument keys не меняются. Кандидат19.12: целое поле той же masked File/SHA передаётся через native query/set без перепечатывания меток; WebUI проверяет actor/chat/source и включает фактические метки файла в то же подписанное разрешение. Gateway Session формирует финальные замены своей картой; Office и модель не получают карту/ключ. Existing defaults/Files/admission сохраняются, нового сервиса или хранилища нет. Юридические роли и смысловые ошибки остаются ответственностью LLM. Общий raw-кеш адресных фрагментов снят; SLA нового исходника ещё нужен. OpenWebUI владеет ACL/активной историей/Files/tools, LiteLLM — внешним вызовом и учётом, Session — точными соответствиями. Серверные builtin/Office schemas и постоянный протокол доверенные; signed digest связывает фактическую схему без SHA релиза/ручного каталога CLI. Skill source fragment и две служебные Office инструкции берутся из уже собранных native instructions без второго bind/source pins. Office docx_text владеет cached_text_only; WebUI связывает final с точным masked source_file_id/SHA и проверяет новые байты для7Р, не выбирая файл по посторонней generic metadata. Native get_message_list и v2 snapshot сохраняют полную активную историю. Research вызывает native async HTTP/Files/OCR с настоящим user; неизменный согласованный metadata overlay возвращает final URL/href из того же response/DOM. Существующий execution receipt связывает полный результат; Guardrail квалифицирует URL по структурной позиции без второго реестра ссылок. Штатный SpanRuler дополняет существующий field owner, unused dependency parser отключён. Один нейросетевой PERSON в обычном тексте — ruBERT-tiny2 INT8 / Python ONNX Runtime CPU внутри SlovnetRecognizer; Natasha grammar, spaCy NLP/ORG/LOC и Slovnet NoOp для JSON-ключей сохранены. Нового процесса и межходового кеша нет. Call JWT — 512 KiB; остальные provenance JWT/receipts/opaque IDs — 64 KiB.",
+    paths: ["deploy/litellm-anonymizer/README.md", "services/anonymizer/README.md", "deploy/anonymizer/README.md", "compose/openwebui.anonymizer.compose.yml", "deploy/litellm-anonymizer/proposals/saved-history-checkpoint.md", "docs/reports/2026-12-04/GOAL623_RESPONSES_TERMINAL_FOLLOWUP.md", "docs/reports/2026-12-04/GOAL623_SAVED_HISTORY_RECOVERY.md", "docs/reports/2026-12-02/DATA_ANONYMIZATION_STAGE1.report.md", "docs/reports/2026-12-06/GOAL623_WORKSPACE_REAL_RUNTIME.md", "docs/reports/2026-12-15/GOAL623_NATIVE_SOURCE_REFINEMENT.md", "docs/reports/2026-12-15/GOAL623_CPU_PDF_NATIVE.md"],
+    externalRefs: [{ label: "GOAL #623 — решения и обязательный остаток", url: "https://github.com/Kwentin3/corp-openweb-ui/issues/623" }],
+    workflows: [],
+    notes: "Source-only кандидат, production privacy OFF. Office API/schema + WebUI/proxy + native Tool Server OpenAPI refresh поставляются совместно; native history adapter и v2 Session reader/writer также согласованы, rollback сохраняет reader старой истории. Native fixtures обоих API, final→7Р и пакет19inputs/42tools приняты как компонентные результаты; живой DOCX/рендер/Mini ещё нужны. После source refinement известный quality-набор проходит≤1%, но это не новая независимая приёмка. Адресный компонент нельзя удалить ради скорости:33→23 из33 полностью скрытых реквизитов. Полный SLA трёх сотрудников, публичный TLS/renewal owner, CI и остальные пункты GOAL остаются открыты. Исторические release pins/URN/дублирующий Skill bind не являются runtime gates. Новых платных вызовов и переключения NN не было."
+  },
   hermes: {
     title: "hermes-corporate-v1 (Задел)",
     cat: "Отдельный задел",
@@ -1277,7 +1319,7 @@ const WORKFLOWS = {
     ]
   },
   office: {
-    desc: "<strong>2. Офис и корп-шаблоны:</strong> Запрос → OpenWebUI + Skills/Knowledge (artifact-workflow / шаблоны) → LLM через LiteLLM и Privoxy решает вызвать инструмент → Office Filters/Tools → OfficeCLI (DOCX/XLSX/PPTX) или Open Terminal (сложная обработка) → готовый файл возвращается вложением OpenWebUI.",
+    desc: "<strong>2. Офис и корп-шаблоны:</strong> Запрос → OpenWebUI + Skills/Knowledge (artifact-workflow / шаблоны) → LLM через LiteLLM и Privoxy решает вызвать инструмент → Office Filters/Tools → OfficeCLI (DOCX/XLSX/PPTX) или Open Terminal (сложная обработка) → готовый файл возвращается вложением OpenWebUI. Кандидат default OFF: существующий корпоративный guard → native foreground child Chat/main → профиль Office worker → результат или ошибка родителю; отдельного цикла и владельца истории не добавляет.",
     nodes: ["user", "traefik", "owui-core", "ext-skills", "ext-office", "patch-toolctx", "litellm", "transport", "llm-apis", "officecli", "terminal"],
     edges: [
       { from: "user", to: "traefik", label: "1", color: "#2563eb" },
@@ -1322,7 +1364,7 @@ const WORKFLOWS = {
   },
   search: {
     desc: "<strong>5. Веб-поиск:</strong> Чат / Realtime handoff → web_search → приватный SearXNG → DuckDuckGo → сниппеты. fetch_url идёт через Privoxy; #32523 согласует заголовки/SSL. Установленный handoff → native Files/user → существующий loader/Luna, с PDF-header guard. Files до удаления пользователем; platform payer. Cap 32768 ограничивает только tool output. Dreamjob/IRS OCR/index, Word из File, reload/Luna и owner/foreign ACL приняты; фактический provider context сохранил оба текста и приоритеты инструкций без PDF-байтов. Границы и стоимость — в реестре патчей.",
-    nodes: ["user", "traefik", "owui-core", "owui-audio", "searxng", "web", "realtime-api", "patch-webpdf", "patch-webfile", "ext-ocr", "transport"],
+    nodes: ["user", "traefik", "owui-core", "owui-audio", "searxng", "web", "realtime-api", "patch-webpdf", "patch-webfile", "patch-weblinks", "ext-ocr", "transport"],
     edges: [
       { from: "user", to: "traefik", label: "1", color: "#2563eb" },
       { from: "traefik", to: "owui-core", label: "2 чат", color: "#2563eb" },
@@ -1355,8 +1397,8 @@ const WORKFLOWS = {
     ]
   },
   patches: {
-    desc: "<strong>⚠ Зона апгрейда (все патчи ядра):</strong> 6 действующих overlays OpenWebUI 0.12.2 и 1 патч LiteLLM. Backport #32523 штатно в 0.12.3. Собственный handoff снимается отдельно: только после квалификации эквивалентных upstream Files/user/processing. Отдельная коррекция Brotli-зависимости не увеличивает число core patches; её manifest и условие снятия — в реестре патчей.",
-    nodes: ["patch-toolctx", "patch-media", "patch-status", "patch-capture", "patch-webpdf", "patch-webfile", "litellm"],
+    desc: "<strong>⚠ Зона апгрейда (все патчи ядра):</strong> 6 действующих overlays OpenWebUI 0.12.2 и 1 патч LiteLLM. provider-response — согласованный изолированный кандидат #630; web-link-metadata — отдельно согласованный кандидат #623, подключён к существующей сборке, в production отсутствует. Backport #32523 штатно в 0.12.3. Собственный handoff снимается после квалификации эквивалентных upstream Files/user/processing. Brotli — отдельная зависимость; hashes и условия снятия ведутся в реестре.",
+    nodes: ["patch-toolctx", "patch-media", "patch-status", "patch-capture", "patch-webpdf", "patch-webfile", "patch-response", "patch-weblinks", "litellm"],
     edges: []
   }
 };

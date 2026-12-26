@@ -386,7 +386,12 @@ def test_only_get_is_a_budget_read_and_inactive_function_fails_closed(native):
     native.cached.assert_not_awaited()
 
 
-def test_event_route_lifecycle_collision_and_native_cache_reload(native):
+@pytest.mark.parametrize(("version", "enable_name", "disable_name"), [
+    ("0.12.2", "function.enable_started", "function.disable_started"),
+    ("0.14.0", "function.enabling", "function.disabling"),
+])
+def test_event_route_lifecycle_collision_and_native_cache_reload(native, version, enable_name, disable_name):
+    sys.modules["open_webui.env"].VERSION = version
     path = native.owner.ROUTE_PATH
     routes = lambda: [route for route in native.app.router.routes if getattr(route, "path", None) == path]
     assert len(routes()) == 1
@@ -402,7 +407,13 @@ def test_event_route_lifecycle_collision_and_native_cache_reload(native):
     response = asyncio.run(native.request())
     assert response.status_code == 200 and response.headers["X-Selected-Function"] == "current-cache"
     asyncio.run(native.event.event({"subject": {"type": "function", "id": FUNCTION_ID}},
-        __event_name__="function.disable_started", __id__=FUNCTION_ID, __app__=native.app))
+        __event_name__=disable_name, __id__=FUNCTION_ID, __app__=native.app))
+    assert routes() == []
+    asyncio.run(native.event.event({"subject": {"type": "function", "id": FUNCTION_ID}},
+        __event_name__=enable_name, __id__=FUNCTION_ID, __app__=native.app))
+    assert len(routes()) == 1
+    asyncio.run(native.event.event({"subject": {"type": "function", "id": FUNCTION_ID}},
+        __event_name__=disable_name, __id__=FUNCTION_ID, __app__=native.app))
     assert routes() == []
     async def claimed():return None
     native.app.router.routes.insert(0, APIRoute(path, claimed, methods=["GET"], name="other-owner"))

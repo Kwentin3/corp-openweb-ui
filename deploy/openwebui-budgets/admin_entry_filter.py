@@ -20,7 +20,7 @@ class Filter:
             return body
         from open_webui.env import VERSION
 
-        if VERSION != "0.12.2":
+        if VERSION not in {"0.12.2", "0.14.0"}:
             raise ValueError("Employee budget Skill entry requires qualification on this OpenWebUI version.")
         context = __metadata__.setdefault("chat_context", {})
         mentioned = context.setdefault("mentioned_skill_ids", [])

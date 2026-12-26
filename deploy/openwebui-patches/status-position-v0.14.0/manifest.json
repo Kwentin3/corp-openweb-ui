@@ -1,0 +1,17 @@
+{
+  "version": "0.14.0",
+  "upstream_commit": "f8e9e6cef585b4bb83029d717ac4bef47ddb2a28",
+  "files": {
+    "src/lib/components/chat/Messages/ResponseMessage.svelte": {
+      "upstream_sha256": "2a365f3c2b5508956377253d167e56d597bf3d2109990b87e5d6bac5b5763cd4",
+      "candidate_sha256": "3f353269f39d90e4fef6509b22dcfdd96a09dd1ec53b1a215c301abe0542fc0a"
+    }
+  },
+  "build_identity": {
+    "package.json": "77a27ea69ae07ce853825e7f9f60832ab00cc38d7d2372500bce9b3df4895328",
+    "package-lock.json": "eeae787e11b6c3f49b5305f3cba183311b6db572c4e748938ce1f19a4cf2f3c9"
+  },
+  "patch_sha256": "ebc97b9beafe4216e378238ea5de4b73929a4803e116b5b7b613ac1267c4c073",
+  "runtime_acceptance": "not performed",
+  "upstream_tracking": "31897"
+}

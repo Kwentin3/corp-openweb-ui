@@ -157,3 +157,59 @@ def test_session_authenticated_orchestrator_connection_needs_no_shared_key(tmp_p
     if MODULE.os.name != "nt":
         path.chmod(0o600)
     assert MODULE._read_connection(path)["config"]["policy_id"] == "office"
+
+
+def test_native_child_flag_is_explicit_and_default_apply_preserves_privacy_valves(tmp_path):
+    api = FakeApi()
+    api.valves.update(native_corporate_delegation=False, anonymizer_workflow=True)
+    MODULE.apply(api, public_connection(), tmp_path / "rollback.json")
+    assert api.valves["native_corporate_delegation"] is False
+    assert api.valves["anonymizer_workflow"] is True
+    assert api.valves["kept"] == "value"
+    assert MODULE._desired_valves({"native_corporate_delegation": True})["native_corporate_delegation"] is True
+
+
+def test_native_child_cli_opt_in_uses_existing_source_valves_and_exact_rollback(tmp_path, monkeypatch, capsys):
+    import sys
+    api = FakeApi()
+    api.valves.update(native_corporate_delegation=False, anonymizer_workflow=False)
+    original = copy.deepcopy(api.valves)
+    token, connection, backup = (tmp_path / name for name in ("token", "connection.json", "rollback.json"))
+    token.write_text("synthetic-admin-token", encoding="utf-8")
+    connection.write_text(json.dumps(public_connection()), encoding="utf-8")
+    token.chmod(0o600)
+    connection.chmod(0o600)
+    monkeypatch.setattr(MODULE, "Api", lambda base, secret: api)
+    monkeypatch.setattr(sys, "argv", [str(SOURCE), "apply", "--base-url", api.base_url,
+        "--token-file", str(token), "--backup-file", str(backup),
+        "--terminal-connection-file", str(connection), "--native-corporate-delegation"])
+    assert MODULE.main() == 0
+    assert api.filter["content"] == MODULE._sources()["filter"]
+    assert api.valves["native_corporate_delegation"] is True
+    assert api.valves["anonymizer_workflow"] is False
+    assert api.valves["kept"] == "value"
+    output = capsys.readouterr().out
+    assert json.loads(output)["status"] == "activated"
+    assert "synthetic-admin-token" not in output and "terminal-secret" not in output
+    MODULE.rollback(api, backup)
+    assert api.filter["content"] == "old-filter"
+    assert api.valves == original
+
+
+def test_native_child_opt_in_does_not_report_activation_when_valve_is_dropped(tmp_path):
+    class DroppedNativeFlag(FakeApi):
+        def request(self, method, path, payload=None, allow_404=False):
+            result = super().request(method, path, payload, allow_404)
+            if method == "POST" and path == f"/api/v1/functions/id/{MODULE.FILTER_ID}/valves/update":
+                self.valves.pop("native_corporate_delegation", None)
+            return result
+    api = DroppedNativeFlag()
+    api.valves.update(anonymizer_workflow=True)
+    backup = tmp_path / "rollback.json"
+    with pytest.raises(RuntimeError, match="valves do not select"):
+        MODULE.apply(api, public_connection(), backup, native_corporate_delegation=True)
+    assert backup.exists()
+    assert api.valves["anonymizer_workflow"] is True
+    # A failed readback rejects activation without retrying the update.
+    updates = [call for call in api.calls if call[:2] == ("POST", f"/api/v1/functions/id/{MODULE.FILTER_ID}/valves/update")]
+    assert len(updates) == 1

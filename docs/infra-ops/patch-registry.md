@@ -60,6 +60,142 @@ blob SHA `f330d7fc6d4716e82b8de9c0e756683a735de77f` и
 выпущенного image. Отдельный SDK upstream fix и полный latest-release replay
 не проверялись. Внешних issues/comments/PR не создано.
 
+## Согласованный изолированный кандидат OpenWebUI #630 — 03.12.2026
+
+Владелец явно разрешил реализацию и проверку в изолированной среде:
+«Да, реализовать и проверить изолированно». Разрешение не включает установку
+патча или включение защиты на рабочем портале. 04.12 владелец отдельно разрешил
+изолированно реализовать и проверить +2 строки сохранения native carrier в router.
+Это часть того же пакета, не новый installer/слой. Production сохраняет четыре
+прежних OpenWebUI overlays; существующий пакет теперь сопровождает три backend-файла
+(в текущем refinement изменены все три уже принадлежащих пакету файла ядра).
+
+| Пакет | Подтверждённый пробел и граница | Квалификация и удаление |
+|---|---|---|
+| [provider-response-v0.12.2](../../deploy/openwebui-patches/provider-response-v0.12.2/README.md), [manifest](../../deploy/openwebui-patches/provider-response-v0.12.2/manifest.json) | Тот же пакет, три изменённых файла ядра: middleware `2fde282e` владеет EOF до effects и SQL-first сохранением принятого partial output; main `551ddf47` передаёт private async-route context; router `3f9b13e3` сохраняет carrier и назначает родной cleanup_response callback. Middleware и ASGI потребляют тот же callback один раз, включая отказ до первого чтения. Нового session registry, closer или смены порядка read/admission нет. | Native source `6a9dc9f2`: installer9 groups, native42 (2 setup +40 suffix) и completion14 без skip PASS. API/portal raw response закрыт, callback выполнен один раз, shared session повторно использована. Run `95d4fa45` exit0, exact owned container отсутствует, SSH закрыт. Предыдущий общий FAIL и его history/checkpoint evidence сохранены, не пересуммированы. Release image/UI/NN не квалифицированы. Installer валидирует все3 файла до записи и принимает точный предыдущий пакет. Production OFF; storage recovery, buffered non-success/refusal UX, fallback, legacy CI, multi-choice и ordinary reason/refusal UX обязательны и незавершены. Неатомарное окно effect→checkpoint, запрет autoretry и manifest retirement сохраняются. |
+
+08.12 в **том же пакете** подготовлен source-кандидат middleware `4e5586d7`
+(main `551ddf47` и router `3f9b13e3` неизменны). Actual JWT run `bd609e`
+принял CC JSON, но generic stream отказал до receipt admission: у него не было
+EOF completion owner. Теперь эта ветка использует private `client-tools-v1`,
+тот же строгий Filter на EOF и исходный `[DONE]` после успешного завершения;
+возвращённые caller tools не исполняются сервером. Payload/context, receipt и
+error/disconnect cleanup сохраняют прежних владельцев. Новый parser, response
+buffer, сервис или БД не добавлены. Результаты строки выше относятся к `2fde`;
+новый source-кандидат прошёл 11 локальных installer/native-AST групп и пять
+адресных completion units. Native run `52821e` (gateway760/stocka621 + source
+overlay) затем прошёл 57 проверок обычного JWT HTTP: CC/Responses × JSON/SSE,
+полный контекст, receipt, восстановленные текст/аргументы, ID/usage/terminal,
+четыре ephemeral operation, no Chat writes/native tool effects. Usage SSE
+запрошен стандартным opt-in; CC-only поле штатно удалено Responses converter.
+Default-no-opt-in FAIL `045339` сохранён. Model/detector/billing leaves fixed,
+production и paid модели не приняты; error frame + `[DONE]` — завершение ошибки,
+а не успешный terminal. Полная qualification прежнего server-tools пути остаётся
+результатом `2fde`, новый accepted native scope — generic unsaved API.
+
+Охват и оговорки ведутся в [#630](https://github.com/Kwentin3/corp-openweb-ui/issues/630)
+и [GOAL #623](https://github.com/Kwentin3/corp-openweb-ui/issues/623).
+Связка реального gateway HTTP, auth signer, response Filter и Chats отдельно
+подтверждена для CC с потоком и без него и потокового Responses на фиксированных
+внешних ответах. Прежний converter непотокового Responses терял
+`provider_specific_fields` до барьера. [Дополнительное двухстрочное предложение](../../deploy/litellm-anonymizer/proposals/responses-receipt-carrier-v0.12.2.md)
+для `routers/openai.py` отдельно согласовано владельцем 04.12 и включено
+в существующий package/builder: baseline `0039f04d` → candidate `7b6278d4`, +2/−0.
+Эти две строки сопровождаются в существующем логическом пакете
+`provider-response-v0.12.2`, с pins и условием удаления каждой части, без отдельного
+слоя установки. [Follow-up отзывов](../reports/2026-12-04/GOAL623_RESPONSES_TERMINAL_FOLLOWUP.md)
+подтвердил и исправил в существующем guardrail отказ nonstream Responses
+incomplete/error/refusal до восстановления и квитанции; ядро для этой правки не
+менялось. На прежнем image completed-путь блокировался потерей carrier.
+Новый изолированный image прошёл пять actual native вызовов: text/tool-call
+protocol после SQL commit; storage failure/incomplete/refusal до выдачи.
+Контейнеры и сеть очищены; image сохранён для следующих этапов. Отдельные
+Service/API consumer проверки описаны в том же отчёте и не добавляют core diff.
+Качество детектора FAIL; изолированная пригодность механизма не означает полную
+приёмку всех API, Research/Office, восстановления и пользовательского маршрута.
+
+## Согласованный native HTML metadata для GOAL #623 — 12.12.2026
+
+[web-link-metadata-v0.12.2](../../deploy/openwebui-patches/web-link-metadata-v0.12.2/README.md)
+— один файл `retrieval/web/utils.py`, +20/−3. После ревью точного `22d2a62e`
+владелец отдельно разрешил: «Да, включить этот минимальный патч».
+Неизменённый [diff](../../deploy/openwebui-patches/web-link-metadata-v0.12.2/metadata.patch)
+подключён к существующим Dockerfile, runtime context и release inputs; исходник,
+patch и кандидат проверяются SHA в сборке. В production не установлен.
+
+Подтверждённый пробел 0.12.2: штатный `SafeWebBaseLoader` уже владеет response и
+DOM, но `Documents` не содержат redirect target и href. Предложение возвращает
+`final_source` и разрешённые относительно `<base href>` адреса через прежнюю
+`Document.metadata`, без второго HTTP или разбора HTML. Исходный `source`, текст,
+title/description/language сохранены. Research-адаптер удаляет копию retrieval и
+вызывает async `get_content_from_url(request, url, user=real_user)`; PDF/File/ACL/OCR,
+SSRF, headers/SSL/redirect/timeout/fallback/cancellation остаются у существующих
+владельцев #638/#640. `file_id` каждого native источника возвращается вместе с URL.
+
+Точная версия/база/кандидат/patch hashes — в
+[manifest](../../deploy/openwebui-patches/web-link-metadata-v0.12.2/manifest.json).
+Локально выполнены: четыре проверки адаптера, actual pinned helper/loader-body
+цепочка HTML final URL/base/href → PDF → actor-bound Files с исходными байтами,
+настройками headers/SSL/timeouts, и 12 прежних handoff failure/cancellation проверок.
+Это бесплатные offline fixture leaves: OCR/модель не вызывались, image/UI/живой
+Research ими не приняты. Альтернативные configured loaders и async `alazy_load`
+не расширены; текущий Fetch использует синхронную загрузку внутри native async helper.
+
+Снять после квалифицированного upstream-эквивалента тех же Documents metadata.
+В существующий component gate добавлен запуск того же native-body probe в
+построенном pinned image: без сети, read-only, 512 MiB/PIDs64, временные 64 MiB.
+Квалификация образа и обычного пользовательского пути остаётся обязательной;
+разрешение на core diff не даёт права на production cutover или новые расходы.
+Новая служба, installer, parser/provider/storage или URL cache не добавляются.
+
+## Подготовка штатного OpenWebUI0.14.0 на HOME — 16.12.2026
+
+По решению владельца готовится изолированное обновление, source
+`f8e9e6cef585b4bb83029d717ac4bef47ddb2a28`. Production и его rollback-assets0.12.2
+сохраняются. Приватный собственный Continue-кандидат не применён: обе нужные части
+уже принадлежат официальному release. Новый installer, сервис или формат состояния
+для этого не добавляется; используется существующая сборка и native migration.
+
+| Часть | В новом upstream | Решение для кандидата |
+|---|---|---|
+| Continue: старая ошибка после успешного продолжения | [PR #34822](https://github.com/open-webui/open-webui/pull/34822), merged23.11; сброс ошибки в UI и сохранённом сообщении | Использовать native0.14.0; отдельного Continue bundle нет. Живой сохранённый чат ещё не принят. |
+| Continue: прежний `done=true` во время нового запуска | [f62d8ef](https://github.com/open-webui/open-webui/commit/f62d8efc7c4344942a88f9e72c1630e6e03acede), запись нового task и `done=false` до выполнения | Использовать тот же native owner. Это отдельное раннее изменение, двухстрочный PR сам его не добавляет. |
+| `web-pdf-probe-v0.12.2` | [#32523](https://github.com/open-webui/open-webui/pull/32523) штатно выпущен с0.12.3 и присутствует в0.14.0 | Исключить из нового профиля; старый production bundle сохраняется до принятого обновления и выполнения его условия снятия. |
+| Дополнительная Brotli-зависимость прежней сборки | В native0.14 requirements есть Brotli1.2.1 и brotlicffi1.2.1.0 | Дополнительный dependency overlay новому профилю не нужен; прежний образ сохранён. |
+| Существующие media/status/Files-user/metadata/provider-response и остальные context seams | Сверяются по точным source; наличие Continue fix не заменяет корпоративные контракты | Поддерживаемые version bundles и build inputs готовятся; полной совместимости или установленного кандидата эта запись не объявляет. |
+
+Изменилось native хранилище чатов; исходный SQLite volume и отдельная PostgreSQL
+база Gateway сохраняются, миграция выполняется на копиях. После миграции нужно
+принимать историю через native ChatTable/API, включая уже существующие message
+rows, output/metadata/Files и последующие записи. Переименование native событий
+Function учитывается в существующем LunaOCR-адаптере; приёмка не требует повторять
+платное OCR сохранённого PDF.
+
+Новый default `TOOL_OUTPUT_MAX_CHARS=100000` ограничивает ранее полный tool result.
+Для сохранения согласованного контекста используется stock настройка0
+(effective native config — disabled/None), без нового core hook. До живого
+продолжения обязательны фактический readback и сравнение модельного входа.
+Результаты source-проверок не заменяют сборку, native migration, UI/Research/DOCX,
+полную приёмку, mandatory CI или отдельное разрешение production enable.
+
+Готовые исходные входы нового профиля содержат семь прежних логических пакетов:
+[media-upload](../../deploy/openwebui-patches/media-upload-v0.14.0/README.md),
+[tool-context](../../deploy/openwebui-patches/tool-context-v0.14.0/README.md),
+[status-position](../../deploy/openwebui-patches/status-position-v0.14.0/README.md),
+[provider-context](../../deploy/openwebui-patches/provider-context-v0.14.0/README.md),
+[provider-response](../../deploy/openwebui-patches/provider-response-v0.14.0/README.md),
+[web-file-handoff](../../deploy/openwebui-patches/web-file-handoff-v0.14.0/README.md) и
+[web-link-metadata](../../deploy/openwebui-patches/web-link-metadata-v0.14.0/README.md).
+Версии и hashes принадлежат этим пакетам и
+[существующему профилю сборки](../../deploy/openwebui-upgrade-0140/README.md).
+В tool-context убраны ставшие штатными encrypted-reasoning replay и допуск reasoning;
+`utils/misc.py` остаётся native. Новый provider-response сохраняет прежние
+receipt/EOF/SQL/cleanup-гарантии поверх native0.14 обработки обрыва; его три файла
+не включают собственного исправления Continue или нового владельца lifecycle.
+Компонентные source-проверки завершены; Linux-образ и пользовательский результат
+ещё не приняты. Старые0.12.2 packages и отдельный manual file-limit workflow
+сохранены для прежней квалификации и отката; Active CI отдельно выбирает0.14.
+
 ## Существующие OpenWebUI 0.12.2 overlays
 
 10.12.2026 пользователь разрешил точный backport upstream

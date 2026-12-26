@@ -55,11 +55,13 @@ class Event:
         subject = event.get("subject") or {}
         own_event = subject.get("type") == "function" and subject.get("id") == __id__
         route_name = ROUTE_PREFIX + __id__
-        if __event_name__ == "system.shutdown.started" or (__event_name__ == "function.disable_started" and own_event):
+        if __event_name__ == "system.shutdown.started" or (
+                __event_name__ in {"function.disabling", "function.disable_started"} and own_event):
             __app__.router.routes[:] = [route for route in __app__.router.routes
                 if not (isinstance(route, APIRoute) and route.name == route_name)]
             return
-        if __event_name__ != "system.startup.completed" and not (__event_name__ == "function.enable_started" and own_event):
+        if __event_name__ != "system.startup.completed" and not (
+                __event_name__ in {"function.enabling", "function.enable_started"} and own_event):
             return
         for route in __app__.router.routes:
             if getattr(route, "path", None) == ROUTE_PATH:
@@ -101,7 +103,7 @@ class Event:
         from open_webui.models.functions import Functions
         from open_webui.utils.session_pool import get_session
 
-        if VERSION != "0.12.2":
+        if VERSION not in {"0.12.2", "0.14.0"}:
             raise HTTPException(503, UNAVAILABLE)
         caller_id = canonical_id(actor.id)
         target = await authorized_target(caller_id, selected_id)

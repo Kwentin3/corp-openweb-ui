@@ -1,0 +1,21 @@
+{
+  "status": "approved-build-candidate-not-deployed",
+  "approval": "12.12.2026: owner explicitly approved the exact one-file metadata.patch reviewed at 22d2a62e; no production enable or paid call is implied.",
+  "version": "0.12.2",
+  "upstream_commit": "6a18585ff4c2e5f6805f682222cfbc46dc669ef8",
+  "path": "backend/open_webui/retrieval/web/utils.py",
+  "prerequisite": "../web-pdf-probe-v0.12.2/manifest.json",
+  "source_sha256": "86a8232540c1ddaa03429991e843c5f5983e5c8890787e9b83f73edf2f1eb31d",
+  "patch": "metadata.patch",
+  "patch_sha256": "d2f3d2d70cf097f3934fcbdde0a6a7669c7fdbec14fa75821a75b917290698e1",
+  "candidate_sha256": "2180d536f1f153d453b2bd05bf688e4e6ef273453e0e1f85a69b0948d4c1de4c",
+  "scope": "SafeWebBaseLoader.lazy_load returns final_source and resolved DOM anchor links through existing Document.metadata, using the same HTTP response and BeautifulSoup DOM. Original source, text, title, description and language remain native.",
+  "deployment": "Connected to the existing runtime Dockerfile, runtime context and release input list after explicit approval. Production is unchanged; built-image and ordinary-user acceptance remain required.",
+  "removal_condition": "Remove when the qualified upstream loader exposes equivalent same-response final URL and DOM links through native Documents; then remove this proposal and retain the thin metadata projection.",
+  "limitations": [
+    "Only the synchronous SafeWebBaseLoader path used by native get_content_from_url receives response metadata. Async alazy_load and other configured loaders retain existing behavior.",
+    "All anchor destinations are metadata, not disclosure permission; the Research adapter validates HTTP URLs and enforces its existing 512-destination budget.",
+    "No extra request, parser, provider, storage, URL cache or global monkeypatch is introduced. Native redirects, SSRF, headers, SSL, timeout, PDF/user/Files handling and cancellation stay unchanged.",
+    "Offline native-body evidence does not replace image qualification, ordinary-user Research acceptance or permission for production cutover."
+  ]
+}
