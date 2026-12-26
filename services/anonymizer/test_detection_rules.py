@@ -7,7 +7,7 @@ from presidio_analyzer.nlp_engine import NoOpNlpEngine
 from presidio_ru_recognizers import inn10
 
 from detector import create_registry
-from field_context import SourceFieldContextEnhancer
+from field_context import PUBLIC_OCCURRENCE_TYPES, SourceFieldContextEnhancer
 
 
 class DetectionRuleTest(unittest.TestCase):
@@ -21,7 +21,8 @@ class DetectionRuleTest(unittest.TestCase):
         )
 
     def spans(self, text):
-        return {(r.entity_type, text[r.start:r.end]) for r in self.analyzer.analyze(text, "ru")}
+        return {(r.entity_type, text[r.start:r.end]) for r in self.analyzer.analyze(text, "ru")
+                if r.entity_type not in PUBLIC_OCCURRENCE_TYPES}
 
     def test_labelled_bad_checksum_and_ocr_are_sensitive(self):
         text = "🙂 ИНН с ошибкой: 7707083892; ИНН: 77О7О83893; Паспорт 45O5 6789O1; СНИЛС 112-233-445 94"

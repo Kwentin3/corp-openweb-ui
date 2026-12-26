@@ -6,7 +6,7 @@ from presidio_analyzer import AnalyzerEngine, RecognizerResult
 from presidio_analyzer.nlp_engine import NoOpNlpEngine
 
 from detector import create_registry
-from field_context import SourceFieldContextEnhancer, known_value_recognizer
+from field_context import PUBLIC_OCCURRENCE_TYPES, SourceFieldContextEnhancer, known_value_recognizer
 
 
 class PersonalFieldScopeTest(unittest.TestCase):
@@ -23,7 +23,7 @@ class PersonalFieldScopeTest(unittest.TestCase):
 
     def spans(self, text, **kwargs):
         return {(result.entity_type, text[result.start:result.end])
-                for result in self.analyze(text, **kwargs)}
+                for result in self.analyze(text, **kwargs) if result.entity_type not in PUBLIC_OCCURRENCE_TYPES}
 
     def test_signed_account_lists_and_correspondent_account(self):
         first, second = "123456789", "987654321"

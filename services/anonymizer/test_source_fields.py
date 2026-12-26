@@ -564,6 +564,28 @@ class SourceFieldTest(unittest.TestCase):
                 self.assertEqual([(r.start, r.end) for r in hits], [(text.index(value), text.index(value) + len(value))])
         self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in self.analyze(value)))
 
+    def test_individual_payment_order_declares_only_its_same_row_account(self):
+        inn, account = "990000000041", "40817810000000000617"
+        bank, order = "30101810000000000001", "12000000000000000007"
+        row = f"ИНН {inn}    КПП    Сч. № {account}"
+        text = (f"БИК 123456789    Сч. № {bank}\nБанк получателя\n{row}\n"
+                f"Сумма: {order} руб.\nКод заказа: {order}")
+        start = text.index(account)
+        for results in (SignedFieldRecognizer().analyze(text, ["BANK_ACCOUNT_RF"]), self.analyze(text)):
+            self.assertEqual([(r.start, r.end) for r in results if r.entity_type == "BANK_ACCOUNT_RF"],
+                             [(start, start + len(account))])
+        self.assertFalse(any(entity == "PUBLIC_BANK_ACCOUNT_RF" for entity, _ in self.public_occurrences(text)))
+        for unsigned in (
+            f"Сч. № {account}",
+            row.replace("КПП    ", "КПП 123456789    "),
+            row.replace(inn, "990000000042"),
+            row.replace("КПП    ", "КПП\n"),
+            row.replace(account, account + "0"),
+            row.replace("Сч. №", "Заказ №"),
+        ):
+            with self.subTest(unsigned=unsigned):
+                self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in self.analyze(unsigned)))
+
     def test_generic_account_context_retains_only_ready_bank_format(self):
         value = "30101810987654321098"
         for heading in ("Счёт:", "Счет №", "Счёт", "Счёт:\n", "Банк:", "Банк:\n", "Счёт —", "Банк –"):
