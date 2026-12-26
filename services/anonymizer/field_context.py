@@ -915,7 +915,7 @@ def _table_fields(lines):
                     caption_kind = cell_roles.get(caption[1], (None, None))[0]
                     value_role = cell_roles.get(scalar[1], (None, None))
                     if (value and kind is not None and _column_kind(value) is None
-                            and (declared or not any(c in ":№@" for c in label))
+                            and (declared or not any(c in ":№@" or c.isdigit() for c in label))
                             and (len(pair) == 2 or ((kind, entity) == ("SENSITIVE", "BANK_ACCOUNT_RF")
                                  and caption_kind in {None, "BOUNDARY"}
                                  and (value_role[0] in {None, "BOUNDARY"} or value_role == (kind, entity))))):

@@ -944,6 +944,21 @@ class SourceFieldTest(unittest.TestCase):
         for public in ("(RUB)", "(руб.)", "60 000 руб."):
             self.assertIn(public, masked)
 
+    def test_filled_requisite_cells_do_not_label_the_other_party_column(self):
+        treasury = "03214643000000001234"
+        correspondent = "30101810987654321098"
+        email = "contracts@example.org"
+        text = ("| Реквизиты поставщика | Реквизиты покупателя |\n"
+                "| --- | --- |\n"
+                f"| Казначейский счет {treasury} | Банк: Учебное отделение |\n"
+                f"| Корреспондентский счет {correspondent} | Примечание |\n"
+                f"| Тел (912) 345-67-89, факс (912) 345-67-90 | Эл. почта: {email} |")
+        fields = source_fields(text)
+        sensitive = {(f.entity, text[f.start:f.end]) for f in fields if f.kind == "SENSITIVE"}
+        self.assertIn(("BANK_ACCOUNT_RF", correspondent), sensitive)
+        self.assertIn(("EMAIL_ADDRESS", email), sensitive)
+        self.assertFalse(any(f.entity == "PHONE_RF" and f.end > text.index("Эл. почта") for f in fields))
+
     def test_wide_nonbank_values_keep_native_privacy_and_business_cells(self):
         person, phone, ordinary = "Громов Виктор Леонидович", "+7 912 345-67-89", "40702810654321098765"
         for separator in ("|", "\t"):
