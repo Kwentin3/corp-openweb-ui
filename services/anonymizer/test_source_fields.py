@@ -2810,6 +2810,7 @@ class SourceFieldTest(unittest.TestCase):
     def test_account_lists_protect_new_series_after_numeric_or_prefixed_opening(self):
         for values in (("АБ 987654", "АБ 987655", "ВГ 123О45", "123456"),
                        ("МК 12345", "АБ 987654321", "ВГ 123О45", "123456"),
+                        ("АБ 123456", "АБ 123 457", "321654"),
                        ("123456", "АБ 987654", "ВГ 123О45", "МК 987654321")):
             text = "Л/с: " + ", ".join(values)
             with self.subTest(values=values):
@@ -2935,6 +2936,46 @@ class SourceFieldTest(unittest.TestCase):
         hits = self.analyzer.analyze(following, "ru", ad_hoc_recognizers=known)
         masked = self.actual_mask(following, hits, session)
         self.assertEqual(masked, "Согласован аванс 60 000. Повтор " + session.token("123456", "BANK_ACCOUNT_RF"))
+
+    def test_same_contract_keeps_payment_and_account_boundaries_across_layouts(self):
+        first, second = "40702810654321098765", "30101810987654321098"
+        amount = "60 000,00 руб."
+        terms = "Покупатель платит Поставщику за поставку без НДС в течение 3 дней."
+        pair_header = "| Реквизит | Значение | Реквизит | Значение |\n|---|---|---|---|\n"
+        for details in (
+            f"Р/с: {first}, {amount}\nК/с: {second}",
+            f"Р/с: {first},\n{amount}\nК/с: {second}",
+            pair_header + f"| Р/с | {first} | Сумма | {amount} |\nК/с: {second}",
+            pair_header + f"| Р/с: | {first} | Аванс | {amount} |\nК/с: {second}",
+            pair_header + f"| СУММА | {amount} | Р/С | {first} |\nК/с: {second}",
+            f"| Р/с | Сумма |\n|---|---|\n| {first} (руб.)<br>К/с: {second} | {amount} |",
+            f"| Р/с | Сумма |\n|---|---|\n| {first[:10]}<br>{first[10:]}<br>К/с: {second} | {amount} |",
+        ):
+            source = f"{details}\n{terms}\n\nЛ/с: АБ 123 456, АБ 123 457, 321654"
+            with self.subTest(details=details):
+                session = self.actual_session()
+                protected = self.actual_mask(source, self.analyze(source), session)
+                for visible in (amount, terms):
+                    self.assertIn(visible, protected)
+                opening = first if first in details else first[:10] + "<br>" + first[10:]
+                for value in (opening, second, "АБ 123 456", "АБ 123 457", "321654"):
+                    self.assertNotIn(value, protected)
+                    self.assertIn(session.token(value, "BANK_ACCOUNT_RF"), protected)
+                self.assertEqual(session.restore(protected), source)
+                repeat = f"Сумма {amount} Повтор {second} и АБ 123 457."
+                masked = session.mask_known(repeat)
+                self.assertIn(amount, masked)
+                self.assertNotIn(second, masked)
+                self.assertNotIn("АБ 123 457", masked)
+                self.assertEqual(session.restore(masked), repeat)
+
+        for mixed in ("556677А", "987 О65"):
+            values = ["123456", "654321", mixed, "444444"]
+            compact = f"| Л/с | {','.join(values)} |"
+            self.assertEqual([compact[r.start:r.end] for r in sorted(self.analyze(compact), key=lambda r: r.start)
+                              if r.entity_type == "BANK_ACCOUNT_RF"], values)
+        compact = "| Л/с | 123456,654321,556677 и далее |"
+        self.assert_span(compact, "BANK_ACCOUNT_RF", "654321")
 
     def test_bank_captions_keep_currency_outside_account_values(self):
         first, second = "40702810654321098765", "30101810987654321098"

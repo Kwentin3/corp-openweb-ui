@@ -158,10 +158,12 @@ REGISTRATION_DATE = re.compile(
 ACCOUNT_SEPARATOR = re.compile(r"[ \t]*,[ \t]*(?:\r?\n[ \t]*)?")
 NUMBERED_PARAGRAPH = re.compile(r"\d+(?:\.\d+)*[.)][ \t]+[^\W\d_]")
 ACCOUNT_BOUNDARY = re.compile(r"[ \t]*(?:[,;()—–]|[.!?](?=\s|$)|\r?\n|$)")
+ACCOUNT_ANNOTATION = re.compile(r"[ \t]*(?:\([^()\d\r\n]*\))?[ \t]*")
+FRACTION_UNIT = regex.compile(r",\d+[ \t]*(?:[%‰\p{Sc}]|(?:руб(?:ль|ля|лей)?|RUB)\b)", regex.I)
 METADATA_KINDS = {"METADATA", "DOCUMENT_HEADER", "BUSINESS_ID", "ROLE_CONTEXT"}
 
 
-def _account_item(text, start, end, *, morph=None):
+def _account_item(text, start, end, *, morph=None, series=None):
     """A list item needs numeric/code syntax, not just a word before digits."""
     # Reuse the existing explicit-caption boundaries in every source geometry.
     head = re.compile(r"(\w+)/").match(text, start, end)
@@ -173,11 +175,16 @@ def _account_item(text, start, end, *, morph=None):
     if (item is None or not any(c.isdecimal() for c in item.group())
             or _is_calendar_date(item.group()) or not ACCOUNT_BOUNDARY.match(text, item.end(), end)):
         return None
+    # A decimal followed by a unit is one quantity, even when its integer
+    # part would fit the syntax of a short account.
+    if (FRACTION_UNIT.match(text, item.end(), end)
+            and all(c.isdecimal() or c.isspace() for c in item.group())):
+        return None
     first, *following = item.group().split()
     if first.isalpha() and not re.fullmatch(rf"[{OCR_DIGITS}]+", first):
-        # A separated series is printed in capitals and owns one serial token.
-        # Its form does not depend on a different account earlier in the list.
-        if not first.isupper() or len(following) != 1:
+        # Grouped continuations can use the series already declared at the
+        # opening of this list. A new uppercase word alone is ambiguous.
+        if not first.isupper() or len(following) != 1 and first.casefold() != series:
             return None
     if first.isalpha() and (first.casefold() in _ORDINARY_COLUMNS
             or _word_role(first, morph)[0] in {"BUSINESS", "DOCUMENT", "IDENTIFIER"}):
@@ -185,33 +192,44 @@ def _account_item(text, start, end, *, morph=None):
     return item
 
 
-def _bank_value_fields(text, field, morph):
-    """Narrow a declared bank field to its values, retaining source coordinates."""
+def _bank_value_fields(text, field, morph, *, tail_end=None):
+    """Read a bank value list once within its caption or cell."""
     if field.kind != "SENSITIVE" or field.entity != "BANK_ACCOUNT_RF":
         return [field]
-    value = text[field.start:field.end]
-    view = TABLE_BREAK.sub(lambda match: " " * len(match.group()), value)
-    first = ACCOUNT_IDENTIFIER.match(view)
-    if (first is None or not any(c.isdecimal() for c in first.group())
-            or first.end() < len(view) and (view[first.end()].isalnum() or view[first.end()] == "_")):
-        return [field]
-    values = [Field(field.kind, field.start, field.start + first.end(), field.header, field.entity)]
-    cursor = first.end()
-    while cursor < len(view):
-        # Parenthetical annotations and Unicode currency signs remain public;
-        # the comma still has to introduce another complete identifier.
-        annotation = re.match(r"[ \t]*(?:\([^()\d\r\n]*\))?[ \t]*", view[cursor:])
-        cursor += annotation.end()
-        if cursor < len(view) and unicodedata.category(view[cursor]) == "Sc":
+    inline = tail_end is not None
+    offset = 0 if inline else field.start
+    if not inline:
+        text = TABLE_BREAK.sub(lambda match: " " * len(match.group()), text[field.start:field.end])
+    start, cursor = field.start - offset, field.end - offset
+    limit = max(cursor, tail_end) if inline else len(text)
+    first = ACCOUNT_IDENTIFIER.match(text, start, cursor)
+    values = [field]
+    series = None
+    if (first and any(c.isdecimal() for c in first.group())
+            and (first.end() == cursor or not (text[first.end()].isalnum() or text[first.end()] == "_"))):
+        cursor = first.end()
+        values[0] = Field(field.kind, field.start, offset + cursor, field.header, field.entity)
+        prefix, *groups = first.group().split()
+        if prefix.isalpha() and prefix.isupper() and groups:
+            series = prefix.casefold()
+    while cursor < limit:
+        cursor = ACCOUNT_ANNOTATION.match(text, cursor, limit).end()
+        if cursor < limit and unicodedata.category(text[cursor]) == "Sc":
             cursor += 1
-        separator = ACCOUNT_SEPARATOR.match(view, cursor)
+        separator = ACCOUNT_SEPARATOR.match(text, cursor, limit)
         if separator is None:
             break
-        item = _account_item(view, separator.end(), len(view), morph=morph)
+        if inline and separator.end() == limit and text.startswith(("\n", "\r\n"), limit):
+            separator = ACCOUNT_SEPARATOR.match(text, cursor)
+            if NUMBERED_PARAGRAPH.match(text, separator.end()):
+                break
+            line_end = text.find("\n", separator.end())
+            limit = len(text) if line_end < 0 else line_end
+        item = _account_item(text, separator.end(), limit, morph=morph, series=series)
         if item is None:
             break
-        values.append(Field(field.kind, field.start + item.start(), field.start + item.end(),
-                            field.start + separator.start(), field.entity))
+        values.append(Field(field.kind, offset + item.start(), offset + item.end(),
+                            offset + separator.start(), field.entity))
         cursor = item.end()
     return values
 
@@ -744,6 +762,7 @@ def _plain_cells(body, separator):
 def _table_fields(lines):
     fields, rows = [], set()
     columns = separator = None
+    paired_columns = False
     for index, line in enumerate(lines):
         body = line.group().rstrip("\r\n")
         header = row_role = None
@@ -753,22 +772,26 @@ def _table_fields(lines):
             cells = _plain_cells(body, delimiter)
             if cells is None:
                 continue
-            # A row caption types the parties' cells for this row only.
-            # Do this before trimming empty cells for the key/value case.
-            if delimiter == separator and len(cells) == len(columns):
-                first = int(delimiter == "|" and body.lstrip().startswith("|"))
-                caption = STANDALONE.fullmatch(cells[first][0])
-                if columns[first][0] is None and caption:
-                    role = _field_role(caption["label"])
-                    if role == ("SENSITIVE", "BANK_ACCOUNT_RF"):
-                        row_role = role
-                        break
             labels = [value for value, _, _ in cells if value]
             pair = list(cells)
             while pair and not pair[0][0]:
                 pair.pop(0)
             while pair and not pair[-1][0]:
                 pair.pop()
+            if delimiter == separator and len(cells) == len(columns):
+                first = int(delimiter == "|" and body.lstrip().startswith("|"))
+                caption = STANDALONE.fullmatch(cells[first][0])
+                if columns[first][0] is None and caption:
+                    role = _field_role(caption["label"])
+                    # A second explicit pair limits the first caption to its
+                    # own value. Otherwise this can still be a row of parties.
+                    another_pair = any(
+                        value[0] and (_kind(label[0]) or label[0].casefold() in _ORDINARY_COLUMNS)
+                        for label, value in zip(pair[2::2], pair[3::2])
+                    )
+                    if role == ("SENSITIVE", "BANK_ACCOUNT_RF") and not (paired_columns or another_pair):
+                        row_role = role
+                        break
             exact = [kind for label in labels if (kind := _kind(label) or ("BUSINESS" if label.casefold() in _ORDINARY_COLUMNS else None))]
             # Unknown pipe/TSV headings still establish physical cell bounds
             # when the next row has the same native unquoted structure. They
@@ -779,7 +802,10 @@ def _table_fields(lines):
                     (label == '№' or not any(c in ':№@' for c in label))
                     and (not any(c.isdigit() for c in label) or _kind(label) is not None)
                     for label in labels):
-                header = (delimiter, [(_column_kind(value), _field_entity(value)) for value, _, _ in cells])
+                titles = [title.casefold() for title, _, _ in pair]
+                paired = (len(titles) >= 4 and len(titles) % 2 == 0
+                          and titles[0] != titles[1] and titles == titles[:2] * (len(titles) // 2))
+                header = (delimiter, [(_column_kind(value), _field_entity(value)) for value, _, _ in cells], paired)
                 # Wide column headings precede local associations. A two-cell
                 # scalar keeps its established key/value priority below.
                 if len(pair) > 2:
@@ -793,11 +819,12 @@ def _table_fields(lines):
                 for position, (caption, scalar) in enumerate(zip(pair, pair[1:])):
                     label = caption[0]
                     value = scalar[0]
-                    kind, entity = _field_role(label)
+                    declared = STANDALONE.fullmatch(label)
+                    kind, entity = _field_role(declared["label"] if declared else label)
                     caption_kind = cell_roles.get(caption[1], (None, None))[0]
                     value_role = cell_roles.get(scalar[1], (None, None))
                     if (value and kind is not None and _column_kind(value) is None
-                            and not any(c in ":№@" for c in label)
+                            and (declared or not any(c in ":№@" for c in label))
                             and (len(pair) == 2 or ((kind, entity) == ("SENSITIVE", "BANK_ACCOUNT_RF")
                                  and caption_kind in {None, "BOUNDARY"}
                                  and (value_role[0] in {None, "BOUNDARY"} or value_role == (kind, entity))))):
@@ -819,7 +846,7 @@ def _table_fields(lines):
         if line.start() in rows:
             continue
         if header:
-            separator, columns = header
+            separator, columns, paired_columns = header
             rows.add(line.start())
             fields.append(Field("HEADER", line.start(), line.start() + len(body), line.start()))
             continue
@@ -1047,6 +1074,7 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
     # decisions run in their existing owners, on each caller's separate list.
     lines = list(re.finditer(r"[^\n]*(?:\n|$)", text))
     fields, table_rows = _table_fields(lines)
+    nested = []
     for index, cell in enumerate(tuple(fields)):
         if cell.kind == "HEADER":
             continue
@@ -1062,15 +1090,18 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                         and (f.kind != "LOCATION" or _declared_location(view, f))]
             # A wrapped scalar keeps its column type. Independently signed
             # different types or disjoint values establish a compound cell.
+            first_break = view.index("\n")
+            first_caption = min((f.header for f in children), default=0)
+            opening_end = len(view[:first_caption].rstrip())
+            later_caption = first_caption > first_break and opening_end
             if children and (any(f.kind != cell.kind or
                     (f.kind in {"SENSITIVE", "BANK_CONTEXT", "LOCATION"} and f.entity != cell.entity)
-                    for f in children) or min(f.end for f in children) <= max(f.start for f in children)):
+                    for f in children) or min(f.end for f in children) <= max(f.start for f in children)
+                    or cell.entity == "BANK_ACCOUNT_RF" and later_caption):
                 fields[index] = Field("BOUNDARY", cell.start, cell.end, cell.start)
                 # The column can still declare its opening scalar when the
                 # independent captions begin on later logical lines.
-                first_break = view.index("\n")
-                opening_end = len(view[:first_break].rstrip())
-                if cell.kind != "BOUNDARY" and opening_end and all(f.header > first_break for f in children):
+                if cell.kind != "BOUNDARY" and later_caption:
                     fields.append(Field(cell.kind, cell.start, cell.start + opening_end,
                                         cell.start, cell.entity, cell.declared))
             else:
@@ -1079,8 +1110,10 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
             # Reuse the existing numeric grammar for ordinary untyped cells.
             children = [f for f in source_fields(value, morph) if f.kind == "SENSITIVE" or f.entity == "ADDRESS"]
         for f in children:
-            fields.append(Field(f.kind, cell.start + f.start, cell.start + f.end,
+            nested.append(Field(f.kind, cell.start + f.start, cell.start + f.end,
                                 cell.start + f.header, f.entity, f.declared or f.kind == "LOCATION"))
+    fields = [value for field in fields for value in _bank_value_fields(text, field, morph)]
+    fields.extend(nested)
     view, soft_headers = _softwrap_captions(text, lines, table_rows)
     lines = list(re.finditer(r"[^\n]*(?:\n|$)", view))
     sentences = list(sentenize(text))
@@ -1212,6 +1245,7 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                 elif kind == "BANK_CONTEXT":
                     continue
             account = kind == "SENSITIVE" and entity == "BANK_ACCOUNT_RF"
+            account_end = end
             if kind == "SENSITIVE" and entity:
                 # A passport parent can declare comma-separated components.
                 # Their captions stay public. Like other signed RF fields, each
@@ -1255,7 +1289,7 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                     # also consist entirely of OCR lookalikes for zero.
                     company = QUOTED_COMPANY.search(text, start, end)
                     if company and any(c.isdecimal() for c in text[start:company.start()]):
-                        end = company.start()
+                        end = account_end = company.start()
                 if header.re is BANK_ABBREVIATION or not re.search(SEPARATOR, header.group()):
                     # A prose introducer can be followed by an OCR-looking
                     # ordinary word. Only personal accounts own code prefixes;
@@ -1299,6 +1333,8 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                                               (raw[number.end()].isalnum() or raw[number.end()] == "_")):
                             break
                         end = following.start() + number.end()
+                        if account:
+                            account_end = following.start() + len(raw)
                         next_index += 1
                         if raw[number.end():].strip():
                             break
@@ -1377,27 +1413,23 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                             and (_starts_field(text, line.start() + parent.start(), sentences)
                                  or re.fullmatch(CITY, parent.group("label"), re.I))):
                         field_header = line.start() + parent.start()
-                fields.append(Field(kind, start, end, field_header, entity, declared))
-                # Only a comma can extend the caption to another account or phone.
-                # Keep dates and quantities followed by units public.
-                if account or entity == "PHONE_RF":
+                field = Field(kind, start, end, field_header, entity, declared)
+                if account:
+                    fields.extend(_bank_value_fields(text, field, morph, tail_end=account_end))
+                else:
+                    fields.append(field)
+                if entity == "PHONE_RF":
                     while separator := ACCOUNT_SEPARATOR.match(text, end):
-                        if account and "\n" in separator.group() and NUMBERED_PARAGRAPH.match(text, separator.end()):
-                            break
                         limit = text.find("\n", separator.end())
                         limit = len(text) if limit < 0 else limit
-                        item = (_account_item(text, separator.end(), limit, morph=morph)
-                                if account else RAW_NUMBER.match(text, separator.end(), limit))
-                        if not item:
-                            break
-                        if not account and (not any(c.isdecimal() for c in item.group())
+                        item = RAW_NUMBER.match(text, separator.end(), limit)
+                        if not item or (not any(c.isdecimal() for c in item.group())
                                 or _is_calendar_date(item.group())
                                 or not ACCOUNT_BOUNDARY.match(text, item.end())):
                             break
                         fields.append(Field(kind, item.start(), item.end(), separator.start(), entity))
                         end = item.end()
 
-    fields = [value for field in fields for value in _bank_value_fields(text, field, morph)]
     # A label-looking fragment inside an explicitly typed value cannot make
     # that value public. Keep one field owner, including multiline declarations.
     fields.extend(_identifier_fields(text, lines, fields, morph))
