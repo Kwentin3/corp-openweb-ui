@@ -1,5 +1,6 @@
 """HTTP boundary tests with the actual upstream models and recognizers loaded."""
 
+import os
 import unittest
 
 from app import create_app
@@ -8,7 +9,6 @@ from app import create_app
 class AnalyzerApiTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        import os
         cls.client = create_app().test_client()
         cls.headers = {"Authorization": "Bearer " + os.environ["ANONYMIZER_API_TOKEN"]}
 
@@ -161,6 +161,22 @@ class AnalyzerApiTest(unittest.TestCase):
         self.assertEqual(key.status_code, 200)
         self.assertEqual(default.get_json(), [])
         self.assertEqual(key.get_json(), [])
+
+    @unittest.skipUnless(os.getenv("ANONYMIZER_NER_BACKEND") == "spacy", "requires the pinned ruBERT profile")
+    def test_native_rubert_splits_two_signatures_and_keeps_one_tabbed_name(self):
+        texts = ["Котова А.Б. Лебедев В.Г.", "Мороз\tИван Петрович"]
+        expected = [[(0, 11), (12, 24)], [(0, 19)]]
+        for source_kind in ("text", "json_key"):
+            with self.subTest(source_kind=source_kind):
+                response = self.client.post("/analyze", headers=self.headers, json={
+                    "text": texts, "language": "ru", "source_kind": source_kind,
+                })
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(
+                    [[(item["start"], item["end"]) for item in result if item["entity_type"] == "PERSON"]
+                     for result in response.get_json()],
+                    expected,
+                )
 
 
 if __name__ == "__main__":

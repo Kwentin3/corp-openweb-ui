@@ -45,11 +45,13 @@ The opt-in ruBERT/SM source candidate uses
 `ANONYMIZER_SPACY_MODEL=ru_core_news_sm` with `ANONYMIZER_NER_BACKEND=spacy`.
 Alongside the retained Slovnet/Navec assets, stage the exact verified release
 pack in the existing model directory as documented in the service README.
-Startup verifies its immutable manifest and files, then loads ONNX Runtime CPU.
-Retain the prior source and environment selectors for rollback; no startup
-download or new installer is added. Its matching gateway sends structural key origin
-through the existing `/analyze` contract, so both source selections must change
-together. The [service README](../../services/anonymizer/README.md) describes the current package and asset pins. See [#623](https://github.com/Kwentin3/corp-openweb-ui/issues/623) for current validation and remaining acceptance, and the [historical SM candidate report](../../docs/reports/2026-12-05/GOAL623_SM_NATIVE_QUALITY_CANDIDATE.md) for the earlier composition.
+Startup verifies its immutable manifest and files, then loads ONNX Runtime CPU
+for ruBERT. The legacy Slovnet/Navec weights belong to the legacy backend and
+rollback. Retain the prior source,
+environment selectors and verified weights for rollback. Install the matching
+detector before its gateway opts in to public-occurrence ranges over the existing
+`/analyze` path. The [service README](../../services/anonymizer/README.md)
+describes the current package and asset pins. See [#623](https://github.com/Kwentin3/corp-openweb-ui/issues/623) for current validation and remaining acceptance, and the [historical SM candidate report](../../docs/reports/2026-12-05/GOAL623_SM_NATIVE_QUALITY_CANDIDATE.md) for the earlier composition.
 The selected SM838 environment was exercised in the bounded two-worker trial
 below. This documentation does not change deployed environment/source selectors
 or establish complete recognition-quality or user-workflow acceptance.

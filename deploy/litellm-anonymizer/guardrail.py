@@ -23,6 +23,12 @@ from anonymizer_detector import DetectorClient, DetectorInputLimitError
 
 
 _URL = re.compile(r"https?://[^\s<>\"']+")
+_PUBLIC_OCCURRENCES = {
+    "PUBLIC_AMOUNT": "ACC",
+    "PUBLIC_BANK_ACCOUNT_RF": "ACC",
+    "PUBLIC_PHONE_RF": "TEL",
+    "PUBLIC_EMAIL_ADDRESS": "EML",
+}
 
 _DOCX_FORMTEXT_LOCK_COMMAND = {
     "command": "raw-set", "part": "/document",
@@ -975,22 +981,27 @@ class CorporateAnonymizer(CustomGuardrail):
 
     async def detect_many(self, texts, *, ad_hoc_recognizers=(), context=(), source_kind="text"):
         return await self.detector.analyze(texts, ad_hoc_recognizers=ad_hoc_recognizers, context=context,
-                                           source_kind=source_kind)
+                                           source_kind=source_kind, public_occurrences=source_kind == "text")
 
-    def _mask_spans(self, text, spans, state, *, json_type=None):
+    def _mask_spans(self, text, spans, state, *, json_type=None, public_occurrences=None):
         if not isinstance(spans, list):
             raise ValueError("Invalid detector response")
-        accepted = []
+        accepted, declared_public = [], []
         for span in spans:
             start, end = span.get("start"), span.get("end")
             if type(start) is not int or type(end) is not int or not 0 <= start < end <= len(text):
                 raise ValueError("Invalid detector span")
-            if not isinstance(span.get("entity_type"), str):
+            entity = span.get("entity_type")
+            if not isinstance(entity, str):
                 raise ValueError("Invalid detector entity")
             score = span.get("score")
             if type(score) not in (int, float) or not math.isfinite(score) or not 0 <= score <= 1:
                 raise ValueError("Invalid detector score")
-            accepted.append((start, end, span["entity_type"], score))
+            if entity in _PUBLIC_OCCURRENCES:
+                if public_occurrences is not None:
+                    declared_public.append((start, end, _PUBLIC_OCCURRENCES[entity]))
+                continue
+            accepted.append((start, end, entity, score))
         if json_type is not None and accepted:
             # A JSON number is one typed scalar. Any actual sensitive interval
             # protects its whole canonical value, without issuing orphaned
@@ -1012,16 +1023,34 @@ class CorporateAnonymizer(CustomGuardrail):
                 selected[-1] = (selected[-1][0], end, owner[2], owner)
             else:
                 selected.append((start, end, owner[2], owner))
+        edits = []
         for start, end, entity_type, _ in reversed(selected):
             value = text[start:end]
             # Overlap boundaries can isolate punctuation or spacing from a
             # PERSON span. Only a meaningful fragment may become a known name.
             if entity_type in {"PERSON", "PER"} and not any(c.isalnum() for c in value):
                 continue
-            text = text[:start] + state.token(value, entity_type) + text[end:]
+            marker = state.token(value, entity_type)
+            text = text[:start] + marker + text[end:]
+            if declared_public:
+                edits.append((start, end, len(marker) - (end - start)))
+        if declared_public:
+            # Project exact source occurrences into the resulting text. A
+            # private edit always wins any overlap with a public occurrence.
+            # Neither span identity nor ownership is stored in Session.
+            remaining = iter(reversed(edits))
+            current = next(remaining, None)
+            shift = 0
+            for start, end, kind in sorted(declared_public):
+                while current is not None and current[1] <= start:
+                    shift += current[2]
+                    current = next(remaining, None)
+                if current is None or current[0] >= end:
+                    public_occurrences.setdefault((start + shift, end + shift), set()).add(kind)
         return text
 
-    async def _mask_many(self, texts, state, *, protocol=(), contexts=None, source_kinds=None, numeric_types=None):
+    async def _mask_many(self, texts, state, *, protocol=(), contexts=None, source_kinds=None,
+                         numeric_types=None, public_occurrences=None):
         protocol = set(protocol)
         contexts = list(contexts) if contexts is not None else [None] * len(texts)
         if len(contexts) != len(texts):
@@ -1095,7 +1124,7 @@ class CorporateAnonymizer(CustomGuardrail):
             # Validate the actual detector contract even though replacement owns
             # the entire original URI, rather than a decoded substring/offset.
             self._mask_spans(decoded_scan[url], spans, state)
-            if spans:
+            if any(span["entity_type"] not in _PUBLIC_OCCURRENCES for span in spans):
                 protected_urls.add(url)
         for index, start, end, url in url_occurrences:
             # Filename delimiters apply to both raw and percent-encoded URLs.
@@ -1104,16 +1133,23 @@ class CorporateAnonymizer(CustomGuardrail):
                     decoded.split("_"), inventory=state.masking_inventory)):
                 result[index] = [*result[index], {"start": start, "end": end, "entity_type": "URL", "score": 1.0}]
         spans_by_input = dict(zip(unique, result))
-        mask_keys = list(dict.fromkeys(zip(zip(prepared, contexts, source_kinds), numeric_types)))
-        masked = {(item, number): self._mask_spans(item[0], spans_by_input[item], state, json_type=number)
-                  for item, number in mask_keys}
+        mask_keys = list(zip(zip(prepared, contexts, source_kinds), numeric_types))
+        masked, preserved = {}, {}
+        for item, number in dict.fromkeys(mask_keys):
+            occurrences = {} if public_occurrences is not None and item[2] == "text" else None
+            masked[item, number] = self._mask_spans(
+                item[0], spans_by_input[item], state, json_type=number, public_occurrences=occurrences)
+            if occurrences:
+                preserved[item, number] = occurrences
         # Reuse the decoded-URI owner after every batch has issued its tokens.
         # Dynamic string closure below then masks the complete original URI.
         for url in decoded_urls:
             decoded = encoded_urls[url]
             if state.session.mask_known(decoded, inventory=state.masking_inventory) != decoded:
                 state.token(url[0], "URL")
-        return [masked[key] for key in zip(zip(prepared, contexts, source_kinds), numeric_types)]
+        if public_occurrences is not None:
+            public_occurrences.extend(preserved.get(key) for key in mask_keys)
+        return [masked[key] for key in mask_keys]
 
     @staticmethod
     def _strings(container, key, slots, *, schema=False, trusted=False, protocol=False, json_context=False, context=None, schema_roles=None, machine_value=False, text_fields=None, content_json=None, annotation_objects=None, data_keys=False):
@@ -2015,32 +2051,47 @@ class CorporateAnonymizer(CustomGuardrail):
             for container, key, *_ in slots:
                 value = container[key] if isinstance(container, list) else _get(container, key)
                 numeric_types.append("jint" if type(value) is int else "jfloat" if type(value) is float else None)
+            public_occurrences = []
             masked = await self._mask_many(originals, state, protocol=[
                 index for index, slot in enumerate(slots) if slot[3] in ("protocol", "trusted", "replay")],
-                contexts=[slot[4] for slot in slots], source_kinds=[slot[5] for slot in slots], numeric_types=numeric_types)
-            for (container, key, original, protected, context, kind), changed in zip(slots, masked):
+                contexts=[slot[4] for slot in slots], source_kinds=[slot[5] for slot in slots],
+                numeric_types=numeric_types, public_occurrences=public_occurrences)
+            for index, ((container, key, original, protected, context, kind), changed) in enumerate(zip(slots, masked)):
                 if protected in (True, "protocol") and original != changed:
                     if protected == "protocol":
                         raise ContextUnavailable("Подписанная история провайдера содержит исходные данные; требуется точное защищённое состояние, отправка остановлена.")
                     raise ContextUnavailable("Чувствительные данные в машинном ключе/идентификаторе схемы; отправка остановлена.")
                 current = container[key] if isinstance(container, list) else _get(container, key)
+                number_type = numeric_types[index]
+                occurrences = public_occurrences[index] if public_occurrences else None
+                if protected in (False, "replay") and kind == "text" and number_type is not None and changed == original:
+                    # Keep native numeric typing and its detector decision.
+                    # Only the accepted exact account-repeat rule closes a
+                    # previously unknown account seeded in another text slot.
+                    changed = state.session.mask_known(
+                        changed, json_type=number_type, inventory=state.masking_inventory,
+                        public_occurrences=occurrences, kinds=None if occurrences else {"ACC"})
                 if protected in (False, "replay") and kind in ("text", "json_key") and isinstance(current, str):
                     # All detector batches have now issued their request-local markers.
-                    # Actual JSON fields keep the Detector decision for finite numeric text too.
                     field_number = False
                     if context is not None:
-                        for number_type in ("jint", "jfloat"):
+                        for numeric_string_type in ("jint", "jfloat"):
                             try:
-                                state.session._json_number(original, number_type)
+                                state.session._json_number(original, numeric_string_type)
                             except ContextUnavailable:
                                 continue
                             field_number = True
                             break
+                    if field_number and changed == original:
+                        changed = state.session.mask_known(
+                            changed, inventory=state.masking_inventory,
+                            public_occurrences=occurrences, kinds=None if occurrences else {"ACC"})
                     if not field_number:
                         # _mask_many prepared source lookalikes before issuing
                         # these local markers; only this fresh text slot opts in.
                         changed = state.session.mask_known(
-                            changed, local_markers=True, inventory=state.masking_inventory)
+                            changed, local_markers=True, inventory=state.masking_inventory,
+                            public_occurrences=occurrences)
                         # Bind only the emitted URL (or whole-URL token) that
                         # restores to a signed original in this source slot.
                         if (state.scope.get("url_hashes") or getattr(state, "native_results", ())) and "http" in original:

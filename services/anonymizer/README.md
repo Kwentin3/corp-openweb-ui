@@ -17,10 +17,10 @@ do not qualify this source.
 The opt-in primary NLP candidate uses `requirements-rubert-candidate.txt`,
 `ANONYMIZER_NER_BACKEND=spacy`, `ANONYMIZER_SPACY_MODEL=ru_core_news_sm` and
 the local model directory. One Registry uses ruBERT-tiny2 INT8 on ONNX Runtime
-CPU as the sole neural PERSON source for ordinary text, in the existing
-SlovnetRecognizer with native Natasha name grammars. spaCy retains its NLP
-artifacts and organization/location recognition. Slovnet retains location
-and all of its native NoOp behavior for isolated JSON keys. RF/field/address recognizers keep their existing owners. Source-local potential-name
+CPU for PERSON, ORGANIZATION and LOCATION spans, including isolated JSON keys.
+Natasha grammar and the existing RF/field/address recognizers keep their owners.
+spaCy supplies tokens, lemmas and morphology with its parser and NER disabled.
+JSON keys keep their NoOp artifacts and the same registry. Source-local potential-name
 masks use complete actual legal/quoted ORG anchors, exact case/whole words and
 stock literal recognition; they do not resolve participant identity. Only actual
 masked literals enter the existing gateway Session. The default remains Slovnet.
@@ -98,8 +98,13 @@ per result. Offsets count Unicode code points, with an exclusive `end`, against
 the unmodified submitted string. A JavaScript caller must account for UTF-16
 indexing if it slices text itself. Different entity types may overlap. Native
 Presidio removes duplicate/contained detections of the same type. Empty input
-returns `[]`. Only the two shown request fields are accepted. The native batch
-form sends `{"text":["first text","second text"],"language":"ru"}` and returns
+returns `[]`. An authenticated text caller may enable `public_occurrences: true`.
+That response may also contain exact value ranges with reserved types
+`PUBLIC_AMOUNT`, `PUBLIC_PHONE_RF`, `PUBLIC_EMAIL_ADDRESS`, and
+`PUBLIC_BANK_ACCOUNT_RF`. These ranges describe proven source fields for
+known-value handling and are separate from spans to mask. Non-opted callers
+and isolated JSON keys retain sensitive spans only. Reserved types are rejected
+in client-supplied ad-hoc recognizers. The native batch form sends `{"text":["first text","second text"],"language":"ru"}` and returns
 an index-aligned list of result lists. It accepts at most 256 texts and 100,000
 total code points within the same 512 KiB body limit. Empty items keep their
 index. Results are fully materialized and their count is checked before HTTP
@@ -221,11 +226,11 @@ small second candidate; it does not establish a general corpus score.
 The default remains `ANONYMIZER_NER_BACKEND=slovnet`. Setting it explicitly to
 `spacy` selects `create_spacy_analyzer(existing_model_dir, "ru_core_news_sm")`.
 The selected composition requires the local, verified ruBERT-tiny2 INT8 model
-pack. The existing SlovnetRecognizer owns its native CPU PERSON inference and
-Natasha grammar. spaCy supplies the remaining NLP artifacts, ORG/LOC; Slovnet
-continues LOC and the original isolated native NoOp key behavior. RF/contact
-and source-field owners remain in the same Registry. The default legacy
-Slovnet backend remains available. Earlier measurements refer to the
+pack. The existing registry adapts PER/ORG/LOC from one native CPU ruBERT
+pass and still applies the Natasha name grammar. spaCy supplies its token,
+lemma and morphology artifacts. Isolated keys retain NoOp artifacts and the
+same registry. RF/contact and source-field owners stay in that registry.
+The default Slovnet backend remains available for legacy deployment and rollback. Earlier measurements refer to the
 historical compositions in their reports.
 
 The candidate uses the official MIT CPU model
@@ -254,8 +259,9 @@ export ANONYMIZER_NER_BACKEND=spacy
 # Start the same bounded Gunicorn command and use the same API tests/evaluator.
 ```
 
-The model directory must contain the complete named pack alongside the
-existing Slovnet/Navec files, with the upstream LICENSE and NOTICE. The
+The model directory must contain the complete named pack with the upstream
+LICENSE and NOTICE. Retain the Slovnet/Navec weights for the legacy backend
+and rollback. The `spacy` profile loads the ruBERT pack for NER. The
 factory verifies the exact SHA-256 of pack.json
 (`0d710abfa9509ee679141d8fa18e75db44a826ad9d876ed83021687e4253bbf1`)
 and every file named by that immutable manifest before loading the CPU

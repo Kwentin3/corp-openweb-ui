@@ -11,7 +11,21 @@ from presidio_analyzer.nlp_engine import NoOpNlpEngine
 from werkzeug.exceptions import HTTPException
 
 from detector import create_analyzer, create_spacy_analyzer, create_pii_guard_analyzer
-from field_context import known_value_recognizer
+from field_context import PUBLIC_OCCURRENCE_TYPES, known_value_recognizer
+
+
+def _visible_spans(items, public_occurrences):
+    public = [span for span in items if span.entity_type in PUBLIC_OCCURRENCE_TYPES]
+    for span in items:
+        if span.entity_type in PUBLIC_OCCURRENCE_TYPES:
+            if public_occurrences:
+                yield span
+        elif not public_occurrences or not any(
+            match.start <= span.start < span.end <= match.end
+            and span.entity_type in PUBLIC_OCCURRENCE_TYPES[match.entity_type]
+            for match in public
+        ):
+            yield span
 
 
 def create_app():
@@ -56,12 +70,15 @@ def create_app():
     @app.post("/analyze")
     def analyze():
         body = request.get_json()
-        if not isinstance(body, dict) or not {"text", "language"} <= set(body) or set(body) - {"text", "language", "ad_hoc_recognizers", "context", "source_kind"}:
+        if not isinstance(body, dict) or not {"text", "language"} <= set(body) or set(body) - {"text", "language", "ad_hoc_recognizers", "context", "source_kind", "public_occurrences"}:
             return jsonify(error="expected text and language"), 400
         text = body["text"]
         source_kind = body.get("source_kind", "text")
         if source_kind not in ("text", "json_key"):
             return jsonify(error="expected text or json_key source_kind"), 400
+        public_occurrences = body.get("public_occurrences", False)
+        if type(public_occurrences) is not bool or (public_occurrences and source_kind != "text"):
+            return jsonify(error="expected a boolean public_occurrences for text"), 400
         batch = isinstance(text, list)
         texts = text if batch else [text]
         if body["language"] != "ru" or not all(isinstance(item, str) for item in texts):
@@ -83,7 +100,10 @@ def create_app():
             if not isinstance(item, dict) or not {"supported_entity", "deny_list"} <= set(item) or set(item) - {"supported_entity", "supported_language", "deny_list", "name"}:
                 return jsonify(error="expected native literal deny_list recognizer"), 400
             entity, values = item["supported_entity"], item["deny_list"]
-            if not isinstance(entity, str) or not re.fullmatch(r"[A-Z][A-Z_0-9]{0,63}", entity) or item.get("supported_language", "ru") != "ru" or not isinstance(values, list) or not values or not all(isinstance(v, str) and v and not v.isspace() for v in values):
+            if (not isinstance(entity, str) or not re.fullmatch(r"[A-Z][A-Z_0-9]{0,63}", entity)
+                    or entity in PUBLIC_OCCURRENCE_TYPES or item.get("supported_language", "ru") != "ru"
+                    or not isinstance(values, list) or not values
+                    or not all(isinstance(v, str) and v and not v.isspace() for v in values)):
                 return jsonify(error="invalid native literal recognizer"), 400
             known_count += len(values)
             known_chars += sum(map(len, values))
@@ -93,8 +113,8 @@ def create_app():
         # Native batch iteration, fully materialized before HTTP 200. Never
         # stream partial detections; order and count stay bound to input items.
         if source_kind == "json_key" and backend == "spacy":
-            # Only the supplemental spaCy entities are inapplicable to isolated
-            # structure. The same registry still runs Slovnet/FIO/RF/literals.
+            # The same registry still runs entity, field and literal checks.
+            # Isolated keys do not carry the text pipeline or a value exemption.
             results = [analyzer.analyze(text=item, language="ru", ad_hoc_recognizers=known,
                        context=context, nlp_artifacts=key_artifacts.process_text(item, "ru"))
                        for item in texts]
@@ -104,7 +124,7 @@ def create_app():
             raise RuntimeError("incomplete batch analysis")
         output = [[
             {"start": item.start, "end": item.end, "entity_type": item.entity_type, "score": item.score}
-            for item in sorted(items, key=lambda item: (item.start, item.end, item.entity_type))
+            for item in sorted(_visible_spans(items, public_occurrences), key=lambda item: (item.start, item.end, item.entity_type))
         ] for items in results]
         return jsonify(output if batch else output[0])
 

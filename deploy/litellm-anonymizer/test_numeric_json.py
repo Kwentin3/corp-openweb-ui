@@ -66,7 +66,7 @@ class NumericJsonBoundaryTest(unittest.IsolatedAsyncioTestCase):
         for key in original:
             self.assertIs(type(after[key]), type(original[key]))
         wire = next(body for body in self.sent if body.get("context") == ["inn"])
-        self.assertEqual(wire, {"text": ["1234567890"], "language": "ru", "context": ["inn"]})
+        self.assertEqual(wire, {"text": ["1234567890"], "language": "ru", "context": ["inn"], "public_occurrences": True})
 
     async def test_partial_number_is_atomic_without_orphan_partial_markers(self):
         self.sensitive(1234567890, ["inn"], start=2, end=8)
@@ -140,6 +140,26 @@ class NumericJsonBoundaryTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(hidden["optional"])
         self.assertEqual(await self.restore(text), value)
         self.assertEqual(len(self.sent), 6)  # Existing contexts, no closure NER call.
+
+    async def test_late_account_repeat_keeps_only_typed_amount_open(self):
+        number = 60000
+        for context, entity in (("Л/с", "BANK_ACCOUNT_RF"), ("Сумма", "PUBLIC_AMOUNT"),
+                                ("Сумма к оплате", "PUBLIC_AMOUNT")):
+            self.detected[(str(number), (context,))] = [
+                {"start": 0, "end": 5, "entity_type": entity, "score": 1.0}]
+        value = {"Сумма": number, "Сумма к оплате": str(number), "Другой реквизит": number,
+                 "Повтор": str(number), "Л/с": number}
+        _, text = await self.mask(value)
+        hidden = json.loads(text)
+        marker = hidden["Л/с"]
+        self.assertEqual(MARKER.fullmatch(marker)["kind"], "ACC")
+        self.assertEqual(MARKER.fullmatch(marker)["json_type"], "jint")
+        self.assertEqual(hidden["Другой реквизит"], marker)
+        self.assertEqual(hidden["Повтор"], marker[:-len("|jint]]")] + "]]")
+        self.assertEqual(hidden["Сумма"], number)
+        self.assertIs(type(hidden["Сумма"]), int)
+        self.assertEqual(hidden["Сумма к оплате"], str(number))
+        self.assertEqual(await self.restore(text), value)
 
     async def test_same_pass_closes_percent_encoded_uri_through_existing_url_owner(self):
         from urllib.parse import quote

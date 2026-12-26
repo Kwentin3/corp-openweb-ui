@@ -163,8 +163,9 @@ class Session:
             return [{"supported_entity": kind, "supported_language": "ru", "deny_list": sorted(values)}
                     for kind, values in sorted(grouped.items())]
 
-    def mask_known(self, text, *, json_type=None, local_markers=False, legacy_protocol_key=False, inventory=None):
-        """Close exact known values without treating output markers as source literals."""
+    def mask_known(self, text, *, json_type=None, local_markers=False, legacy_protocol_key=False,
+                   inventory=None, public_occurrences=None, kinds=None):
+        """Close exact known values, honoring proven public occurrences in this text only."""
         with self._lock:
             candidates = {}
             for marker, value in self._inventory_values(inventory):
@@ -174,11 +175,17 @@ class Session:
                     if parsed is not None and parsed["json_type"]:
                         marker = "[[" + parsed["kind"] + ":" + parsed["size"] + ":" + parsed["proof"] + "]]"
                     candidates.setdefault(value, set()).add(marker)
+            all_candidates = candidates
+            if kinds is not None:
+                candidates = {
+                    value: selected for value, markers in all_candidates.items()
+                    if (selected := {marker for marker in markers if MARKER.fullmatch(marker)["kind"] in kinds})
+                }
             if not candidates:
                 return text
-            if legacy_protocol_key:
-                # Only an unverified raw machine key retains the full historic
-                # inverse check; it cannot establish a new data literal mask.
+            if legacy_protocol_key or kinds is not None:
+                # A restricted exact-match vocabulary is local to this call.
+                # An unverified machine key retains its full historic inverse check.
                 pattern = _known_literal_pattern(candidates)
             else:
                 selected = None if inventory is None else frozenset(inventory)
@@ -208,12 +215,45 @@ class Session:
                 if len(markers) != 1:
                     raise ContextUnavailable("Исходная форма соответствует нескольким меткам; точное состояние вызова должно быть восстановлено из источника.")
                 return next(iter(markers))
+            incompatible_spans = {}
+
+            def public_match(match, offset):
+                if not public_occurrences:
+                    return False
+                left, right = offset + match.start(), offset + match.end()
+                allowed = next((allowed for (a, b), allowed in public_occurrences.items()
+                                if a <= left < right <= b), ())
+                if not allowed or any(MARKER.fullmatch(m)["kind"] not in allowed for m in all_candidates[match.group()]):
+                    return False
+                # Longest-first substitution would consume a shorter or
+                # crossing differently typed literal inside a public match.
+                # Check those exact literals independently before exempting it.
+                key = frozenset(allowed)
+                if key not in incompatible_spans:
+                    values = [value for value, markers in all_candidates.items()
+                              if any(MARKER.fullmatch(m)["kind"] not in key for m in markers)]
+                    if values:
+                        raw = MARKER.sub(lambda marker: " " * len(marker.group()), text)
+                        pattern = re.compile("(?=(" + _known_literal_pattern(values).pattern + "))")
+                        incompatible_spans[key] = [other.span(1) for other in pattern.finditer(raw)]
+                    else:
+                        incompatible_spans[key] = []
+                conflicts = [(a, b) for a, b in incompatible_spans[key] if a < right and left < b]
+                if any(a < left or right < b for a, b in conflicts):
+                    raise ContextUnavailable("Частное значение пересекает открытую границу поля; отправка остановлена.")
+                return not conflicts
+
             # The caller's actual numeric JSON slot owns this type. A known
             # match protects the whole scalar before issuing partial markers.
             if json_type is not None:
-                match = pattern.search(text)
-                return text if match is None else self.token(text, MARKER.fullmatch(canonical(match))["kind"], json_type=json_type)
+                for match in pattern.finditer(text):
+                    if not public_match(match, 0):
+                        return self.token(text, MARKER.fullmatch(canonical(match))["kind"], json_type=json_type)
+                return text
+
             def replace(match):
+                if public_match(match, start):
+                    return match.group()
                 marker = canonical(match)
                 return marker if marker in self.values else self.token(match.group(), MARKER.fullmatch(marker)["kind"])
             # A short known value can occur inside a marker's kind/hash. Raw

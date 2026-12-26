@@ -9,7 +9,8 @@ from presidio_ru_recognizers import inn10
 from presidio_ru_recognizers.checksums import ogrn
 
 from detector import create_registry
-from field_context import SignedFieldRecognizer, SourceFieldContextEnhancer, source_fields
+from field_context import (PUBLIC_OCCURRENCE_TYPES, SignedFieldRecognizer, SourceFieldContextEnhancer,
+                           known_value_recognizer, source_fields)
 
 
 class SourceFieldTest(unittest.TestCase):
@@ -22,7 +23,205 @@ class SourceFieldTest(unittest.TestCase):
         )
 
     def analyze(self, text):
-        return self.analyzer.analyze(text, "ru")
+        return [r for r in self.analyzer.analyze(text, "ru") if r.entity_type not in PUBLIC_OCCURRENCE_TYPES]
+
+    def public_occurrences(self, text, *, known=(), context=None):
+        return [(r.entity_type, text[r.start:r.end]) for r in self.analyzer.analyze(
+            text, "ru", ad_hoc_recognizers=list(known), context=context) if r.entity_type in PUBLIC_OCCURRENCE_TYPES]
+
+    def test_corporate_requisites_emit_exact_directives_and_keep_legacy_private_spans(self):
+        phone = "+7 (900) 000-12-34"
+        email = "office@example.org"
+        account = "40702810000000001184"
+        text = (f'ООО «Проверочная мастерская»\nТелефон: {phone}\n'
+                f'Эл. почта: {email}\nР/с: {account}')
+        self.assertCountEqual(self.public_occurrences(text), [
+            ("PUBLIC_PHONE_RF", phone), ("PUBLIC_EMAIL_ADDRESS", email),
+            ("PUBLIC_BANK_ACCOUNT_RF", account),
+        ])
+        for kind, value in (("PHONE_RF", phone), ("EMAIL_ADDRESS", email), ("BANK_ACCOUNT_RF", account)):
+            self.assert_span(text, kind, value)
+
+    def test_declared_company_keeps_same_row_requisites_after_periods(self):
+        phone, personal = "+7 (900) 000-12-34", "+7 (900) 000-12-35"
+        email, account = "office@example.org", "40702810000000001184"
+        text = (f'Поставщик: ООО «Проверочная мастерская». Телефон: {phone}. '
+                f'Эл. почта: {email}. Р/с: {account}.\n'
+                f'Покупатель: ИП Петров Иван. Телефон частного лица: {personal}')
+        self.assertCountEqual(self.public_occurrences(text), [
+            ("PUBLIC_PHONE_RF", phone), ("PUBLIC_EMAIL_ADDRESS", email),
+            ("PUBLIC_BANK_ACCOUNT_RF", account),
+        ])
+        self.assert_covered(text, "PHONE_RF", personal)
+        free_text = (f'Поставщик: ООО «Проверочная мастерская». Позвоните. Телефон: {personal}')
+        self.assertEqual(self.public_occurrences(free_text), [])
+
+    def test_contacts_do_not_inherit_owner_across_personal_and_narrative_fields(self):
+        company = 'ООО «Проверочная мастерская»'
+        phone = "+7 (900) 000-12-34"
+        email = "private@example.org"
+        account = "40817810000000002296"
+        for intervening in ("Личный телефон: " + phone,
+                            "Телефон сотрудника: " + phone,
+                            "Новый абзац описывает другие условия."):
+            with self.subTest(intervening=intervening):
+                text = (f'{company}\n{intervening}\nЭл. почта: {email}\nР/с: {account}')
+                self.assertEqual(self.public_occurrences(text), [])
+                self.assert_span(text, "EMAIL_ADDRESS", email)
+                self.assert_span(text, "BANK_ACCOUNT_RF", account)
+
+    def test_company_name_in_prose_does_not_open_unqualified_requisites(self):
+        phone = "+7 (900) 000-12-34"
+        for title in ('ООО «Проверочная мастерская» сообщило об изменении.',
+                      'ООО «Проверочная мастерская» представляет Иван Иванов.',
+                      'ООО «Проверочная мастерская»\nКонтактное лицо: Иван Иванов'):
+            with self.subTest(title=title):
+                text = f"{title}\nТелефон: {phone}"
+                self.assertEqual(self.public_occurrences(text), [])
+                self.assert_span(text, "PHONE_RF", phone)
+
+    def test_explicit_corporate_and_personal_phones_keep_individual_ownership_in_same_block(self):
+        corporate = "+7 (900) 000-12-34"
+        personal = "+7 (900) 000-12-35"
+        text = ('Реквизиты юридического лица:\n'
+                f'Корпоративный телефон: {corporate}\nЛичный телефон: {personal}')
+        self.assertEqual(self.public_occurrences(text), [("PUBLIC_PHONE_RF", corporate)])
+        self.assert_span(text, "PHONE_RF", personal)
+
+    def test_correspondent_account_uses_named_bank_without_reassigning_ip_account(self):
+        personal = "40817810000000002296"
+        bank = "30101810000000001184"
+        text = (f'ИП Петров Иван Сергеевич\nБанк: ПАО «Проверочный банк»\n'
+                f'БИК: 044525225\nК/с: {bank}\nР/с: {personal}')
+        self.assertEqual(self.public_occurrences(text), [("PUBLIC_BANK_ACCOUNT_RF", bank)])
+        self.assert_span(text, "BANK_ACCOUNT_RF", personal)
+
+    def test_private_and_negated_qualified_contacts_veto_company_authority(self):
+        phone = "+7 (900) 000-12-35"
+        company = 'ООО «Проверочная мастерская»'
+        for row in (f"Телефон частного лица: {phone}", f"Телефон не корпоративный: {phone}",
+                    f"Телефон работника: {phone}", f"Телефон: {phone} (сотрудника)"):
+            with self.subTest(row=row):
+                text = f"{company}\n{row}"
+                self.assertEqual(self.public_occurrences(text), [])
+                self.assert_covered(text, "PHONE_RF", phone)
+
+    def test_prose_and_new_parties_cannot_inherit_named_bank_or_company_authority(self):
+        number = "30101810000000001184"
+        personal = "40817810000000002296"
+        named_bank = 'Банк: ПАО «Проверочный банк»'
+        company = 'ООО «Проверочная мастерская»'
+        for text, phone_or_account in (
+                (f'{company}\nООО «Другой оператор» перечислил деньги в банк.\nК/с: {number}', number),
+                (f'{named_bank}\nПоставщик: ИП Иванов Иван; К/с: {number}', number),
+                (f'{named_bank}\nК/с: {personal}', personal),
+                (f'{company}\nК/с: {number}', number),
+                (f'{company}\nЛ/с: {personal}', personal)):
+            with self.subTest(text=text):
+                self.assertEqual(self.public_occurrences(text), [])
+                self.assert_span(text, "BANK_ACCOUNT_RF", phone_or_account)
+
+    def test_correspondent_account_requires_exact_adjacent_matching_bank_codes(self):
+        account = "30101810000000001225"
+        for text in (f"К/с: {account}; БИК: 044525225", f"БИК: 044525225\nК/с: {account}"):
+            self.assertEqual(self.public_occurrences(text), [("PUBLIC_BANK_ACCOUNT_RF", account)])
+        for text in (f"К/с: {account}; БИК: 044525224",
+                     f"БИК: 044525225\n\nК/с: {account}",
+                     f"К/с: {account}\nПоставщик: ИП Иванов Иван\nБИК: 044525225",
+                     "К/с: 40817810000000001225; БИК: 044525225"):
+            self.assertEqual(self.public_occurrences(text), [])
+
+    def test_exact_decoded_amount_accepts_only_signed_russian_field_and_finite_value(self):
+        number = "60000"
+        known = known_value_recognizer("ACC", [number], name="KnownSession0")
+        for caption in ("Сумма", "сумма к оплате"):
+            self.assertEqual(self.public_occurrences(number, known=[known], context=[caption]),
+                             [("PUBLIC_AMOUNT", number)])
+        for caption in ("amount", "Размер платежа", "Л/с"):
+            self.assertEqual(self.public_occurrences(number, known=[known], context=[caption]), [])
+        for text in ("NaN", "Infinity", "1e9999", "60000 номер"):
+            self.assertEqual(self.public_occurrences(text, context=["Сумма"]), [])
+        self.assertEqual(self.public_occurrences("-1.5e+3", context=["Сумма"]), [("PUBLIC_AMOUNT", "-1.5e+3")])
+
+    def test_signed_amount_directive_covers_only_the_separate_amount_occurrence(self):
+        amount = "60000"
+        text = f"Л/с {amount}; Сумма {amount} руб.; повтор {amount}"
+        known = known_value_recognizer("ACC", [amount], name="KnownSession0")
+        results = self.analyzer.analyze(text, "ru", ad_hoc_recognizers=[known])
+        starts = [r.start for r in results if r.entity_type == "PUBLIC_AMOUNT"]
+        self.assertEqual(starts, [text.index(amount, text.index("Сумма"))])
+        self.assertEqual([r.start for r in sorted(results, key=lambda r: r.start) if r.entity_type == "ACC"],
+                         [m.start() for m in re.finditer(amount, text)])
+
+    def test_amount_directive_does_not_win_over_an_independent_private_span(self):
+        text = "Сумма 60000 руб."
+        start = text.index("60000")
+        private = RecognizerResult("PASSPORT_RF", start, start + 5, 0.8)
+        result = SourceFieldContextEnhancer().enhance_using_context(text, [private], None, [])
+        self.assertEqual(result, [private])
+
+    def test_signed_wrapper_preserves_two_confirmed_signatures_and_private_residual(self):
+        first, second = "Котова А.Б.", "Лебедев В.Г."
+        for tail in ("", " Неуточнённый"):
+            with self.subTest(tail=tail):
+                text = f"Представитель: {first} {second}{tail}"
+                native = [RecognizerResult(
+                    "PERSON", text.index(value), text.index(value) + len(value), 0.9,
+                    recognition_metadata={RecognizerResult.RECOGNIZER_NAME_KEY: "SlovnetRecognizer"},
+                ) for value in (first, second)]
+                signed = SignedFieldRecognizer().analyze(text, ["PERSON"])
+                self.assertEqual(len(signed), 1)
+                signed[0].recognition_metadata = {
+                    RecognizerResult.RECOGNIZER_NAME_KEY: "SignedFieldRecognizer",
+                }
+                enhancer = SourceFieldContextEnhancer()
+                results = enhancer.enhance_using_context(text, [*signed, *native], None, [])
+                self.assertCountEqual([text[r.start:r.end] for r in results if r.entity_type == "PERSON"],
+                                      [first, second] + ([tail.strip()] if tail else []))
+                results = enhancer.enhance_using_context(text, [*signed, native[0]], None, [])
+                self.assertIn(f"{first} {second}{tail}".rstrip("."), [text[r.start:r.end] for r in results])
+
+    def test_passport_form_table_binds_series_number_but_not_date_cell(self):
+        for number in ("12№1234567", "12 34№123456"):
+            with self.subTest(number=number):
+                text = ("Наименование документа, удостоверяющего личность\tПаспорт гражданина РФ\n"
+                        f"Серия, номер\t{number}\tДата выдачи\t15.01.2020")
+                self.assert_span(text, "PASSPORT_RF", number)
+                self.assert_visible(text, "15.01.2020")
+        ordinary = "Наименование документа\tДоговор\nСерия, номер\t12 34№123456\tДата выдачи\t15.01.2020"
+        self.assertFalse(any(f.entity == "PASSPORT_RF" for f in source_fields(ordinary)))
+
+    def test_explicit_residence_form_qualifier_keeps_field_before_delivery(self):
+        personal = "г. Тверь, ул. Садовая, д. 10, кв. 7"
+        public = "г. Тверь, ул. Промышленная, д. 3"
+        text = (f"Адрес места жительства на территории Российской Федерации\n{personal}\n"
+                f"Место поставки: {public}")
+        self.assert_covered(text, "ADDRESS", personal)
+        self.assert_visible(text, public)
+
+    def test_signed_residence_form_binds_only_filled_rows_and_inline_value(self):
+        first = "Учебный город, 48, Садовая, 3, подъезд"
+        second = "Учебный край, 13, Восточная, 2"
+        direct = "Образцовый край, г. Учебный"
+        text = ("Адрес места жительства на территории Учебной области\n"
+                f"{first}\n{second}\n(указывается на отдельной строке при наличии)\n"
+                f"Адрес места жительства {direct}\nМесто поставки: склад")
+        for value in (first, second, direct):
+            self.assert_covered(text, "ADDRESS", value)
+        self.assert_visible(text, "указывается")
+        self.assert_visible(text, "склад")
+        unrelated = text.replace("адрес", "место").replace("Адрес", "Место")
+        self.assertFalse(any(f.entity == "ADDRESS" for f in source_fields(unrelated)))
+
+    def test_full_snils_caption_and_post_value_account_caption_supply_real_fields(self):
+        snils = "123-456-789 01"
+        declared = f"Страховой номер индивидуального лицевого счета {snils} (при наличии),"
+        self.assert_span(declared, "SNILS", snils)
+        account = "123450000067890"
+        self.assert_span(f"на счет {account}\n(указывается номер счета получателя пенсии)", "BANK_ACCOUNT_RF", account)
+        self.assertFalse(any(f.kind == "SENSITIVE" and f.entity == "BANK_ACCOUNT_RF"
+                             for f in source_fields(f"на счет {account}")))
+        self.assert_visible(f"на счет {account}", account)
 
     def assert_span(self, text, entity, value):
         self.assertTrue(any(r.entity_type == entity and text[r.start:r.end] == value for r in self.analyze(text)), (entity, value))
@@ -92,11 +291,13 @@ class SourceFieldTest(unittest.TestCase):
         from pathlib import Path
 
         source = Path(__file__).resolve().parents[2] / "deploy/litellm-anonymizer/guardrail.py"
-        tree = ast.parse(source.read_text())
+        tree = ast.parse(source.read_text(encoding="utf-8"))
         owner = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "CorporateAnonymizer")
         method = next(node for node in owner.body if isinstance(node, ast.FunctionDef) and node.name == "_mask_spans")
+        contract = next(node for node in tree.body if isinstance(node, ast.Assign)
+                        and any(isinstance(target, ast.Name) and target.id == "_PUBLIC_OCCURRENCES" for target in node.targets))
         namespace = {"math": math}
-        exec(compile(ast.Module(body=[method], type_ignores=[]), str(source), "exec"), namespace)
+        exec(compile(ast.Module(body=[contract, method], type_ignores=[]), str(source), "exec"), namespace)
         session = session if session is not None else self.actual_session()
         spans = [dict(start=r.start, end=r.end, entity_type=r.entity_type, score=r.score) for r in results]
         masked = namespace["_mask_spans"](None, text, spans, session)
@@ -3814,16 +4015,18 @@ class NativeRubertBoundaryTest(unittest.TestCase):
                 token.morph = {"VerbForm": ["Fin"]} if pos == "VERB" else {}
                 return token
 
-        # Only substitute the externally loaded neural models; execute the
-        # actual Natasha/Yargy grammar and the existing PERSON owner.
-        def person_provider(text):
-            return [(0, len(text), .99)] if text == "Напиши Ивану Петрову" else []
+        # Use the actual Natasha/Yargy grammar with fixed native model spans.
+        def rubert_provider(text):
+            if text == "Напиши Ивану Петрову":
+                return [("PER", 0, len(text), .99)]
+            if text == "Петров":
+                return [("PER", 0, 6, .99)]
+            return []
 
-        with patch("detector.NER.load"), patch("detector.Navec.load"):
-            recognizer = SlovnetRecognizer(Path("unused-models"),
-                                          primary_entities=["ORGANIZATION"],
-                                          person_provider=person_provider)
-        recognizer.ner.return_value = SimpleNamespace(spans=[])
+        with patch("detector.NER.load") as slovnet, patch("detector.Navec.load") as navec:
+            recognizer = SlovnetRecognizer(Path("unused-models"), rubert_provider=rubert_provider)
+        slovnet.assert_not_called()
+        navec.assert_not_called()
         for text in ("напиши ивану петрову", "Напиши Ивану Петрову"):
             with self.subTest(text=text):
                 artifacts = SimpleNamespace(tokens=[Token(text[:6], 0, "VERB"),
@@ -3843,19 +4046,14 @@ class NativeRubertBoundaryTest(unittest.TestCase):
             self.assertTrue(list(recognizer.pair_names(text)))
             tokens = [Token(first, 0, roles[0]), Token(last, len(first) + 1, roles[1])]
             self.assertEqual(recognizer.analyze(text, ["PERSON"], SimpleNamespace(tokens=tokens)), [])
-        recognizer.ner.return_value = SimpleNamespace(spans=[
-            SimpleNamespace(type="PER", start=0, stop=6)
-        ])
         key = recognizer.analyze("Петров", ["PERSON"], SimpleNamespace(tokens=[]))
-        self.assertEqual({(r.start, r.end) for r in key}, {(0, 6)})
+        self.assertEqual([(r.start, r.end, r.score) for r in key], [(0, 6, .99)])
 
     def test_native_name_completion_preserves_hyphenated_line_offsets(self):
         from pathlib import Path
-        from unittest.mock import patch
         from detector import SlovnetRecognizer
 
-        with patch("detector.NER.load"), patch("detector.Navec.load"):
-            recognizer = SlovnetRecognizer(Path("unused-models"), person_provider=lambda text: [])
+        recognizer = SlovnetRecognizer(Path("unused-models"), rubert_provider=lambda text: [])
         for name in ("Иванов Иван Ивано-\nвич", "Петров Петр Пет-\r\n  рович"):
             text = "Директор " + name + ", подпись"
             prefix = RecognizerResult("PERSON", text.index(name), text.index("-"), .99)
@@ -3867,11 +4065,9 @@ class NativeRubertBoundaryTest(unittest.TestCase):
 
     def test_native_initial_completion_requires_a_confirmed_prefix(self):
         from pathlib import Path
-        from unittest.mock import patch
         from detector import SlovnetRecognizer
 
-        with patch("detector.NER.load"), patch("detector.Navec.load"):
-            recognizer = SlovnetRecognizer(Path("unused-models"), person_provider=lambda text: [])
+        recognizer = SlovnetRecognizer(Path("unused-models"), rubert_provider=lambda text: [])
         text = "Петров А.Б"
         prefix = RecognizerResult("PERSON", 0, len(text) - 1, .99)
         # This is a stock surname and first initial, plus a second native

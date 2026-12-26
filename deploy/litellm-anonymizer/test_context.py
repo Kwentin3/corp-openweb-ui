@@ -80,6 +80,49 @@ def test_issued_numeric_occurrence_retains_base_and_only_whole_json_value_gets_t
     assert session.restore(session.prepare(typed), json_value=True) == typed
 
 
+def test_public_occurrence_leaves_only_the_confirmed_kind_and_source_range_open():
+    session = Session(SECRET, "actor", "root")
+    digits, phone = "60000", "+7 999 555-44-33"
+    amount = f"{digits},00"
+    account_marker = session.token(digits, "ACC")
+    phone_marker = session.token(phone, "TEL")
+    text = f"Сумма: {amount}; Л/с: {digits}; Телефон ООО: {phone}; Телефон ИП: {phone}"
+    amount_start, phone_start = text.index(amount), text.index(phone)
+    fields = {(amount_start, amount_start + len(amount)): {"ACC"},
+              (phone_start, phone_start + len(phone)): {"TEL"}}
+    masked = session.mask_known(text, public_occurrences=fields)
+    assert masked == (f"Сумма: {amount}; Л/с: {account_marker}; "
+                      f"Телефон ООО: {phone}; Телефон ИП: {phone_marker}")
+    assert session.restore(masked) == text
+
+    # A public amount cannot exempt the same spelling as another private type.
+    new_owner = Session(SECRET, "actor", "other")
+    person_digits = new_owner.token(digits, "INN")
+    assert new_owner.mask_known("Сумма: " + amount,
+                                public_occurrences={(7, 7 + len(amount)): {"ACC"}}) == "Сумма: " + person_digits + ",00"
+
+
+@pytest.mark.parametrize("private", ["123", "123 руб", "150 123"], ids=["nested", "crossing", "equal"])
+def test_public_occurrence_cannot_exempt_an_overlapping_private_literal(private):
+    session = Session(SECRET, "actor", "root")
+    account = "150 123"
+    session.token(account, "ACC")
+    session.token(private, "PAS")
+    text = "Сумма: " + account + " руб."
+    occurrences = {(7, 7 + len(account)): {"ACC"}}
+    if private == account:
+        with pytest.raises(ContextUnavailable):
+            session.mask_known(text, public_occurrences=occurrences)
+    if private == "123 руб":
+        with pytest.raises(ContextUnavailable, match="пересекает"):
+            session.mask_known(text, public_occurrences=occurrences, local_markers=True)
+        return
+    masked = session.mask_known(text, public_occurrences=occurrences, local_markers=True)
+    assert MARKER.search(masked)
+    assert "123" not in MARKER.sub("", masked)
+    assert session.restore(masked) == text
+
+
 def test_numeric_variants_require_exact_issuance_and_do_not_authorize_other_types():
     session = Session(SECRET, "actor", "root")
     base = session.token("1234567890", "INN_RU")

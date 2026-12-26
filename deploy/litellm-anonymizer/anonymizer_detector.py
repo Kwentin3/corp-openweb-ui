@@ -43,7 +43,7 @@ class DetectorClient:
             headers={"Authorization": "Bearer " + token},
         )
 
-    async def analyze(self, texts, *, ad_hoc_recognizers=(), context=(), source_kind="text"):
+    async def analyze(self, texts, *, ad_hoc_recognizers=(), context=(), source_kind="text", public_occurrences=False):
         """Native batch; origin belongs to the caller's structural projection."""
         output = []
         batch = []
@@ -63,6 +63,8 @@ class DetectorClient:
                 data["context"] = context
             if source_kind != "text":
                 data["source_kind"] = source_kind
+            elif public_occurrences:
+                data["public_occurrences"] = True
             return data
 
         def limit_violation(items, candidates):

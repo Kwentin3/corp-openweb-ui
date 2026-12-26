@@ -196,6 +196,12 @@ receipt/EOF/SQL/cleanup-гарантии поверх native0.14 обработ�
 ещё не приняты. Старые0.12.2 packages и отдельный manual file-limit workflow
 сохранены для прежней квалификации и отката; Active CI отдельно выбирает0.14.
 
+[Goal #654](https://github.com/Kwentin3/corp-openweb-ui/issues/654) меняет
+разметку на существующей границе Detector → Gateway. Семь пакетов ядра и
+их условия снятия сохраняются. Откат Detector/Gateway описан в
+[операторском runbook](../ops/UPDATE_ROLLBACK_RUNBOOK.md#защищённый-маршрут-через-gateway-и-detector).
+Обновление OpenWebUI и выпуск анонимизации согласуются отдельно.
+
 ## Существующие OpenWebUI 0.12.2 overlays
 
 10.12.2026 пользователь разрешил точный backport upstream

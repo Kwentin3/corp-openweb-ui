@@ -29,6 +29,8 @@ def test_saved_branch_masks_only_its_own_known_literals(monkeypatch, api):
         get_instance_fn("provenance.anonymizer_opaque_bindings", config_file_path=config), raising=False)
     number = "123456789"
     account, order = f"Л/с: {number}", f"Номер заказа: {number}"
+    amount = f"{number},00"
+    mixed = f"Иван Петров. Сумма: {amount} руб. Повтор: {number}."
     field, call_type = ("messages", "acompletion") if api == "chat" else ("input", "aresponses")
 
     class AccountDetector(FixedDetector):
@@ -39,6 +41,13 @@ def test_saved_branch_masks_only_its_own_known_literals(monkeypatch, api):
                     start = text.index(account) + len(account) - len(number)
                     spans.append({"start": start, "end": start + len(number),
                                   "entity_type": "BANK_ACCOUNT_RF", "score": 1.0})
+                if amount in text:
+                    start = text.index(amount)
+                    stop = start + len(amount)
+                    # Fixed wire response mirrors the opted-in detector projection.
+                    spans[:] = [span for span in spans if not (
+                        span["entity_type"] == "ACC" and start <= span["start"] < span["end"] <= stop)]
+                    spans.append({"start": start, "end": stop, "entity_type": "PUBLIC_AMOUNT", "score": 1.0})
             return results
 
     async def send(guard, turn, originals, previous=None):
@@ -88,6 +97,14 @@ def test_saved_branch_masks_only_its_own_known_literals(monkeypatch, api):
         # The signed active inventory preserves that repeat after a cold start.
         resumed, _ = await send(cold, "resumed", active_texts, confirmed)
         assert resumed == protected
+
+        # A freshly issued PERSON marker shifts the amount's provider offsets.
+        # Only the typed amount stays open, even if its digits are a known ACC.
+        for label, guard, snapshot in (("late", warm, active), ("cold", cold, confirmed)):
+            texts, _ = await send(guard, "amount-" + label, [mixed, account], snapshot)
+            assert texts[0].endswith(f"Сумма: {amount} руб. Повтор: {marker}.")
+            assert MARKER.match(texts[0])["kind"] == "PER"
+            assert texts[1] == account.replace(number, marker)
 
     asyncio.run(run())
 

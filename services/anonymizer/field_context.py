@@ -9,6 +9,7 @@ from copy import copy
 from dataclasses import dataclass
 from datetime import datetime
 import csv
+import math
 import re
 import unicodedata
 import regex
@@ -22,6 +23,8 @@ from presidio_analyzer.predefined_recognizers import EmailRecognizer, PhoneRecog
 from presidio_ru_recognizers import InnRecognizer, OgrnRecognizer, OgrnipRecognizer, inn10
 from presidio_ru_recognizers.checksums import ogrn, ogrnip
 
+from rubert_person import split_signatures
+
 
 ORG = r"(?:организация|компания|поставщик|покупатель|заказчик|банк|клиент|подрядчик|исполнитель|продавец|плательщик|отправитель|получатель|перевозчик)(?:[ \t]+(?:покупателя|поставщика|получателя|отправителя))?"
 FULL_NAME_LABEL = r"(?:фио|ф\.[ \t]*и\.[ \t]*о\.)"
@@ -32,9 +35,17 @@ RESIDENCE_LABEL = (
     rf"(?:[ \t]+{PERSONAL_ADDRESS_OWNER})?(?:[ \t]*\((?:регистрации|при[ \t]+несовпадении|если[ \t]+отличается)\))?"
     r"(?:[ \t]+или[ \t]+места[ \t]+пребывания)?"
     rf"|адрес[ \t]+регистрации[ \t]+(?:{PERSONAL_ADDRESS_OWNER}|по[ \t]+месту[ \t]+жительства))"
+    r"(?:[ \t]+(?:на[ \t]+территории|за[ \t]+пределами[ \t]+территории)[ \t]+Российской[ \t]+Федерации)?"
     r"(?:[ \t]*,[ \t]*(?:почтовый[ \t]+)?индекс)?"
 )
 RESIDENCE_SLOT = rf"(?:проживает[ \t]+по[ \t]+адресу|{RESIDENCE_LABEL}(?=[ \t]+\())"
+RESIDENCE_FORM_LABEL = r"адрес[ \t]+места[ \t]+жительства"
+RESIDENCE_FORM_INLINE = re.compile(
+    rf"(?i)^[ \t]*(?P<label>{RESIDENCE_FORM_LABEL})[ \t]+(?=[^:\r\n;,]+,)")
+RESIDENCE_FORM_REGION = re.compile(
+    rf"(?i)^[ \t]*{RESIDENCE_FORM_LABEL}[ \t]+на[ \t]+территории"
+    r"(?:[ \t]+[а-яё-]+){1,4}[ \t]*$")
+RESIDENCE_FORM_NOTE = re.compile(r"(?i)^[ \t]*\([ \t]*указывается\b[^()\r\n]*\)[ \t]*$")
 REGISTRATION_LABEL = r"адрес[ \t]+регистрации"
 REGISTRATION_SLOT = r"зарегистрирован(?:а)?[ \t]+по[ \t]+адресу"
 ADDRESS = rf"(?:{RESIDENCE_LABEL}|(?:(?:почтовый|юридический|фактический|новый|старый)\s+)?адрес(?:[ \t]+[а-яё]+){{0,6}}|место[ \t]+разгрузки)"
@@ -43,6 +54,15 @@ BUSINESS = rf"(?:(?:номер|код)\s+(?:заказа|партии|детал
 # An ambiguous account/invoice heading supplies context only: it must never
 # declare an arbitrary short or OCR value to be a bank account by itself.
 BANK_CONTEXT = r"сч[её]т"
+AMOUNT = r"(?:сумма(?:[ \t]+к[ \t]+оплате)?|итого[ \t]+к[ \t]+оплате)(?:,[ \t]*руб\.?)?"
+AMOUNT_VALUE = re.compile(r"\d+(?:[ \t\u00a0\u202f]+\d{3})*(?:[.,]\d{1,2})?(?![\w]|[.,]\d)")
+DECODED_AMOUNT_VALUE = re.compile(r"[+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
+PUBLIC_OCCURRENCE_TYPES = {
+    "PUBLIC_AMOUNT": frozenset({"ACC"}),
+    "PUBLIC_BANK_ACCOUNT_RF": frozenset({"BANK_ACCOUNT_RF", "ACC"}),
+    "PUBLIC_PHONE_RF": frozenset({"PHONE_RF", "TEL"}),
+    "PUBLIC_EMAIL_ADDRESS": frozenset({"EMAIL_ADDRESS", "EML"}),
+}
 
 
 def _rf_label(token):
@@ -84,7 +104,8 @@ PERSONAL_ID_CAPTION = re.compile(
 PHONE_LABEL = r"(?:(?:телефон|тел\.)(?:(?:[ \t]*/)?[ \t]*(?:факс|ф\.))?|факс|тел(?=[ \t]*:|[ \t]+\+\d|$))"
 SENSITIVE_TYPES = (
     ("INN_RU", _rf_label("ИНН")), ("KPP_RU", _rf_label("КПП")), ("BIK_RU", _rf_label("БИК")),
-    ("OGRNIP", _rf_label("ОГРНИП")), ("OGRN", _rf_label("ОГРН")), ("SNILS", _rf_label("СНИЛС")),
+    ("OGRNIP", _rf_label("ОГРНИП")), ("OGRN", _rf_label("ОГРН")),
+    ("SNILS", rf"(?:{_rf_label('СНИЛС')}|страховой[ \t]+номер[ \t]+индивидуального[ \t]+лицевого[ \t]+сч[её]та)"),
     ("PASSPORT_RF", rf"(?:{_rf_label('паспорт')}(?:а|у|ом|е|ные[ \t]+данные)?|серия[ \t]+паспорта)"),
     ("BANK_ACCOUNT_RF", BANK_ACCOUNT_HEADING),
     ("CREDIT_CARD", r"(?:карта|номер[ \t]+(?:банковской[ \t]+)?карты)"),
@@ -122,10 +143,16 @@ OCR_DIGITS = r"0-9ОоOoІіIlLЗз"
 RAW_NUMBER = re.compile(rf"[+{OCR_DIGITS}]+(?:{NUMBER_SEPARATOR}[{OCR_DIGITS}]+(?!\w))*")
 PASSPORT_PART = re.compile(r"(?i)(?:серия|номер)(?!\w)[ \t]*(?:[:№][ \t]*)?")
 NEXT_VALUE_HEADER = re.compile(r"[^\W\d_]+(?:[ \t]+[^\W\d_]+){0,4}[ \t]*:")
+PASSPORT_TABLE_ROW = re.compile(r"(?i)^[ \t]*серия(?:,[ \t]*|[ \t]+и[ \t]+)номер[ \t]*\t")
+POST_ACCOUNT_VALUE = re.compile(r"(?i)^[ \t]*на[ \t]+сч[её]т[ \t:№]+(?P<value>[0-9]+(?:[ \t]+[0-9]+)*)[ \t]*$")
+POST_ACCOUNT_CAPTION = re.compile(
+    r"(?i)^[ \t]*\([ \t]*(?:указывается|указать)[ \t]+номер[ \t]+сч[её]та"
+    r"(?:[ \t]+[^\W\d_]+){0,3}[ \t]*\)[ \t]*$")
 SEPARATOR = r"[:№—–]"
-HEADER = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS}|{CITY}|{ORG}|{PERSON}|{BUSINESS}|{SENSITIVE}|{BANK_CONTEXT})(?!\w)[ \t]*(?P<sep>{SEPARATOR})[ \t]*")
+HEADER = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS}|{CITY}|{ORG}|{PERSON}|{BUSINESS}|{SENSITIVE}|{BANK_CONTEXT}|{AMOUNT})(?!\w)[ \t]*(?P<sep>{SEPARATOR})[ \t]*")
 BUSINESS_HEADER = re.compile(rf"(?i)(?<!\w)(?P<label>{BUSINESS})(?!\w)[ \t]+(?:{SEPARATOR}[ \t]*)?")
-STANDALONE = re.compile(rf"(?i)^[ \t]*(?P<label>{ADDRESS}|{CITY}|{ORG}|{PERSON}|{SENSITIVE}|{BANK_CONTEXT})[ \t]*{SEPARATOR}?[ \t]*$")
+AMOUNT_SLOT = re.compile(rf"(?i)(?<!\w)(?P<label>{AMOUNT})(?!\w)[ \t]+(?:{SEPARATOR}[ \t]*)?(?=\d)")
+STANDALONE = re.compile(rf"(?i)^[ \t]*(?P<label>{ADDRESS}|{CITY}|{ORG}|{PERSON}|{SENSITIVE}|{BANK_CONTEXT}|{AMOUNT})[ \t]*{SEPARATOR}?[ \t]*$")
 RESIDENCE_CAPTION = regex.compile(
     rf"(?P<label>{RESIDENCE_LABEL})(?!\w)[ \t]*(?:{SEPARATOR}|,)?[ \t]*", regex.I)
 
@@ -305,6 +332,46 @@ def configure_public_business_spans(nlp):
     # Only its type/purpose is public; the predicate is not part of that field.
     ruler.add_patterns([{"label": "DOCUMENT_REFERENCE", "pattern": document + [purposes,
         {"LOWER": {"REGEX": r"^(?:оформля|составля|подписыва)(?:ется|ются)$"}}]}])
+
+
+# Positive ownership is local to a declared requisite. A role name, domain,
+# neighbouring amount, or an account's digits cannot establish ownership.
+CORPORATE_OWNER = r"(?:корпоративн\w*|юридическ\w*[ \t]+лиц\w*)"
+PERSONAL_OWNER = (
+    rf"(?:{PERSONAL_ID_CAPTION.pattern}|(?:частн\w*|физическ\w*)[ \t]+лиц\w*"
+    r"|контактн\w+[ \t]+лиц\w+|директор\w*|подписант\w*|менеджер\w*)"
+)
+OWNER_NEGATION = re.compile(r"\b(?:не|некорпоративн\w*)\b", re.I)
+CORPORATE_CAPTION = re.compile(rf"\b{CORPORATE_OWNER}\b", re.I)
+PERSONAL_CAPTION = re.compile(rf"\b{PERSONAL_OWNER}\b", re.I)
+LEGAL_PARTY = re.compile(
+    rf"^[ \t]*(?P<caption>(?:{PARTY_ROLE}|организация)[ \t]*:[ \t]*)?"
+    rf"(?:{QUOTED_COMPANY.pattern}|(?:общество[ \t]+с[ \t]+ограниченной[ \t]+ответственностью"
+    r"|акционерное[ \t]+общество|(?:[а-яё-]+[ \t]+)?(?:государственное|муниципальное|бюджетное)[ \t]+"
+    r"(?:[а-яё-]+[ \t]+){0,3}учреждение|ФГБОУ|ФГБУ|ГБУЗ|МБУ|ГБУ)[ \t]+"
+    r"(?:«[^«»\r\n]+»|\"[^\"\r\n]+\"))", re.I)
+PERSONAL_PARTY = re.compile(
+    rf"^[ \t]*(?:(?:{PARTY_ROLE})[ \t]*:[ \t]*)?"
+    r"(?:ИП|индивидуальн\w*[ \t]+предпринимател\w*|физическ\w*[ \t]+лиц\w*|граждан(?:ин|ка))\b", re.I)
+OWNER_BLOCK = re.compile(rf"^[ \t]*реквизиты[ \t]+(?P<owner>{CORPORATE_OWNER}|{PERSONAL_OWNER})[ \t]*:?[ \t]*$", re.I)
+CORRESPONDENT_HEAD = (
+    rf"(?:{_rf_label('к')}[ \t]*[/\\][ \t]*{_rf_label('с')}(?:[ \t]*ч(?:[её]т)?)?\.?"
+    r"|корр(?:еспондентский|\.)?[ \t]*(?:сч[её]т|сч\.?|с))"
+)
+CORRESPONDENT_CAPTION = re.compile(CORRESPONDENT_HEAD, re.I)
+# The installed native RF pattern identifies only an exact 20-digit shape.
+# A 301-class guard can veto a contradictory value; it cannot name its owner.
+CORRESPONDENT_VALUE = re.compile(r"301[0-9]{17}")
+BIK_CAPTION = re.compile(_rf_label("БИК"), re.I)
+BANK_FIELD_GAP = re.compile(r"[ \t,;]*(?:\r?\n[ \t,;]*)?")
+BANK_PARTY = re.compile(
+    rf"^[ \t]*(?P<caption>банк(?:[ \t]+(?:получателя|плательщика))?[ \t]*:[ \t]*)?"
+    rf"(?:филиал[ \t]+|отделение[ \t]+)?{QUOTED_COMPANY.pattern}[ \t:;,.]*$", re.I)
+PUBLIC_FIELD_CAPTIONS = {
+    entity: re.compile(
+        rf"(?P<explicit>{CORPORATE_OWNER}[ \t]+)?(?:{head})(?:[ \t]+(?P<owner>{CORPORATE_OWNER}))?", re.I)
+    for entity, head in SENSITIVE_TYPES if f"PUBLIC_{entity}" in PUBLIC_OCCURRENCE_TYPES
+}
 
 
 @dataclass(frozen=True)
@@ -502,6 +569,8 @@ _CONCEPTS = {
 def _field_role(label):
     if label.casefold() in _CONTEXT_FIELDS:
         return _CONTEXT_FIELDS[label.casefold()]
+    if re.fullmatch(AMOUNT, label, re.I):
+        return "AMOUNT", None
     if re.fullmatch(rf"(?:{RESIDENCE_LABEL}|{RESIDENCE_SLOT})", label, re.I):
         return "LOCATION", "ADDRESS"
     entity = next((entity for entity, head in SENSITIVE_TYPES
@@ -729,7 +798,7 @@ def _column_kind(label):
         return "BOUNDARY"  # May still contain independently signed values.
     exact = _kind(label) or ("BUSINESS" if label.casefold() in _ORDINARY_COLUMNS else None)
     if exact:
-        return exact
+        return "BUSINESS" if exact == "AMOUNT" else exact
     # A qualifier does not invalidate an otherwise explicit column heading.
     # Unknown columns remain unknown; no role/title catalogue is inferred.
     kinds = {_kind(word) for word in label.split()} - {None}
@@ -765,6 +834,22 @@ def _table_fields(lines):
     paired_columns = False
     for index, line in enumerate(lines):
         body = line.group().rstrip("\r\n")
+        if index and PASSPORT_TABLE_ROW.match(body):
+            # In a native field/value form the immediately preceding document
+            # type establishes the ownership of the next series/number cell.
+            type_cells = _plain_cells(lines[index - 1].group().rstrip("\r\n"), "\t")
+            value_cells = _plain_cells(body, "\t")
+            if (type_cells and len(type_cells) == 2 and value_cells
+                    and len(value_cells) >= 2
+                    and re.match(r"(?i)наименование[ \t]+документа\b", type_cells[0][0])
+                    and re.fullmatch(r"(?i)паспорт(?:[ \t]+гражданина[ \t]+(?:РФ|Российской[ \t]+Федерации))?",
+                                     type_cells[1][0])
+                    and RAW_NUMBER.fullmatch(value_cells[1][0]) and any(c.isdecimal() for c in value_cells[1][0])):
+                value, start, end = value_cells[1]
+                fields.append(Field("SENSITIVE", line.start() + start, line.start() + end, line.start(), "PASSPORT_RF"))
+                rows.add(line.start())
+                columns = separator = None
+                continue
         header = row_role = None
         for delimiter in ("|", "\t", ";"):
             if delimiter not in body:
@@ -805,7 +890,8 @@ def _table_fields(lines):
                 titles = [title.casefold() for title, _, _ in pair]
                 paired = (len(titles) >= 4 and len(titles) % 2 == 0
                           and titles[0] != titles[1] and titles == titles[:2] * (len(titles) // 2))
-                header = (delimiter, [(_column_kind(value), _field_entity(value)) for value, _, _ in cells], paired)
+                header = (delimiter, [(_column_kind(value), "AMOUNT" if _kind(value) == "AMOUNT"
+                                       else _field_entity(value)) for value, _, _ in cells], paired)
                 # Wide column headings precede local associations. A two-cell
                 # scalar keeps its established key/value priority below.
                 if len(pair) > 2:
@@ -829,7 +915,7 @@ def _table_fields(lines):
                                  and caption_kind in {None, "BOUNDARY"}
                                  and (value_role[0] in {None, "BOUNDARY"} or value_role == (kind, entity))))):
                         bindings[position] = ("HEADER", None)
-                        bindings[position + 1] = (kind, entity)
+                        bindings[position + 1] = ("BUSINESS", "AMOUNT") if kind == "AMOUNT" else (kind, entity)
                 if bindings:
                     for position, (value, start, end) in enumerate(pair):
                         if value:
@@ -1121,6 +1207,26 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
         body = line.group().rstrip("\r\n")
         if not body.strip() or line.start() in table_rows or "|" in body:
             continue
+        if RESIDENCE_FORM_REGION.fullmatch(body) and index + 3 < len(lines):
+            # Two filled address rows in an explicitly headed form end at its
+            # own printed note, even when no comma joins the physical lines.
+            first, second, note = lines[index + 1:index + 4]
+            if RESIDENCE_FORM_NOTE.fullmatch(note.group().rstrip("\r\n")) and all(
+                    row.group().count(",") >= 2 and any(c.isdecimal() for c in row.group())
+                    and not HEADER.search(row.group()) and not re.search(r"[|;\t]", row.group())
+                    for row in (first, second)):
+                for row in (first, second):
+                    value = row.group()
+                    start = row.start() + len(value) - len(value.lstrip())
+                    end = row.start() + len(value.rstrip())
+                    fields.append(Field("LOCATION", start, end, start, "ADDRESS", True))
+                continue
+        if (post_value := POST_ACCOUNT_VALUE.fullmatch(body)) and index + 1 < len(lines):
+            caption = lines[index + 1].group().rstrip("\r\n")
+            if POST_ACCOUNT_CAPTION.fullmatch(caption):
+                fields.append(Field("SENSITIVE", line.start() + post_value.start("value"),
+                                    line.start() + post_value.end("value"), line.start(), "BANK_ACCOUNT_RF"))
+                continue
         headers = list(HEADER.finditer(body))
         if wrapped := soft_headers.get(line.start()):
             headers = [wrapped] + [h for h in headers if h.start() >= wrapped.end()]
@@ -1143,7 +1249,8 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                       if sentence.start < line.start() + len(body) and line.start() < sentence.stop
                       for match in BANK_SLOT.finditer(body, max(0, sentence.start - line.start()),
                                                      min(len(body), sentence.stop - line.start()))]
-        for extra in [*ADDRESS_SLOT.finditer(body), *bank_slots, *BANK_SEMICOLON.finditer(body),
+        for extra in [*RESIDENCE_FORM_INLINE.finditer(body), *ADDRESS_SLOT.finditer(body),
+                      *bank_slots, *BANK_SEMICOLON.finditer(body),
                       *SENSITIVE_NUMBER.finditer(body), *COMPANY_SLOT.finditer(body), *FULL_NAME_SLOT.finditer(body)]:
             if extra.re is BANK_SLOT:
                 if (any(company.start() < extra.start() < company.end() for company in QUOTED_COMPANY.finditer(body))
@@ -1151,13 +1258,13 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                     continue
             if not any(h.start() <= extra.start() < h.end() for h in headers):
                 headers.append(extra)
-        for business in BUSINESS_HEADER.finditer(body):
+        for business in [*BUSINESS_HEADER.finditer(body), *AMOUNT_SLOT.finditer(body)]:
             if not any(h.start() <= business.start() < h.end() for h in headers):
                 headers.append(business)
         # An immediately following complete legal/quoted company also proves
         # an inline company field. A dash inside that private name does not.
         quoted_companies = list(QUOTED_COMPANY.finditer(body))
-        headers = [h for h in headers if not re.search(r"[—–]", h.group()) or _kind(h.group("label")) == "SENSITIVE"
+        headers = [h for h in headers if not re.search(r"[—–]", h.group()) or _kind(h.group("label")) in {"SENSITIVE", "AMOUNT"}
                    or _starts_field(text, line.start() + h.start(), sentences)
                    or (_kind(h.group("label")) == "ORGANIZATION" and QUOTED_COMPANY.match(body, h.end())
                        and not any(company.start() < h.start() < company.end() for company in quoted_companies))]
@@ -1201,7 +1308,8 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                     continue
                 following = lines[index + 1]
                 value = following.group().strip()
-                if (not value or HEADER.search(value) or STANDALONE.fullmatch(value) or SIGNED_COMPACT_HEADER.match(value)
+                if (not value or any(h.start() == 0 or _kind(h["label"]) != "AMOUNT" for h in HEADER.finditer(value))
+                        or STANDALONE.fullmatch(value) or SIGNED_COMPACT_HEADER.match(value)
                         or re.match(rf"(?i){BANK_FIELD}[ \t]*_+(?=[ \t]*(?:[,;]|$))", value)
                         or (morph is not None and value.isalpha() and morph.parse(value)[0].tag.POS == "PREP")):
                     continue
@@ -1377,6 +1485,11 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                 start += 1
             while end > start and (text[end - 1].isspace() or text[end - 1] in ".,"):
                 end -= 1
+            if kind == "AMOUNT":
+                amount = AMOUNT_VALUE.match(text, start, end)
+                if amount is None:
+                    continue
+                end = amount.end()
             if kind == "BUSINESS":
                 token = re.match(r"[^\s;:,]+", text[start:end])
                 end = start + len(token.group()) if token else start
@@ -1442,6 +1555,120 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
     if cache is not None:
         cache[key] = (text, morph, tuple(fields))
     return fields
+
+
+def _public_occurrences(text, fields, context=None):
+    """Use only exact field/value bounds and an explicit owner in the same block."""
+    by_line = {}
+    for field in fields:
+        offset = text.rfind("\n", 0, field.header) + 1
+        by_line.setdefault(offset, []).append(field)
+    owner = None
+    bank = False
+    offset = 0
+    public = []
+    private = [field for field in fields if field.kind == "SENSITIVE"]
+    bank_codes = [f for f in private if f.entity == "BIK_RU"
+                  and re.fullmatch(r"[0-9]{9}", text[f.start:f.end])
+                  and BIK_CAPTION.fullmatch(text[f.header:f.start].strip(" \t\r\n:№—–;,|"))]
+    if context and len(context) == 1 and re.fullmatch(AMOUNT, context[0].strip(), re.I):
+        # Only an immediate decoded value can use its signed key as a caption.
+        start, end = len(text) - len(text.lstrip()), len(text.rstrip())
+        value = text[start:end]
+        if (AMOUNT_VALUE.fullmatch(value)
+                or DECODED_AMOUNT_VALUE.fullmatch(value) and math.isfinite(float(value))):
+            if not any(f.start < end and start < f.end for f in private):
+                public.append(("PUBLIC_AMOUNT", start, end))
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        line_start = offset
+        row = sorted(by_line.get(offset, ()), key=lambda f: (f.header, f.start))
+        offset += len(line)
+        explicit_bank = BANK_PARTY.fullmatch(body)
+        if explicit_bank and not explicit_bank["caption"]:
+            name = explicit_bank["guillemet"] or explicit_bank["quoted"]
+            explicit_bank = bool(re.search(r"\bбанк\w*\b", name, re.I))
+        company = LEGAL_PARTY.match(body)
+        if company:
+            company_end = line_start + company.end()
+            following = next((f for f in row if f.header >= company_end and f.kind != "ORGANIZATION"), None)
+            # A bare legal title or a signed party heading is positive evidence.
+            # A quoted company beginning a prose sentence is not an owner block.
+            company = (not body[company.end():].strip(" \t:;,.")
+                       or (company["caption"] and following is not None and following.kind == "SENSITIVE"
+                           and not text[company_end:following.header].strip(" \t:;,.")))
+        if block := OWNER_BLOCK.fullmatch(body):
+            owner = "corporate" if CORPORATE_CAPTION.search(block["owner"]) else None
+            bank = False
+        elif PERSONAL_PARTY.match(body) or (row and row[0].kind == "PERSON"):
+            owner = None
+            bank = False
+        elif explicit_bank:
+            bank = True
+        elif company:
+            owner = "corporate"
+            bank = False
+        else:
+            # Unknown prose, owners and unrelated cells end the previous block.
+            first = next((f for f in row if f.kind in {"SENSITIVE", "LOCATION"}), None)
+            prefix = text[line_start:first.header] if first else body
+            if first is None or (prefix.strip()
+                    and not re.fullmatch(rf"[ \t]*(?:{CORPORATE_OWNER})[ \t]+", prefix, re.I)):
+                owner = None
+                bank = False
+            elif not any(f.entity in {"BANK_ACCOUNT_RF", "BIK_RU"} for f in row):
+                bank = False
+        end_of_previous = line_start
+        for position, field in enumerate(row):
+            caption = text[max(end_of_previous, line_start):field.start].strip(" \t\r\n:№—–;,|")
+            if owner == "corporate" and line_start < end_of_previous <= field.header:
+                caption = re.sub(r"^\.[ \t]+", "", caption, count=1)
+            end_of_previous = max(end_of_previous, field.end)
+            if field.kind == "PERSON" or field.entity in {"PASSPORT_RF", "SNILS", "OGRNIP", "ADDRESS"}:
+                owner = None
+                bank = False
+            if field.kind == "AMOUNT" or field.entity == "AMOUNT":
+                value = AMOUNT_VALUE.match(text, field.start, field.end)
+                if value and not any(f.start < value.end() and value.start() < f.end for f in private):
+                    public.append(("PUBLIC_AMOUNT", value.start(), value.end()))
+            directive = f"PUBLIC_{field.entity}"
+            value = text[field.start:field.end]
+            if field.kind != "SENSITIVE" or field.entity not in PUBLIC_FIELD_CAPTIONS:
+                continue
+            next_header = row[position + 1].header if position + 1 < len(row) else line_start + len(body)
+            suffix = text[field.end:next_header]
+            if PERSONAL_CAPTION.search(caption) or PERSONAL_CAPTION.search(suffix) or OWNER_NEGATION.search(caption):
+                # A personal or negated field cannot inherit corporate authority.
+                owner = None
+                bank = False
+                continue
+            # A typed table scalar does not get the owner of unrelated cells.
+            if field.header == field.start and any(delimiter in body for delimiter in ("|", "\t", ";")):
+                continue
+            if field.entity == "PHONE_RF" and not RAW_NUMBER.fullmatch(value):
+                continue
+            if field.entity == "EMAIL_ADDRESS" and not any(
+                    re.fullmatch(pattern.regex, value) for pattern in EmailRecognizer.PATTERNS):
+                continue
+            if field.entity == "BANK_ACCOUNT_RF":
+                if CORRESPONDENT_CAPTION.fullmatch(caption):
+                    if not CORRESPONDENT_VALUE.fullmatch(value):
+                        continue
+                    paired_code = any(
+                        text[code.end - 3:code.end] == value[-3:]
+                        and (code.end <= field.header and BANK_FIELD_GAP.fullmatch(text[code.end:field.header])
+                             or field.end <= code.header and BANK_FIELD_GAP.fullmatch(text[field.end:code.header]))
+                        for code in bank_codes
+                    )
+                    if bank or paired_code:
+                        public.append((directive, field.start, field.end))
+                    continue
+                if re.fullmatch(PERSONAL_ACCOUNT_HEADING, caption, re.I):
+                    continue
+            match = PUBLIC_FIELD_CAPTIONS[field.entity].fullmatch(caption)
+            if match and (match["explicit"] or match["owner"] or owner == "corporate"):
+                public.append((directive, field.start, field.end))
+    return public
 
 
 def known_value_recognizer(entity, values, name="KnownSourceValues"):
@@ -1665,6 +1892,25 @@ def _preserve_declared_people(results, names, observed_people, cells, text, morp
             else:
                 if len(parts) >= 2:
                     lists[left, right] = parts
+    # A signed wrapper can still cover two native signatures. Reuse the
+    # decoder's split grammar and require that every part survived exactly.
+    native = {(r.start, r.end) for r in results if r.entity_type == "PERSON"
+              and (r.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY) == "SlovnetRecognizer"}
+    if len(native) >= 2:
+        for result in results:
+            owner = (result.recognition_metadata or {}).get(RecognizerResult.RECOGNIZER_NAME_KEY)
+            if result.entity_type != "PERSON" or owner != "SignedFieldRecognizer":
+                continue
+            # Signed field bounds may trim only the final initial's dot.
+            limit = result.end + (text[result.end:result.end + 1] == ".")
+            covered = [(a, b) for a, b in native if result.start <= a and b <= limit]
+            if len(covered) < 2:
+                continue
+            start = min(a for a, _ in covered)
+            end = max(b for _, b in covered)
+            parts = [(a, b) for _, a, b, _ in split_signatures(("PER", start, end, result.score), text)]
+            if len(parts) >= 2 and all(part in native for part in parts):
+                lists[result.start, result.end] = parts
     if not declared and not lists:
         return results
 
@@ -1846,7 +2092,8 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                                 for f in fields)):
                 continue
             for field in fields:
-                if field.kind in METADATA_KINDS or field.kind == "PHONE_ID" or id(result) in known:
+                if (field.kind in METADATA_KINDS or field.kind in {"PHONE_ID", "AMOUNT"}
+                        or field.entity == "AMOUNT" or id(result) in known):
                     continue
                 # A lowercase owner can itself be a native person/company.
                 # Account context must not turn that supplied private span
@@ -2034,7 +2281,8 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                     result.entity_type = "BANK_ACCOUNT_RF"
             # Apply the existing whole-value exclusion to the final bounded
             # result. Never subtract arbitrary business fragments from a name.
-            if any(f.kind == "BUSINESS" and f.start <= result.start and result.end <= f.end for f in fields):
+            if any(f.kind == "BUSINESS" and f.entity != "AMOUNT"
+                   and f.start <= result.start and result.end <= f.end for f in fields):
                 continue
             if result.end > result.start:
                 results.append(result)
@@ -2077,4 +2325,13 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                     if (result.start, result.end, entity) not in occupied:
                         result.recognition_metadata = {RecognizerResult.RECOGNIZER_NAME_KEY: "KnownSourceValues"}
                         results.append(result)
+        for directive, start, end in dict.fromkeys(_public_occurrences(text, fields, context)):
+            compatible = PUBLIC_OCCURRENCE_TYPES[directive]
+            # Keep ordinary private results for callers that have not opted
+            # into occurrence directives. The HTTP boundary owns projection.
+            if any(r.start < end and start < r.end and not (
+                    start <= r.start and r.end <= end and r.entity_type in compatible
+                    and (directive != "PUBLIC_AMOUNT" or _known_result(r))) for r in results):
+                continue
+            results.append(RecognizerResult(directive, start, end, 1.0))
         return results

@@ -50,6 +50,16 @@ keys remain checked and cannot be rewritten. A user JSON field called
 together because an older endpoint rejects the new field. The qualified scope
 and remaining fresh/API/role acceptance are recorded in the
 [native SM candidate report](../../docs/reports/2026-12-05/GOAL623_SM_NATIVE_QUALITY_CANDIDATE.md).
+For text values the gateway opts in with `public_occurrences: true` on the same
+`/analyze` request. A detector-confirmed corporate contact/account or an
+explicit amount carries its exact value range via a reserved span type. The
+gateway applies that decision only within the occurrence and only for matching
+known-value kinds. Other sensitive detections and other repeats remain protected.
+Signed replay, markers and isolated JSON keys retain their existing checks.
+Clients without the opt-in receive only the legacy sensitive spans. Install the
+compatible detector before opting in from the gateway. An older detector
+rejects the flag and the gateway stops the protected request.
+
 Batches are bounded to 256 texts/known strings, 100,000 combined text, known-value
 and context codepoints, and 512 KiB JSON. Partial
 batches, truncation, malformed offsets and detector failure are rejected.

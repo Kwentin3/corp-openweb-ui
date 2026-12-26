@@ -1,16 +1,18 @@
-"""Local CPU PERSON provider from Docx Anonymizer v0.5.2.
+"""Local CPU NER provider from Docx Anonymizer v0.5.2.
 
-Runtime portion of tools/ner-train/compare_natasha.py and common.py at
+Runtime portion of tools/ner-train/compare_natasha.py, common.py and src/core/ner/bio.js at
 ef81e14bccf8aea13a95639579546ee012030316, Apache-2.0 (see docx-anonymizer-LICENSE.txt).
 Upstream: https://github.com/argmaster-dev/docx-anonymizer
 Modified: extract runtime-only inference, disable skipLowercaseWindows for
-privacy coverage, verify the local immutable release pack and select PERSON.
+privacy coverage and verify the local immutable release pack.
 """
 
 import hashlib
 import json
 import re
 from pathlib import Path
+
+import regex
 
 LABELS = ["O", "B-PER", "I-PER", "B-ORG", "I-ORG", "B-LOC", "I-LOC"]
 TYPES = ("PER", "ORG", "LOC")
@@ -153,7 +155,8 @@ class OursText:
     def spans(self, text, post=False):
         """-> (type, start, end, score). post=True adds the model-agnostic span-boundary steps of the extension:
         bio.js bridgePunct (hyphen/apostrophe without spaces, dot after a one-letter initial), joinAdjacent (same-type
-        spans separated only by spaces/tabs) and the length/letter part of filterSpans."""
+        spans separated only by spaces/tabs, then split complete adjacent signatures) and the length/letter part of
+        filterSpans."""
         out = []
         for preds in self.run(self.windows(text)):
             if post:
@@ -184,9 +187,27 @@ def bridge_punct(preds, text):
 
 
 GAP_INITIALS_RE = re.compile(r"(?:[ \t\u00a0]*[^\W\d_]\.)+[ \t\u00a0]*")
+SURNAME = r"\p{Lu}\p{Ll}+(?:-\p{Lu}\p{Ll}+)?"
+INITIALS = r"\p{Lu}\.(?:[ \u00a0]*\p{Lu}\.)?"
+SIGNATURE_FORMS = tuple(
+    (regex.compile(rf"{one}(?:[ \t\u00a0]*{one})+"), regex.compile(one))
+    for one in (rf"{SURNAME}[ \u00a0]*{INITIALS}", rf"{INITIALS}[ \u00a0]*{SURNAME}")
+)
 
 
-def join_adjacent(spans, text, words=None):
+def split_signatures(span, text):
+    """bio.js splitSpan: split only a sequence of complete signatures of one form."""
+    kind, start, end, score = span
+    if kind == "PER":
+        source = text[start:end]
+        for whole, each in SIGNATURE_FORMS:
+            if whole.fullmatch(source):
+                return [(kind, start + match.start(), start + match.end(), score)
+                        for match in each.finditer(source)]
+    return [span]
+
+
+def join_adjacent(spans, text):
     """bio.js joinAdjacent (version 0.5): same-type spans separated only by spaces/tabs/NBSP become one; PER spans also
     when they touch ("Комаров Р." + "А.") or are separated only by initials with a dot ("А." + "Иванов" in
     "А.А.Иванов"). Score: word-weighted mean (here weighted by span character length as a proxy)."""
@@ -201,7 +222,7 @@ def join_adjacent(spans, text, words=None):
             out[-1] = (typ, a0, b, (s0 * n1 + sc * n2) / (n1 + n2))
             continue
         out.append((typ, a, b, sc))
-    return out
+    return [part for span in out for part in split_signatures(span, text)]
 
 
 def filter_spans(spans, text):
@@ -219,7 +240,7 @@ class RubertPersonProvider:
         pack = model_dir / PACK_DIR
         manifest_bytes = (pack / "pack.json").read_bytes()
         if hashlib.sha256(manifest_bytes).hexdigest() != PACK_MANIFEST_SHA256:
-            raise ValueError("The pinned ruBERT PERSON model manifest does not match")
+            raise ValueError("The pinned ruBERT model manifest does not match")
         manifest = json.loads(manifest_bytes)
         # The manifest hash fixes filenames, model config and all content hashes.
         for entry in manifest["files"]:
@@ -227,15 +248,14 @@ class RubertPersonProvider:
             with path.open("rb") as handle:
                 digest = hashlib.file_digest(handle, "sha256").hexdigest()
             if path.stat().st_size != entry["size"] or digest != entry["sha256"]:
-                raise ValueError("The pinned ruBERT PERSON model file does not match")
+                raise ValueError("The pinned ruBERT model file does not match")
         self.model = OursText(pack / manifest["model"]["file"],
                               pack / manifest["tokenizer"]["vocab"], threads=1)
         if (self.model.sess.get_providers() != ["CPUExecutionProvider"]
                 or {i.name for i in self.model.sess.get_inputs()} != set(manifest["model"]["inputs"].values())
                 or [o.name for o in self.model.sess.get_outputs()] != [manifest["model"]["output"]]):
-            raise ValueError("The pinned ruBERT PERSON CPU interface does not match")
+            raise ValueError("The pinned ruBERT CPU interface does not match")
         self.threshold = manifest["recommendedThreshold"]
 
     def __call__(self, text):
-        return [(start, end, score) for kind, start, end, score in self.model.spans(text, post=True)
-                if kind == "PER" and score >= self.threshold]
+        return [span for span in self.model.spans(text, post=True) if span[3] >= self.threshold]

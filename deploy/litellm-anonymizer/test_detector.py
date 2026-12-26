@@ -28,6 +28,13 @@ def test_native_known_values_and_immediate_key_survive_json_wire_exactly():
                 "supported_entity": "ORG", "supported_language": "ru", "deny_list": [value]}],
                 "context": ['Название "контрагента"']}]
             assert result[0][0]["end"] == len(value)
+
+            await detector.analyze(["Сумма: 60000"], public_occurrences=True)
+            await detector.analyze(["Сумма: 60000"], source_kind="json_key", public_occurrences=True)
+            assert requests[1:] == [
+                {"text": ["Сумма: 60000"], "language": "ru", "public_occurrences": True},
+                {"text": ["Сумма: 60000"], "language": "ru", "source_kind": "json_key"},
+            ]
         finally:
             await detector.close()
     asyncio.run(run())

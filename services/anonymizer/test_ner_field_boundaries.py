@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from presidio_analyzer import RecognizerResult
 
@@ -143,14 +143,14 @@ class NerFieldBoundaryTest(unittest.TestCase):
                 self.assertTrue(all(i in covered for i in range(start, start + len(name)) if text[i].isalnum()))
 
 
-class SupplementalEntityScopeTest(unittest.TestCase):
+class NativeEntityScopeTest(unittest.TestCase):
     """Recognizer contract with fixed external NN output; not NER quality."""
 
-    def recognizer(self, primary_entities=()):
+    def recognizer(self):
         # Model loading is the external boundary. Execute the actual constructor
         # and analyze/filter contract with fixed decoded source-coordinate spans.
         with patch.object(SlovnetRecognizer, "load"):
-            recognizer = SlovnetRecognizer(Path("unused-models"), primary_entities=primary_entities)
+            recognizer = SlovnetRecognizer(Path("unused-models"))
         recognizer.ner = lambda text: SimpleNamespace(spans=[
             SimpleNamespace(type="PER", start=0, stop=5),
             SimpleNamespace(type="ORG", start=6, stop=10),
@@ -166,31 +166,32 @@ class SupplementalEntityScopeTest(unittest.TestCase):
         self.assertEqual([(r.entity_type, r.start, r.end, r.score) for r in output],
                          [("PERSON", 0, 5, .85), ("ORGANIZATION", 6, 10, .85), ("LOCATION", 11, 15, .85)])
 
-    def test_supplemental_scope_excludes_only_unowned_type_without_relabeling(self):
-        recognizer = self.recognizer(["ORGANIZATION"])
-        output = recognizer.analyze("Антон Роща Омск", ["PERSON", "ORGANIZATION", "LOCATION"],
-                                    SimpleNamespace(tokens=["primary-NLP-token"]))
+    def test_legacy_scope_filters_unrequested_type_without_relabeling(self):
+        recognizer = self.recognizer()
+        output = recognizer.analyze("Антон Роща Омск", ["PERSON", "LOCATION"])
         self.assertEqual([(r.entity_type, r.start, r.end, r.score) for r in output],
                          [("PERSON", 0, 5, .85), ("LOCATION", 11, 15, .85)])
 
     def test_disjoint_request_does_not_invoke_a_model_outside_its_declared_scope(self):
-        recognizer = self.recognizer(["ORGANIZATION"])
+        recognizer = self.recognizer()
         def outside_scope(text):
             raise AssertionError("An excluded type must not invoke this model")
         recognizer.ner = outside_scope
-        self.assertEqual(recognizer.analyze("Учебное название", ["ORGANIZATION"],
-                                           SimpleNamespace(tokens=["primary-NLP-token"])), [])
+        self.assertEqual(recognizer.analyze("Учебное название", ["EMAIL_ADDRESS"]), [])
 
-    def test_native_noop_key_artifacts_keep_organization_detection(self):
+    def test_native_noop_key_uses_one_rubert_pass_for_all_three_types(self):
         from presidio_analyzer.nlp_engine import NoOpNlpEngine
 
-        recognizer = self.recognizer(["ORGANIZATION"])
+        provider = Mock(return_value=[("PER", 0, 5, .91), ("ORG", 6, 10, .92), ("LOC", 11, 15, .93)])
+        recognizer = SlovnetRecognizer(Path("unused-models"), rubert_provider=provider)
         engine = NoOpNlpEngine(models=[{"lang_code": "ru", "model_name": ""}])
         engine.load()
-        artifacts = engine.process_text("Антон Роща Омск", "ru")
-        output = recognizer.analyze("Антон Роща Омск", ["ORGANIZATION"], artifacts)
+        text = "Антон Роща Омск"
+        artifacts = engine.process_text(text, "ru")
+        output = recognizer.analyze(text, ["PERSON", "ORGANIZATION", "LOCATION"], artifacts)
+        provider.assert_called_once_with(text)
         self.assertEqual([(r.entity_type, r.start, r.end, r.score) for r in output],
-                         [("ORGANIZATION", 6, 10, .85)])
+                         [("PERSON", 0, 5, .91), ("ORGANIZATION", 6, 10, .92), ("LOCATION", 11, 15, .93)])
 
 
 if __name__ == "__main__":
