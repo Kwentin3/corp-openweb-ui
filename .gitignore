@@ -4,6 +4,12 @@ Thumbs.db
 desktop.ini
 .agents/
 .codex/
+!/.codex/
+/.codex/*
+!/.codex/agents/
+/.codex/agents/*
+!/.codex/agents/native_researcher.toml
+!/.codex/agents/kiss_reviewer.toml
 .idea/
 .vscode/
 *.swp
