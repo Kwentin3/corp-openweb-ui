@@ -3683,6 +3683,27 @@ class PublicBusinessSpansTest(unittest.TestCase):
             text, public + private, self.engine.process_text(text, 'ru'), [signed])
         self.assertCountEqual(result, private)
 
+    def test_acting_director_caption_preserves_signers_and_known_initials(self):
+        for title in ("и.о. директора", "И.о. директора"):
+            for signer in ("Иванов И.О.", "И.О. Иванов"):
+                with self.subTest(title=title, signer=signer):
+                    text = f"{title}  {signer}"
+                    caption = self.native(text, title[:2], owner="SlovnetRecognizer")
+                    person = self.native(text, signer, owner="SlovnetRecognizer")
+                    self.assertEqual(self.enhance(text, [caption, person]), [person])
+
+                    known = self.native(text, title[:2], "PER", "KnownSession0")
+                    self.assertCountEqual(self.enhance(text, [known, person]), [known, person])
+
+        for text in ("И.О. директора", "И.о. Директора", "И.о . директора", "И.о.\nдиректора"):
+            with self.subTest(text=text):
+                initial = self.native(text, text[:2], owner="SlovnetRecognizer")
+                self.assertEqual(self.enhance(text, [initial]), [initial])
+
+        text = "И.о. Директора"
+        surname = self.native(text, "Директора", owner="SlovnetRecognizer")
+        self.assertEqual(self.enhance(text, [surname]), [surname])
+
     def test_only_the_declared_short_title_can_repeat_an_eponym(self):
         text = ('«Театр имени А. Б. Соколова» (ГАУ «ТК им. А. Б. Соколова»).\n'
                 'ТК им. А. Б.\nСоколова\n«Заявление от имени А. Б. Соколова»\n'

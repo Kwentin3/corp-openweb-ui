@@ -289,6 +289,9 @@ def configure_public_business_spans(nlp):
         [{"LOWER": {"REGEX": r"^индивидуальн(?:ый|ого|ому|ым|ом)$"}}, space,
          {"LOWER": {"REGEX": r"^предпринимател(?:ь|я|ю|ем|е)$"}}],
         [{"LOWER": "в"}, space, {"LOWER": "лице"}, space, {"LOWER": "генерального"}, space, {"LOWER": "директора"}],
+        # The stock tokenizer normalizes the lowercase abbreviation and splits its title case.
+        [{"NORM": "исполняющий обязанности", "SPACY": True}, {"ORTH": "директора"}],
+        [{"ORTH": "И.о", "SPACY": False}, {"ORTH": ".", "SPACY": True}, {"ORTH": "директора"}],
         [{"LOWER": {"IN": ["со", "с", "на"]}}, {"LOWER": {"IN": ["стороны", "стороне"]}}, role],
         [{"LOWER": {"REGEX": r"^представител(?:ь|я|ю|ем|е|и|ей|ям|ями|ях)$"}}, role],
         [{"LOWER": {"IN": ["на", "со", "с"]}}, {"LOWER": {"IN": ["складе", "склада"]}}, role],
