@@ -4166,6 +4166,28 @@ class NativeRubertBoundaryTest(unittest.TestCase):
             prefix = RecognizerResult("PERSON", 0, text.index("-"), .99)
             self.assertFalse(recognizer.complete_person_names(text, [prefix]))
 
+    def test_native_printed_signature_requires_both_initials_of_a_full_name(self):
+        from pathlib import Path
+        from detector import SlovnetRecognizer
+
+        recognizer = SlovnetRecognizer(Path("unused-models"), rubert_provider=lambda text: [])
+        full = "Орлов Алексей Павлович"
+        signature, reverse = "Орлов А.П.", "А. П. Орлов"
+        text = (
+            f"{full}\r\n"
+            f"            __________________{signature}\r\n"
+            f"            {reverse}\r\n"
+            "            __________________Орлов А.Р.\r\n"
+            "            __________________Орлов Р.П.\r\n"
+            f"Изделие: «{signature}»\r\n"
+            "Смета А.П.\r\n"
+        )
+        self.assertEqual(
+            {(result.start, result.end) for result in recognizer.analyze(text, ["PERSON"])},
+            {(text.index(value), text.index(value) + len(value)) for value in (full, signature, reverse)},
+        )
+        self.assertEqual(recognizer.analyze(f"__________________{signature}", ["PERSON"]), [])
+
     def test_native_initial_completion_requires_a_confirmed_prefix(self):
         from pathlib import Path
         from detector import SlovnetRecognizer

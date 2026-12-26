@@ -124,12 +124,27 @@ class SlovnetRecognizer(EntityRecognizer):
                 for start, end in pairs
             )
         # Only complete native name facts may add new coverage on their own.
-        results.extend(
-            RecognizerResult("PERSON", match.start, match.stop, 0.85)
-            for match in self.full_names(text)
-            if match.fact.first and match.fact.last and match.fact.middle
-            and not re.search(r"\n[ \t\r]*\n", text[match.start:match.stop])
-        )
+        full_name_initials = set()
+        for match in self.full_names(text):
+            name = match.fact
+            if (name.first and name.last and name.middle
+                    and not re.search(r"\n[ \t\r]*\n", text[match.start:match.stop])):
+                results.append(RecognizerResult("PERSON", match.start, match.stop, 0.85))
+                full_name_initials.add((name.last, name.first[0], name.middle[0]))
+        if full_name_initials:
+            # The complete name corroborates a standalone printed signature.
+            # Keep the abbreviated occurrence's own source coordinates.
+            for line in re.finditer(r"(?m)^[ \t_\u00a0]*([^\r\n]+)", text):
+                value = line[1].rstrip(" \t_\u00a0")
+                if value.count(".") != 2:
+                    continue
+                match = self.names.find(value)
+                if not match or match.start != 0 or match.stop != len(value):
+                    continue
+                name = match.fact
+                if (name.last, name.first, name.middle) in full_name_initials:
+                    start = line.start(1)
+                    results.append(RecognizerResult("PERSON", start, start + match.stop, 0.85))
         results.extend(self.complete_person_names(text, people, complete_undotted=contextual_names))
         return results
 
