@@ -33,10 +33,13 @@ class NativeHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.modules = patch.dict(sys.modules)
         self.modules.start()
         self.addCleanup(self.modules.stop)
-        walker = next(node for node in ast.parse(source.read_text(encoding="utf-8")).body
-            if isinstance(node, ast.FunctionDef) and node.name == "get_message_list")
+        owners = {"get_message_list", "get_provider_function"}
+        native_functions = [node for node in ast.parse(source.read_text(encoding="utf-8")).body
+                            if isinstance(node, ast.FunctionDef) and node.name in owners]
+        self.assertEqual({node.name for node in native_functions}, owners)
         misc = ModuleType("open_webui.utils.misc")
-        exec(compile(ast.Module(body=[walker], type_ignores=[]), str(source), "exec"), misc.__dict__)
+        misc.JSONCodec = json
+        exec(compile(ast.Module(body=native_functions, type_ignores=[]), str(source), "exec"), misc.__dict__)
         self.messages = {}
         self.chat = SimpleNamespace(chat={"history": {"messages": self.messages}})
         self.store = SimpleNamespace(
@@ -269,6 +272,138 @@ class NativeHistoryTests(unittest.IsolatedAsyncioTestCase):
         body["messages"].pop()
         await issuer.native_history_context(body, self.request, self.user, CHAT, SECRET, metadata=child_metadata)
         self.assertEqual(body["litellm_metadata"][protocol.ANONYMIZER_CHECKPOINT_INPUT], [owner])
+
+    async def test_resumed_parent_keeps_late_worker_inventory_after_an_interposed_turn(self):
+        contract = self.session.token("Fictional signed contract", "ORG")
+        parent, parent_packet = self.save(None)
+
+        ordinary_user = str(uuid4())
+        self.messages[ordinary_user] = {"id": ordinary_user, "role": "user", "parentId": parent,
+                                        "content": "What is the status?"}
+        ordinary_value = self.session.token("status@example.test", "EMAIL_ADDRESS")
+        ordinary_answer, ordinary = self.save(ordinary_user)
+        self.chat.chat["history"]["currentId"] = ordinary_answer
+
+        # The worker started from the parent before the independent turn. Its
+        # final packet arrives later but is saved against that earlier answer.
+        child_chat, child_answer = str(uuid4()), str(uuid4())
+        self.store.get_chat_by_id_and_user_id.side_effect = lambda cid, uid: (
+            self.chat if uid == USER and cid in {CHAT, child_chat} else None)
+        child = self.context.Session(MAPPING_SECRET, USER, CHAT)
+        child.import_checkpoint(parent_packet["checkpoint"], parent_packet["receipt"]["producer"])
+        worker_value = child.token("Fictional Word signatory", "ORG")
+        producer = {"call_id": str(uuid4()), "model": MODEL, "chat_id": child_chat, "message_id": child_answer}
+        raw, served = '{ "stage" : "final" }', '{"stage":"final"}'
+        child.record_call(producer, "apply-final", "apply_office_batch", raw, served)
+        checkpoint = child.checkpoint(producer)
+        receipt = protocol.sign_anonymizer_receipt(SECRET, {
+            "schema": 1, "actor_id": USER, "root_chat_id": CHAT, "context_id": CHAT, "producer": producer,
+            "inventory": child.inventory(), "url_hashes": [], "executions": {},
+            "protocol_calls": {"apply-final": {"name": "apply_office_batch",
+                "arguments_sha256": protocol.execution_arguments_digest(json.loads(served))}},
+            "checkpoint_sha256": protocol.anonymizer_checkpoint_digest(checkpoint),
+        })
+        meta = self.messages[parent]["meta"]
+        meta[issuer.RECEIPT_META_KEY].append(receipt)
+        meta[issuer.CHECKPOINT_META_KEY][producer["call_id"]] = checkpoint
+
+        sibling_value = self.session.token("another-branch@example.test", "EMAIL_ADDRESS")
+        self.save(parent)
+        report = str(uuid4())
+        link = "[Final Word](/api/v1/files/synthetic-final/content)"
+        self.messages[report] = {"id": report, "role": "user", "parentId": ordinary_answer, "content": link}
+        pending = str(uuid4())
+        self.messages[pending] = {"id": pending, "role": "assistant", "parentId": report}
+        body = {"messages": [{"role": "system", "content": "Deliver the finished document"},
+            {"id": ordinary_user, "role": "user", "content": "What is the status?"},
+            {"id": ordinary_answer, "role": "assistant", "content": "It is being prepared."},
+            {"id": report, "role": "user", "content": link}]}
+        before = deepcopy(body["messages"])
+
+        result, body = await self.history(pending, body)
+
+        bundle = body["litellm_metadata"][protocol.ANONYMIZER_CHECKPOINT_INPUT]
+        cold = self.context.Session(MAPPING_SECRET, USER, CHAT)
+        restored, sources = set(), set()
+        for packet in bundle:
+            sources.update(cold.import_checkpoint(packet["checkpoint"], packet["receipt"]["producer"], inventory=restored))
+        self.assertEqual(result["inventory"], {contract, ordinary_value, worker_value})
+        self.assertEqual(restored, result["inventory"])
+        self.assertNotIn(sibling_value, restored)
+        self.assertEqual(cold.replay_arguments("apply-final", "apply_office_batch", served, sources=sources), raw)
+        self.assertEqual(bundle, [ordinary, {"receipt": receipt, "checkpoint": checkpoint}])
+        self.assertEqual(body["messages"], before)
+        self.assertEqual(protocol.anonymizer_checkpoint_bundle_digest(bundle), result["checkpoint_sha256"])
+
+    async def test_interposed_answer_keeps_exact_root_call_with_same_marker_inventory(self):
+        await self.check_interposed_root_replay(opaque=False)
+
+    async def test_interposed_answer_keeps_root_opaque_source_with_same_marker_inventory(self):
+        await self.check_interposed_root_replay(opaque=True)
+
+    async def check_interposed_root_replay(self, *, opaque):
+        self.session.token("Fictional signed contract", "ORG")
+        parent, _ = self.save(None)
+        user = str(uuid4())
+        self.messages[user] = {"id": user, "role": "user", "parentId": parent, "content": "Office progress?"}
+        descendant, ordinary = self.save(user)
+
+        call_id, name = "late-inspection", "inspect_office_document"
+        raw, served = '{ "mode": "text" }', '{"mode":"text"}'
+        reasoning = {"type": "reasoning", "id": "rs_late",
+                     "encrypted_content": "synthetic-opaque", "status": "completed"}
+        messages = [{"role": "assistant", "content": "", "output": [reasoning]},
+                    {"role": "assistant", "tool_calls": [
+                        {"id": call_id, "function": {"name": name, "arguments": served}}]},
+                    {"role": "tool", "tool_call_id": call_id, "content": "Inspected"},
+                    {"role": "user", "content": "Continue"}]
+        if opaque:
+            messages = [messages[0], messages[-1]]
+        else:
+            messages = messages[1:]
+        bindings = protocol.anonymizer_opaque_bindings({"messages": messages})
+        self.assertEqual(bool(bindings), opaque)
+        producer = {"call_id": str(uuid4()), "model": MODEL, "chat_id": CHAT, "message_id": parent}
+        request_digest = "a" * 64
+        if opaque:
+            self.session.record_opaque(bindings, producer, MODEL, "responses", request_digest)
+        else:
+            self.session.record_call(producer, call_id, name, raw, served)
+        checkpoint = self.session.checkpoint(producer)
+        receipt = protocol.sign_anonymizer_receipt(SECRET, {
+            "schema": 1, "actor_id": USER, "root_chat_id": CHAT, "context_id": CHAT, "producer": producer,
+            "inventory": self.session.inventory(), "url_hashes": [], "executions": {},
+            "protocol_calls": {call_id: {"name": name,
+                "arguments_sha256": protocol.execution_arguments_digest(json.loads(served))}} if not opaque else {},
+            "checkpoint_sha256": protocol.anonymizer_checkpoint_digest(checkpoint),
+            "request_sha256": request_digest, "native_api": "aresponses", "opaque_protocol": bindings,
+        })
+        self.assertEqual(receipt["inventory"], ordinary["receipt"]["inventory"])
+        meta = self.messages[parent]["meta"]
+        meta[issuer.RECEIPT_META_KEY].append(receipt)
+        meta[issuer.CHECKPOINT_META_KEY][producer["call_id"]] = checkpoint
+        self.messages[parent]["output"] = [
+            reasoning,
+            {"type": "function_call", "status": "completed", "call_id": call_id, "name": "resolved_executor",
+             "arguments": '{"operation":"inspect"}', "provider_function": {"name": name, "arguments": served}},
+            {"type": "function_call_output", "status": "failed", "call_id": call_id, "output":
+             [{"type": "input_text", "text": "Inspected"}]},
+        ]
+
+        self.messages[parent]["output"] = self.messages[parent]["output"][:1] if opaque else self.messages[parent]["output"][1:]
+
+        _, body = await self.history(descendant, {"model": MODEL, "messages": messages})
+        bundle = body["litellm_metadata"][protocol.ANONYMIZER_CHECKPOINT_INPUT]
+        cold = self.context.Session(MAPPING_SECRET, USER, CHAT)
+        sources = set()
+        for packet in bundle:
+            sources.update(cold.import_checkpoint(packet["checkpoint"], packet["receipt"]["producer"]))
+        if opaque:
+            cold.admit_opaque(bindings, MODEL, "responses", sources)
+        else:
+            self.assertEqual(cold.replay_arguments(call_id, name, served, sources=sources), raw)
+        self.assertEqual(bundle, [ordinary, {"receipt": receipt, "checkpoint": checkpoint}])
+        self.assertEqual(body["messages"], messages)
 
     async def test_checkpoint_input_proof_respects_signed_receipt_limit_and_stays_with_its_snapshot(self):
         _, checkpoint = self.save(None)

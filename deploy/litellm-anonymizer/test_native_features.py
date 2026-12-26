@@ -402,13 +402,16 @@ def test_native_advisory_is_injected_after_masking_before_the_actual_input_diges
         guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
         owner = request_owner()
         auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="native-test-user"))
-        auth._fixture_anonymizer_scope.update(saved_checkpoint=True, call_id="hint-case",
-            model="test", chat_id="native-test-root", message_id="answer")
-        session, _ = guardrail.contexts.acquire("native-test-user", "native-test-root")
+        scope = auth._fixture_anonymizer_scope
+        root = scope["context_id"]
+        session = Session(guardrail.server_secret, scope["actor_id"], root)
         session.token("URL", "ORG")  # Legacy false positive remains restorable.
         email = "contact@example.test"
         marker = session.token(email, "EML")
-        guardrail.contexts.release("native-test-user", "native-test-root", session)
+        previous = {"call_id": "previous", "model": "test", "chat_id": root, "message_id": "opening"}
+        scope.update(saved_checkpoint=True, call_id="hint-case", model="test", chat_id=root, message_id="answer",
+                     continuity="existing", inventory=session.inventory(),
+                     checkpoints=[{"receipt": {"producer": previous}, "checkpoint": session.checkpoint(previous)}])
         data = {"model": "test", "litellm_logging_obj": owner}
         if api == "chat":
             data["messages"] = [{"role": "system", "content": "Priority one: " + PERSON},
@@ -781,6 +784,9 @@ def test_task_result_enum_and_counts_require_the_bound_native_result(monkeypatch
                 "schema_digest": fixture_auth.anonymizer_tool_digest(tool)}})
         session, _ = guardrail.contexts.acquire(scope["actor_id"], scope["context_id"])
         private = session.token("pending", "PER")
+        previous = {"call_id": "previous", "model": "test", "chat_id": scope["chat_id"], "message_id": "opening"}
+        scope.update(continuity="existing", inventory=session.inventory(),
+                     checkpoints=[{"receipt": {"producer": previous}, "checkpoint": session.checkpoint(previous)}])
         guardrail.contexts.release(scope["actor_id"], scope["context_id"], session)
         summary = {"total": 1, "pending": 1, "in_progress": 0, "completed": 0}
         result = json.dumps({"tasks": [{"status": "pending", "content": PERSON, "note": "pending"}], "summary": summary})
@@ -1812,7 +1818,7 @@ def test_json_index_batches_all_values_and_preserves_context_privacy_and_restore
         slots = []
         CorporateAnonymizer._strings([body], 0, slots, json_context=True)
         session = Session(b"test-server-secret-at-least-32-bytes", "native-test-user", "native-root")
-        state = SimpleNamespace(session=session, token=session.token, scope={})
+        state = SimpleNamespace(session=session, token=session.token, scope={}, masking_inventory=None)
         guardrail = object.__new__(CorporateAnonymizer)
         calls = []
         async def detect(texts, *, ad_hoc_recognizers=(), context=(), source_kind="text"):

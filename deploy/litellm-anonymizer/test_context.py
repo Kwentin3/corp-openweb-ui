@@ -582,6 +582,24 @@ def test_complete_snapshot_retains_all_active_calls_opaque_and_exact_values_afte
     assert stale.replay_arguments("tool-63", "research", served[-1], sources=stale_sources) is None
 
 
+def test_known_literals_use_only_the_projected_inventory():
+    session = Session(SECRET, "actor", "root")
+    account = session.token("123456789", "ACC")
+    person = session.token("Synthetic private name", "PER")
+    text = "123456789 / Synthetic private name"
+    assert session.mask_known(text) == account + " / " + person
+
+    assert session.known_recognizers([text], inventory={person}) == [{
+        "supported_entity": "PER", "supported_language": "ru", "deny_list": ["Synthetic private name"],
+    }]
+    assert session.known_recognizers([text], inventory=set()) == []
+    assert session.mask_known(text, inventory={person}) == "123456789 / " + person
+    assert session.mask_known(text, inventory=set()) == text
+    assert session.mask_known(text, inventory={account}) == account + " / Synthetic private name"
+    assert session.mask_known(text) == account + " / " + person
+    assert session.restore(account + " / " + person) == text
+
+
 def test_complete_snapshot_projects_active_sources_and_accepts_retained_legacy_state():
     source = Session(SECRET, "actor", "root")
     first = {"call_id": "old", "model": "test", "chat_id": "root", "message_id": "a"}

@@ -94,6 +94,7 @@ class _RequestState:
         self.native_end_seen = False
         self.round_rejected = False
         self.replay_sources = set()
+        self.saved_url_keys = set() if scope.get("saved_checkpoint") is True else None
         self.input_sha256 = None
         self.active_inventory = set(scope.get("inventory") or [])
         self.allow_raw_projection = False
@@ -107,6 +108,12 @@ class _RequestState:
             return {"call_id": self.scope["call_id"], "model": self.scope["model"],
                     "chat_id": self.scope["chat_id"], "message_id": self.scope["message_id"]}
         return None
+
+    @property
+    def masking_inventory(self):
+        # The signed active history and this request's detections own literal
+        # matches. The root-chat Session still owns allocation and restoration.
+        return self.active_inventory if self.scope.get("saved_checkpoint") is True else None
 
     @property
     def values(self):
@@ -376,7 +383,7 @@ class CorporateAnonymizer(CustomGuardrail):
             restored_inventory = set()
             for item in (scope.get("checkpoints") or []) if scope.get("saved_checkpoint") is True else []:
                 state.replay_sources.update(session.import_checkpoint(item["checkpoint"], item["receipt"]["producer"],
-                    inventory=restored_inventory))
+                    inventory=restored_inventory, url_keys=state.saved_url_keys))
             if scope.get("saved_checkpoint") is True and set(scope.get("inventory") or []) - restored_inventory:
                 raise ContextUnavailable("Нет сохранённого checkpoint для прежних меток; исходные данные не отправлены.")
             if scope.get("saved_checkpoint") is True:
@@ -525,7 +532,7 @@ class CorporateAnonymizer(CustomGuardrail):
                         raw = function["arguments"] if raw is None else raw
                         if state.checkpoint_producer is not None:
                             state.session.record_call(state.checkpoint_producer, call_id,
-                                function["name"], raw, raw, allow_projection=False)
+                                function["name"], raw, raw, allow_projection=False, inventory=state.masking_inventory)
                         state.protocol_calls[call_id] = dict(native)
                     if raw is not None:
                         # Legacy source proofs do not establish unique keys.
@@ -580,7 +587,10 @@ class CorporateAnonymizer(CustomGuardrail):
 
     @staticmethod
     def _apply_saved_calls(data, slots, state):
-        protected_uris = set(state.session.urls.values())
+        urls = state.session.urls
+        if state.saved_url_keys is not None:
+            urls = {key: urls[key] for key in state.saved_url_keys}
+        protected_uris = set(urls.values())
         for field, index, offset, call_id, name, raw in slots:
             raw_strings = []
             try:
@@ -608,7 +618,7 @@ class CorporateAnonymizer(CustomGuardrail):
                         current = json.loads(function["arguments"])
                         if (set(current) == {"url"} and isinstance(current["url"], str)
                                 and MARKER.search(current["url"])
-                                and state.session.urls.get(current["url"]) == saved["url"]):
+                                and urls.get(current["url"]) == saved["url"]):
                             state.projected_protocol = True
                             continue
             except (KeyError, TypeError, IndexError, AttributeError, ValueError):
@@ -798,8 +808,10 @@ class CorporateAnonymizer(CustomGuardrail):
             served = self._arguments(raw_arguments, state, name=name)
             chosen = state.session.record_call(state.checkpoint_producer, call_id, name, raw_arguments, served,
                 key_positions=keys | frozenset(literals), literal_values=literals,
-                allow_projection=getattr(state, "allow_raw_projection", False))
+                allow_projection=getattr(state, "allow_raw_projection", False),
+                inventory=getattr(state, "masking_inventory", None))
             if chosen != raw_arguments:
+                state.remember_markers(chosen)
                 state.projected_protocol = True
                 raw = json.loads(chosen)
         descriptor = {"name": name, "arguments_sha256": digest(raw)}
@@ -826,7 +838,7 @@ class CorporateAnonymizer(CustomGuardrail):
         if not callable(signer):
             raise ContextUnavailable("Подпись квитанции обезличивания недоступна.")
         checkpoint = state.session.checkpoint(state.checkpoint_producer, inventory=inventory,
-            sources=state.replay_sources) if state.checkpoint_producer is not None else None
+            sources=state.replay_sources, url_keys=state.saved_url_keys) if state.checkpoint_producer is not None else None
         options = {"checkpoint_sha256": hashlib.sha256(checkpoint.encode("ascii")).hexdigest()} if checkpoint is not None else {}
         if response_terminal is not None:
             options["response_terminal"] = response_terminal
@@ -1060,7 +1072,7 @@ class CorporateAnonymizer(CustomGuardrail):
                 batch = [text for key, text in tasks]
                 # PatternRecognizer deny lists guarantee exact known matches;
                 # the detector's existing field owner decides which are private.
-                known = state.session.known_recognizers(batch)
+                known = state.session.known_recognizers(batch, inventory=state.masking_inventory)
                 detected = await self.detect_many(batch, ad_hoc_recognizers=known,
                                                   context=[context] if context is not None else [], source_kind=kind)
                 if not isinstance(detected, list) or len(detected) != len(tasks):
@@ -1088,7 +1100,8 @@ class CorporateAnonymizer(CustomGuardrail):
         for index, start, end, url in url_occurrences:
             # Filename delimiters apply to both raw and percent-encoded URLs.
             decoded = decoded_scan.get(url, scan[index][start:end])
-            if url in protected_urls or ("_" in decoded and state.session.known_recognizers(decoded.split("_"))):
+            if url in protected_urls or ("_" in decoded and state.session.known_recognizers(
+                    decoded.split("_"), inventory=state.masking_inventory)):
                 result[index] = [*result[index], {"start": start, "end": end, "entity_type": "URL", "score": 1.0}]
         spans_by_input = dict(zip(unique, result))
         mask_keys = list(dict.fromkeys(zip(zip(prepared, contexts, source_kinds), numeric_types)))
@@ -1097,7 +1110,8 @@ class CorporateAnonymizer(CustomGuardrail):
         # Reuse the decoded-URI owner after every batch has issued its tokens.
         # Dynamic string closure below then masks the complete original URI.
         for url in decoded_urls:
-            if state.session.mask_known(encoded_urls[url]) != encoded_urls[url]:
+            decoded = encoded_urls[url]
+            if state.session.mask_known(decoded, inventory=state.masking_inventory) != decoded:
                 state.token(url[0], "URL")
         return [masked[key] for key in zip(zip(prepared, contexts, source_kinds), numeric_types)]
 
@@ -1606,10 +1620,11 @@ class CorporateAnonymizer(CustomGuardrail):
         return candidate
 
     def _arguments(self, raw, state, *, name):
+        inventory = getattr(state, "masking_inventory", None)
         try:
             parsed = json.loads(raw)
         except (TypeError, ValueError):
-            if MARKER_LIKE.search(raw) or state.session.mask_known(raw) != raw:
+            if MARKER_LIKE.search(raw) or state.session.mask_known(raw, inventory=inventory) != raw:
                 raise ContextUnavailable("Неполные JSON-аргументы содержат защищённые значения; выполнение остановлено.") from None
             return raw
         capability = state.scope.get("operations", {}).get(name, {})
@@ -1618,15 +1633,15 @@ class CorporateAnonymizer(CustomGuardrail):
                 and parsed.get("anonymizer_finalize") is True and parsed.get("commands") is None):
             identifier = parsed.get("file_id")
             inventories = capability.get("markers")
-            inventory = inventories.get(identifier) if isinstance(inventories, dict) and isinstance(identifier, str) else None
-            if (not isinstance(inventory, list) or not 1 <= len(inventory) <= 64
-                    or any(not isinstance(marker, str) or MARKER.fullmatch(marker) is None for marker in inventory)
-                    or len(set(inventory)) != len(inventory)):
+            file_inventory = inventories.get(identifier) if isinstance(inventories, dict) and isinstance(identifier, str) else None
+            if (not isinstance(file_inventory, list) or not 1 <= len(file_inventory) <= 64
+                    or any(not isinstance(marker, str) or MARKER.fullmatch(marker) is None for marker in file_inventory)
+                    or len(set(file_inventory)) != len(file_inventory)):
                 raise ContextUnavailable("Финализации нужен проверенный список фактических меток этой копии: от 1 до 64.")
             # Pure materialization: protocol recording and dispatch call this
             # function independently. Preserve the model's original intent.
             parsed["commands"] = [{"command": "set", "path": "/body", "props": {"find": marker, "replace": marker}}
-                                  for marker in inventory]
+                                  for marker in file_inventory]
         # Only the already visible selector can reach this local guide endpoint.
         # record_call still masks the saved replay independently of this dispatch.
         if (operation == "office_skill" and state.api == "responses" and state.checkpoint_producer is not None and state.allow_raw_projection
@@ -1639,10 +1654,11 @@ class CorporateAnonymizer(CustomGuardrail):
             if path in literals and value == literals[path]:
                 return value
             if isinstance(value, str):
-                return state.session.mask_known(value)
+                return state.session.mask_known(value, inventory=inventory)
             if type(value) in (int, float):
                 candidate = str(value)
-                masked = state.session.mask_known(candidate, json_type="jint" if type(value) is int else "jfloat")
+                masked = state.session.mask_known(candidate, json_type="jint" if type(value) is int else "jfloat",
+                                                  inventory=inventory)
                 return masked if masked != candidate else value
             if isinstance(value, list):
                 return [known(item, path + (index,)) for index, item in enumerate(value)]
@@ -2009,7 +2025,7 @@ class CorporateAnonymizer(CustomGuardrail):
                     raise ContextUnavailable("Чувствительные данные в машинном ключе/идентификаторе схемы; отправка остановлена.")
                 current = container[key] if isinstance(container, list) else _get(container, key)
                 if protected in (False, "replay") and kind in ("text", "json_key") and isinstance(current, str):
-                    # All detector batches have now populated this same Session.
+                    # All detector batches have now issued their request-local markers.
                     # Actual JSON fields keep the Detector decision for finite numeric text too.
                     field_number = False
                     if context is not None:
@@ -2023,7 +2039,8 @@ class CorporateAnonymizer(CustomGuardrail):
                     if not field_number:
                         # _mask_many prepared source lookalikes before issuing
                         # these local markers; only this fresh text slot opts in.
-                        changed = state.session.mask_known(changed, local_markers=True)
+                        changed = state.session.mask_known(
+                            changed, local_markers=True, inventory=state.masking_inventory)
                         # Bind only the emitted URL (or whole-URL token) that
                         # restores to a signed original in this source slot.
                         if (state.scope.get("url_hashes") or getattr(state, "native_results", ())) and "http" in original:
@@ -2034,6 +2051,8 @@ class CorporateAnonymizer(CustomGuardrail):
                                     url = state.session.restore(masked_url)
                                     if url in urls and self._native_url_allowed(url, state):
                                         state.session.bind_url(masked_url, url)
+                                        if state.saved_url_keys is not None:
+                                            state.saved_url_keys.add(masked_url)
                 if type(current) in (int, float) and changed == original:
                     continue
                 if isinstance(container, list):

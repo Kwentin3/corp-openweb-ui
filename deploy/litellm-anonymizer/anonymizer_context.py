@@ -136,7 +136,12 @@ class Session:
         # authority to read another value, even if they equal a live marker.
         return MARKER_LIKE.sub(lambda match: self.token(match.group(), "LITERAL"), text)
 
-    def known_recognizers(self, texts):
+    def _inventory_values(self, inventory):
+        if inventory is None:
+            return self.values.items()
+        return ((marker, self.values[marker]) for marker in inventory)
+
+    def known_recognizers(self, texts, *, inventory=None):
         """Select exact candidates; the detector owns their field context.
 
         Returning deny lists does not invert a rendered case into an identity.
@@ -144,7 +149,7 @@ class Session:
         """
         with self._lock:
             kinds = {}
-            for marker, value in self.values.items():
+            for marker, value in self._inventory_values(inventory):
                 if _private_repeat(self.kinds[marker]):
                     kinds.setdefault(value, set()).add(self.kinds[marker])
             if not kinds:
@@ -158,11 +163,11 @@ class Session:
             return [{"supported_entity": kind, "supported_language": "ru", "deny_list": sorted(values)}
                     for kind, values in sorted(grouped.items())]
 
-    def mask_known(self, text, *, json_type=None, local_markers=False, legacy_protocol_key=False):
+    def mask_known(self, text, *, json_type=None, local_markers=False, legacy_protocol_key=False, inventory=None):
         """Close exact known values without treating output markers as source literals."""
         with self._lock:
             candidates = {}
-            for marker, value in self.values.items():
+            for marker, value in self._inventory_values(inventory):
                 kind = self.kinds[marker]
                 if _private_repeat(kind) or (legacy_protocol_key and kind != "LIT"):
                     parsed = MARKER.fullmatch(marker)
@@ -175,11 +180,11 @@ class Session:
                 # Only an unverified raw machine key retains the full historic
                 # inverse check; it cannot establish a new data literal mask.
                 pattern = _known_literal_pattern(candidates)
-            elif self._pattern is None:
-                self._pattern = _known_literal_pattern(candidates)
-                pattern = self._pattern
             else:
-                pattern = self._pattern
+                selected = None if inventory is None else frozenset(inventory)
+                if self._pattern is None or self._pattern[0] != selected:
+                    self._pattern = (selected, _known_literal_pattern(candidates))
+                pattern = self._pattern[1]
             # Only prepared, freshly masked source scalars may resolve a repeat
             # through their own issued occurrence. Other callers still need
             # exact original protocol when the inverse mapping is ambiguous.
@@ -274,7 +279,8 @@ class Session:
                 self.urls[masked] = original
                 self.revision += 1
 
-    def record_call(self, producer, call_id, name, raw_arguments, served_arguments, *, key_positions=(), literal_values=None, allow_projection=False):
+    def record_call(self, producer, call_id, name, raw_arguments, served_arguments, *, key_positions=(),
+                    literal_values=None, allow_projection=False, inventory=None):
         """Retain exact JSON with owner-attested keys and finite schema literals."""
         if self.closed:
             raise ContextUnavailable("Контекст обезличивания утрачен.")
@@ -290,16 +296,18 @@ class Session:
                 return value
             if isinstance(value, str):
                 self.validate_markers(value)
-                return self.mask_known(value)
+                return self.mask_known(value, inventory=inventory)
             elif type(value) in (int, float):
-                masked = self.mask_known(str(value), json_type="jint" if type(value) is int else "jfloat")
+                masked = self.mask_known(str(value), json_type="jint" if type(value) is int else "jfloat",
+                                         inventory=inventory)
                 return masked if masked != str(value) else value
             elif isinstance(value, list):
                 return [protected(item, path + (index,)) for index, item in enumerate(value)]
             elif isinstance(value, dict):
                 for key, item in value.items():
                     self.validate_markers(key)
-                    if path + (key,) not in checked_keys and self.mask_known(key, legacy_protocol_key=True) != key:
+                    if (path + (key,) not in checked_keys
+                            and self.mask_known(key, legacy_protocol_key=True, inventory=inventory) != key):
                         raise ContextUnavailable("Raw история инструмента: машинный ключ содержит исходное значение; повтор запрещён.")
                 return {key: protected(item, path + (key,)) for key, item in value.items()}
             return value
@@ -360,7 +368,7 @@ class Session:
                            for key, proof in self.opaque_protocol.items()):
                     raise ContextUnavailable("Нет проверенного источника скрытого состояния на обезличенном входе; история сохранена, запрос модели не отправлен.")
 
-    def checkpoint(self, producer, *, inventory=None, sources=None):
+    def checkpoint(self, producer, *, inventory=None, sources=None, url_keys=None):
         """One complete snapshot; the portal need not resend its predecessors.
 
         Fernet authenticates both the version and every retained producer. The
@@ -383,8 +391,8 @@ class Session:
                 "values": {key: self.values[key] for key in selected},
                 "kinds": {key: self.kinds[key] for key in selected},
                 "urls": {key: item for key, item in self.urls.items()
-                    if inventory is None or not MARKER.search(key) or
-                    all(match.group() in selected for match in MARKER.finditer(key))},
+                    if (url_keys is None or key in url_keys) and (inventory is None or not MARKER.search(key) or
+                    all(match.group() in selected for match in MARKER.finditer(key)))},
                 "calls": {key: item for key, item in self.raw_calls.items()
                     if sources is None or key in sources or item["producer"] == producer},
                 "opaque_protocol": {key: item for key, item in self.opaque_protocol.items()
@@ -394,7 +402,7 @@ class Session:
                 raise ContextUnavailable("Checkpoint превышает лимит защищённого контекста; ответ остановлен.")
             return "v2:" + self._fernet().encrypt(raw).decode("ascii")
 
-    def import_checkpoint(self, checkpoint, producer, *, inventory=None):
+    def import_checkpoint(self, checkpoint, producer, *, inventory=None, url_keys=None):
         from cryptography.fernet import InvalidToken
         if self.closed:
             raise ContextUnavailable("Контекст обезличивания утрачен.")
@@ -486,6 +494,8 @@ class Session:
                 self.revision += 1
             if inventory is not None:
                 inventory.update(values)
+            if url_keys is not None:
+                url_keys.update(urls)
             return set(calls) | {"opaque:" + digest for digest in opaque}
 
     @staticmethod

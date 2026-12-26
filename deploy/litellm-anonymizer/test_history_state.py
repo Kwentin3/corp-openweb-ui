@@ -10,13 +10,152 @@ import pytest
 from litellm.caching.caching import DualCache
 from litellm.proxy._types import UserAPIKeyAuth
 
-from anonymizer_context import ContextUnavailable, Session
+from anonymizer_context import ContextUnavailable, MARKER, Session
 from guardrail import MODEL_HINT
 from proxy_fixture import fixture_auth, stamp_fixture_scope
 from test_native import FixedDetector, request_owner, configured_native_auth
 
 
 SECRET = "test-server-secret-at-least-32-bytes"
+
+
+@pytest.mark.parametrize("api", ["chat", "responses"])
+def test_saved_branch_masks_only_its_own_known_literals(monkeypatch, api):
+    from pathlib import Path
+    from litellm.proxy.types_utils.utils import get_instance_fn
+
+    config = str(Path(__file__).resolve().parents[1] / "openwebui-budgets/config.yaml")
+    monkeypatch.setattr(fixture_auth, "anonymizer_opaque_bindings",
+        get_instance_fn("provenance.anonymizer_opaque_bindings", config_file_path=config), raising=False)
+    number = "123456789"
+    account, order = f"Л/с: {number}", f"Номер заказа: {number}"
+    field, call_type = ("messages", "acompletion") if api == "chat" else ("input", "aresponses")
+
+    class AccountDetector(FixedDetector):
+        async def detect_many(self, texts, **kwargs):
+            results = await super().detect_many(texts, **kwargs)
+            for text, spans in zip(texts, results):
+                if account in text:
+                    start = text.index(account) + len(account) - len(number)
+                    spans.append({"start": start, "end": start + len(number),
+                                  "entity_type": "BANK_ACCOUNT_RF", "score": 1.0})
+            return results
+
+    async def send(guard, turn, originals, previous=None):
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer"))
+        scope = auth._fixture_anonymizer_scope
+        prior_inventory, prior_checkpoints = previous if previous is not None else ([], [])
+        scope.update(chat_id=scope["context_id"], message_id=turn, call_id=turn, model="test",
+                     saved_checkpoint=True, continuity="existing" if previous is not None else "new",
+                     inventory=prior_inventory, checkpoints=prior_checkpoints)
+        owner = request_owner()
+        data = {"model": "test", "litellm_logging_obj": owner,
+                field: [{"role": "user", "content": text} for text in originals]}
+        try:
+            outgoing = await guard.async_pre_call_hook(auth, DualCache(), data, call_type)
+            state = owner._corp_anonymizer_request
+            texts = [message["content"] for message in outgoing[field] if message.get("role") == "user"]
+            assert [state.session.restore(text) for text in texts] == originals
+            producer = state.checkpoint_producer
+            inventory = sorted(state.active_inventory)
+            checkpoint = state.session.checkpoint(producer, inventory=inventory, sources=state.replay_sources)
+            return texts, (inventory, [{"receipt": {"producer": producer}, "checkpoint": checkpoint}])
+        finally:
+            await guard.async_post_call_failure_hook(data, RuntimeError("fixture cleanup"), auth)
+
+    async def run():
+        warm, cold = (AccountDetector("http://127.0.0.1:1", server_secret=SECRET, guardrail_name="anonymizer")
+                      for _ in range(2))
+        opening = ["Shared opening."]
+        _, active = await send(warm, "opening", opening)
+        sibling_texts, sibling = await send(warm, "sibling", opening + [account], active)
+        marker, = sibling[0]
+        assert MARKER.fullmatch(marker)["kind"] == "ACC"
+        assert sibling_texts == opening + [account.replace(number, marker)]
+
+        active_texts = opening + [order]
+        for guard in (warm, cold):
+            texts, snapshot = await send(guard, "active", active_texts, active)
+            assert texts == active_texts
+            assert snapshot[0] == []
+
+        # A detection later in this request protects an earlier exact repeat.
+        texts, confirmed = await send(warm, "confirmed", active_texts + [account], active)
+        protected = opening + [order.replace(number, marker)]
+        assert texts == protected + [account.replace(number, marker)]
+        assert confirmed[0] == [marker]
+
+        # The signed active inventory preserves that repeat after a cold start.
+        resumed, _ = await send(cold, "resumed", active_texts, confirmed)
+        assert resumed == protected
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("warm", [False, True], ids=["cold", "sibling-warm"])
+def test_saved_tool_output_and_replay_use_active_known_numbers(monkeypatch, warm):
+    from litellm import ModelResponse
+
+    monkeypatch.setattr(fixture_auth, "anonymizer_opaque_bindings", lambda _: [], raising=False)
+    monkeypatch.setattr(fixture_auth, "anonymizer_arguments_digest", Session._arguments_digest, raising=False)
+    monkeypatch.setattr(fixture_auth, "anonymizer_receipt_signer", lambda _, **fields: fields, raising=False)
+
+    async def run():
+        guard = FixedDetector("http://127.0.0.1:1", server_secret=SECRET, guardrail_name="anonymizer")
+        auth = stamp_fixture_scope(UserAPIKeyAuth(user_id="shared-payer", request_route="/v1/chat/completions"))
+        scope = auth._fixture_anonymizer_scope
+        actor, root = scope["actor_id"], scope["context_id"]
+        previous = {"call_id": "previous", "model": "test", "chat_id": root, "message_id": "opening"}
+        order_id, account = 123456789, 987654321
+        source = Session(SECRET.encode(), actor, root)
+        active = source.token(str(account), "ACC")
+        scope.update(chat_id=root, message_id="answer", call_id="current", model="test",
+                     saved_checkpoint=True, continuity="existing", inventory=[active],
+                     checkpoints=[{"receipt": {"producer": previous}, "checkpoint": source.checkpoint(previous)}])
+        if warm:
+            shared, _ = guard.contexts.acquire(actor, root)
+            try:
+                shared.token(str(order_id), "ACC")
+            finally:
+                guard.contexts.release(actor, root, shared)
+
+        prompt = {"role": "user", "content": "Continue the approved task."}
+        data = {"model": "test", "store": False, "litellm_logging_obj": request_owner(), "messages": [prompt]}
+        await guard.async_pre_call_hook(auth, DualCache(), data, "acompletion")
+        producer = data["litellm_logging_obj"]._corp_anonymizer_request.checkpoint_producer
+        raw = json.dumps({"order_id": order_id, "account": account})
+        call = {"id": "lookup-order", "type": "function",
+                "function": {"name": "native_task", "arguments": raw}}
+        message = {"role": "assistant", "tool_calls": [call]}
+        response = ModelResponse(model="test", choices=[
+            {"index": 0, "message": message, "finish_reason": "tool_calls"}])
+        served = await guard.async_post_call_success_hook(data, auth, response)
+        arguments = served.choices[0].message.tool_calls[0].function.arguments
+        values = json.loads(arguments)
+        typed = values["account"]
+        assert values["order_id"] == order_id
+        assert MARKER.fullmatch(typed)["json_type"] == "jint"
+        assert response.choices[0].message.tool_calls[0].function.arguments == raw
+
+        receipt = served.provider_specific_fields["corporate_anonymizer_receipt"]
+        checkpoint = served.provider_specific_fields["corporate_anonymizer_checkpoint"]
+        assert set(receipt["inventory"]) == {active, typed}
+        assert receipt["protocol_calls"]["lookup-order"]["arguments_sha256"] == Session._arguments_digest(values)
+        scope.update(call_id="next", message_id="next", inventory=receipt["inventory"],
+                     protocol_calls=receipt["protocol_calls"],
+                     checkpoints=[{"receipt": {"producer": producer}, "checkpoint": checkpoint}])
+        cold = FixedDetector("http://127.0.0.1:1", server_secret=SECRET, guardrail_name="anonymizer")
+        replay = {"model": "test", "store": False, "litellm_logging_obj": request_owner(), "messages": [
+            prompt, {"role": "assistant", "tool_calls": [{**call, "function": {**call["function"], "arguments": arguments}}]}]}
+        try:
+            outgoing = await cold.async_pre_call_hook(auth, DualCache(), replay, "acompletion")
+            assert json.loads(outgoing["messages"][1]["tool_calls"][0]["function"]["arguments"]) == values
+            state = replay["litellm_logging_obj"]._corp_anonymizer_request
+            assert state.session.restore(typed, json_value=True) == account
+        finally:
+            await cold.async_post_call_failure_hook(replay, RuntimeError("fixture cleanup"), auth)
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
@@ -366,7 +505,7 @@ def test_native_saved_call_projection_preserves_opaque_and_response_store_contra
             state = owner._corp_anonymizer_request
             for value, entity in (("Alice Teston", "PERSON"), ("Teston", "PERSON"),
                                   ("contact@example.test", "EMAIL_ADDRESS")):
-                state.session.token(value, entity)
+                state.token(value, entity)
             raw = '{\n "tasks": [{"prompt":"Return DOCX using File ID for Alice Teston; keep Teston and contact@example.test."}]\n}'
             opaque = ({"choices": [{"message": {"role": "assistant", "thinking_blocks": [{"type": "thinking",
                 "thinking": "Previously protected reasoning.", "signature": "synthetic-native-signature"}]}}]}
@@ -500,7 +639,8 @@ def test_complete_snapshot_at_guardrail_boundary_preserves_context_or_refuses_be
 
 @pytest.mark.parametrize("warm", [False, True])
 @pytest.mark.parametrize("api", ["chat", "responses"])
-@pytest.mark.parametrize("raw_kind", ["newly_protected_uri", "public_uri", "masked_uri", "signed_fetch", "wrong_digest"])
+@pytest.mark.parametrize("raw_kind", ["newly_protected_uri", "public_uri", "masked_uri", "signed_fetch", "wrong_digest",
+                                     "sibling_uri", "active_uri"])
 def test_saved_raw_uri_cannot_override_current_native_url_protection(monkeypatch, warm, api, raw_kind):
     async def run():
         guardrail = FixedDetector("http://127.0.0.1:1", server_secret=SECRET, guardrail_name="anonymizer")
@@ -513,7 +653,7 @@ def test_saved_raw_uri_cannot_override_current_native_url_protection(monkeypatch
         actor, root = scope["actor_id"], scope["context_id"]
         producer = {"call_id": "first", "model": "test", "chat_id": root, "message_id": "answer-1"}
         source = Session(SECRET.encode(), actor, root)
-        private = "Иван Петров" if raw_kind != "public_uri" else "public query"
+        private = "public query" if raw_kind in ("public_uri", "sibling_uri", "active_uri") else "Иван Петров"
         uri = "https://example.test/lookup?q=" + quote(private, safe="")
         argument = uri
         if raw_kind == "masked_uri":
@@ -522,6 +662,8 @@ def test_saved_raw_uri_cannot_override_current_native_url_protection(monkeypatch
         raw = '{\n  "url": ' + json.dumps(argument) + '\n}'
         served = json.dumps({"url": uri})
         source.record_call(producer, "old-call", spec["name"], raw, served)
+        if raw_kind == "active_uri":
+            source.bind_url(source.token(uri, "URL"), uri)
         checkpoint = source.checkpoint(producer)
         scope.update(chat_id=root, message_id="answer-2", call_id="current", model="test",
             saved_checkpoint=True, inventory=source.inventory(), continuity="existing",
@@ -530,6 +672,8 @@ def test_saved_raw_uri_cannot_override_current_native_url_protection(monkeypatch
         if warm:
             cached, _ = guardrail.contexts.acquire(actor, root)
             cached.import_checkpoint(checkpoint, producer)
+            if raw_kind == "sibling_uri":
+                cached.bind_url(cached.token(uri, "URL"), uri)
             guardrail.contexts.release(actor, root, cached)
         from litellm.proxy.types_utils.utils import get_instance_fn
         from pathlib import Path
@@ -549,7 +693,7 @@ def test_saved_raw_uri_cannot_override_current_native_url_protection(monkeypatch
             "messages" if api == "chat" else "input": [
                 {"role": "user", "content": "Continue from the complete history."}, call]}
         try:
-            if raw_kind in ("newly_protected_uri", "wrong_digest") or fetch and api == "chat":
+            if raw_kind in ("newly_protected_uri", "wrong_digest", "active_uri") or fetch and api == "chat":
                 with pytest.raises(ContextUnavailable, match="ссылка с защищёнными данными") as error:
                     await guardrail.async_pre_call_hook(auth, DualCache(), data,
                         "acompletion" if api == "chat" else "aresponses")

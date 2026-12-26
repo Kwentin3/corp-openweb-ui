@@ -541,8 +541,8 @@ async def _saved_key_origin_state(monkeypatch, *, public=True, schema=None):
             "metadata": {"schema_roles": {"research": role}}}
     await guardrail.async_pre_call_hook(auth, DualCache(), data, "acompletion")
     state = data["litellm_logging_obj"]._corp_anonymizer_request
-    state.session.token("query", "PER")
-    marker = state.session.token("Иванов", "PER")
+    state.token("query", "PER")
+    marker = state.token("Иванов", "PER")
     return guardrail, state, marker
 
 
@@ -656,7 +656,7 @@ def test_saved_tool_key_origin_never_promotes_caller_or_unknown_data(monkeypatch
         elif case == "nested":
             raw = {"meta": {"query": marker}}
         elif case == "unknown_key":
-            state.session.token("ЧастнаяКомпания", "ORG")
+            state.token("ЧастнаяКомпания", "ORG")
             raw = {"ЧастнаяКомпания": marker}
         elif case == "raw_value":
             raw = {"query": "query"}
