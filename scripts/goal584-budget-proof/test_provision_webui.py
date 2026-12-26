@@ -1462,6 +1462,9 @@ class DelegatedProvisionTests(unittest.TestCase):
         self.assertEqual(profiles['corporate-documents']['params']['max_tokens'], 12000)
         worker = profiles['corporate-office-worker']
         parent = profiles['corporate-documents']
+        self.assertIs(parent['params']['custom_params']['store'], False)
+        self.assertIs(worker['params']['custom_params']['store'], False)
+        self.assertNotIn('store', profiles['corporate-template-author']['params'].get('custom_params', {}))
         self.assertTrue(parent['meta']['capabilities']['builtin_tools'])
         self.assertTrue(parent['meta']['builtinTools']['tasks'])
         self.assertFalse(worker['meta']['builtinTools']['tasks'])
@@ -1976,7 +1979,7 @@ class DelegatedNativeBaseAccessTests(unittest.IsolatedAsyncioTestCase):
         exec(compile(ast.Module(body=[prefix], type_ignores=[]), 'actual-native-route-parameter-prefix', 'exec'), namespace)
         before = {}
         for identifier in ('corporate-documents', 'corporate-office-worker'):
-            body = {'model': identifier, 'store': False, 'include': ['reasoning.encrypted_content'],
+            body = {'model': identifier, 'include': ['reasoning.encrypted_content'],
                 'messages': [{'role': 'system', 'content': self.profiles[identifier]['params']['system']},
                              {'role': 'user', 'content': 'Complete representative source and two field facts'},
                              {'role': 'tool', 'tool_call_id': 'native_call', 'content': 'Complete representative native result'}],
@@ -1987,7 +1990,7 @@ class DelegatedNativeBaseAccessTests(unittest.IsolatedAsyncioTestCase):
             before[identifier] = namespace['convert_to_responses_payload'](prepared)
         self.register_bases()
         for identifier, old in before.items():
-            body = {'model': identifier, 'store': False, 'include': ['reasoning.encrypted_content'],
+            body = {'model': identifier, 'include': ['reasoning.encrypted_content'],
                 'messages': [{'role': 'system', 'content': self.profiles[identifier]['params']['system']},
                              {'role': 'user', 'content': 'Complete representative source and two field facts'},
                              {'role': 'tool', 'tool_call_id': 'native_call', 'content': 'Complete representative native result'}],
