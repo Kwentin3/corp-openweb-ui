@@ -5,7 +5,7 @@ import unittest
 
 from presidio_analyzer import AnalyzerEngine, RecognizerResult
 from presidio_analyzer.nlp_engine import NoOpNlpEngine
-from presidio_ru_recognizers import inn10
+from presidio_ru_recognizers import inn10, inn12
 from presidio_ru_recognizers.checksums import ogrn
 
 from detector import create_registry
@@ -41,6 +41,39 @@ class SourceFieldTest(unittest.TestCase):
         ])
         for kind, value in (("PHONE_RF", phone), ("EMAIL_ADDRESS", email), ("BANK_ACCOUNT_RF", account)):
             self.assert_span(text, kind, value)
+
+    def test_legal_table_owner_ends_at_the_next_header_or_broken_width(self):
+        left, right = "+7 (900) 000-12-34", "+7 (900) 000-56-78"
+        phones = f"| Телефон: {left} | Телефон: {right} |\n"
+        titles = '| ООО «Учебный стенд» | ООО «Учебная площадка» |\n| --- | --- |\n'
+        self.assertCountEqual(self.public_occurrences(titles + phones), [
+            ("PUBLIC_PHONE_RF", left), ("PUBLIC_PHONE_RF", right),
+        ])
+        for next_row in ("| Телефон | Факс |\n", "| --- |\n"):
+            with self.subTest(next_row=next_row):
+                self.assertEqual(self.public_occurrences(titles + next_row + phones), [])
+
+    def test_private_column_fields_veto_contacts_on_both_sides_of_their_row(self):
+        left, right = "+7 (900) 000-12-34", "+7 (900) 000-56-78"
+        phones = f"| Телефон: {left} | Телефон: {right} |\n"
+        titles = '| ООО «Учебный стенд» | ООО «Учебная площадка» |\n| --- | --- |\n'
+        personal_inn = next(f"3100000000{i:02d}" for i in range(100) if inn12(f"3100000000{i:02d}"))
+        corporate_inn = next(f"310000000{i}" for i in range(10) if inn10(f"310000000{i}"))
+        for caption, personal in (
+            ("Паспорт: 00 00 000001<br>Расчётный счёт: 12", True),
+            (f"ИНН: {personal_inn}", True),
+            ("Адрес проживания: г. Тестов, ул. Учебная, д. 3", True),
+            (f"ИНН: {corporate_inn}", False),
+            ("Юридический адрес: г. Тестов, ул. Учебная, д. 3", False),
+        ):
+            row = f"| {caption} | Договор |\n"
+            expected = [("PUBLIC_PHONE_RF", right)]
+            if not personal:
+                expected.append(("PUBLIC_PHONE_RF", left))
+            for body in (row + phones, phones + row):
+                with self.subTest(caption=caption, private_first=body.startswith(row)):
+                    self.assertCountEqual(self.public_occurrences(titles + body), expected)
+                    self.assert_covered(titles + body, "PHONE_RF", left)
 
     def test_declared_company_keeps_same_row_requisites_after_periods(self):
         phone, personal = "+7 (900) 000-12-34", "+7 (900) 000-12-35"
@@ -611,6 +644,23 @@ class SourceFieldTest(unittest.TestCase):
             for heading in ("Счёт:", "Счёт —", "Банк –"):
                 with self.subTest(value=value, heading=heading):
                     self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in self.analyze(f"{heading} {value}")))
+
+    def test_inline_bank_reference_does_not_declare_payment_deadline(self):
+        text = "Оплату перечислить на расчётный счёт исполнителя не позднее 15-го числа."
+        self.assertFalse(any(result.entity_type == "BANK_ACCOUNT_RF" for result in self.analyze(text)))
+
+        for text, value in (
+            ("Оплату перечислить на расчётный счёт исполнителя 17.", "17"),
+            ("Указан расчётный счёт исполнителя 19-А.", "19"),
+            ("Выбран способ оплаты; расчётный счёт исполнителя 19-А.", "19"),
+            ("Указаны реквизиты (расчётный счёт исполнителя 19-А).", "19"),
+            ("1) расчётный счёт исполнителя 19-А", "19"),
+            ("Реквизиты — расчётный счёт исполнителя 19-А.", "19"),
+            ("Расчётный счёт исполнителя: 18-А", "18-А"),
+            ("Перечислить на Л/с 19-А", "19-А"),
+        ):
+            with self.subTest(text=text):
+                self.assert_span(text, "BANK_ACCOUNT_RF", value)
 
     def test_qualified_account_context_keeps_only_its_ready_native_value(self):
         value = "40702810987654321098"
