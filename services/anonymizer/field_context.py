@@ -155,6 +155,7 @@ POST_ACCOUNT_CAPTION = re.compile(
 SEPARATOR = r"[:№—–]"
 HEADER = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS}|{CITY}|{ORG}|{PERSON}|{BUSINESS}|{SENSITIVE}|{BANK_CONTEXT}|{AMOUNT})(?!\w)[ \t]*(?P<sep>{SEPARATOR})[ \t]*")
 BUSINESS_HEADER = re.compile(rf"(?i)(?<!\w)(?P<label>{BUSINESS})(?!\w)[ \t]+(?:{SEPARATOR}[ \t]*)?")
+PAYMENT_OPERATION_CODE = re.compile(r"(?i)(?<!\w)вид[ \t]+оп\.[ \t]+(?P<value>[0-9]{2})(?=[ \t]|$)")
 AMOUNT_SLOT = re.compile(rf"(?i)(?<!\w)(?P<label>{AMOUNT})(?!\w)[ \t]+(?:{SEPARATOR}[ \t]*)?(?=\d)")
 STANDALONE = re.compile(rf"(?i)^[ \t]*(?P<label>{ADDRESS}|{CITY}|{ORG}|{PERSON}|{SENSITIVE}|{BANK_CONTEXT}|{AMOUNT})[ \t]*{SEPARATOR}?[ \t]*$")
 RESIDENCE_CAPTION = regex.compile(
@@ -1272,6 +1273,10 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
         # An immediately following complete legal/quoted company also proves
         # an inline company field. A dash inside that private name does not.
         quoted_companies = list(QUOTED_COMPANY.finditer(body))
+        for operation in PAYMENT_OPERATION_CODE.finditer(body):
+            if not any(company.start() <= operation.start() < company.end() for company in quoted_companies):
+                fields.append(Field("BUSINESS", line.start() + operation.start("value"),
+                                    line.start() + operation.end("value"), line.start() + operation.start()))
         headers = [h for h in headers if not re.search(r"[—–]", h.group()) or _kind(h.group("label")) in {"SENSITIVE", "AMOUNT"}
                    or _starts_field(text, line.start() + h.start(), sentences)
                    or (_kind(h.group("label")) == "ORGANIZATION" and QUOTED_COMPANY.match(body, h.end())

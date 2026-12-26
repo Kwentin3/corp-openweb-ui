@@ -211,6 +211,64 @@ class NativeSchemaRoleTests(unittest.TestCase):
         self.tool["direct"] = True
         self.assertEqual(self.roles(), {})
 
+    def test_concurrent_reload_preserves_only_the_native_delegate_bound_to_this_request(self):
+        tool_id, name = "corporate_document_delegation", "run_sub_agent"
+        source = "class Tools:\n    async def run_sub_agent(self):\n        return 'native'\n"
+
+        def load_owner(module_name, content=source):
+            module = ModuleType(module_name)
+            exec(content, module.__dict__)
+            return module.Tools()
+
+        first_module = f"tool_{tool_id}_{'a' * 32}"
+        latest_module = f"tool_{tool_id}_{'b' * 32}"
+        owner = load_owner(first_module)
+        cached = load_owner(latest_module)
+
+        async def office_guard():
+            return await owner.run_sub_agent()
+
+        async def native_wrapper():
+            return await office_guard()
+
+        office_guard._office_guard_original = owner.run_sub_agent
+        native_wrapper.__function__ = office_guard
+        native_wrapper.__extra_params__ = {"__request__": self.request}
+        spec = {**self.spec, "name": name}
+        tool = {"tool_id": tool_id, "spec": spec, "callable": native_wrapper}
+        metadata = {"tools": {name: tool}}
+        plugin = ModuleType("open_webui.utils.plugin")
+        plugin.get_tools_cache = lambda request: {tool_id: cached}
+        self.modules["open_webui.utils.plugin"] = plugin
+
+        with patch.dict(sys.modules, self.modules):
+            def owner_for(request=self.request):
+                return issuer._community_delegate_executor(request, tool["callable"], name)
+
+            def roles():
+                return issuer._native_schema_roles(metadata["tools"], {name: spec},
+                                                   self.request, self.user, metadata)
+
+            self.assertIs(owner_for(), owner)
+            self.assertTrue(roles()[name]["public_schema"])
+            self.assertIsNone(owner_for(SimpleNamespace()))
+            with patch.dict(tool, callable=owner.run_sub_agent):
+                self.assertIsNone(owner_for())
+                self.assertEqual(roles(), {})
+            with patch.dict(tool, direct=True):
+                self.assertEqual(roles(), {})
+            injected = owner.run_sub_agent.__func__.__get__(cached)
+            with patch.object(cached, name, injected):
+                self.assertIsNone(owner_for())
+                with patch.dict(tool, callable=injected):
+                    self.assertIsNone(owner_for())
+                    self.assertEqual(roles(), {})
+            for other in (load_owner("foreign_tool"), load_owner(first_module, source.replace("'native'", "'edited'"))):
+                with self.subTest(module=type(other).__module__), \
+                        patch.object(office_guard, "_office_guard_original", other.run_sub_agent):
+                    self.assertIsNone(owner_for())
+                    self.assertEqual(roles(), {})
+
     def test_signed_roles_bind_full_schema_and_tampered_roles_fail_signature(self):
         import base64
         permission = {"operations": {}, "url_hashes": [], "schema_roles": self.roles()}

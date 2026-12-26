@@ -786,7 +786,8 @@ supplies context for the ready 20-digit pattern; it does not declare arbitrary
 short or OCR values sensitive. An explicit “счёт на оплату” remains an ordinary
 invoice field, and account context never transfers to other fields or numbers. A payment-order row
 with a valid personal `ИНН`, empty `КПП` and `Сч. №` signs the 20-digit
-account on that same row.
+account on that same row. A signed `Вид оп.` code bounds
+an adjacent name without hiding either the caption or the code.
 
 The optional native `/analyze` `context` is `[]` or one decoded immediate JSON
 key, shared by the batch. The same 100,000-codepoint budget includes that key.

@@ -25,6 +25,8 @@ RECEIPT_META_KEY = "owui_anonymizer"
 CHECKPOINT_META_KEY = "owui_anonymizer_checkpoints"
 OFFICE_SERVER_ID = "officecli"
 OFFICE_TOOL_ID = "server:" + OFFICE_SERVER_ID
+CORPORATE_DELEGATION_TOOL = "corporate_document_delegation"
+CORPORATE_DELEGATION_METHODS = {"run_sub_agent", "run_parallel_sub_agents"}
 
 
 def bind_native_anonymizer_producer(request, metadata, claims, secret, user):
@@ -51,15 +53,40 @@ def bind_native_anonymizer_producer(request, metadata, claims, secret, user):
             "inventory": [], "url_hashes": [], "protocol_calls": {}, "executions": {}}}
 
 
-def _community_delegate_executor(request, function, name):
+def _native_local_executor(request, tool_id, name, function):
     from open_webui.utils.plugin import get_tools_cache
 
-    owner = get_tools_cache(request).get("corporate_document_delegation")
-    if (owner is not None and name in {"run_sub_agent", "run_parallel_sub_agents"}
-            and getattr(function, "__self__", None) is owner
-            and getattr(function, "__func__", None) is getattr(type(owner), name, None)):
+    cached = get_tools_cache(request).get(tool_id)
+    registered = getattr(cached, name, None)
+    original = _executor_original(function)
+    if not inspect.ismethod(registered) or not inspect.ismethod(original):
+        return None
+    owner = original.__self__
+    method = original.__func__
+    is_delegate = tool_id == CORPORATE_DELEGATION_TOOL and name in CORPORATE_DELEGATION_METHODS
+    if is_delegate and (method is not getattr(type(owner), name, None)
+                        or registered.__func__ is not getattr(type(cached), name, None)):
+        return None
+    if owner is cached and method is registered.__func__:
+        return owner
+    if not is_delegate:
+        return None
+
+    # A concurrent native load can replace the cache after this request
+    # bound its executor. Keep the request's own native wrapper and verify
+    # that its bound method is the same registered Tool implementation.
+    params = getattr(function, "__extra_params__", None)
+    if (isinstance(params, dict) and params.get("__request__") is request
+            and re.fullmatch(rf"tool_{tool_id}_[0-9a-f]{{32}}", method.__module__ or "")
+            and method.__code__ == registered.__func__.__code__):
         return owner
     return None
+
+
+def _community_delegate_executor(request, function, name):
+    if name not in CORPORATE_DELEGATION_METHODS:
+        return None
+    return _native_local_executor(request, CORPORATE_DELEGATION_TOOL, name, function)
 
 
 @contextmanager
@@ -89,7 +116,7 @@ def native_delegate_response_qualified(request, consumer=None):
     from open_webui.utils.plugin import get_tools_cache
     from open_webui.utils import middleware
 
-    owner = get_tools_cache(request).get("corporate_document_delegation")
+    owner = get_tools_cache(request).get(CORPORATE_DELEGATION_TOOL)
     original = getattr(owner, "run_sub_agent", None)
     if _community_delegate_executor(request, original, "run_sub_agent") is None:
         return False
@@ -887,14 +914,7 @@ def _native_schema_roles(resolved, advertised, request, user, metadata):
         elif kind is None:
             # Stock get_tools omits "type" for local server Python Tools.
             # It has already checked their DB ACL and loaded this cache owner.
-            original = _executor_original(tool["callable"])
-            if getattr(original, "__self__", None) is None:
-                continue
-            from open_webui.utils.plugin import get_tools_cache
-            owner = get_tools_cache(request).get(tool.get("tool_id"))
-            method = getattr(owner, spec.get("name", ""), None)
-            if (owner is None or getattr(original, "__self__", None) is not owner
-                    or getattr(original, "__func__", None) is not getattr(method, "__func__", None)):
+            if _native_local_executor(request, tool.get("tool_id"), spec.get("name", ""), tool["callable"]) is None:
                 continue
         else:
             continue
@@ -1822,9 +1842,9 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
         elif (tool.get("type") == "builtin" and tool.get("tool_id") == "builtin:delegate_task"
               and original is getattr(builtin, "delegate_task", None)):
             operation = "delegate"
-        elif (tool.get("tool_id") == "corporate_document_delegation"
-              and (tool.get("spec") or {}).get("name") in {"run_sub_agent", "run_parallel_sub_agents"}):
-            if _community_delegate_executor(request, original, tool["spec"]["name"]) is not None:
+        elif (tool.get("type") is None and tool.get("tool_id") == CORPORATE_DELEGATION_TOOL
+              and (tool.get("spec") or {}).get("name") == name):
+            if _community_delegate_executor(request, function, name) is not None:
                 operation = "delegate"
         if operation is None:
             continue

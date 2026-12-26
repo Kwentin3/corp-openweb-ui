@@ -586,6 +586,22 @@ class SourceFieldTest(unittest.TestCase):
             with self.subTest(unsigned=unsigned):
                 self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in self.analyze(unsigned)))
 
+    def test_payment_operation_code_bounds_the_previous_name(self):
+        prefix = "ИП Иванов Иван Иванович"
+        for caption, signed in (("Вид оп. 01", True), ("Вид операции 01", False), ("Вид оп. отсутствует", False)):
+            with self.subTest(caption=caption):
+                text = prefix + " " * 47 + caption + "   Срок плат."
+                header = text.index("Вид")
+                broad = RecognizerResult("PERSON", 3, header + len("Вид"), 0.99, recognition_metadata={
+                    RecognizerResult.RECOGNIZER_NAME_KEY: "SlovnetRecognizer",
+                })
+                self.assertEqual([text[f.start:f.end] for f in source_fields(text) if f.kind == "BUSINESS"],
+                                 ["01"] if signed else [])
+                results = SourceFieldContextEnhancer().enhance_using_context(text, [broad], None, [])
+                expected_end = len(prefix) if signed else header + len("Вид")
+                self.assertEqual([(r.start, r.end) for r in results if r.entity_type == "PERSON"],
+                                 [(3, expected_end)])
+
     def test_generic_account_context_retains_only_ready_bank_format(self):
         value = "30101810987654321098"
         for heading in ("Счёт:", "Счет №", "Счёт", "Счёт:\n", "Банк:", "Банк:\n", "Счёт —", "Банк –"):
