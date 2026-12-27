@@ -1773,6 +1773,36 @@ def address_groups(fragment, parts, extra_units=()):
             yield group
 
 
+def _corporate_inn_address_boundary(text, result, number_end, fields, signed):
+    """An adjacent legal declaration and a native address both own their values."""
+    if signed is None or not signed.addresses or number_end - result.start != 10:
+        return False
+    continuation = re.fullmatch(r"[ \t]*\r?\n[ \t]*([0-9]+)", text[number_end:result.end])
+    if not continuation:
+        return False
+    field = next((f for f in fields if f.entity == "INN_RU"
+                  and f.header < f.start == result.start and f.end == result.end), None)
+    if field is None:
+        return False
+    heading = HEADER.fullmatch(text[field.header:field.start])
+    if heading is None or not re.fullmatch(_rf_label("ИНН"), heading["label"], re.I):
+        return False
+    line_start = text.rfind("\n", 0, field.header) + 1
+    prefix = text[line_start:field.header]
+    party = LEGAL_PARTY.match(prefix)
+    if (not party or not party["caption"] or not re.fullmatch(r"[ \t]*[,;][ \t]*", prefix[party.end():])
+            or not any(f.kind == "ORGANIZATION" and f.declared
+                       and line_start <= f.header < f.end == line_start + party.end() for f in fields)):
+        return False
+    index_start = number_end + continuation.start(1)
+    address_line = text[index_start:index_start + 601].partition("\n")[0]
+    if len(address_line) > 600:
+        return False
+    return any(group[0].start == 0 and group[0].stop == result.end - index_start
+               and group[0].fact.type == "индекс"
+               for group in address_groups(address_line, signed.addresses(address_line)))
+
+
 def _address_part(text, result, fields, sentences, signed, windows):
     """Resolve a neural guess against one local view of the printed address."""
     start, end = result.start, result.end
@@ -2281,7 +2311,8 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                     if ((native == PhoneRecognizer.__name__ and re.fullmatch(r"\s*\n\s*\d+\s*", tail))
                             or (native == EmailRecognizer.__name__ and re.fullmatch(r"\s+\W+", tail))
                             or (native == InnRecognizer.__name__ and
-                                (re.fullmatch(r"\W+", tail) or REGISTRATION_DATE.fullmatch(tail)))):
+                                (re.fullmatch(r"\W+", tail) or REGISTRATION_DATE.fullmatch(tail)
+                                 or _corporate_inn_address_boundary(text, result, candidate.end, fields, signed)))):
                         result.end = candidate.end
                         break
             # A checksum-validated registration number ends before its separate

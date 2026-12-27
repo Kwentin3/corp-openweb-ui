@@ -1853,6 +1853,24 @@ class SourceFieldTest(unittest.TestCase):
             self.assertEqual({(r.entity_type, text[r.start:r.end]) for r in self.analyze(text)},
                              {("OGRNIP", "327991234567890"), ("INN_RU", "500100732259")})
 
+    def test_corporate_inn_ends_before_a_native_address_group(self):
+        number = next(f"99000000{i:02d}" for i in range(100) if inn10(f"99000000{i:02d}"))
+        index = "350000"
+        address = f"{index}, Краснодарский край, г. Краснодар"
+        organization = 'Поставщик: ООО «Учебная мастерская»'
+        text = f"{organization}, ИНН:{number}\n       {address}"
+        self.assertFalse(any(r.entity_type == "INN_RU" for r in self.analyze(text)))
+
+        for header, following in (
+            (f"{organization}, ИНН", index),
+            (f"{organization}, ИНН физического лица", address),
+            (f"{organization}, ИНН директора", address),
+            ("Поставщик: Учебная мастерская, ИНН", address),
+        ):
+            with self.subTest(header=header, following=following):
+                text = f"{header}:{number}\n       {following}"
+                self.assert_span(text, "INN_RU", f"{number}\n       {index}")
+
     def test_declared_number_breaks_equal_validator_scores(self):
         number = "123456789012345"
         for label, expected in (("ОГРНИП", "OGRNIP"), ("Карта", "CREDIT_CARD")):
