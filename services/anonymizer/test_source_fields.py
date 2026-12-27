@@ -184,6 +184,14 @@ class SourceFieldTest(unittest.TestCase):
                     self.assertEqual(self.public_occurrences(text), [])
         self.assertEqual(self.public_occurrences(f"Р/с: {account}; БИК: 044525225"), [])
 
+        split = f"БИК\n044525225, К/с {account}"
+        self.assertEqual(self.public_occurrences(split), [("PUBLIC_BANK_ACCOUNT_RF", account)])
+        for text in (f"БИК\n044525224, К/с {account}",
+                     f"БИК\n044525225, ИП Иванов И. И., К/с {account}",
+                     f"БИК\n044525225, К/с {account} (сотрудника)"):
+            self.assertEqual(self.public_occurrences(text), [])
+            self.assert_span(text, "BANK_ACCOUNT_RF", account)
+
     def test_exact_decoded_amount_accepts_only_signed_russian_field_and_finite_value(self):
         number = "60000"
         known = known_value_recognizer("ACC", [number], name="KnownSession0")

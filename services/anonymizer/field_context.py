@@ -1743,16 +1743,23 @@ def _public_occurrences(text, fields, context=None, *, private_party_spans=()):
                     re.fullmatch(pattern.regex, value) for pattern in EmailRecognizer.PATTERNS):
                 continue
             if field.entity == "BANK_ACCOUNT_RF":
-                if CORRESPONDENT_CAPTION.fullmatch(caption):
+                correspondent = bool(CORRESPONDENT_CAPTION.fullmatch(caption))
+                if correspondent or CORRESPONDENT_CAPTION.fullmatch(
+                        text[field.header:field.start].strip(" \t\r\n:№—–;,|")):
                     if not CORRESPONDENT_VALUE.fullmatch(value):
                         continue
                     paired_code = any(
                         text[code.end - 3:code.end] == value[-3:]
-                        and (code.end <= field.header and BANK_FIELD_GAP.fullmatch(text[code.end:field.header])
-                             or field.end <= code.header and BANK_FIELD_GAP.fullmatch(text[field.end:code.header]))
+                        and (code.end <= field.header
+                             and BANK_FIELD_GAP.fullmatch(text[code.end:field.header])
+                             # A signed BIK can occupy the start of this value line.
+                             and (correspondent or (code.header < line_start <= code.start
+                                  and not text[line_start:code.start].strip()))
+                             or correspondent and field.end <= code.header
+                             and BANK_FIELD_GAP.fullmatch(text[field.end:code.header]))
                         for code in bank_codes
                     )
-                    if bank or paired_code:
+                    if (correspondent and bank) or paired_code:
                         public.append((directive, field.start, field.end))
                     continue
                 if re.fullmatch(PERSONAL_ACCOUNT_HEADING, caption, re.I):
