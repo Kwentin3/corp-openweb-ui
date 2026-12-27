@@ -230,6 +230,8 @@ existing Tool Server schema for a grammar-only mount change. Before reopening
 work, compare the resolved image and mount identities and loaded source files
 with the selected release.
 
+For a planned stop, follow the [protected Gateway pause and resume runbook](../../docs/ops/UPDATE_ROLLBACK_RUNBOOK.md#защищённый-маршрут-через-gateway-и-detector).
+
 ### Rollback boundary after post-cutover writes
 
 The 21 December offline witness produced a signed v1 receipt with a full
