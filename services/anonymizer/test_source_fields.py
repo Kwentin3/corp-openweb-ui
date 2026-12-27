@@ -646,8 +646,12 @@ class SourceFieldTest(unittest.TestCase):
                     self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in self.analyze(f"{heading} {value}")))
 
     def test_inline_bank_reference_does_not_declare_payment_deadline(self):
-        text = "Оплату перечислить на расчётный счёт исполнителя не позднее 15-го числа."
-        self.assertFalse(any(result.entity_type == "BANK_ACCOUNT_RF" for result in self.analyze(text)))
+        for text in (
+            "Оплату перечислить на расчётный счёт исполнителя не позднее 15-го числа.",
+            "Оплату перечислить на\nрасчётный счёт исполнителя не позднее 1 (одного) рабочего дня.",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(any(result.entity_type == "BANK_ACCOUNT_RF" for result in self.analyze(text)))
 
         for text, value in (
             ("Оплату перечислить на расчётный счёт исполнителя 17.", "17"),
@@ -658,6 +662,7 @@ class SourceFieldTest(unittest.TestCase):
             ("Реквизиты — расчётный счёт исполнителя 19-А.", "19"),
             ("Расчётный счёт исполнителя: 18-А", "18-А"),
             ("Перечислить на Л/с 19-А", "19-А"),
+            ("В заявлении указан Л/с сотрудника 7 (семь) дней назад.", "7"),
         ):
             with self.subTest(text=text):
                 self.assert_span(text, "BANK_ACCOUNT_RF", value)

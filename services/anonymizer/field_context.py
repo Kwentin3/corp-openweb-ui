@@ -186,6 +186,9 @@ DOCUMENT_LINE = re.compile(rf"^[ \t]*(?!{LEGAL_FORM}(?!\w))[А-ЯЁA-Z][А-ЯЁA
 PARTY_DOCUMENT_LINE = re.compile(rf"(?i)^[ \t]*(?:{DOCUMENT}|анкета)[ \t]+{PARTY_ROLE}[ \t]+№[ \t]*(?P<id>{IDENTIFIER})[ \t]*$")
 DOCUMENT_DATE = r"[0-9]{2}\.[0-9]{2}\.[0-9]{4}(?!\w)"
 CALENDAR_DAY = re.compile(r"(?:0?[1-9]|[12][0-9]|3[01])-го[ \t]+числа\b", re.I)
+DEADLINE_DURATION = re.compile(
+    r"\d+(?:[ \t]+\([^\W\d_]+(?:[ \t]+[^\W\d_]+)*\))?[ \t]+"
+    r"(?:(?:рабочи[йх]|рабочего|календарны[йх]|календарного)[ \t]+)?(?:день|дня|дней)\b", re.I)
 REGISTRATION_DATE = re.compile(
     r"(?i)[ \t]+от[ \t]+[0-9]{1,2}(?:[./-][0-9]{1,2}|[0-9A-Za-zА-Яа-яЁё][0-9])[./-][0-9]{4}(?:[ \t]*г\.?)?")
 ACCOUNT_SEPARATOR = re.compile(r"[ \t]*,[ \t]*(?:\r?\n[ \t]*)?")
@@ -1442,9 +1445,12 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                         end = account_end = company.start()
                 if header.re is BANK_ABBREVIATION or not re.search(SEPARATOR, header.group()):
                     if (account and header.re is SENSITIVE_NUMBER
-                            and CALENDAR_DAY.match(text, start, end)
                             and not re.fullmatch(BANK_ACCOUNT_HEADING, label, re.I)
-                            and not _starts_field(text, line.start() + header.start(), sentences)):
+                            and ((CALENDAR_DAY.match(text, start, end)
+                                  and not _starts_field(text, line.start() + header.start(), sentences))
+                                 or (re.search(r"\bне[ \t]+позднее$", label, re.I)
+                                     and DEADLINE_DURATION.match(text, start, end)
+                                     and not _starts_field(text, line.start() + header.start(), sentences, line_start=False)))):
                         # In prose, a deadline can follow a reference to a
                         # qualified account without supplying its value.
                         continue
