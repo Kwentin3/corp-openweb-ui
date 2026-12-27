@@ -401,6 +401,7 @@ class Field:
     # A source address slot or complete legal/quoted company owns full bounds.
     declared: bool = False
     legal_column: tuple[int, int] | None = None
+    phone_list_predecessor: tuple[int, int] | None = None
 
 
 # A paired title owns only its printed bounds. A bare ORG prediction can
@@ -1587,6 +1588,7 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                 else:
                     fields.append(field)
                 if entity == "PHONE_RF":
+                    previous_phone = (start, end)
                     while separator := ACCOUNT_SEPARATOR.match(text, end):
                         limit = text.find("\n", separator.end())
                         limit = len(text) if limit < 0 else limit
@@ -1595,7 +1597,10 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                                 or _is_calendar_date(item.group())
                                 or not ACCOUNT_BOUNDARY.match(text, item.end())):
                             break
-                        fields.append(Field(kind, item.start(), item.end(), separator.start(), entity))
+                        predecessor = None if "\n" in separator.group() else previous_phone
+                        fields.append(Field(kind, item.start(), item.end(), separator.start(), entity,
+                                            phone_list_predecessor=predecessor))
+                        previous_phone = (item.start(), item.end())
                         end = item.end()
 
     # A label-looking fragment inside an explicitly typed value cannot make
@@ -1749,6 +1754,11 @@ def _public_occurrences(text, fields, context=None, *, private_party_spans=()):
                     continue
                 if re.fullmatch(PERSONAL_ACCOUNT_HEADING, caption, re.I):
                     continue
+            if field.phone_list_predecessor is not None:
+                # The signed field parser already identified this list member.
+                if not caption and public and public[-1] == (directive, *field.phone_list_predecessor):
+                    public.append((directive, field.start, field.end))
+                continue
             match = PUBLIC_FIELD_CAPTIONS[field.entity].fullmatch(caption)
             if match and (match["explicit"] or match["owner"] or owner == "corporate" or cell):
                 public.append((directive, field.start, field.end))
@@ -2445,8 +2455,15 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
             or (r.entity_type == "INN_RU" and re.fullmatch(r"[0-9]{12}", text[r.start:r.end])
                 and inn12(text[r.start:r.end]))
         )
+        phone_predecessors = {(f.start, f.end): f.phone_list_predecessor for f in fields
+                              if f.phone_list_predecessor is not None}
+        public_phones = set()
         for directive, start, end in dict.fromkeys(
                 _public_occurrences(text, fields, context, private_party_spans=private_parties)):
+            if directive == "PUBLIC_PHONE_RF":
+                predecessor = phone_predecessors.get((start, end))
+                if predecessor is not None and predecessor not in public_phones:
+                    continue
             compatible = PUBLIC_OCCURRENCE_TYPES[directive]
             # Keep ordinary private results for callers that have not opted
             # into occurrence directives. The HTTP boundary owns projection.
@@ -2455,4 +2472,6 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                     and (directive != "PUBLIC_AMOUNT" or _known_result(r))) for r in results):
                 continue
             results.append(RecognizerResult(directive, start, end, 1.0))
+            if directive == "PUBLIC_PHONE_RF":
+                public_phones.add((start, end))
         return results

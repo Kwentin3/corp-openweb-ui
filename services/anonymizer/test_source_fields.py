@@ -121,6 +121,22 @@ class SourceFieldTest(unittest.TestCase):
         self.assertEqual(self.public_occurrences(text), [("PUBLIC_PHONE_RF", corporate)])
         self.assert_span(text, "PHONE_RF", personal)
 
+    def test_signed_corporate_phone_list_keeps_only_its_own_numbers_public(self):
+        first, second, personal = "+7 (900) 000-12-34", "+7 (900) 000-12-35", "+7 (900) 000-12-36"
+        phones = f"Телефон: {first}, {second}"
+        company = 'ООО «Проверочная мастерская»'
+        text = f"{company}\n{phones}\nЛичный телефон: {personal}"
+        self.assertCountEqual(self.public_occurrences(text), [
+            ("PUBLIC_PHONE_RF", first), ("PUBLIC_PHONE_RF", second),
+        ])
+        self.assert_covered(text, "PHONE_RF", personal)
+        self.assertEqual(self.public_occurrences(phones), [])
+        split = f"{company}\nТелефон: {first},\n{second}"
+        self.assertEqual(self.public_occurrences(split), [("PUBLIC_PHONE_RF", first)])
+        self.assert_covered(split, "PHONE_RF", second)
+        known = known_value_recognizer("PERSON", [first])
+        self.assertEqual(self.public_occurrences(text, known=(known,)), [])
+
     def test_correspondent_account_uses_named_bank_without_reassigning_ip_account(self):
         personal = "40817810000000002296"
         bank = "30101810000000001184"
