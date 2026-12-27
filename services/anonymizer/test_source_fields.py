@@ -172,13 +172,17 @@ class SourceFieldTest(unittest.TestCase):
 
     def test_correspondent_account_requires_exact_adjacent_matching_bank_codes(self):
         account = "30101810000000001225"
-        for text in (f"К/с: {account}; БИК: 044525225", f"БИК: 044525225\nК/с: {account}"):
-            self.assertEqual(self.public_occurrences(text), [("PUBLIC_BANK_ACCOUNT_RF", account)])
-        for text in (f"К/с: {account}; БИК: 044525224",
-                     f"БИК: 044525225\n\nК/с: {account}",
-                     f"К/с: {account}\nПоставщик: ИП Иванов Иван\nБИК: 044525225",
-                     "К/с: 40817810000000001225; БИК: 044525225"):
-            self.assertEqual(self.public_occurrences(text), [])
+        for caption in ("К/с", "Кор/с", "Кор сч.", "Кор. сч."):
+            with self.subTest(caption=caption):
+                for text in (f"{caption}: {account}; БИК: 044525225", f"БИК: 044525225\n{caption}: {account}"):
+                    self.assertEqual(self.public_occurrences(text), [("PUBLIC_BANK_ACCOUNT_RF", account)])
+                for text in (f"{caption}: {account}; БИК: 044525224",
+                             f"БИК: 044525225\n\n{caption}: {account}",
+                             f"{caption}: {account}\nПоставщик: ИП Иванов Иван\nБИК: 044525225",
+                             f"{caption}: 40817810000000001225; БИК: 044525225",
+                             f"ООО «Проверочная мастерская»\n{caption}: {account}"):
+                    self.assertEqual(self.public_occurrences(text), [])
+        self.assertEqual(self.public_occurrences(f"Р/с: {account}; БИК: 044525225"), [])
 
     def test_exact_decoded_amount_accepts_only_signed_russian_field_and_finite_value(self):
         number = "60000"

@@ -73,10 +73,13 @@ def _rf_label(token):
                          else re.escape(letter) for letter in token.upper())
 
 
+BANK_ACCOUNT_SHORT_TAIL = rf"[ \t]*{_rf_label('с')}(?:[ \t]*ч(?:[её]т)?)?\.?"
+CORRESPONDENT_ACCOUNT_SHORT = (
+    rf"(?:{_rf_label('к')}[ \t]*[/\\]"
+    rf"|{_rf_label('кор')}(?:[ \t]*[/\\.]|[ \t]+(?={_rf_label('сч')}))){BANK_ACCOUNT_SHORT_TAIL}"
+)
 BANK_ACCOUNT_SHORT = (
-    rf"(?:(?:{_rf_label('р')}|{_rf_label('к')})[ \t]*[/\\]"
-    rf"|{_rf_label('кор')}(?:[ \t]*[/\\.]|[ \t]+(?={_rf_label('сч')})))"
-    rf"[ \t]*{_rf_label('с')}(?:[ \t]*ч(?:[её]т)?)?\.?"
+    rf"(?:{_rf_label('р')}[ \t]*[/\\]{BANK_ACCOUNT_SHORT_TAIL}|{CORRESPONDENT_ACCOUNT_SHORT})"
 )
 PERSONAL_ACCOUNT_SHORT = rf"{_rf_label('л/с')}(?:[ \t]*ч)?\.?"
 PERSONAL_ACCOUNT_HEADING = rf"(?:{PERSONAL_ACCOUNT_SHORT}|лицевой[ \t]+сч[её]т)"
@@ -372,7 +375,7 @@ PERSONAL_PARTY = re.compile(
     r"(?:ИП|индивидуальн\w*[ \t]+предпринимател\w*|физическ\w*[ \t]+лиц\w*|граждан(?:ин|ка))\b", re.I)
 OWNER_BLOCK = re.compile(rf"^[ \t]*реквизиты[ \t]+(?P<owner>{CORPORATE_OWNER}|{PERSONAL_OWNER})[ \t]*:?[ \t]*$", re.I)
 CORRESPONDENT_HEAD = (
-    rf"(?:{_rf_label('к')}[ \t]*[/\\][ \t]*{_rf_label('с')}(?:[ \t]*ч(?:[её]т)?)?\.?"
+    rf"(?:{CORRESPONDENT_ACCOUNT_SHORT}"
     r"|корр(?:еспондентский|\.)?[ \t]*(?:сч[её]т|сч\.?|с))"
 )
 CORRESPONDENT_CAPTION = re.compile(CORRESPONDENT_HEAD, re.I)
