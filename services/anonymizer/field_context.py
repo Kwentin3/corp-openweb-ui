@@ -235,13 +235,18 @@ def _bank_value_fields(text, field, morph, *, tail_end=None):
         text = TABLE_BREAK.sub(lambda match: " " * len(match.group()), text[field.start:field.end])
     start, cursor = field.start - offset, field.end - offset
     limit = max(cursor, tail_end) if inline else len(text)
+    if not inline:
+        # A typed table cell may repeat its account caption before the value.
+        caption = HEADER.match(text, start, cursor)
+        if caption and _field_entity(caption["label"]) == field.entity:
+            start = caption.end()
     first = ACCOUNT_IDENTIFIER.match(text, start, cursor)
     values = [field]
     series = None
     if (first and any(c.isdecimal() for c in first.group())
             and (first.end() == cursor or not (text[first.end()].isalnum() or text[first.end()] == "_"))):
         cursor = first.end()
-        values[0] = Field(field.kind, field.start, offset + cursor, field.header, field.entity)
+        values[0] = Field(field.kind, offset + start, offset + cursor, field.header, field.entity)
         prefix, *groups = first.group().split()
         if prefix.isalpha() and prefix.isupper() and groups:
             series = prefix.casefold()

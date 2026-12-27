@@ -1095,6 +1095,23 @@ class SourceFieldTest(unittest.TestCase):
                 actual = self.actual_mask(following, output, session)
                 self.assertEqual(actual, "Согласован аванс 60 000. Повтор " + session.token("123456", "BANK_ACCOUNT_RF"))
 
+    def test_repeated_caption_in_account_cell_keeps_exact_value_repeat(self):
+        account = "40802 810 0 0000 0001234"
+        amount = "60 000 руб."
+        text = (f"| Банк получателя | Сч. № | {account} |\n\n"
+                f"| Реквизиты | Расчётный счёт | р/с: {account} | Сумма | {amount} |")
+        hits = self.analyze(text)
+        start = text.rindex(account)
+        self.assertEqual([(r.start, r.end) for r in hits if r.entity_type == "BANK_ACCOUNT_RF"],
+                         [(start, start + len(account))])
+        session = self.actual_session()
+        masked = session.mask_known(self.actual_mask(text, hits, session))
+        marker = session.token(account, "BANK_ACCOUNT_RF")
+        self.assertEqual(masked.count(marker), 2)
+        self.assertIn(f"р/с: {marker}", masked)
+        self.assertIn(amount, masked)
+        self.assertEqual(session.restore(masked), text)
+
     def test_wide_column_heading_precedes_local_caption_value_association(self):
         account = "40702810987654321098"
         for separator in ("|", "\t"):
