@@ -361,7 +361,8 @@ class Filter:
                 saved_checkpoint=saved_checkpoint, wire_model=wire_model)
         elif saved_checkpoint:
             from employee_budget_anonymizer_native import native_history_context
-            history = await native_history_context(body, __request__, user, root_chat_id, secret, model=wire_model)
+            history = await native_history_context(body, __request__, user, root_chat_id, secret, model=wire_model,
+                                                   metadata=metadata)
             permissions = {"operations": {}, "url_hashes": [], "inventory": sorted(history["inventory"]),
                 "protocol_calls": history["protocol_calls"], "continuity": history["continuity"],
                 **({"checkpoint_sha256": history["checkpoint_sha256"]} if "checkpoint_sha256" in history else {})}

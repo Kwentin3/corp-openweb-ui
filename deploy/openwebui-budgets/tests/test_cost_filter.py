@@ -137,10 +137,17 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
                 await self.sign()
 
     async def test_response_barrier_flag_is_separate_and_binds_each_signed_round(self):
-        load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")
+        issuer = load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")
         self.filter.valves.anonymizer_response_barrier = True
         self.assertFalse(self.filter.valves.anonymizer_operations)
-        prepared = await self.sign()
+        user_message_id = str(uuid5(NAMESPACE_URL, "parent-user-message"))
+        self.messages[(CHAT, user_message_id)] = {"id": user_message_id, "role": "user"}
+        self.messages[(CHAT, ANSWER)]["parentId"] = user_message_id
+        self.request.state.metadata = {"chat_id": CHAT, "user_message_id": user_message_id}
+        with patch.object(issuer, "native_history_context", wraps=issuer.native_history_context) as read_history:
+            prepared = await self.sign()
+        read_history.assert_awaited_once()
+        self.assertIs(read_history.await_args.kwargs.get("metadata"), self.metadata)
         self.assertTrue(await self.filter.provider_response_enabled(prepared, self.metadata, self.request, __provider_response_streaming__=False, __provider_response_completion__=None))
         before = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]
         before["response_accepted"] = True
