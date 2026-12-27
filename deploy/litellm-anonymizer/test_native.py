@@ -328,7 +328,10 @@ def test_live_native_events_split_text_and_tool_arguments(api):
         await guardrail.apply_guardrail(inputs={"texts": [PERSON, COMPANY]}, request_data=request, input_type="request", logging_obj=owner)
         state = owner._corp_anonymizer_request
         tokens = {original: token for token, original in state.values.items()}
-        raw_text = "Ответ: " + tokens[PERSON]
+        ambiguous = "Александра Петрова"
+        case_marker = state.token(ambiguous, "PERSON")[:-2] + "|datv]]"
+        raw_text = f"Ответ: {tokens[PERSON]}, адресат {case_marker}. Приложение готово."
+        expected_text = f"Ответ: {PERSON}, адресат {ambiguous}. Приложение готово."
         raw_arguments = json.dumps({"query": tokens[COMPANY]})
         seen = []
         if api == "chat":
@@ -357,12 +360,13 @@ def test_live_native_events_split_text_and_tool_arguments(api):
         assert [event.model_dump() if api == "chat" else event for event in events] == original_wire
         assert not ({id(event) for event in events} & {id(event) for event in output})
         if api == "chat":
-            assert "".join(event.choices[0].delta.content or "" for event in output) == "Ответ: " + PERSON
+            assert "".join(event.choices[0].delta.content or "" for event in output) == expected_text
             arguments = "".join(call.function.arguments or "" for event in output for call in event.choices[0].delta.tool_calls or [])
         else:
-            assert "".join(event["delta"] for event in output if event["type"] == "response.output_text.delta") == "Ответ: " + PERSON
+            assert "".join(event["delta"] for event in output if event["type"] == "response.output_text.delta") == expected_text
             arguments = "".join(event["delta"] for event in output if event["type"] == "response.function_call_arguments.delta")
-            assert next(event["text"] for event in output if event["type"] == "response.output_text.done") == "Ответ: " + PERSON
+            assert next(event["text"] for event in output if event["type"] == "response.output_text.done") == expected_text
+        assert case_marker not in state.values
         assert json.loads(arguments) == {"query": COMPANY}
     asyncio.run(run())
 

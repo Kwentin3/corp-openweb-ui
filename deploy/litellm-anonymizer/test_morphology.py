@@ -33,12 +33,20 @@ def test_case_never_changes_requisites_or_guesses_an_unknown_name():
     original = "7701О12345"  # OCR spelling is preserved; no digit repair.
     marker = session.token(original, "INN_RU")
     assert session.restore(marker) == original
-    with pytest.raises(ContextUnavailable):
-        session.restore(marker[:-2] + "|datv]]")
+    alien = Session(b"synthetic-case-secret-at-least-32bytes", "other", "root")
+    unowned = alien.token("Александра Петрова", "PERSON")
+    owned_name = session.token("Александра Петрова", "PERSON")
+    unsafe_markers = (marker[:-2] + "|datv]]", unowned[:-2] + "|datv]]", owned_name[:-2] + "|bogus]]")
+    for unsafe in unsafe_markers:
+        with pytest.raises(ContextUnavailable):
+            session.restore(unsafe, fallback_person_case=True)
     unknown = session.token("Ксальморенс", "PERSON")
     assert session.restore(unknown) == "Ксальморенс"
+    ambiguous = unknown[:-2] + "|datv]]"
+    assert session.restore(ambiguous, fallback_person_case=True) == "Ксальморенс"
+    assert ambiguous not in session.values
     with pytest.raises(ContextUnavailable):
-        session.restore(unknown[:-2] + "|datv]]")
+        session.restore(ambiguous)
 
 
 @pytest.mark.parametrize("source", ["Петрова", "Александра Петрова", "Иван Анна Петрова",

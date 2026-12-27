@@ -136,8 +136,9 @@ class _RequestState:
         self.active_inventory.add(marker)
         return marker
 
-    def restore(self, text, *, json_fragment=False, json_value=False):
-        restored = self.session.restore(text, json_fragment=json_fragment, json_value=json_value)
+    def restore(self, text, *, json_fragment=False, json_value=False, fallback_person_case=False):
+        restored = self.session.restore(text, json_fragment=json_fragment, json_value=json_value,
+                                        fallback_person_case=fallback_person_case)
         self.remember_markers(text)
         return restored
 
@@ -173,7 +174,8 @@ class _PendingToken:
                         keep = length
         self.pending = text[-keep:] if keep else ""
         emitted = text[:-keep] if keep else text
-        return self.state.restore(emitted, json_fragment=self.json_fragment)
+        return self.state.restore(emitted, json_fragment=self.json_fragment,
+                                  fallback_person_case=not self.json_fragment)
 
     def incomplete_marker(self):
         return bool(re.search(r"(?i)(?:" + "|".join(KINDS) + r")\s*[:_\-]", self.pending))
@@ -777,14 +779,14 @@ class CorporateAnonymizer(CustomGuardrail):
             for field in ("reasoning_content", "refusal"):
                 value = _get(message, field)
                 if isinstance(value, str):
-                    _set(message, field, state.restore(value))
+                    _set(message, field, state.restore(value, fallback_person_case=True))
         for item in _get(response, "output", []) or []:
             for part in _get(item, "summary", []) or []:
                 if _get(part, "type") == "summary_text":
-                    _set(part, "text", state.restore(_get(part, "text", "")))
+                    _set(part, "text", state.restore(_get(part, "text", ""), fallback_person_case=True))
             for part in _get(item, "content", []) or []:
                 if _get(part, "type") == "refusal":
-                    _set(part, "refusal", state.restore(_get(part, "refusal", "")))
+                    _set(part, "refusal", state.restore(_get(part, "refusal", ""), fallback_person_case=True))
 
     def _record_protocol(self, state, call_id, name, raw_arguments):
         """Bind the finalized raw masked call at its existing transform owner."""
@@ -1448,11 +1450,11 @@ class CorporateAnonymizer(CustomGuardrail):
                     self._strings(part, "refusal", slots)
 
     @staticmethod
-    def _restore_text(text, state):
+    def _restore_text(text, state, *, fallback_person_case=False):
         parts, encoded = _json_text_parts(text)
         def restored(value):
             if isinstance(value, str):
-                return state.restore(value, json_value=True)
+                return state.restore(value, json_value=True, fallback_person_case=fallback_person_case)
             if isinstance(value, list):
                 return [restored(item) for item in value]
             if isinstance(value, dict):
@@ -1464,7 +1466,7 @@ class CorporateAnonymizer(CustomGuardrail):
         output = []
         for index, part in enumerate(parts):
             if index not in encoded:
-                output.append(state.restore(part))
+                output.append(state.restore(part, fallback_person_case=fallback_person_case))
                 continue
             changed = restored(part)
             output.append(encoded[index] if changed == part else
@@ -1904,7 +1906,7 @@ class CorporateAnonymizer(CustomGuardrail):
                     argument_texts.add(content)
         result["texts"] = list(inputs.get("texts", []))
         if not masking:
-            result["texts"] = [self._restore_text(text, state) for text in result["texts"]]
+            result["texts"] = [self._restore_text(text, state, fallback_person_case=True) for text in result["texts"]]
         replay_calls = set()
         if masking and state.api == "chat" and state.scope.get("saved_checkpoint") is True:
             # The pinned native extractor appends the original call objects.
@@ -2273,7 +2275,9 @@ class CorporateAnonymizer(CustomGuardrail):
                     state.refusal_seen |= kind == "response.refusal.done"
                     field = "refusal" if kind == "response.refusal.done" else "text"
                     text = _get(event, field, "")
-                    _set(event, field, self._restore_text(text, state) if kind == "response.output_text.done" else state.restore(text))
+                    restored = (self._restore_text(text, state, fallback_person_case=True)
+                                if kind == "response.output_text.done" else state.restore(text, fallback_person_case=True))
+                    _set(event, field, restored)
                 elif kind == "response.function_call_arguments.done":
                     key = ("responses", _get(event, "output_index"))
                     name = _get(event, "name") or tool_names.get(key)
@@ -2361,10 +2365,10 @@ class CorporateAnonymizer(CustomGuardrail):
                 _set(item, "arguments", self._arguments(arguments, state, name=_get(item, "name")))
         for part in _get(item, "content", []) or []:
             if _get(part, "type") == "output_text":
-                _set(part, "text", self._restore_text(_get(part, "text", ""), state))
+                _set(part, "text", self._restore_text(_get(part, "text", ""), state, fallback_person_case=True))
             elif _get(part, "type") == "refusal":
                 state.refusal_seen = True
-                _set(part, "refusal", state.restore(_get(part, "refusal", "")))
+                _set(part, "refusal", state.restore(_get(part, "refusal", ""), fallback_person_case=True))
         for part in _get(item, "summary", []) or []:
             if _get(part, "type") == "summary_text":
-                _set(part, "text", state.restore(_get(part, "text", "")))
+                _set(part, "text", state.restore(_get(part, "text", ""), fallback_person_case=True))

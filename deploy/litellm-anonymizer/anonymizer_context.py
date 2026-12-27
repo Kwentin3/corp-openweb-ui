@@ -279,7 +279,7 @@ class Session:
             if parsed["case"] and parsed["kind"] != "PER":
                 raise ContextUnavailable("Падеж допустим только для метки ФИО; реквизиты восстанавливаются точно.")
 
-    def restore(self, text, *, json_fragment=False, json_value=False):
+    def restore(self, text, *, json_fragment=False, json_value=False, fallback_person_case=False):
         self.validate_markers(text)
         whole = MARKER.fullmatch(text) if json_value else None
         if whole is not None and whole["json_type"]:
@@ -292,8 +292,14 @@ class Session:
                 if match["kind"] != "PER":
                     raise ContextUnavailable("Падеж допустим только для метки ФИО; реквизиты восстанавливаются точно.")
                 if match.group() not in self.values:
-                    from anonymizer_morph import inflect_person
-                    rendered = inflect_person(value, target_case)
+                    from anonymizer_morph import AmbiguousPersonInflection, inflect_person
+                    try:
+                        rendered = inflect_person(value, target_case)
+                    except AmbiguousPersonInflection:
+                        if not fallback_person_case:
+                            raise
+                        # The exact source is display-safe, but it is not an inflected alias.
+                        return json.dumps(value, ensure_ascii=False)[1:-1] if json_fragment else value
                     with self._lock:
                         if match.group() not in self.values:
                             amount = len(rendered.encode("utf-8")) * 4 + len(match.group()) * 2 + 512

@@ -15,6 +15,10 @@ _WORD = re.compile(r"[А-ЯЁа-яёA-Za-z]+(?:[-'][А-ЯЁа-яёA-Za-z]+)*\.?"
 _PARTICLES = frozenset(("де", "дель", "дю", "фон", "ван", "дер", "аль", "эль", "ибн", "бин"))
 
 
+class AmbiguousPersonInflection(ContextUnavailable):
+    """A known PERSON has no unambiguous form in the requested case."""
+
+
 @lru_cache(maxsize=1)
 def _analyzer():
     import pymorphy3
@@ -31,7 +35,7 @@ def inflect_person(source, target_case):
     analyzer = _analyzer()
     matches = list(_WORD.finditer(source))
     if not matches:
-        raise ContextUnavailable("В метке ФИО нет однозначно склоняемого имени.")
+        raise AmbiguousPersonInflection("В метке ФИО нет однозначно склоняемого имени.")
     analyses = {}
 
     def parses(original):
@@ -73,7 +77,7 @@ def inflect_person(source, target_case):
             if inflected is not None:
                 forms.add(inflected.word)
         if len(forms) != 1:
-            raise ContextUnavailable("Для этого ФИО склонение неоднозначно; используйте точную исходную форму метки.")
+            raise AmbiguousPersonInflection("Для этого ФИО склонение неоднозначно; используйте точную исходную форму метки.")
         result = forms.pop()
         if original.isupper():
             return result.upper()
