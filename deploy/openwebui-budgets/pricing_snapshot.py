@@ -20,6 +20,8 @@ import os
 import re
 from urllib.parse import unquote, urlsplit
 
+import anyio
+
 from litellm.integrations.custom_logger import CustomLogger
 from litellm.litellm_core_utils.core_helpers import get_litellm_metadata_from_kwargs
 from litellm.litellm_core_utils.litellm_logging import Logging
@@ -460,8 +462,14 @@ class BufferedResponsesPricingSnapshot(PricingSnapshot):
             try:
                 buffered = await asyncio.shield(pending)
             except asyncio.CancelledError:
-                with suppress(Exception):
-                    await pending
+                with anyio.CancelScope(shield=True):
+                    with suppress(Exception, asyncio.CancelledError):
+                        while not pending.done():
+                            try:
+                                await asyncio.shield(pending)
+                            except asyncio.CancelledError:
+                                continue
+                        pending.result()
                 raise
             for item in buffered:
                 yield item
