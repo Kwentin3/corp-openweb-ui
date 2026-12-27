@@ -136,6 +136,16 @@ class SourceFieldTest(unittest.TestCase):
         self.assert_covered(split, "PHONE_RF", second)
         known = known_value_recognizer("PERSON", [first])
         self.assertEqual(self.public_occurrences(text, known=(known,)), [])
+        for qualifier in ("некорпоративный", "не корпоративный", "личная сим-карта", "личный",
+                          "номер личной сим-карты", "номер личного телефона", "номер персонального телефона"):
+            with self.subTest(qualifier=qualifier):
+                qualified = f"{company}\n{phones} ({qualifier})"
+                self.assertEqual(self.public_occurrences(qualified), [("PUBLIC_PHONE_RF", first)])
+                self.assert_covered(qualified, "PHONE_RF", second)
+        public = f"{company}\n{phones} (не звонить вечером)"
+        self.assertCountEqual(self.public_occurrences(public), [
+            ("PUBLIC_PHONE_RF", first), ("PUBLIC_PHONE_RF", second),
+        ])
 
     def test_correspondent_account_uses_named_bank_without_reassigning_ip_account(self):
         personal = "40817810000000002296"

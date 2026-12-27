@@ -103,7 +103,8 @@ BANK_DETAILS = re.compile(
 )
 PERSONAL_ID_CAPTION = re.compile(
     r"\b(?:физлица|физического[ \t]+лица|ИП|индивидуального[ \t]+предпринимателя|"
-    r"гражданина|гражданки|представителя|сотрудника|сотрудницы|личный|персональный)\b", re.I)
+    r"гражданина|гражданки|представителя|сотрудника|сотрудницы|"
+    r"(?:личн|персональн)(?:ый|ая|ое|ые|ого|ой|ых|ому|ым|ую|ою|ыми|ом))\b", re.I)
 
 
 # The undotted abbreviation is also a common noun. Require a colon, an
@@ -361,7 +362,8 @@ PERSONAL_OWNER = (
     rf"(?:{PERSONAL_ID_CAPTION.pattern}|(?:частн\w*|физическ\w*)[ \t]+лиц\w*"
     r"|контактн\w+[ \t]+лиц\w+|директор\w*|подписант\w*|менеджер\w*)"
 )
-OWNER_NEGATION = re.compile(r"\b(?:не|некорпоративн\w*)\b", re.I)
+OWNER_NEGATION = re.compile(
+    rf"\b(?:(?P<ownership>не[ \t]+{CORPORATE_OWNER}|некорпоративн\w*)|не)\b", re.I)
 CORPORATE_CAPTION = re.compile(rf"\b{CORPORATE_OWNER}\b", re.I)
 PERSONAL_CAPTION = re.compile(rf"\b{PERSONAL_OWNER}\b", re.I)
 LEGAL_PARTY = re.compile(
@@ -1729,7 +1731,8 @@ def _public_occurrences(text, fields, context=None, *, private_party_spans=()):
                     caption = cell_caption
                     next_header = min(next_header, cell.end)
             suffix = text[field.end:next_header]
-            if PERSONAL_CAPTION.search(caption) or PERSONAL_CAPTION.search(suffix) or OWNER_NEGATION.search(caption):
+            if (PERSONAL_CAPTION.search(caption) or PERSONAL_CAPTION.search(suffix) or OWNER_NEGATION.search(caption)
+                    or any(match["ownership"] for match in OWNER_NEGATION.finditer(suffix))):
                 # A personal or negated field cannot inherit corporate authority.
                 owner = None
                 bank = False
