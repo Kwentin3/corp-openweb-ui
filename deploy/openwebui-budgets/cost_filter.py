@@ -213,6 +213,12 @@ class Filter:
         self.valves = self.Valves()
         self.toggle = False
 
+    async def inlet(self, body: dict, __metadata__: dict = None, __request__=None) -> dict:
+        if self.valves.anonymizer_operations and body.get("skill_ids"):
+            from employee_budget_anonymizer_native import capture_native_skill_picker
+            capture_native_skill_picker(body, __metadata__, __request__)
+        return body
+
     async def request(self, body: dict, __user__: dict = None, __metadata__: dict = None,
                       __request__=None, __model__: dict = None, __event_emitter__=None) -> dict:
         from employee_budget_provenance import decode_api_call, decode_call, decode_root, encode_api_call, encode_call, encode_root

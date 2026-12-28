@@ -27,6 +27,7 @@ OFFICE_SERVER_ID = "officecli"
 OFFICE_TOOL_ID = "server:" + OFFICE_SERVER_ID
 CORPORATE_DELEGATION_TOOL = "corporate_document_delegation"
 CORPORATE_DELEGATION_METHODS = {"run_sub_agent", "run_parallel_sub_agents"}
+NATIVE_SKILL_PICKER = "_corp_anonymizer_native_skill_picker"
 
 
 def bind_native_anonymizer_producer(request, metadata, claims, secret, user):
@@ -1642,6 +1643,47 @@ async def _native_public_skill(body, metadata, user):
 
 
 
+def _native_skill_picker_turn(metadata, request):
+    state = getattr(request, "state", None)
+    actor = getattr(state, "user", None)
+    if (not isinstance(metadata, dict) or getattr(state, "auth_type", None) != "jwt"
+            or getattr(actor, "role", None) != "user"
+            or getattr(state, "internal", False) or getattr(state, "direct", False)
+            or any(metadata.get(key) for key in (
+                "internal", "direct", "task", "assistant_message_id", "regeneration_message_id",
+                "tool_approval_resume", "automation_id"))):
+        return None
+
+    turn = tuple(metadata.get(key) for key in ("user_id", "chat_id", "user_message_id", "message_id", "session_id"))
+    user_id, chat_id, user_message_id, _, _ = turn
+    if not all(isinstance(value, str) and value for value in turn) or actor.id != user_id:
+        return None
+    from open_webui.utils.chat_id import is_saved_chat_id
+
+    message = metadata.get("user_message")
+    if not (is_saved_chat_id(chat_id) and isinstance(message, dict)
+            and message.get("id") == user_message_id and message.get("role") == "user"):
+        return None
+    return turn
+
+
+def capture_native_skill_picker(body, metadata, request):
+    """Keep the explicit inlet selection before 0.14 folds it into model defaults."""
+    from open_webui.env import VERSION
+
+    if VERSION != "0.14.0":
+        return
+    turn = _native_skill_picker_turn(metadata, request)
+    picked = body.get("skill_ids")
+    if turn is None or not isinstance(picked, list) or not all(isinstance(value, str) and value for value in picked):
+        return
+    selections = getattr(request.state, NATIVE_SKILL_PICKER, None)
+    if selections is None:
+        selections = {}
+        setattr(request.state, NATIVE_SKILL_PICKER, selections)
+    selections[id(metadata)] = (metadata, turn, frozenset(picked))
+
+
 async def _native_preload_sources(body, metadata, request, user, resolved):
     """Attest only stock 0.14 read preloads from the current ACL/native owner.
 
@@ -1649,6 +1691,8 @@ async def _native_preload_sources(body, metadata, request, user, resolved):
     Bind the expected arguments/result, not an ID or caller-provided hash.
     The consumer matches the exact pair and saves its native origin normally.
     """
+    selections = getattr(getattr(request, "state", None), NATIVE_SKILL_PICKER, {})
+    selection = selections.pop(id(metadata), None)
     if metadata.get("assistant_message_id") or user is None:
         return []
     candidates = [item for item in resolved.values() if isinstance(item, dict)
@@ -1668,7 +1712,15 @@ async def _native_preload_sources(body, metadata, request, user, resolved):
     context = metadata.get("chat_context") or {}
     # These are resolved native mentions, including the administrative Office
     # filter's activation. Do not turn all readable Skills into preloads.
-    activated = set(context.get("mentioned_skill_ids") or []) & set(metadata.get("skill_ids") or [])
+    activated = set(context.get("mentioned_skill_ids") or [])
+    if selection is not None:
+        owner, turn, picked = selection
+        if owner is metadata and turn[0] == user.id and turn == _native_skill_picker_turn(metadata, request):
+            from open_webui.models.config import Config
+
+            if not await Config.get("skills.lazy_loading.enable", False):
+                activated.update(picked)
+    activated.intersection_update(metadata.get("skill_ids") or [])
     available = sorted((row for row in await Skills.get_skills(user_id=user.id) if row.is_active),
                        key=lambda row: row.id)
     active_ids = {row.id for row in available}

@@ -231,14 +231,15 @@ if __name__ == "__main__":
 class NativePreloadTests(unittest.TestCase):
     """Current native owner -> signed source -> real Session raw barrier."""
     def fixtures(self, *, readable=True, active=True, native_version="0.14.0", assistant=False,
-                 original=True, content=CONTENT, db_rows=None):
+                 original=True, content=CONTENT, db_rows=None, picker=None, lazy=False,
+                 skill_id="artifact-workflow"):
         import json
         native = ModuleType("open_webui.tools.builtin")
         skills = ModuleType("open_webui.models.skills")
         env = ModuleType("open_webui.env")
         middleware = ModuleType("open_webui.utils.middleware")
         env.VERSION = native_version
-        row = SimpleNamespace(id="artifact-workflow", name="Private Иван Петров",
+        row = SimpleNamespace(id=skill_id, name="Private Иван Петров",
                               description="Private Иван Петров", is_active=active, version_id=VERSION)
         async def get_skills(**kwargs):
             self.assertEqual(kwargs, {"user_id": "reader"})
@@ -273,9 +274,23 @@ class NativePreloadTests(unittest.TestCase):
             metadata["assistant_message_id"] = VERSION
         tool = {"type": "builtin", "tool_id": "builtin:view_skill",
                 "callable": view_skill if original else lambda: None}
+        request = SimpleNamespace(state=SimpleNamespace())
+        actor = SimpleNamespace(id="reader", role="user")
+        if picker is not None:
+            async def get_config(key, default):
+                self.assertEqual((key, default), ("skills.lazy_loading.enable", False))
+                return lazy
+
+            modules.update({
+                "employee_budget_anonymizer_native": issuer,
+                "open_webui.models.config": SimpleNamespace(Config=SimpleNamespace(get=get_config)),
+                "open_webui.utils.chat_id": SimpleNamespace(is_saved_chat_id=lambda chat_id: chat_id == VERSION),
+            })
         with patch.dict(sys.modules, modules):
+            if picker is not None:
+                metadata = picker(request, metadata, row, actor)
             proofs = asyncio.run(issuer._native_preload_sources({"messages": []}, metadata,
-                SimpleNamespace(), SimpleNamespace(id="reader", role="user"), {"view_skill": tool}))
+                request, actor, {"view_skill": tool}))
         return proofs, json.loads(asyncio.run(view_skill(row.id, None, {"id": "reader"},
                                   {"chat_context": {"skill_versions": {}}})))
 
@@ -360,6 +375,67 @@ class NativePreloadTests(unittest.TestCase):
                        {"assistant": True}, {"original": False}):
             with self.subTest(kwargs=kwargs):
                 self.assertEqual(self.fixtures(**kwargs)[0], [])
+
+    def picker_turn(self, request, metadata, row, actor, *, omit=False, mutate=None, captured=None):
+        cost = load("public_skill_picker_cost_filter", HERE / "cost_filter.py").Filter()
+        cost.valves.anonymizer_operations = True
+        request.state.user = actor
+        request.state.auth_type = "jwt"
+        metadata.update(user_id=actor.id, chat_id=VERSION, user_message_id="user-message",
+            message_id="assistant-message", session_id="native-session",
+            user_message={"id": "user-message", "role": "user"}, chat_context={})
+        body = {"skill_ids": [] if omit else [row.id]}
+        self.assertIs(asyncio.run(cost.inlet(body, metadata, request)), body)
+        self.assertEqual(body["skill_ids"], [] if omit else [row.id])
+        if captured is not None:
+            captured.append(request)
+        if mutate == "different_metadata":
+            return dict(metadata)
+        if mutate == "actor":
+            request.state.user = SimpleNamespace(id="different", role="user")
+        elif mutate == "admin":
+            request.state.user = SimpleNamespace(id=actor.id, role="admin")
+        elif mutate == "api_key":
+            request.state.auth_type = "api_key"
+        elif mutate == "assistant_turn":
+            metadata["message_id"] = "different-message"
+        elif mutate == "continuation":
+            metadata["assistant_message_id"] = "already-running"
+        elif mutate == "internal":
+            request.state.internal = True
+        return metadata
+
+    def test_saved_picker_only_allows_exact_native_pair_once(self):
+        import json
+
+        captured = []
+        skill_id = "published-office-template"
+        proofs, value = self.fixtures(picker=lambda *args: self.picker_turn(*args, captured=captured),
+                                      skill_id=skill_id)
+        self.assertEqual([item["name"] for item in proofs], ["list_available_skills", "view_skill"])
+        self.assertNotIn("public_skill", proofs[1])
+        self.assertEqual(getattr(captured[0].state, issuer.NATIVE_SKILL_PICKER), {})
+        call_id = "native-picker"
+        body = {"input": [
+            {"type": "function_call", "name": "view_skill", "call_id": call_id,
+             "arguments": json.dumps({"id": skill_id})},
+            {"type": "function_call_output", "call_id": call_id,
+             "output": json.dumps(value, ensure_ascii=False, separators=(",", ":"))},
+        ]}
+        Guard, state = self.state(proofs, body)
+        self.assertEqual(len(Guard._saved_call_slots(body, state)), 1)
+        self.assertEqual(state.protocol_calls[call_id], proofs[1])
+
+    def test_picker_proof_requires_active_same_turn_native_selection(self):
+        for kwargs in ({"omit": True}, {}, {"mutate": "actor"}, {"mutate": "admin"},
+                       {"mutate": "api_key"}, {"mutate": "different_metadata"},
+                       {"mutate": "assistant_turn"}, {"mutate": "continuation"}, {"mutate": "internal"}):
+            with self.subTest(**kwargs):
+                proofs, _ = self.fixtures(picker=lambda *args: self.picker_turn(*args, **kwargs), lazy=not kwargs)
+                self.assertNotIn("view_skill", [item["name"] for item in proofs])
+
+        proofs, _ = self.fixtures(picker=self.picker_turn, readable=False)
+        self.assertEqual(proofs, [])
 
     def test_exact_native_pair_records_native_origin_and_replays_both_apis(self):
         import copy
