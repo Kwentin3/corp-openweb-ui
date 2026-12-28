@@ -20,7 +20,7 @@ from spacy.lang.lex_attrs import like_url
 from presidio_analyzer import EntityRecognizer, Pattern, PatternRecognizer, RecognizerResult
 from presidio_analyzer.context_aware_enhancers import ContextAwareEnhancer
 from presidio_analyzer.predefined_recognizers import EmailRecognizer, PhoneRecognizer, UrlRecognizer
-from presidio_ru_recognizers import InnRecognizer, OgrnRecognizer, OgrnipRecognizer, inn10, inn12
+from presidio_ru_recognizers import InnRecognizer, OgrnRecognizer, OgrnipRecognizer, inn10
 from presidio_ru_recognizers.checksums import ogrn, ogrnip
 
 from rubert_person import split_signatures
@@ -90,10 +90,11 @@ BANK_FIELD = rf"(?:{_rf_label('БИК')}|{BANK_ACCOUNT_HEADING})"
 BANK_FIELD_END = re.compile(rf"(?i)(?<!\w)(?P<label>{BANK_FIELD})[ \t]*$")
 BANK_SEMICOLON = re.compile(rf"(?i)(?<!\w)(?P<label>{BANK_ACCOUNT_HEADING})[ \t]*;[ \t]*(?=\d)")
 BANK_ABBREVIATION = re.compile(r"(?i)(?<!\w)(?P<label>[клр]с)(?:[ \t]+|[ \t]*[:№][ \t]*|$)(?=\d|$)")
-# Payment-order form 0401060 prints the account alongside the party's INN and KPP.
-PERSONAL_PAYMENT_ORDER_ACCOUNT = re.compile(
-    rf"[ \t]*{_rf_label('ИНН')}[ \t]+(?P<inn>[0-9]{{12}})[ \t]+{_rf_label('КПП')}[ \t]+"
-    r"(?P<caption>сч\.[ \t]*№)[ \t]+(?P<value>[0-9]{20})[ \t]*", re.I)
+# Form 0401060 prints «Сч. №» in either the party's INN/KPP row or the bank's BIK row.
+PAYMENT_ORDER_ACCOUNT = re.compile(
+    rf"[ \t]*(?:{_rf_label('ИНН')}(?:[ \t]+[0-9]+)?[ \t]+{_rf_label('КПП')}(?:[ \t]+[0-9]+)?"
+    rf"|{_rf_label('БИК')}[ \t]+[0-9]{{9}})"
+    r"[ \t]+(?P<caption>сч\.[ \t]*№)[ \t]+(?P<value>[0-9]+)[ \t]*", re.I)
 BANK_DETAILS = re.compile(
     rf"(?i)(?<!\w)(?:банковские[ \t]+реквизиты\b|{BANK_FIELD}"
     r"(?!\w)\s*[:№]?\s*\d)"
@@ -1216,8 +1217,8 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                 fields.append(Field("SENSITIVE", line.start() + post_value.start("value"),
                                     line.start() + post_value.end("value"), line.start(), "BANK_ACCOUNT_RF"))
                 continue
-        if (payment := PERSONAL_PAYMENT_ORDER_ACCOUNT.fullmatch(body)) and inn12(payment["inn"]):
-            fields.append(Field("SENSITIVE", line.start() + payment.start("value"),
+        if payment := PAYMENT_ORDER_ACCOUNT.fullmatch(body):
+            fields.append(Field("BANK_CONTEXT", line.start() + payment.start("value"),
                                 line.start() + payment.end("value"), line.start() + payment.start("caption"),
                                 "BANK_ACCOUNT_RF"))
         headers = list(HEADER.finditer(body))

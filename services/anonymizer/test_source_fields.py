@@ -508,23 +508,35 @@ class SourceFieldTest(unittest.TestCase):
                 self.assertEqual([(r.start, r.end) for r in hits], [(text.index(value), text.index(value) + len(value))])
         self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in self.analyze(value)))
 
-    def test_individual_payment_order_declares_only_its_same_row_account(self):
-        inn, account = "990000000041", "40817810000000000617"
-        bank, order = "30101810000000000001", "12000000000000000007"
-        row = f"ИНН {inn}    КПП    Сч. № {account}"
-        text = (f"БИК 123456789    Сч. № {bank}\nБанк получателя\n{row}\n"
-                f"Сумма: {order} руб.\nКод заказа: {order}")
-        start = text.index(account)
-        for results in (SignedFieldRecognizer().analyze(text, ["BANK_ACCOUNT_RF"]), self.analyze(text)):
-            self.assertEqual([(r.start, r.end) for r in results if r.entity_type == "BANK_ACCOUNT_RF"],
-                             [(start, start + len(account))])
+    def test_payment_order_account_uses_same_row_bank_context_regardless_of_owner(self):
+        account, bank = "40817810000000000617", "30101810000000000001"
+        invoice, order, amount = "12000000000000000007", "12000000000000000008", "60000"
+        bank_row = f"БИК 123456789    Сч. № {bank}"
+        for party in ("ИНН 990000000041    КПП", "ИНН 990000000042    КПП",
+                      "ИНН 7707083893    КПП 773601001"):
+            with self.subTest(party=party):
+                row = f"{party}    Сч. № {account}"
+                visible = f"Счёт на оплату № {invoice}\nКод заказа: {order}\nСумма: {amount} руб."
+                text = f"{bank_row}\n{row}\n{visible}"
+                start_positions = [text.index(value) for value in (bank, account)]
+                hits = self.analyze(text)
+                self.assertEqual(sorted((r.start, r.end) for r in hits if r.entity_type == "BANK_ACCOUNT_RF"),
+                                 [(start, start + 20) for start in start_positions])
+                signed = SignedFieldRecognizer().analyze(text, ["BANK_ACCOUNT_RF"])
+                self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in signed))
+                session = self.actual_session()
+                masked = self.actual_mask(text, hits, session)
+                for value in (bank, account):
+                    self.assertIn(f"Сч. № {session.token(value, 'BANK_ACCOUNT_RF')}", masked)
+                self.assertTrue(masked.endswith(visible))
+
         for unsigned in (
             f"Сч. № {account}",
-            row.replace("КПП    ", "КПП 123456789    "),
-            row.replace(inn, "990000000042"),
-            row.replace("КПП    ", "КПП\n"),
-            row.replace(account, account + "0"),
-            row.replace("Сч. №", "Заказ №"),
+            f"ИНН 990000000041    КПП\nСч. № {account}",
+            f"БИК 123456789\nСч. № {bank}",
+            bank_row + "0",
+            bank_row.replace("Сч. №", "Заказ №"),
+            bank_row.replace("123456789", "12345678"),
         ):
             with self.subTest(unsigned=unsigned):
                 self.assertFalse(any(r.entity_type == "BANK_ACCOUNT_RF" for r in self.analyze(unsigned)))
