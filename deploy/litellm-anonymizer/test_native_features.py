@@ -1536,12 +1536,19 @@ def test_docx_finalization_intent_materializes_only_attested_file_markers_and_is
         assert json.loads(served)["commands"] == [{"command": "set", "path": "/body",
             "props": {"find": marker, "replace": COMPANY}}]
         assert other not in served  # A Session entry absent from this file grants no replacement.
-        for inventory in (None, [], [marker, marker], [marker[:-1]], [other] * 65):
+        for inventory in (None, {}, [marker, marker], [marker[:-1]], [other] * 65):
             capability["markers"] = {} if inventory is None else {"file1": inventory}
             with pytest.raises(ContextUnavailable):
                 guardrail._arguments(raw, state, name="office")
-        capability["markers"] = before["markers"]
-        for change in ({"file_id": "foreign"}, {"expected_source_sha256": "b" * 64}):
+        for empty_or_positive in ([], [marker]):
+            capability["markers"] = {"file1": empty_or_positive}
+            for change in ({"file_id": "foreign"}, {"expected_source_sha256": "b" * 64}):
+                with pytest.raises(ContextUnavailable):
+                    guardrail._arguments(json.dumps(payload | change), state, name="office")
+        capability["markers"] = {"file1": []}
+        assert json.loads(guardrail._arguments(raw, state, name="office")) == payload
+        assert json.loads(guardrail._arguments(json.dumps(payload | {"commands": None}), state, name="office")) == payload
+        for change in ({"commands": []}, {"output_name": marker}, {"output_name": PERSON}):
             with pytest.raises(ContextUnavailable):
                 guardrail._arguments(json.dumps(payload | change), state, name="office")
         _release(data)

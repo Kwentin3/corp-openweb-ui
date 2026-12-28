@@ -78,8 +78,15 @@ def test_reference_requires_explicit_batch_file_and_sha_before_native_query(batc
     assert cli.calls == []
 
 
-def test_direct_office_http_does_not_execute_unmaterialized_finalization_intent():
-    cli, files = RecordingOfficeCli(), RecordingOpenWebUi()
+@pytest.mark.parametrize("source", ["invalid", "marker", "marker_in_default"])
+def test_direct_office_http_refuses_zero_marker_issuance_for_unqualified_source(source):
+    if source == "invalid":
+        contents = b"invalid DOCX bytes"
+    elif source == "marker":
+        contents = formtext_package()
+    else:
+        contents = formtext_package("Current value", default=MARKER)
+    cli, files = RecordingOfficeCli(), RecordingOpenWebUi(source=contents)
     client = TestClient(create_app(cli, files, settings()))
     response = client.post("/v1/officecli/documents/apply-batch", headers=HEADERS, json={
         "file_id": "source", "expected_source_sha256": sha256(files.source).hexdigest(),
@@ -232,11 +239,11 @@ def test_final_checker_allows_only_the_count_of_explicit_literal_restorations(tm
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
 
-def formtext_package(current=MARKER):
+def formtext_package(current=MARKER, *, default="Original role"):
     xml = (f'<w:document xmlns:w="{W}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
            'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" mc:Ignorable="w14"><w:body>'
            '<w:p w14:paraId="12345678"><w:r><w:fldChar w:fldCharType="begin"><w:ffData>'
-           '<w:name w:val="party"/><w:textInput><w:default w:val="Original role"/></w:textInput>'
+           '<w:name w:val="party"/><w:textInput><w:default w:val="'+escape(default)+'"/></w:textInput>'
            '</w:ffData></w:fldChar></w:r><w:r><w:instrText> FORMTEXT </w:instrText></w:r>'
            '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>'+escape(current)+'</w:t></w:r>'
            '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:body></w:document>')
@@ -251,6 +258,43 @@ def formtext_package(current=MARKER):
 def native_formfield_rows(text):
     return [{"path": "/formfield[1]", "type": "formfield", "text": text,
              "format": {"type": "text", "name": "party", "default": "Original role"}}]
+
+
+@pytest.mark.parametrize("current", ["Original role", "Completed text"])
+def test_marker_free_docx_issues_new_file_without_batch_and_keeps_formtext_durable(current):
+    class NativeCli(RecordingOfficeCli):
+        def run(self, *args, input_text=None):
+            if args[0] == "query":
+                self.calls.append(args)
+                return office_output(*args, payload={"success": True, "data": {
+                    "matches": 1, "results": native_formfield_rows(current),
+                }})
+            return super().run(*args, input_text=input_text)
+
+    original = formtext_package(current)
+    cli, files = NativeCli(), RecordingOpenWebUi(source=original)
+    client = TestClient(create_app(cli, files, settings()))
+    payload = {"file_id": "source", "output_name": "issued.docx", "anonymizer_finalize": True,
+               "expected_source_sha256": sha256(original).hexdigest()}
+    route = "/v1/officecli/documents/apply-batch"
+    for commands in (None, []):
+        assert client.post(route, headers=HEADERS, json={**payload, "commands": commands}).status_code == 422
+    assert cli.calls == [] and files.uploaded is None
+
+    response = client.post(route, headers=HEADERS, json=payload)
+    assert response.status_code == 200, response.text
+    issued = response.json()
+    assert [command[0] for command in cli.calls] == ["query", "validate"]
+    assert issued["batch_result"]["data"]["results"] == []
+    assert issued["result_file_id"] != issued["source_file_id"]
+    assert issued["result_sha256"] == sha256(files.uploaded_bytes).hexdigest()
+    assert (issued["result_sha256"] == issued["source_sha256"]) is (current == "Original role")
+    assert issued["source_bytes_preserved"] and files.source == original
+    assert [operation for operation, _ in files.calls] == ["download", "download", "upload", "attach"]
+    with ZipFile(BytesIO(files.uploaded_bytes)) as result, ZipFile(BytesIO(original)) as source:
+        for part in ("word/styles.xml", "word/media/image1.png"):
+            assert result.read(part) == source.read(part)
+        assert f'w:default w:val="{current}"'.encode() in result.read("word/document.xml")
 
 
 @pytest.mark.parametrize("value", ['Person & "Company"', ""])

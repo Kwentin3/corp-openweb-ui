@@ -117,6 +117,9 @@ def _check_finalization_source(request, source_sha256: str, format: str, source=
     if not request.file_id or expected is None:
         raise OpenWebUiFailure("final restoration requires an explicit file_id and its source SHA256")
     if not request.commands:
+        if format == "docx" and request.commands is None and source is not None:
+            _check_finalized_copy(request, source, format)
+            return
         raise OfficeCliFailure("final restoration commands must be materialized by the authorized anonymizer")
     for index, command in enumerate(request.commands):
         if (format == "docx" and index == len(request.commands) - 1
@@ -158,7 +161,9 @@ def _check_finalized_copy(request, result: Path, format: str, *, source=None, of
     if not request.anonymizer_finalize:
         return
     marker, marker_like = _anonymizer_markers()
-    if format == "docx" and request.commands[-1] == FORMTEXT_LOCK_COMMAND:
+    copy_only = format == "docx" and request.commands is None
+    commands = request.commands or ()
+    if format == "docx" and commands and commands[-1] == FORMTEXT_LOCK_COMMAND:
         if source is None:
             raise OfficeCliFailure("locked FORMTEXT restoration requires its actual source snapshot")
         require_locked_formtext(source, result, request.commands)
@@ -166,17 +171,24 @@ def _check_finalized_copy(request, result: Path, format: str, *, source=None, of
     try:
         with ZipFile(result) as archive:
             texts = []
+            attributes = []
             for name in archive.namelist():
-                if name.startswith(prefix) and name.endswith(".xml"):
-                    texts.extend(ElementTree.fromstring(archive.read(name)).itertext())
+                if (name.startswith(prefix) and name.endswith(".xml")) or (
+                        copy_only and name.endswith((".xml", ".rels"))):
+                    root = ElementTree.fromstring(archive.read(name))
+                    texts.extend(root.itertext())
+                    if copy_only:
+                        attributes.extend(value for element in root.iter() for value in element.attrib.values())
     except (BadZipFile, ElementTree.ParseError, KeyError) as error:
         raise OfficeCliFailure("Office final restoration could not read the actual result text") from error
     text = "".join(texts)
+    if copy_only and any(marker_like.search(value) for value in attributes):
+        raise OfficeCliFailure("Office final restoration left unresolved markers; no final copy was published")
     # A LIT marker may restore a literal marker-looking string. Allow only the
     # exact number produced by explicitly restored LIT source fields, rather
     # than declaring every marker-looking result an unresolved sensitive value.
     allowed_literals = {}
-    for command in request.commands:
+    for command in commands:
         if format == "docx" and command == FORMTEXT_LOCK_COMMAND:
             continue
         props = command["props"]
@@ -202,7 +214,7 @@ def _check_finalized_copy(request, result: Path, format: str, *, source=None, of
             unresolved.append(found.group())
     if unresolved:
         raise OfficeCliFailure("Office final restoration left unresolved markers; no final copy was published")
-    for command in request.commands:
+    for command in commands:
         if format == "docx" and command == FORMTEXT_LOCK_COMMAND:
             continue
         props = command["props"]
@@ -464,7 +476,8 @@ class ApplyOfficeBatchRequest(NativeDocxReference):
     @model_validator(mode="after")
     def require_commands_or_finalization_intent(self):
         if self.commands is None and not (
-                self.anonymizer_finalize and self.file_id and self.expected_source_sha256):
+                "commands" not in self.model_fields_set and self.anonymizer_finalize
+                and self.file_id and self.expected_source_sha256):
             raise ValueError("commands are required except for explicit anonymizer finalization of a current file")
         return self
 
@@ -1226,27 +1239,32 @@ def create_app(
                 openwebui.download(source_file_id, bearer, source_path)
                 source_sha256 = sha256(source_path.read_bytes()).hexdigest()
                 _check_finalization_source(request, source_sha256, "docx", source_path, officecli)
-                native_commands = _resolve_formfield_values(request, source_path, officecli)
+                copy_only = request.commands is None
+                native_commands = [] if copy_only else _resolve_formfield_values(request, source_path, officecli)
                 cached_draft = (not request.anonymizer_finalize
                                 and all(is_cached_text_replacement(command) for command in request.commands))
                 if cached_draft:
                     require_cached_text_replacements(source_path, request.commands)
                 result_path.write_bytes(source_path.read_bytes())
 
-                batch_output = officecli.run(
-                    "batch",
-                    str(result_path),
-                    "--stop-on-error",
-                    "--json",
-                    input_text=json.dumps(
-                        native_commands, ensure_ascii=False, separators=(",", ":")
-                    ),
-                )
-                batch_result = _officecli_json(batch_output, "batch")
+                batch_output = None
+                if copy_only:
+                    batch_result = {"success": True, "data": {"results": []}}
+                else:
+                    batch_output = officecli.run(
+                        "batch",
+                        str(result_path),
+                        "--stop-on-error",
+                        "--json",
+                        input_text=json.dumps(
+                            native_commands, ensure_ascii=False, separators=(",", ":")
+                        ),
+                    )
+                    batch_result = _officecli_json(batch_output, "batch")
                 if cached_draft:
                     require_cached_text_replacements(source_path, request.commands, result_path)
                 if request.anonymizer_finalize:
-                    if request.commands[-1] != FORMTEXT_LOCK_COMMAND:
+                    if copy_only or request.commands[-1] != FORMTEXT_LOCK_COMMAND:
                         synchronize_formtext_defaults(result_path, officecli)
                 elif all(command.get("command") == "set"
                          and isinstance(command.get("path"), str)
@@ -1265,7 +1283,7 @@ def create_app(
                     raise OfficeCliFailure("officecli did not leave a DOCX result")
                 result_sha256 = sha256(result_path.read_bytes()).hexdigest()
                 _check_finalized_copy(request, result_path, "docx", source=source_path, officecli=officecli)
-                if result_sha256 == source_sha256:
+                if not copy_only and result_sha256 == source_sha256:
                     raise OfficeCliFailure("officecli result bytes did not change")
 
                 openwebui.download(source_file_id, bearer, source_after_path)
@@ -1298,7 +1316,7 @@ def create_app(
             source_sha256=source_sha256,
             result_sha256=result_sha256,
             source_bytes_preserved=True,
-            auto_resident_disabled=batch_output.auto_resident_disabled
+            auto_resident_disabled=(batch_output is None or batch_output.auto_resident_disabled)
             and validation_output.auto_resident_disabled,
             bounded_processes_completed=True,
         )

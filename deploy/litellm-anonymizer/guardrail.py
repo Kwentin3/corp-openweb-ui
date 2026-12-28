@@ -1665,19 +1665,23 @@ class CorporateAnonymizer(CustomGuardrail):
             return raw
         capability = state.scope.get("operations", {}).get(name, {})
         operation = capability.get("operation")
-        if (operation == "office_finalize_docx" and isinstance(parsed, dict)
-                and parsed.get("anonymizer_finalize") is True and parsed.get("commands") is None):
+        docx_finalization = (operation == "office_finalize_docx" and isinstance(parsed, dict)
+                             and parsed.get("anonymizer_finalize") is True)
+        if docx_finalization and parsed.get("commands") is None:
             identifier = parsed.get("file_id")
             inventories = capability.get("markers")
             file_inventory = inventories.get(identifier) if isinstance(inventories, dict) and isinstance(identifier, str) else None
-            if (not isinstance(file_inventory, list) or not 1 <= len(file_inventory) <= 64
+            if (not isinstance(file_inventory, list) or len(file_inventory) > 64
                     or any(not isinstance(marker, str) or MARKER.fullmatch(marker) is None for marker in file_inventory)
                     or len(set(file_inventory)) != len(file_inventory)):
-                raise ContextUnavailable("Финализации нужен проверенный список фактических меток этой копии: от 1 до 64.")
+                raise ContextUnavailable("Финализации нужен проверенный список фактических меток этой копии: до 64.")
             # Pure materialization: protocol recording and dispatch call this
             # function independently. Preserve the model's original intent.
-            parsed["commands"] = [{"command": "set", "path": "/body", "props": {"find": marker, "replace": marker}}
-                                  for marker in file_inventory]
+            if file_inventory:
+                parsed["commands"] = [{"command": "set", "path": "/body", "props": {"find": marker, "replace": marker}}
+                                      for marker in file_inventory]
+            else:
+                parsed.pop("commands", None)
         # Only the already visible selector can reach this local guide endpoint.
         # record_call still masks the saved replay independently of this dispatch.
         if (operation == "office_skill" and state.api == "responses" and state.checkpoint_producer is not None and state.allow_raw_projection
@@ -1703,7 +1707,7 @@ class CorporateAnonymizer(CustomGuardrail):
             return value
         parsed = known(parsed)
         encoded = json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
-        if not MARKER_LIKE.search(encoded):
+        if not MARKER_LIKE.search(encoded) and not docx_finalization:
             return raw
         state.session.validate_markers(encoded)
         if not isinstance(parsed, dict):
@@ -1817,7 +1821,11 @@ class CorporateAnonymizer(CustomGuardrail):
                 or capability["files"][identifier] != digest):
             raise ContextUnavailable("Окончательная подстановка не привязана к проверенному файлу и его SHA.")
         commands = parsed.get("commands")
-        if not isinstance(commands, list) or not commands:
+        inventories = capability.get("markers")
+        if (operation == "office_finalize_docx" and "commands" not in parsed
+                and isinstance(inventories, dict) and inventories.get(identifier) == []):
+            commands = []
+        elif not isinstance(commands, list) or not commands:
             raise ContextUnavailable("Нет команд окончательной подстановки.")
         if operation == "office_finalize_docx" and len(commands) > 64:
             raise ContextUnavailable("DOCX финализация превышает существующий лимит 64 команд.")
