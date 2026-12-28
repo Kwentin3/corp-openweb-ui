@@ -2696,7 +2696,10 @@ class SavedChatProof:
             and ARTIFACT_TEXT in json.dumps(next_calls[0]["body"], ensure_ascii=False), calls=next_calls)
         self.report["history"] = {"failed_round_saved": saved, "continuation_calls": calls, "next_calls": next_calls}
 
-    async def ordinary_preexisting_history(self):
+    async def workspace_responses_sse(self):
+        await self.ordinary_preexisting_history(workspace=True)
+
+    async def ordinary_preexisting_history(self, *, workspace=False):
         """Protect a native saved text chat whose old turns have no anonymizer state."""
         from open_webui import runs
         from open_webui.models.models import Models, ModelForm
@@ -2706,11 +2709,38 @@ class SavedChatProof:
         from saved_chat_receipt_fixture import MAPPING_SECRET
 
         self.user = await Users.update_user_role_by_id(self.user.id, "user")
-        model = MODELS[1]
-        registered = await Models.insert_new_model(ModelForm(id=model, name=model,
-            meta=self.models[model]["info"]["meta"], params={}), self.user.id)
-        self.check("ordinary native actor owns the selected model",
+        base_model = MODELS[1]
+        model = base_model
+        meta = self.models[base_model]["info"]["meta"]
+        registered = await Models.insert_new_model(ModelForm(id=base_model, name=base_model,
+            meta=meta, params={}), self.user.id)
+        self.check("ordinary native actor owns the Responses base model",
                    self.user.role == "user" and registered.user_id == self.user.id)
+        if workspace:
+            from open_webui.models.config import Config
+            from open_webui.utils.models import get_all_models
+
+            model = "isolated-workspace-responses-654"
+            workspace_system = "WORKSPACE_RULE_654 Use the complete saved source."
+            caller_system = "CALLER_RULE_654 Keep the conversation in order."
+            alias = await Models.insert_new_model(ModelForm(id=model, name=model, base_model_id=base_model,
+                meta={**meta, "filterIds": []}, params={"system": workspace_system}), self.user.id)
+            self.check("ordinary native actor owns the new Workspace alias", alias.user_id == self.user.id)
+
+            # Read the existing synthetic connection through native model
+            # resolution. Model IDs are configured explicitly, without discovery.
+            await Config.upsert({"ollama.enable": False, "openai.api_configs": {
+                "0": {"model_ids": [MODELS[0]], "headers": {"X-OpenWebUI-Task": ""}},
+                "1": {"model_ids": [base_model], "api_type": "responses", "headers": {"X-OpenWebUI-Task": ""}},
+            }})
+            await get_all_models(self.request(), refresh=True, user=self.user)
+            state = self.main.app.state
+            resolved = state.MODELS.get(model, {})
+            self.check("completion registry contains the new filter-free Workspace and its Responses base",
+                       base_model in state.MODELS
+                       and (resolved.get("info") or {}).get("base_model_id") == base_model
+                       and resolved["info"]["meta"]["filterIds"] == []
+                       and state.OPENAI_MODELS[base_model]["urlIdx"] == 1)
         old_text = {
             "user": PERSON + " PREEXISTING_USER_654",
             "assistant": PERSON + " PREEXISTING_ASSISTANT_654",
@@ -2735,7 +2765,10 @@ class SavedChatProof:
         body = self.body(model, prompt)
         # A stock saved turn reads its history from Chats rather than from
         # caller-submitted messages. The new prompt cannot seed the old match.
-        body.pop("messages")
+        if workspace:
+            body["messages"] = [{"role": "system", "content": caller_system}]
+        else:
+            body.pop("messages")
         body.update(parent_id=old_answer, session_id="isolated-ordinary-history",
                     message_ids=[{"model_id": model, "message_id": self.answer, "modelIdx": 0}])
         body["params"]["stream_response"] = True
@@ -2756,7 +2789,24 @@ class SavedChatProof:
         after = await self.observation()
         calls = after["requests"][len(before["requests"]):]
         self.check("one actual Responses provider call", len(calls) == 1 and calls[0]["path"] == "/v1/responses")
-        wire = calls[0]["body"]["input"]
+        provider_body = calls[0]["body"]
+        wire = provider_body["input"]
+        if workspace:
+            self.check("Workspace request uses physical upstream Responses streaming",
+                       provider_body["model"] == "gpt-4.1-mini" and provider_body.get("stream") is True)
+            stream_events = {event.get("type") for entry in after["raw_sdk"][len(before["raw_sdk"]):]
+                             if entry["kind"] == "stream" for event in entry["before"] if isinstance(event, dict)}
+            self.check("upstream Responses delta and terminal reached the actual guard iterator",
+                       {"response.output_text.delta", "response.completed"} <= stream_events)
+            wire_text = [json.dumps(item, ensure_ascii=False) for item in wire]
+            instruction = wire_text[0]
+            self.check("Workspace instruction precedes caller instruction and saved history on the wire",
+                       wire[0].get("role") in {"developer", "system"}
+                       and instruction.count(workspace_system) == instruction.count(caller_system) == 1
+                       and instruction.index(workspace_system) < instruction.index(caller_system)
+                       and [item.get("role") for item in wire[1:]] == ["user", "assistant", "user"]
+                       and "PREEXISTING_USER_654" in wire_text[1] and "PREEXISTING_ASSISTANT_654" in wire_text[2]
+                       and prompt in wire_text[3])
         self.check("protected provider input contains new prompt and no original name",
                    prompt in json.dumps(wire, ensure_ascii=False)
                    and PERSON not in json.dumps(calls[0]["body"], ensure_ascii=False))
@@ -2779,6 +2829,8 @@ class SavedChatProof:
         self.check("same native branch saved the exact restored reply",
                    messages[self.user_message]["parentId"] == old_answer and saved["parentId"] == self.user_message
                    and saved["done"] is True and not saved.get("error") and saved["content"] == "Принято: " + PERSON)
+        if workspace:
+            self.check("native employee answer stays on the selected Workspace alias", saved["model"] == model)
         meta = saved.get("meta") or {}
         receipts = [verify_anonymizer_receipt(SECRET, receipt, actor_id=self.user.id, root_chat_id=self.chat)
                     for receipt in meta.get("owui_anonymizer", [])]
@@ -2788,7 +2840,7 @@ class SavedChatProof:
         token = meta.get("owui_anonymizer_checkpoints", {}).get(producer["call_id"])
         self.check("native readback binds current v2 to selected reply and model",
                    producer["message_id"] == self.answer and producer["chat_id"] == self.chat
-                   and producer["model"] == model and token is not None and token.startswith("v2:")
+                   and producer["model"] == base_model and token is not None and token.startswith("v2:")
                    and anonymizer_checkpoint_digest(token) == receipt.get("checkpoint_sha256"))
         fresh = Session(MAPPING_SECRET.encode("utf-8"), self.user.id, self.chat)
         restored_inventory = set()
