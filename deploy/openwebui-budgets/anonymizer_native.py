@@ -269,6 +269,18 @@ async def persist_native_anonymizer_receipt(request, metadata, receipt, checkpoi
     if "checkpoint_sha256" in verified:
         require((readback.get("meta") or {}).get(CHECKPOINT_META_KEY, {}).get(verified["producer"]["call_id"]) == stored,
                 "anonymizer_checkpoint_not_saved")
+    if ("checkpoint_sha256" in verified and "response_terminal" in verified
+            and context.get("saved_checkpoint_required") is True
+            and (metadata.get("chat_id"), metadata.get("message_id"))
+                == (own["root_chat_id"], context["root_message_id"])
+                == (own["producer"]["chat_id"], own["producer"]["message_id"])):
+        # Native tool approval replaces message metadata with this server-owned projection.
+        saved_meta = readback["meta"]
+        metadata["tool_approval"] = {
+            **(metadata.get("tool_approval") or {}),
+            RECEIPT_META_KEY: saved_meta[RECEIPT_META_KEY],
+            CHECKPOINT_META_KEY: saved_meta[CHECKPOINT_META_KEY],
+        }
     return incoming
 
 

@@ -118,6 +118,9 @@ class CompletionContract(unittest.IsolatedAsyncioTestCase):
         # A fresh producer first admits a real Session checkpoint. Its later
         # native execution receipt need not repeat the already stored packet.
         self.claims["jti"] = str(uuid4())
+        self.claims.update(chat_id=self.claims["root_chat_id"], answer_id=self.claims["root_answer_id"])
+        self.metadata.update(chat_id=self.claims["chat_id"], message_id=self.claims["answer_id"],
+                             tool_approval={"stock": "kept"})
         native.bind_native_anonymizer_producer(self.request, self.metadata, self.claims, self.secret, self.user)
         self.context = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]
         self.value = copy.deepcopy(self.context["receipt"])
@@ -137,6 +140,14 @@ class CompletionContract(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.context["terminal_accepted"])
         stored_packets = copy.deepcopy(self.Chats.message["meta"][native.CHECKPOINT_META_KEY])
         self.assertTrue(stored_packets)
+        # The native ask_user pause keeps only the metadata projected through tool_approval.
+        pause_meta = self.metadata["tool_approval"]
+        self.assertEqual(pause_meta, {
+            "stock": "kept",
+            native.RECEIPT_META_KEY: self.Chats.message["meta"][native.RECEIPT_META_KEY],
+            native.CHECKPOINT_META_KEY: stored_packets,
+        })
+        self.assertEqual(frame["provider_specific_fields"], {})
         execution = {str(uuid4()): {"name": "search_web", "kind": "research_search",
             "arguments_sha256": "1" * 64, "text_sha256": "2" * 64, "url_hashes": []}}
         await native.persist_native_anonymizer_receipt(self.request, self.metadata,
@@ -145,6 +156,29 @@ class CompletionContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.Chats.message["meta"]["prior_admitted_progress"], {"native": "kept"})
         self.assertTrue(any(row["executions"] == execution
             for row in self.Chats.message["meta"][native.RECEIPT_META_KEY]))
+
+        self.assertEqual(self.metadata["tool_approval"][native.RECEIPT_META_KEY],
+                         self.Chats.message["meta"][native.RECEIPT_META_KEY])
+        self.assertEqual(self.metadata["tool_approval"][native.CHECKPOINT_META_KEY], stored_packets)
+
+        child = {"chat_id": str(uuid4()), "message_id": str(uuid4())}
+        child_claims = {**self.claims, "jti": str(uuid4()), "chat_id": child["chat_id"],
+                        "answer_id": child["message_id"]}
+        native.bind_native_anonymizer_producer(self.request, child, child_claims, self.secret, self.user)
+        child_value = self.request.state._corp_anonymizer_native_producers[id(child)]["receipt"]
+        child_packet = session.checkpoint(child_value["producer"])
+        child_frame = self.frame()
+        child_frame["provider_specific_fields"] = {
+            "corporate_anonymizer_checkpoint": child_packet,
+            "corporate_anonymizer_receipt": provenance.sign_anonymizer_receipt(self.secret, {
+                **child_value, "response_terminal": self.terminal,
+                "checkpoint_sha256": hashlib.sha256(child_packet.encode()).hexdigest(),
+                "request_sha256": "a" * 64, "native_api": "aresponses", "opaque_protocol": [],
+            }),
+        }
+        await native.accept_native_anonymizer_receipt(child_frame, child, self.request,
+                                                     required=True, streaming=True)
+        self.assertNotIn("tool_approval", child)
 
     async def test_unissued_checkpoint_obligation_keeps_existing_native_terminal_contract(self):
         self.assertFalse(self.context.get("saved_checkpoint_required", False))
