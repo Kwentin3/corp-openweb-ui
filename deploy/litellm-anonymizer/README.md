@@ -206,6 +206,14 @@ and [`openwebui.anonymizer.compose.yml`](../../compose/openwebui.anonymizer.comp
 | `deploy/openwebui-budgets/provenance.py` | Gateway `/app/provenance.py` **and** WebUI `/app/backend/employee_budget_provenance.py` | One codec from the selected source release; both aliases accept `research_fetch` and CALL_AUDIENCE up to 512 KiB; other provenance audiences, receipts and opaque IDs remain 64 KiB |
 | `deploy/litellm-anonymizer/anonymizer_context.py` | Gateway/Office `/app/anonymizer_context.py`, WebUI `/app/backend/anonymizer_context.py` | One shared grammar and compatible authenticated v2 reader from the selected source |
 
+For an update or rollback of the saved-chat Skill picker, select the mounted
+native module and the stored Employee Budget Cost Function from the same
+reviewed source. While admission is paused, load the selected module in WebUI,
+then update the existing `employee_budget_cost` Function through the native
+Admin Functions interface with `deploy/openwebui-budgets/cost_filter.py`.
+Preserve the Function ID, configuration and enabled state. Before resuming,
+compare the loaded module and active Function source with the selected Git bytes.
+
 Keep the matching reviewed callback/configuration. If
 `deploy/openwebui-functions/officecli_auto_attach_filter.py` changed, import the
 selected revision into the existing WebUI Function using the
