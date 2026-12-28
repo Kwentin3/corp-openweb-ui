@@ -219,12 +219,16 @@ For an authorized cutover, first resolve affected active native requests and
 tool effects. Use persisted checkpoints for recovery. Quiesce the affected owners
 through the existing reviewed Compose invocation, select both source directories, validate with
 `docker compose ... config --quiet`, and recreate the Gateway and WebUI with
-`up -d --no-build --no-deps --force-recreate`. Include the Office API when its
-shared grammar mount changes. The 0.12.2 release uses `google-gateway-0122`,
-`openwebui-0122` and `officecli-0122`; use the actual service names and existing
-project arguments for the selected target. Reuse the reviewed Office image and
-existing Tool Server schema for a grammar-only mount change. Before reopening
-work, compare the resolved image and mount identities and loaded source files
+`up -d --no-build --no-deps --force-recreate`. Include the Office API when its image
+or shared grammar mount changes. The 0.12.2
+release uses `google-gateway-0122`, `openwebui-0122` and `officecli-0122`; use the
+service names and Compose arguments for the selected target. A grammar-only
+change can reuse the reviewed Office image and Tool Server schema. When
+`officecli_openapi_proof/app.py` changes, pin the matching reviewed image in
+`ANONYMIZER_OFFICE_IMAGE` for both the update and the rollback. Verify the image
+ID and the packaged `app.py` SHA against the
+[OfficeCLI release artifact](../../docs/infra-ops/officecli-openapi-docx-release.md).
+Before reopening work, compare the resolved images, mounts and loaded sources
 with the selected release.
 
 For a planned stop, follow the [protected Gateway pause and resume runbook](../../docs/ops/UPDATE_ROLLBACK_RUNBOOK.md#защищённый-маршрут-через-gateway-и-detector).
@@ -252,6 +256,17 @@ candidate, verify recovery with its post-cutover writes and the current Office
 worker's signed replay source before accepting a fallback. If the previous
 selection cannot read that state, hold the affected protected work and preserve
 its data until a compatible reader is available.
+
+On 28 December, an isolated HOME rehearsal kept the same WebUI 0.14.0 image,
+Detector, database and Files while switching the Gateway Guard and Office app
+from `02ee6f22623d586fb0237a8a0ff2dfc8ec085b46` to
+`67c77fcdb39263afbca2c08cf6314e7914c5ae12`. An ordinary user reopened the same
+chat, downloaded both signed DOCX files with unchanged checksums and received
+one new protected reply restored from an existing signed v2 checkpoint.
+The rehearsal mounted the Office app source privately. Use the matching packaged
+Office image for a release. `67c77fcd` can read the issued files but requires
+at least one verified marker for new DOCX finalization, so keep marker-free
+finalization paused on that fallback.
 
 Keep the current Chats database, Files storage, Office metadata, receipts,
 checkpoints, ACLs, native credential/budget rows and spend/audit history, including
