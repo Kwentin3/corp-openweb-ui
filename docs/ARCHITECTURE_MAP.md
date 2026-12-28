@@ -540,6 +540,8 @@ release builder; generated Tool вручную не поддерживается
 - **Хост:** `Flight Recorder` (`deploy/openwebui-flight-recorder/`, systemd-самописец 5 контейнеров), `AmneziaWG + Privoxy` (`deploy/transport/`), CI `active-ci` (`.github/workflows/active-ci.yml`).
 - **Не в проде (отдельные контуры в репе):** `services/broker-reports-gate1-proof/` (замороженный контур Broker Reports / НДФЛ / XML, ручной `broker-reports-ci.yml`) и `deploy/hermes-corporate-v1/` (отдельный задел).
 
+В стендовом варианте LiteLLM 1.105.1 для GOAL #654 [сохранение привязки при отказе Responses](../deploy/litellm-patches/stream-usage-v1.105.1/responses-failure-scope.patch) переносит уже проверенный личный owui_budget в штатную строку отказа после передачи провайдеру. Метаданные запроса провайдера и штатный учёт LiteLLM сохраняют свои роли. [Условия снятия](infra-ops/patch-registry.md).
+
 ## Контракт актуализации карты
 
 Карта поддерживается в актуальном состоянии как часть PR (см. также корневой [`AGENTS.md`](../AGENTS.md)).

@@ -6,7 +6,8 @@
   "floor_manifest_sha256": "1695ef5f07b8662e8c8a0bc031c01debb74266f92873bac12cc5f2edac93b99b",
   "patch_sha256": {
     "raw-usage.patch": "9e77444f4e8a77e0ebc343861775c6a0748e28b58c3e95176ba3dd68a481fade",
-    "core-cancel.patch": "bef330a2064ea9fa0e69c1a479354239f041014a846be46813e802209eb653cd"
+    "core-cancel.patch": "bef330a2064ea9fa0e69c1a479354239f041014a846be46813e802209eb653cd",
+    "responses-failure-scope.patch": "5492bcc55dabf4d86e00ec953970d8c3164165a07dd85e7dd226d7dd8d333498"
   },
   "sdk": {
     "version": "2.33.0",
@@ -65,6 +66,17 @@
         "async_data_generator"
       ],
       "added_functions": [],
+      "signature_changes": []
+    },
+    "proxy/hooks/proxy_track_cost_callback.py": {
+      "original_sha256": "b387f30fc5c896661601b86be402c37aba7fb2990f804d75f60a330457cf754e",
+      "patched_sha256": "030c15b5c61910bcad9a1a41d38ef876f04d6364f5a0393f9e55f968a40b5425",
+      "changed_functions": [
+        "_ProxyDBLogger.async_post_call_failure_hook"
+      ],
+      "added_functions": [
+        "_verified_personal_responses_failure_scope"
+      ],
       "signature_changes": []
     }
   },

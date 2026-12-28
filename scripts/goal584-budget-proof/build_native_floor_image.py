@@ -290,7 +290,8 @@ def main():
         observed.pop("manifest")
         receipt.update(observed, stream_manifest_sha256=sha((STREAM_DIR / "manifest.json").read_bytes()))
         receipt["files_sha256"].update({str((STREAM_DIR / name).relative_to(ROOT)).replace('\\', '/'): sha((STREAM_DIR / name).read_bytes())
-                                      for name in ("manifest.json", "raw-usage.patch", "core-cancel.patch", "LICENSE")})
+                                      for name in ("manifest.json", "raw-usage.patch", "core-cancel.patch",
+                                                   "responses-failure-scope.patch", "LICENSE")})
     args.receipt.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"variant": args.variant, "image_ref": image_id, "patched_sha256": actual["proxy_sha256"]}))
 

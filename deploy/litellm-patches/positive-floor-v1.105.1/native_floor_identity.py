@@ -16,7 +16,8 @@ BASE_REVISION = "d665dc1a6315847fcad6cc2c1264ceb47c06abce"
 VARIANT = "positive-floor-v1.105.1"
 STREAM_VARIANT = "stream-usage-v1.105.1"
 PROXY = "proxy/proxy_server.py"
-STREAM_TARGETS = frozenset({"llms/openai/openai.py", "proxy/common_request_processing.py", "proxy/utils.py", PROXY})
+STREAM_TARGETS = frozenset({"llms/openai/openai.py", "proxy/common_request_processing.py",
+                            "proxy/hooks/proxy_track_cost_callback.py", "proxy/utils.py", PROXY})
 SDK_FILES = frozenset({"_version.py", "_types.py", "_models.py", "_base_client.py", "_streaming.py",
                        "_legacy_response.py", "types/chat/chat_completion_chunk.py", "types/completion_usage.py"})
 
@@ -146,7 +147,7 @@ def load_stream_manifest():
     floor = load_manifest()
     assert value["floor_manifest_sha256"] == hashlib.sha256(Path(__file__).with_name("manifest.json").read_bytes()).hexdigest()
     assert value["license_sha256"] == floor["license_sha256"]
-    assert set(value["patch_sha256"]) == {"raw-usage.patch", "core-cancel.patch"}
+    assert set(value["patch_sha256"]) == {"raw-usage.patch", "core-cancel.patch", "responses-failure-scope.patch"}
     assert set(value["sdk"]) == {"version", "files_sha256"} and isinstance(value["sdk"]["version"], str)
     assert set(value["sdk"]["files_sha256"]) == SDK_FILES and set(value["targets"]) == STREAM_TARGETS
     hashes = [*value["patch_sha256"].values(), *value["sdk"]["files_sha256"].values()]
@@ -185,7 +186,7 @@ def _verify_stream_build(receipt):
                 *("deploy/litellm-patches/positive-floor-v1.105.1/" + name for name in
                   ("manifest.json", "floor.patch", "LICENSE", "native_floor_identity.py")),
                 *("deploy/litellm-patches/stream-usage-v1.105.1/" + name for name in
-                  ("manifest.json", "raw-usage.patch", "core-cancel.patch", "LICENSE"))}
+                  ("manifest.json", "raw-usage.patch", "core-cancel.patch", "responses-failure-scope.patch", "LICENSE"))}
     assert set(receipt["files_sha256"]) == required
     assert all(hashlib.sha256((root / name).read_bytes()).hexdigest() == digest for name, digest in receipt["files_sha256"].items())
     return identity()
