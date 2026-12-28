@@ -638,7 +638,6 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
                 continue
     result = {"inventory": set(), "url_hashes": set(), "protocol_calls": {}, "trusted_inputs": {}, "continuity": "new"}
     checkpoints = []
-    latest_complete = 0
     replay_packets = {}
     required_opaque = set(anonymizer_opaque_bindings(body)) if checkpoints_enabled else set()
     opaque_origins = set()
@@ -669,8 +668,6 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
                 checkpoint = saved.get(receipt["producer"]["call_id"])
                 require(anonymizer_checkpoint_digest(checkpoint) == receipt["checkpoint_sha256"], "anonymizer_checkpoint_binding")
                 packet = {"receipt": receipt, "checkpoint": checkpoint}
-                if checkpoint.startswith("v2:"):
-                    latest_complete = len(checkpoints)
                 checkpoints.append(packet)
                 if model is None or receipt["producer"]["model"] == model:
                     origins = receipt.get("opaque_protocol", ())
@@ -763,11 +760,11 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
         require(not (required_opaque - opaque_origins),
                 "anonymizer_history_opaque_origin: hidden state has no verified source on protected input; history is retained")
         if checkpoints:
-            bundle = checkpoints[latest_complete:]
+            bundle = checkpoints[-1:]
             # A later answer can be saved from a snapshot taken before a
             # worker published its inventory on an earlier active message.
             missing_inventory = result["inventory"].difference(*(packet["receipt"]["inventory"] for packet in bundle))
-            for packet in reversed(checkpoints[:latest_complete]):
+            for packet in reversed(checkpoints[:-1]):
                 if not missing_inventory:
                     break
                 packet_inventory = packet["receipt"]["inventory"]
@@ -778,11 +775,10 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
             # Only signed input packets establish coverage. Later snapshots
             # from other requests may never have imported the source.
             covered = {digest for packet in (*bundle, *replay_packets.values())
-                       if packet["checkpoint"].startswith("v2:")
                        for digest in packet["receipt"].get("checkpoint_inputs", ())}
             for packet in replay_packets.values():
                 digest = packet["receipt"]["checkpoint_sha256"]
-                if digest not in digests and not (packet["checkpoint"].startswith("v2:") and digest in covered):
+                if digest not in digests and digest not in covered:
                     bundle.append(packet)
                     digests.add(digest)
             try:

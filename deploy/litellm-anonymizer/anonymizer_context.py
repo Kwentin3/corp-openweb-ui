@@ -453,15 +453,15 @@ class Session:
         if self.closed:
             raise ContextUnavailable("Контекст обезличивания утрачен.")
         try:
-            if not isinstance(checkpoint, str) or len(checkpoint) > 3 + 4 * ((4 * 1024 * 1024 + 258) // 3):
+            if (not isinstance(checkpoint, str) or not checkpoint.startswith("v2:")
+                    or len(checkpoint) > 3 + 4 * ((4 * 1024 * 1024 + 258) // 3)):
                 raise ValueError()
-            complete = checkpoint.startswith("v2:")
-            raw = self._fernet().decrypt((checkpoint[3:] if complete else checkpoint).encode("ascii"))
+            raw = self._fernet().decrypt(checkpoint[3:].encode("ascii"))
             if len(raw) > 4 * 1024 * 1024:
                 raise ValueError()
             value = json.loads(raw)
             if (not isinstance(value, dict) or set(value) != {"schema", "actor_id", "context_id", "producer", "values", "kinds", "urls", "calls", "opaque_protocol"}
-                    or type(value["schema"]) is not int or value["schema"] != (2 if complete else 1)
+                    or type(value["schema"]) is not int or value["schema"] != 2
                     or (value["actor_id"], value["context_id"], value["producer"]) != (self.actor, self.context, producer)):
                 raise ValueError()
             values, kinds, urls, calls = (value[key] for key in ("values", "kinds", "urls", "calls"))
@@ -492,7 +492,6 @@ class Session:
                 if (not isinstance(proof, dict) or set(proof) != {"binding", "producer", "model", "api", "request_sha256"}
                         or not isinstance(proof["binding"], str) or not re.fullmatch("[a-f0-9]{64}", proof["binding"])
                         or not self._checkpoint_producer(proof["producer"])
-                        or not complete and proof["producer"] != producer
                         or proof["producer"].get("model") != proof["model"]
                         or identifier != proof["producer"]["call_id"] + ":" + proof["binding"]
                         or proof["api"] not in ("chat", "responses")
@@ -503,7 +502,6 @@ class Session:
             for identifier, call in calls.items():
                 if (not isinstance(call, dict) or set(call) != {"producer", "call_id", "name", "raw_arguments", "served_arguments_sha256"}
                         or not self._checkpoint_producer(call["producer"])
-                        or not complete and call["producer"] != producer
                         or not isinstance(call["call_id"], str)
                         or identifier != call["producer"].get("call_id", "") + ":" + call["call_id"]
                         or not isinstance(call["name"], str) or not isinstance(call["raw_arguments"], str)

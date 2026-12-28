@@ -141,6 +141,21 @@ class NumericJsonBoundaryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.restore(text), value)
         self.assertEqual(len(self.sent), 6)  # Existing contexts, no closure NER call.
 
+    async def test_same_pass_closes_exact_phone_repeats_in_numeric_fields(self):
+        phone = "79001234567"
+        for field, entity in (("Телефон", "PHONE_RF"), ("Сумма", "PUBLIC_AMOUNT")):
+            self.detected[(phone, (field,))] = [
+                {"start": 0, "end": len(phone), "entity_type": entity, "score": 1.0}]
+        value = {"number": int(phone), "number_string": phone, "Сумма": int(phone), "Телефон": phone}
+        _, text = await self.mask(value)
+        hidden = json.loads(text)
+        marker = hidden["Телефон"]
+        self.assertEqual(MARKER.fullmatch(marker)["kind"], "TEL")
+        self.assertEqual(hidden["number"], marker[:-2] + "|jint]]")
+        self.assertEqual(hidden["number_string"], marker)
+        self.assertEqual(hidden["Сумма"], hidden["number"])
+        self.assertEqual(await self.restore(text), value)
+
     async def test_late_account_repeat_keeps_only_typed_amount_open(self):
         number = 60000
         for context, entity in (("Л/с", "BANK_ACCOUNT_RF"), ("Сумма", "PUBLIC_AMOUNT"),

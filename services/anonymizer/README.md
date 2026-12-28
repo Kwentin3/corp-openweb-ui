@@ -99,12 +99,12 @@ the unmodified submitted string. A JavaScript caller must account for UTF-16
 indexing if it slices text itself. Different entity types may overlap. Native
 Presidio removes duplicate/contained detections of the same type. Empty input
 returns `[]`. An authenticated text caller may enable `public_occurrences: true`.
-That response may also contain exact value ranges with reserved types
-`PUBLIC_AMOUNT`, `PUBLIC_PHONE_RF`, `PUBLIC_EMAIL_ADDRESS`, and
-`PUBLIC_BANK_ACCOUNT_RF`. These ranges describe proven source fields for
-known-value handling and are separate from spans to mask. Non-opted callers
-and isolated JSON keys retain sensitive spans only. Reserved types are rejected
-in client-supplied ad-hoc recognizers. The native batch form sends `{"text":["first text","second text"],"language":"ru"}` and returns
+That response may also contain exact `PUBLIC_AMOUNT` ranges at explicitly
+labelled amounts. They only exempt an overlapping known account repeat within
+that amount. Recognized phones, email addresses and formally typed bank accounts
+are reported as sensitive spans in either mode. Callers using the default mode
+and isolated JSON keys receive sensitive spans only. Client-supplied ad-hoc
+recognizers cannot use the reserved type. The native batch form sends `{"text":["first text","second text"],"language":"ru"}` and returns
 an index-aligned list of result lists. It accepts at most 256 texts and 100,000
 total code points within the same 512 KiB body limit. Empty items keep their
 index. Results are fully materialized and their count is checked before HTTP

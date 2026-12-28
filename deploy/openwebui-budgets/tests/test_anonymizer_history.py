@@ -55,16 +55,10 @@ class NativeHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.user = SimpleNamespace(id=USER)
         self.request = SimpleNamespace(state=SimpleNamespace())
 
-    def save(self, parent, *, legacy=False, model=MODEL):
+    def save(self, parent, *, model=MODEL):
         answer = str(uuid4())
         producer = {"call_id": str(uuid4()), "model": model, "chat_id": CHAT, "message_id": answer}
         checkpoint = self.session.checkpoint(producer)
-        if legacy:
-            value = json.loads(self.session._fernet().decrypt(checkpoint[3:].encode()))
-            value["schema"] = 1
-            for field in ("calls", "opaque_protocol"):
-                value[field] = {key: item for key, item in value[field].items() if item["producer"] == producer}
-            checkpoint = self.session._fernet().encrypt(json.dumps(value).encode()).decode()
         receipt = protocol.sign_anonymizer_receipt(SECRET, {"schema": 1, "actor_id": USER,
             "root_chat_id": CHAT, "context_id": CHAT, "producer": producer,
             "inventory": self.session.inventory(), "url_hashes": [], "protocol_calls": {}, "executions": {},
@@ -80,9 +74,20 @@ class NativeHistoryTests(unittest.IsolatedAsyncioTestCase):
         return result, body
 
     async def test_linear_document_history_sends_one_complete_snapshot_and_keeps_model_context(self):
-        parent = None
-        body = {"model": MODEL, "messages": [{"role": "system", "content": "Keep exact task priorities"}],
+        question, parent = str(uuid4()), str(uuid4())
+        self.messages[question] = {"id": question, "role": "user", "content": "Earlier question"}
+        self.messages[parent] = {"id": parent, "role": "assistant", "parentId": question, "content": "Earlier answer"}
+        body = {"model": MODEL, "messages": [{"role": "system", "content": "Keep exact task priorities"},
+                deepcopy(self.messages[question]), deepcopy(self.messages[parent])],
             "tools": [{"type": "function", "function": {"name": "research", "parameters": {"type": "object"}}}]}
+        saved = deepcopy(self.messages)
+        first_input = deepcopy(body["messages"])
+        ordinary, body = await self.history(parent, body)
+        self.assertEqual(ordinary["continuity"], "new")
+        self.assertNotIn(protocol.ANONYMIZER_CHECKPOINT_INPUT, body.get("litellm_metadata", {}))
+        self.assertEqual(body["messages"], first_input)
+        self.assertEqual(self.messages, saved)
+
         all_packets = []
         for turn in range(48):
             document = f"Fictional document {turn}: " + "x" * 2000
@@ -465,29 +470,19 @@ class NativeHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body["litellm_metadata"][protocol.ANONYMIZER_CHECKPOINT_INPUT], [packet])
         self.store.get_message_by_id_and_message_id.assert_not_awaited()
 
-    async def test_legacy_packets_are_kept_until_complete_snapshot_then_later_legacy_is_additive(self):
-        self.session.token("First company", "ORG")
-        first, one = self.save(None, legacy=True)
-        self.session.token("Second company", "ORG")
-        second, two = self.save(first, legacy=True)
-        _, body = await self.history(second)
-        self.assertEqual(body["litellm_metadata"][protocol.ANONYMIZER_CHECKPOINT_INPUT], [one, two])
-        third, three = self.save(second)
-        fourth, four = self.save(third, legacy=True)
-        result, body = await self.history(fourth)
-        self.assertEqual(body["litellm_metadata"][protocol.ANONYMIZER_CHECKPOINT_INPUT], [three, four])
-        self.assertEqual(result["inventory"], set(self.session.values))
-
-    async def test_oversized_legacy_history_refuses_without_changing_model_context_or_saved_history(self):
-        parent = None
-        for turn in range(20):
-            self.session.token(f"Fictional document {turn}: " + "x" * 30000, "ORG")
-            parent, _ = self.save(parent, legacy=True)
+    async def test_oversized_active_bundle_refuses_without_changing_model_context_or_saved_history(self):
+        self.session.token("First worker value", "PER")
+        first, first_packet = self.save(None)
+        self.session = self.context.Session(MAPPING_SECRET, USER, CHAT)
+        self.session.token("Second worker value", "PER")
+        parent, second_packet = self.save(first)
+        one_packet_limit = max(len(json.dumps([packet]).encode()) for packet in (first_packet, second_packet))
         body = {"messages": [{"role": "system", "content": "Keep the full contract context"},
             {"role": "user", "content": "Continue from all documents"}]}
         before, saved = deepcopy(body), deepcopy(self.messages)
-        with self.assertRaisesRegex(ValueError, "Переписка не удалена.*anonymizer_history_checkpoint_limit"):
-            await self.history(parent, body)
+        with patch.object(protocol, "ANONYMIZER_CHECKPOINT_MAX_BYTES", one_packet_limit):
+            with self.assertRaisesRegex(ValueError, "Переписка не удалена.*anonymizer_history_checkpoint_limit"):
+                await self.history(parent, body)
         self.assertEqual(body["messages"], before["messages"])
         self.assertEqual(self.messages, saved)
         self.assertNotIn(protocol.ANONYMIZER_CHECKPOINT_INPUT, body.get("litellm_metadata", {}))

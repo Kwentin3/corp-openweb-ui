@@ -50,15 +50,12 @@ keys remain checked and cannot be rewritten. A user JSON field called
 together because an older endpoint rejects the new field. The qualified scope
 and remaining fresh/API/role acceptance are recorded in the
 [native SM candidate report](../../docs/reports/2026-12-05/GOAL623_SM_NATIVE_QUALITY_CANDIDATE.md).
-For text values the gateway opts in with `public_occurrences: true` on the same
-`/analyze` request. A detector-confirmed corporate contact/account or an
-explicit amount carries its exact value range via a reserved span type. The
-gateway applies that decision only within the occurrence and only for matching
-known-value kinds. Other sensitive detections and other repeats remain protected.
-Signed replay, markers and isolated JSON keys retain their existing checks.
-Clients without the opt-in receive only the legacy sensitive spans. Install the
-compatible detector before opting in from the gateway. An older detector
-rejects the flag and the gateway stops the protected request.
+The detector marks recognized telephone numbers, email addresses and formally
+identified accounts as sensitive for every owner. For text values the gateway
+requests `public_occurrences: true` on the same `/analyze` request. The
+`PUBLIC_AMOUNT` range exempts a matching known account only within an
+explicitly labelled amount. Other occurrences of the account stay protected.
+Select the matching detector and gateway before reopening the protected route.
 
 Batches are bounded to 256 texts/known strings, 100,000 combined text, known-value
 and context codepoints, and 512 KiB JSON. Partial
@@ -340,14 +337,12 @@ argument buffer assembles tool arguments before restoring and releasing them.
 Assistant text deltas remain textual: concatenating them is **not** a typed
 JSON roundtrip guarantee. There is no new stream parser or buffering owner.
 
-Existing v1 checkpoints containing base/PER markers remain readable. New
-numeric variants use the same scoped authenticated checkpoint and require
-the updated Session/guardrail pair. Release that pair together in the existing
-single worker; mixed old/new workers cannot share its RAM. An older version
-rejects numeric-variant checkpoints rather than guessing a type. Before a
-rollback, finish or retain recovery with the updated worker for contexts that
-issued numeric variants; retaining a checkpoint alone does not make it readable
-by an older worker. This source change does not perform a deployment.
+Start acceptance with empty anonymizer state. The Session writes and reads
+authenticated `v2:` checkpoints for text and numeric variants under the
+same request scope. Chat history from existing OpenWebUI conversations
+passes through the regular filter on its next outgoing request. Qualify
+recovery of writes from the selected release before reopening the route
+after rollback.
 
 Ordinary tools receive validated masked JSON. Original tool arguments require
 a verified operation and exact advertised schema digest:

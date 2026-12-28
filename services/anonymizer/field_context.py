@@ -59,9 +59,6 @@ AMOUNT_VALUE = re.compile(r"\d+(?:[ \t\u00a0\u202f]+\d{3})*(?:[.,]\d{1,2})?(?![\
 DECODED_AMOUNT_VALUE = re.compile(r"[+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
 PUBLIC_OCCURRENCE_TYPES = {
     "PUBLIC_AMOUNT": frozenset({"ACC"}),
-    "PUBLIC_BANK_ACCOUNT_RF": frozenset({"BANK_ACCOUNT_RF", "ACC"}),
-    "PUBLIC_PHONE_RF": frozenset({"PHONE_RF", "TEL"}),
-    "PUBLIC_EMAIL_ADDRESS": frozenset({"EMAIL_ADDRESS", "EML"}),
 }
 
 
@@ -355,47 +352,12 @@ def configure_public_business_spans(nlp):
         {"LOWER": {"REGEX": r"^(?:оформля|составля|подписыва)(?:ется|ются)$"}}]}])
 
 
-# Positive ownership is local to a declared requisite. A role name, domain,
-# neighbouring amount, or an account's digits cannot establish ownership.
-CORPORATE_OWNER = r"(?:корпоративн\w*|юридическ\w*[ \t]+лиц\w*)"
-PERSONAL_OWNER = (
-    rf"(?:{PERSONAL_ID_CAPTION.pattern}|(?:частн\w*|физическ\w*)[ \t]+лиц\w*"
-    r"|контактн\w+[ \t]+лиц\w+|директор\w*|подписант\w*|менеджер\w*)"
-)
-OWNER_NEGATION = re.compile(
-    rf"\b(?:(?P<ownership>не[ \t]+{CORPORATE_OWNER}|некорпоративн\w*)|не)\b", re.I)
-CORPORATE_CAPTION = re.compile(rf"\b{CORPORATE_OWNER}\b", re.I)
-PERSONAL_CAPTION = re.compile(rf"\b{PERSONAL_OWNER}\b", re.I)
 LEGAL_PARTY = re.compile(
     rf"^[ \t]*(?P<caption>(?:{PARTY_ROLE}|организация)[ \t]*:[ \t]*)?"
     rf"(?:{QUOTED_COMPANY.pattern}|(?:общество[ \t]+с[ \t]+ограниченной[ \t]+ответственностью"
     r"|акционерное[ \t]+общество|(?:[а-яё-]+[ \t]+)?(?:государственное|муниципальное|бюджетное)[ \t]+"
     r"(?:[а-яё-]+[ \t]+){0,3}учреждение|ФГБОУ|ФГБУ|ГБУЗ|МБУ|ГБУ)[ \t]+"
     r"(?:«[^«»\r\n]+»|\"[^\"\r\n]+\"))", re.I)
-PERSONAL_PARTY = re.compile(
-    rf"^[ \t]*(?:(?:{PARTY_ROLE})[ \t]*:[ \t]*)?"
-    r"(?:ИП|индивидуальн\w*[ \t]+предпринимател\w*|физическ\w*[ \t]+лиц\w*|граждан(?:ин|ка))\b", re.I)
-OWNER_BLOCK = re.compile(rf"^[ \t]*реквизиты[ \t]+(?P<owner>{CORPORATE_OWNER}|{PERSONAL_OWNER})[ \t]*:?[ \t]*$", re.I)
-CORRESPONDENT_HEAD = (
-    rf"(?:{CORRESPONDENT_ACCOUNT_SHORT}"
-    r"|корр(?:еспондентский|\.)?[ \t]*(?:сч[её]т|сч\.?|с))"
-)
-CORRESPONDENT_CAPTION = re.compile(CORRESPONDENT_HEAD, re.I)
-# The installed native RF pattern identifies only an exact 20-digit shape.
-# A 301-class guard can veto a contradictory value; it cannot name its owner.
-CORRESPONDENT_VALUE = re.compile(r"301[0-9]{17}")
-BIK_CAPTION = re.compile(_rf_label("БИК"), re.I)
-BANK_FIELD_GAP = re.compile(r"[ \t,;]*(?:\r?\n[ \t,;]*)?")
-BANK_PARTY = re.compile(
-    rf"^[ \t]*(?P<caption>банк(?:[ \t]+(?:получателя|плательщика))?[ \t]*:[ \t]*)?"
-    rf"(?:филиал[ \t]+|отделение[ \t]+)?{QUOTED_COMPANY.pattern}[ \t:;,.]*$", re.I)
-PUBLIC_FIELD_CAPTIONS = {
-    entity: re.compile(
-        rf"(?P<explicit>{CORPORATE_OWNER}[ \t]+)?(?:{head})(?:[ \t]+(?P<owner>{CORPORATE_OWNER}))?", re.I)
-    for entity, head in SENSITIVE_TYPES if f"PUBLIC_{entity}" in PUBLIC_OCCURRENCE_TYPES
-}
-
-
 @dataclass(frozen=True)
 class Field:
     kind: str
@@ -405,8 +367,6 @@ class Field:
     entity: str | None = None
     # A source address slot or complete legal/quoted company owns full bounds.
     declared: bool = False
-    legal_column: tuple[int, int] | None = None
-    phone_list_predecessor: tuple[int, int] | None = None
 
 
 # A paired title owns only its printed bounds. A bare ORG prediction can
@@ -856,12 +816,8 @@ def _table_fields(lines):
     fields, rows = [], set()
     columns = separator = None
     paired_columns = False
-    legal_columns = {}
     for index, line in enumerate(lines):
         body = line.group().rstrip("\r\n")
-        markdown_row = body.lstrip().startswith("|") and body.rstrip().endswith("|")
-        if not markdown_row:
-            legal_columns.clear()
         if index and PASSPORT_TABLE_ROW.match(body):
             # In a native field/value form the immediately preceding document
             # type establishes the ownership of the next series/number cell.
@@ -889,8 +845,6 @@ def _table_fields(lines):
             markdown_header = (delimiter == "|" and following and len(following) > 2
                                and not following[0][0] and not following[-1][0]
                                and all(re.fullmatch(r":?-{3,}:?", value) for value, _, _ in following[1:-1]))
-            if markdown_header:
-                legal_columns.clear()
             labels = [value for value, _, _ in cells if value]
             pair = list(cells)
             while pair and not pair[0][0]:
@@ -924,14 +878,8 @@ def _table_fields(lines):
                 titles = [title.casefold() for title, _, _ in pair]
                 paired = (len(titles) >= 4 and len(titles) % 2 == 0
                           and titles[0] != titles[1] and titles == titles[:2] * (len(titles) // 2))
-                # A new accepted header always ends the previous owners' scope.
-                legal_columns.clear()
-                declared_columns = {
-                    column: (line.start(), column) for column, (value, _, _) in enumerate(cells)
-                    if LEGAL_PARTY.fullmatch(value)
-                } if (markdown_row and markdown_header and len(cells) == len(following)) else {}
                 header = (delimiter, [(_column_kind(value), "AMOUNT" if _kind(value) == "AMOUNT"
-                                       else _field_entity(value)) for value, _, _ in cells], paired, declared_columns)
+                                       else _field_entity(value)) for value, _, _ in cells], paired)
                 # Wide column headings precede local associations. A two-cell
                 # scalar keeps its established key/value priority below.
                 if len(pair) > 2:
@@ -972,17 +920,16 @@ def _table_fields(lines):
         if line.start() in rows:
             continue
         if header:
-            separator, columns, paired_columns, legal_columns = header
+            separator, columns, paired_columns = header
             rows.add(line.start())
             fields.append(Field("HEADER", line.start(), line.start() + len(body), line.start()))
             continue
         cells = _plain_cells(body, separator) if separator and separator in body else None
         if cells is None or len(cells) != len(columns):
             columns = separator = None
-            legal_columns.clear()
             continue
         rows.add(line.start())
-        for column, ((value, start, end), (kind, entity)) in enumerate(zip(cells, columns)):
+        for (value, start, end), (kind, entity) in zip(cells, columns):
             if value and not re.fullmatch(r"[\s:\-]+", value):
                 if row_role and start == cells[first][1]:
                     kind = "HEADER"
@@ -998,7 +945,7 @@ def _table_fields(lines):
                 # Keep existing coordinates even for an unclassified column.
                 # This is only a boundary; it declares no person/entity type.
                 fields.append(Field(kind or "BOUNDARY", line.start() + start, line.start() + end,
-                                    line.start() + start, entity, legal_column=legal_columns.get(column)))
+                                    line.start() + start, entity))
     return fields, rows
 
 
@@ -1226,8 +1173,7 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                     (f.kind in {"SENSITIVE", "BANK_CONTEXT", "LOCATION"} and f.entity != cell.entity)
                     for f in children) or min(f.end for f in children) <= max(f.start for f in children)
                     or cell.entity == "BANK_ACCOUNT_RF" and later_caption):
-                fields[index] = Field("BOUNDARY", cell.start, cell.end, cell.start,
-                                      legal_column=cell.legal_column)
+                fields[index] = Field("BOUNDARY", cell.start, cell.end, cell.start)
                 # The column can still declare its opening scalar when the
                 # independent captions begin on later logical lines.
                 if cell.kind != "BOUNDARY" and later_caption:
@@ -1593,7 +1539,6 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                 else:
                     fields.append(field)
                 if entity == "PHONE_RF":
-                    previous_phone = (start, end)
                     while separator := ACCOUNT_SEPARATOR.match(text, end):
                         limit = text.find("\n", separator.end())
                         limit = len(text) if limit < 0 else limit
@@ -1602,10 +1547,7 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                                 or _is_calendar_date(item.group())
                                 or not ACCOUNT_BOUNDARY.match(text, item.end())):
                             break
-                        predecessor = None if "\n" in separator.group() else previous_phone
-                        fields.append(Field(kind, item.start(), item.end(), separator.start(), entity,
-                                            phone_list_predecessor=predecessor))
-                        previous_phone = (item.start(), item.end())
+                        fields.append(Field(kind, item.start(), item.end(), separator.start(), entity))
                         end = item.end()
 
     # A label-looking fragment inside an explicitly typed value cannot make
@@ -1622,37 +1564,9 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
     return fields
 
 
-PRIVATE_COLUMN_IDENTIFIERS = frozenset({"PERSON", "PER", "PASSPORT_RF", "SNILS", "OGRNIP"})
-
-
-def _public_occurrences(text, fields, context=None, *, private_party_spans=()):
-    """Use only exact field/value bounds and an explicit owner in the same block."""
-    by_line = {}
-    for field in fields:
-        offset = text.rfind("\n", 0, field.header) + 1
-        by_line.setdefault(offset, []).append(field)
-    owner = None
-    bank = False
-    offset = 0
-    public = []
-    private_columns = set()
-    legal_cells = [field for field in fields if field.legal_column is not None]
-    if legal_cells:
-        private_party_spans = [*private_party_spans, *((field.start, field.end) for field in fields
-            if field.kind == "PERSON" or field.entity in PRIVATE_COLUMN_IDENTIFIERS or field.entity == "ADDRESS")]
-        # A later private declaration also makes earlier values in this column ambiguous.
-        for cell in legal_cells:
-            if cell.legal_column in private_columns:
-                continue
-            value = text[cell.start:cell.end]
-            if (PERSONAL_PARTY.match(value) or PERSONAL_CAPTION.search(value) or OWNER_NEGATION.search(value)
-                    or any(_kind(match["label"]) == "PERSON" for match in HEADER.finditer(value))
-                    or any(start < cell.end and cell.start < end for start, end in private_party_spans)):
-                private_columns.add(cell.legal_column)
+def _public_amounts(text, fields, context):
+    """Exempt only a signed amount occurrence with no overlapping private field."""
     private = [field for field in fields if field.kind == "SENSITIVE"]
-    bank_codes = [f for f in private if f.entity == "BIK_RU"
-                  and re.fullmatch(r"[0-9]{9}", text[f.start:f.end])
-                  and BIK_CAPTION.fullmatch(text[f.header:f.start].strip(" \t\r\n:№—–;,|"))]
     if context and len(context) == 1 and re.fullmatch(AMOUNT, context[0].strip(), re.I):
         # Only an immediate decoded value can use its signed key as a caption.
         start, end = len(text) - len(text.lstrip()), len(text.rstrip())
@@ -1660,122 +1574,12 @@ def _public_occurrences(text, fields, context=None, *, private_party_spans=()):
         if (AMOUNT_VALUE.fullmatch(value)
                 or DECODED_AMOUNT_VALUE.fullmatch(value) and math.isfinite(float(value))):
             if not any(f.start < end and start < f.end for f in private):
-                public.append(("PUBLIC_AMOUNT", start, end))
-    for line in text.splitlines(keepends=True):
-        body = line.rstrip("\r\n")
-        line_start = offset
-        row = sorted(by_line.get(offset, ()), key=lambda f: (f.header, f.start))
-        legal_cells = [field for field in row
-                       if field.legal_column is not None and field.legal_column not in private_columns]
-        offset += len(line)
-        explicit_bank = BANK_PARTY.fullmatch(body)
-        if explicit_bank and not explicit_bank["caption"]:
-            name = explicit_bank["guillemet"] or explicit_bank["quoted"]
-            explicit_bank = bool(re.search(r"\bбанк\w*\b", name, re.I))
-        company = LEGAL_PARTY.match(body)
-        if company:
-            company_end = line_start + company.end()
-            following = next((f for f in row if f.header >= company_end and f.kind != "ORGANIZATION"), None)
-            # A bare legal title or a signed party heading is positive evidence.
-            # A quoted company beginning a prose sentence is not an owner block.
-            company = (not body[company.end():].strip(" \t:;,.")
-                       or (company["caption"] and following is not None and following.kind == "SENSITIVE"
-                           and not text[company_end:following.header].strip(" \t:;,.")))
-        if block := OWNER_BLOCK.fullmatch(body):
-            owner = "corporate" if CORPORATE_CAPTION.search(block["owner"]) else None
-            bank = False
-        elif PERSONAL_PARTY.match(body) or (row and row[0].kind == "PERSON"):
-            owner = None
-            bank = False
-        elif explicit_bank:
-            bank = True
-        elif company:
-            owner = "corporate"
-            bank = False
-        else:
-            # Unknown prose, owners and unrelated cells end the previous block.
-            first = next((f for f in row if f.kind in {"SENSITIVE", "LOCATION"}), None)
-            prefix = text[line_start:first.header] if first else body
-            if first is None or (prefix.strip()
-                    and not re.fullmatch(rf"[ \t]*(?:{CORPORATE_OWNER})[ \t]+", prefix, re.I)):
-                owner = None
-                bank = False
-            elif not any(f.entity in {"BANK_ACCOUNT_RF", "BIK_RU"} for f in row):
-                bank = False
-        end_of_previous = line_start
-        for position, field in enumerate(row):
-            caption = text[max(end_of_previous, line_start):field.start].strip(" \t\r\n:№—–;,|")
-            if owner == "corporate" and line_start < end_of_previous <= field.header:
-                caption = re.sub(r"^\.[ \t]+", "", caption, count=1)
-            end_of_previous = max(end_of_previous, field.end)
-            if field.kind == "PERSON" or field.entity in {"PASSPORT_RF", "SNILS", "OGRNIP", "ADDRESS"}:
-                owner = None
-                bank = False
-            if field.kind == "AMOUNT" or field.entity == "AMOUNT":
-                value = AMOUNT_VALUE.match(text, field.start, field.end)
-                if value and not any(f.start < value.end() and value.start() < f.end for f in private):
-                    public.append(("PUBLIC_AMOUNT", value.start(), value.end()))
-            directive = f"PUBLIC_{field.entity}"
-            value = text[field.start:field.end]
-            if field.kind != "SENSITIVE" or field.entity not in PUBLIC_FIELD_CAPTIONS:
-                continue
-            next_header = row[position + 1].header if position + 1 < len(row) else line_start + len(body)
-            cell = next((item for item in legal_cells if item.start <= field.header <= field.start < field.end <= item.end), None)
-            if cell:
-                last_value = max((other.end for other in row[:position] if other.kind == "SENSITIVE"
-                                  and cell.start <= other.start < other.end <= field.header), default=cell.start)
-                cell_caption = text[last_value:field.start].strip(" \t\r\n:№—–;,|")
-                if CORRESPONDENT_CAPTION.fullmatch(cell_caption):
-                    cell = None
-                else:
-                    caption = cell_caption
-                    next_header = min(next_header, cell.end)
-            suffix = text[field.end:next_header]
-            if (PERSONAL_CAPTION.search(caption) or PERSONAL_CAPTION.search(suffix) or OWNER_NEGATION.search(caption)
-                    or any(match["ownership"] for match in OWNER_NEGATION.finditer(suffix))):
-                # A personal or negated field cannot inherit corporate authority.
-                owner = None
-                bank = False
-                continue
-            # A typed table scalar does not get the owner of unrelated cells.
-            if field.header == field.start and any(delimiter in body for delimiter in ("|", "\t", ";")):
-                continue
-            if field.entity == "PHONE_RF" and not RAW_NUMBER.fullmatch(value):
-                continue
-            if field.entity == "EMAIL_ADDRESS" and not any(
-                    re.fullmatch(pattern.regex, value) for pattern in EmailRecognizer.PATTERNS):
-                continue
-            if field.entity == "BANK_ACCOUNT_RF":
-                correspondent = bool(CORRESPONDENT_CAPTION.fullmatch(caption))
-                if correspondent or CORRESPONDENT_CAPTION.fullmatch(
-                        text[field.header:field.start].strip(" \t\r\n:№—–;,|")):
-                    if not CORRESPONDENT_VALUE.fullmatch(value):
-                        continue
-                    paired_code = any(
-                        text[code.end - 3:code.end] == value[-3:]
-                        and (code.end <= field.header
-                             and BANK_FIELD_GAP.fullmatch(text[code.end:field.header])
-                             # A signed BIK can occupy the start of this value line.
-                             and (correspondent or (code.header < line_start <= code.start
-                                  and not text[line_start:code.start].strip()))
-                             or correspondent and field.end <= code.header
-                             and BANK_FIELD_GAP.fullmatch(text[field.end:code.header]))
-                        for code in bank_codes
-                    )
-                    if (correspondent and bank) or paired_code:
-                        public.append((directive, field.start, field.end))
-                    continue
-                if re.fullmatch(PERSONAL_ACCOUNT_HEADING, caption, re.I):
-                    continue
-            if field.phone_list_predecessor is not None:
-                # The signed field parser already identified this list member.
-                if not caption and public and public[-1] == (directive, *field.phone_list_predecessor):
-                    public.append((directive, field.start, field.end))
-                continue
-            match = PUBLIC_FIELD_CAPTIONS[field.entity].fullmatch(caption)
-            if match and (match["explicit"] or match["owner"] or owner == "corporate" or cell):
-                public.append((directive, field.start, field.end))
-    return public
+                yield start, end
+    for field in fields:
+        if field.kind == "AMOUNT" or field.entity == "AMOUNT":
+            value = AMOUNT_VALUE.match(text, field.start, field.end)
+            if value and not any(f.start < value.end() and value.start() < f.end for f in private):
+                yield value.start(), value.end()
 
 
 def known_value_recognizer(entity, values, name="KnownSourceValues"):
@@ -2463,28 +2267,13 @@ class SourceFieldContextEnhancer(ContextAwareEnhancer):
                     if (result.start, result.end, entity) not in occupied:
                         result.recognition_metadata = {RecognizerResult.RECOGNIZER_NAME_KEY: "KnownSourceValues"}
                         results.append(result)
-        private_parties = (
-            (r.start, r.end) for r in results if r.entity_type in PRIVATE_COLUMN_IDENTIFIERS
-            or (r.entity_type == "INN_RU" and re.fullmatch(r"[0-9]{12}", text[r.start:r.end])
-                and inn12(text[r.start:r.end]))
-        )
-        phone_predecessors = {(f.start, f.end): f.phone_list_predecessor for f in fields
-                              if f.phone_list_predecessor is not None}
-        public_phones = set()
-        for directive, start, end in dict.fromkeys(
-                _public_occurrences(text, fields, context, private_party_spans=private_parties)):
-            if directive == "PUBLIC_PHONE_RF":
-                predecessor = phone_predecessors.get((start, end))
-                if predecessor is not None and predecessor not in public_phones:
-                    continue
-            compatible = PUBLIC_OCCURRENCE_TYPES[directive]
-            # Keep ordinary private results for callers that have not opted
-            # into occurrence directives. The HTTP boundary owns projection.
+        for start, end in dict.fromkeys(_public_amounts(text, fields, context)):
+            # The HTTP boundary exempts only known account repeats at this
+            # occurrence. An independently recognized private span still wins.
             if any(r.start < end and start < r.end and not (
-                    start <= r.start and r.end <= end and r.entity_type in compatible
-                    and (directive != "PUBLIC_AMOUNT" or _known_result(r))) for r in results):
+                    start <= r.start and r.end <= end
+                    and r.entity_type in PUBLIC_OCCURRENCE_TYPES["PUBLIC_AMOUNT"]
+                    and _known_result(r)) for r in results):
                 continue
-            results.append(RecognizerResult(directive, start, end, 1.0))
-            if directive == "PUBLIC_PHONE_RF":
-                public_phones.add((start, end))
+            results.append(RecognizerResult("PUBLIC_AMOUNT", start, end, 1.0))
         return results

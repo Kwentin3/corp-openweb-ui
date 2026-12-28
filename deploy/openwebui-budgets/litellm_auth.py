@@ -138,8 +138,7 @@ def anonymizer_receipt_signer(auth, *, inventory: list, protocol_calls: dict | N
         value["checkpoint_sha256"] = checkpoint_sha256
         # The Guard emits this snapshot only after importing every verified
         # input packet, and projects their source keys into the new snapshot.
-        inputs = sorted({item["receipt"]["checkpoint_sha256"] for item in (scope.get("checkpoints") or ())
-                         if item["checkpoint"].startswith("v2:")})
+        inputs = sorted({item["receipt"]["checkpoint_sha256"] for item in (scope.get("checkpoints") or ())})
         if inputs:
             value["checkpoint_inputs"] = inputs
     if opaque_protocol:

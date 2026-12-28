@@ -29,178 +29,51 @@ class SourceFieldTest(unittest.TestCase):
         return [(r.entity_type, text[r.start:r.end]) for r in self.analyzer.analyze(
             text, "ru", ad_hoc_recognizers=list(known), context=context) if r.entity_type in PUBLIC_OCCURRENCE_TYPES]
 
-    def test_corporate_requisites_emit_exact_directives_and_keep_legacy_private_spans(self):
-        phone = "+7 (900) 000-12-34"
-        email = "office@example.org"
-        account = "40702810000000001184"
-        text = (f'ООО «Проверочная мастерская»\nТелефон: {phone}\n'
-                f'Эл. почта: {email}\nР/с: {account}')
-        self.assertCountEqual(self.public_occurrences(text), [
-            ("PUBLIC_PHONE_RF", phone), ("PUBLIC_EMAIL_ADDRESS", email),
-            ("PUBLIC_BANK_ACCOUNT_RF", account),
-        ])
-        for kind, value in (("PHONE_RF", phone), ("EMAIL_ADDRESS", email), ("BANK_ACCOUNT_RF", account)):
-            self.assert_span(text, kind, value)
-
-    def test_legal_table_owner_ends_at_the_next_header_or_broken_width(self):
-        left, right = "+7 (900) 000-12-34", "+7 (900) 000-56-78"
-        phones = f"| Телефон: {left} | Телефон: {right} |\n"
-        titles = '| ООО «Учебный стенд» | ООО «Учебная площадка» |\n| --- | --- |\n'
-        self.assertCountEqual(self.public_occurrences(titles + phones), [
-            ("PUBLIC_PHONE_RF", left), ("PUBLIC_PHONE_RF", right),
-        ])
-        for next_row in ("| Телефон | Факс |\n", "| --- |\n"):
-            with self.subTest(next_row=next_row):
-                self.assertEqual(self.public_occurrences(titles + next_row + phones), [])
-
-    def test_private_column_fields_veto_contacts_on_both_sides_of_their_row(self):
-        left, right = "+7 (900) 000-12-34", "+7 (900) 000-56-78"
-        phones = f"| Телефон: {left} | Телефон: {right} |\n"
-        titles = '| ООО «Учебный стенд» | ООО «Учебная площадка» |\n| --- | --- |\n'
-        personal_inn = next(f"3100000000{i:02d}" for i in range(100) if inn12(f"3100000000{i:02d}"))
-        corporate_inn = next(f"310000000{i}" for i in range(10) if inn10(f"310000000{i}"))
-        for caption, personal in (
-            ("Паспорт: 00 00 000001<br>Расчётный счёт: 12", True),
-            (f"ИНН: {personal_inn}", True),
-            ("Адрес проживания: г. Тестов, ул. Учебная, д. 3", True),
-            (f"ИНН: {corporate_inn}", False),
-            ("Юридический адрес: г. Тестов, ул. Учебная, д. 3", False),
-        ):
-            row = f"| {caption} | Договор |\n"
-            expected = [("PUBLIC_PHONE_RF", right)]
-            if not personal:
-                expected.append(("PUBLIC_PHONE_RF", left))
-            for body in (row + phones, phones + row):
-                with self.subTest(caption=caption, private_first=body.startswith(row)):
-                    self.assertCountEqual(self.public_occurrences(titles + body), expected)
-                    self.assert_covered(titles + body, "PHONE_RF", left)
-
-    def test_declared_company_keeps_same_row_requisites_after_periods(self):
+    def test_company_requisites_are_sensitive_with_exact_value_bounds(self):
         phone, personal = "+7 (900) 000-12-34", "+7 (900) 000-12-35"
         email, account = "office@example.org", "40702810000000001184"
         text = (f'Поставщик: ООО «Проверочная мастерская». Телефон: {phone}. '
                 f'Эл. почта: {email}. Р/с: {account}.\n'
                 f'Покупатель: ИП Петров Иван. Телефон частного лица: {personal}')
-        self.assertCountEqual(self.public_occurrences(text), [
-            ("PUBLIC_PHONE_RF", phone), ("PUBLIC_EMAIL_ADDRESS", email),
-            ("PUBLIC_BANK_ACCOUNT_RF", account),
-        ])
-        self.assert_covered(text, "PHONE_RF", personal)
-        free_text = (f'Поставщик: ООО «Проверочная мастерская». Позвоните. Телефон: {personal}')
-        self.assertEqual(self.public_occurrences(free_text), [])
+        self.assertEqual(self.public_occurrences(text), [])
+        for kind, value in (("PHONE_RF", phone), ("PHONE_RF", personal),
+                            ("EMAIL_ADDRESS", email), ("BANK_ACCOUNT_RF", account)):
+            self.assert_span(text, kind, value)
+        self.assert_visible(text, "Проверочная мастерская")
 
-    def test_contacts_do_not_inherit_owner_across_personal_and_narrative_fields(self):
+    def test_public_contact_prose_masks_recognized_values(self):
+        phone, email = "+7 (900) 000-12-34", "office@example.org"
+        text = f"По вопросам защиты персональных данных пишите на {email} или звоните по {phone}."
+        self.assert_span(text, "PHONE_RF", phone)
+        self.assert_span(text, "EMAIL_ADDRESS", email)
+        self.assertEqual(self.public_occurrences(text), [])
+
+    def test_contact_columns_and_phone_lists_keep_each_number(self):
+        first, second = "+7 (900) 000-12-34", "+7 (900) 000-12-35"
         company = 'ООО «Проверочная мастерская»'
-        phone = "+7 (900) 000-12-34"
-        email = "private@example.org"
-        account = "40817810000000002296"
-        for intervening in ("Личный телефон: " + phone,
-                            "Телефон сотрудника: " + phone,
-                            "Новый абзац описывает другие условия."):
-            with self.subTest(intervening=intervening):
-                text = (f'{company}\n{intervening}\nЭл. почта: {email}\nР/с: {account}')
-                self.assertEqual(self.public_occurrences(text), [])
-                self.assert_span(text, "EMAIL_ADDRESS", email)
-                self.assert_span(text, "BANK_ACCOUNT_RF", account)
-
-    def test_company_name_in_prose_does_not_open_unqualified_requisites(self):
-        phone = "+7 (900) 000-12-34"
-        for title in ('ООО «Проверочная мастерская» сообщило об изменении.',
-                      'ООО «Проверочная мастерская» представляет Иван Иванов.',
-                      'ООО «Проверочная мастерская»\nКонтактное лицо: Иван Иванов'):
-            with self.subTest(title=title):
-                text = f"{title}\nТелефон: {phone}"
-                self.assertEqual(self.public_occurrences(text), [])
-                self.assert_span(text, "PHONE_RF", phone)
-
-    def test_explicit_corporate_and_personal_phones_keep_individual_ownership_in_same_block(self):
-        corporate = "+7 (900) 000-12-34"
-        personal = "+7 (900) 000-12-35"
-        text = ('Реквизиты юридического лица:\n'
-                f'Корпоративный телефон: {corporate}\nЛичный телефон: {personal}')
-        self.assertEqual(self.public_occurrences(text), [("PUBLIC_PHONE_RF", corporate)])
-        self.assert_span(text, "PHONE_RF", personal)
-
-    def test_signed_corporate_phone_list_keeps_only_its_own_numbers_public(self):
-        first, second, personal = "+7 (900) 000-12-34", "+7 (900) 000-12-35", "+7 (900) 000-12-36"
-        phones = f"Телефон: {first}, {second}"
-        company = 'ООО «Проверочная мастерская»'
-        text = f"{company}\n{phones}\nЛичный телефон: {personal}"
-        self.assertCountEqual(self.public_occurrences(text), [
-            ("PUBLIC_PHONE_RF", first), ("PUBLIC_PHONE_RF", second),
-        ])
-        self.assert_covered(text, "PHONE_RF", personal)
-        self.assertEqual(self.public_occurrences(phones), [])
-        split = f"{company}\nТелефон: {first},\n{second}"
-        self.assertEqual(self.public_occurrences(split), [("PUBLIC_PHONE_RF", first)])
-        self.assert_covered(split, "PHONE_RF", second)
-        known = known_value_recognizer("PERSON", [first])
-        self.assertEqual(self.public_occurrences(text, known=(known,)), [])
-        for qualifier in ("некорпоративный", "не корпоративный", "личная сим-карта", "личный",
-                          "номер личной сим-карты", "номер личного телефона", "номер персонального телефона"):
-            with self.subTest(qualifier=qualifier):
-                qualified = f"{company}\n{phones} ({qualifier})"
-                self.assertEqual(self.public_occurrences(qualified), [("PUBLIC_PHONE_RF", first)])
-                self.assert_covered(qualified, "PHONE_RF", second)
-        public = f"{company}\n{phones} (не звонить вечером)"
-        self.assertCountEqual(self.public_occurrences(public), [
-            ("PUBLIC_PHONE_RF", first), ("PUBLIC_PHONE_RF", second),
-        ])
-
-    def test_correspondent_account_uses_named_bank_without_reassigning_ip_account(self):
-        personal = "40817810000000002296"
-        bank = "30101810000000001184"
-        text = (f'ИП Петров Иван Сергеевич\nБанк: ПАО «Проверочный банк»\n'
-                f'БИК: 044525225\nК/с: {bank}\nР/с: {personal}')
-        self.assertEqual(self.public_occurrences(text), [("PUBLIC_BANK_ACCOUNT_RF", bank)])
-        self.assert_span(text, "BANK_ACCOUNT_RF", personal)
-
-    def test_private_and_negated_qualified_contacts_veto_company_authority(self):
-        phone = "+7 (900) 000-12-35"
-        company = 'ООО «Проверочная мастерская»'
-        for row in (f"Телефон частного лица: {phone}", f"Телефон не корпоративный: {phone}",
-                    f"Телефон работника: {phone}", f"Телефон: {phone} (сотрудника)"):
-            with self.subTest(row=row):
-                text = f"{company}\n{row}"
-                self.assertEqual(self.public_occurrences(text), [])
-                self.assert_covered(text, "PHONE_RF", phone)
-
-    def test_prose_and_new_parties_cannot_inherit_named_bank_or_company_authority(self):
-        number = "30101810000000001184"
-        personal = "40817810000000002296"
-        named_bank = 'Банк: ПАО «Проверочный банк»'
-        company = 'ООО «Проверочная мастерская»'
-        for text, phone_or_account in (
-                (f'{company}\nООО «Другой оператор» перечислил деньги в банк.\nК/с: {number}', number),
-                (f'{named_bank}\nПоставщик: ИП Иванов Иван; К/с: {number}', number),
-                (f'{named_bank}\nК/с: {personal}', personal),
-                (f'{company}\nК/с: {number}', number),
-                (f'{company}\nЛ/с: {personal}', personal)):
+        titles = f'| {company} | ООО «Учебная площадка» |\n| --- | --- |\n'
+        for text in (
+                f"{titles}| Телефон: {first} | Телефон: {second} |",
+                f"{company}\nТелефон: {first},\n{second}",
+                f"{company}\nТелефон: {first}, {second}",
+                f"{company}\nТелефон: {first}, {second} (оба номера личные)",
+                f"{company}\nТелефон: {first}, {second} (не корпоративный)"):
             with self.subTest(text=text):
+                self.assert_span(text, "PHONE_RF", first)
+                self.assert_span(text, "PHONE_RF", second)
                 self.assertEqual(self.public_occurrences(text), [])
-                self.assert_span(text, "BANK_ACCOUNT_RF", phone_or_account)
 
-    def test_correspondent_account_requires_exact_adjacent_matching_bank_codes(self):
-        account = "30101810000000001225"
-        for caption in ("К/с", "Кор/с", "Кор сч.", "Кор. сч."):
-            with self.subTest(caption=caption):
-                for text in (f"{caption}: {account}; БИК: 044525225", f"БИК: 044525225\n{caption}: {account}"):
-                    self.assertEqual(self.public_occurrences(text), [("PUBLIC_BANK_ACCOUNT_RF", account)])
-                for text in (f"{caption}: {account}; БИК: 044525224",
-                             f"БИК: 044525225\n\n{caption}: {account}",
-                             f"{caption}: {account}\nПоставщик: ИП Иванов Иван\nБИК: 044525225",
-                             f"{caption}: 40817810000000001225; БИК: 044525225",
-                             f"ООО «Проверочная мастерская»\n{caption}: {account}"):
-                    self.assertEqual(self.public_occurrences(text), [])
-        self.assertEqual(self.public_occurrences(f"Р/с: {account}; БИК: 044525225"), [])
-
-        split = f"БИК\n044525225, К/с {account}"
-        self.assertEqual(self.public_occurrences(split), [("PUBLIC_BANK_ACCOUNT_RF", account)])
-        for text in (f"БИК\n044525224, К/с {account}",
-                     f"БИК\n044525225, ИП Иванов И. И., К/с {account}",
-                     f"БИК\n044525225, К/с {account} (сотрудника)"):
-            self.assertEqual(self.public_occurrences(text), [])
-            self.assert_span(text, "BANK_ACCOUNT_RF", account)
+    def test_formal_accounts_do_not_require_a_named_bank_or_matching_bik(self):
+        correspondent, other = "30101810000000001225", "40817810000000002296"
+        for text, value in (
+                (f"К/с: {correspondent}; БИК: 044525225", correspondent),
+                (f"Кор. сч.: {correspondent}; БИК: 044525224", correspondent),
+                (f"БИК\n044525225, К/с {correspondent}", correspondent),
+                (f"Р/с: {other}", other),
+                (f"Л/с: {other}", other)):
+            with self.subTest(text=text):
+                self.assert_span(text, "BANK_ACCOUNT_RF", value)
+                self.assertEqual(self.public_occurrences(text), [])
 
     def test_exact_decoded_amount_accepts_only_signed_russian_field_and_finite_value(self):
         number = "60000"
@@ -645,7 +518,6 @@ class SourceFieldTest(unittest.TestCase):
         for results in (SignedFieldRecognizer().analyze(text, ["BANK_ACCOUNT_RF"]), self.analyze(text)):
             self.assertEqual([(r.start, r.end) for r in results if r.entity_type == "BANK_ACCOUNT_RF"],
                              [(start, start + len(account))])
-        self.assertFalse(any(entity == "PUBLIC_BANK_ACCOUNT_RF" for entity, _ in self.public_occurrences(text)))
         for unsigned in (
             f"Сч. № {account}",
             row.replace("КПП    ", "КПП 123456789    "),

@@ -53,15 +53,6 @@ def test_saved_call_projection_does_not_rewrite_unknown_machine_keys():
     assert session.raw_calls == {}
 
 
-def legacy_checkpoint(session, producer):
-    """The retained v1 wire: cumulative maps, producer-local replay facts."""
-    value = json.loads(session._fernet().decrypt(session.checkpoint(producer)[3:].encode()))
-    value["schema"] = 1
-    for field in ("calls", "opaque_protocol"):
-        value[field] = {key: item for key, item in value[field].items() if item["producer"] == producer}
-    return session._fernet().encrypt(json.dumps(value).encode()).decode()
-
-
 @pytest.mark.parametrize("value,tag,number", [("1234567890", "jint", 1234567890), ("1234567890.0", "jfloat", 1234567890.0), ("-0.0", "jfloat", -0.0)])
 def test_issued_numeric_occurrence_retains_base_and_only_whole_json_value_gets_type(value, tag, number):
     session = Session(SECRET, "actor", "root")
@@ -80,19 +71,18 @@ def test_issued_numeric_occurrence_retains_base_and_only_whole_json_value_gets_t
     assert session.restore(session.prepare(typed), json_value=True) == typed
 
 
-def test_public_occurrence_leaves_only_the_confirmed_kind_and_source_range_open():
+def test_public_amount_leaves_only_the_confirmed_kind_and_source_range_open():
     session = Session(SECRET, "actor", "root")
     digits, phone = "60000", "+7 999 555-44-33"
     amount = f"{digits},00"
     account_marker = session.token(digits, "ACC")
     phone_marker = session.token(phone, "TEL")
     text = f"Сумма: {amount}; Л/с: {digits}; Телефон ООО: {phone}; Телефон ИП: {phone}"
-    amount_start, phone_start = text.index(amount), text.index(phone)
-    fields = {(amount_start, amount_start + len(amount)): {"ACC"},
-              (phone_start, phone_start + len(phone)): {"TEL"}}
+    amount_start = text.index(amount)
+    fields = {(amount_start, amount_start + len(amount)): {"ACC"}}
     masked = session.mask_known(text, public_occurrences=fields)
     assert masked == (f"Сумма: {amount}; Л/с: {account_marker}; "
-                      f"Телефон ООО: {phone}; Телефон ИП: {phone_marker}")
+                      f"Телефон ООО: {phone_marker}; Телефон ИП: {phone_marker}")
     assert session.restore(masked) == text
 
     # A public amount cannot exempt the same spelling as another private type.
@@ -181,14 +171,10 @@ def test_numeric_variants_preserve_collision_rejection_across_the_same_base(monk
     assert len(session.values) == 1
 
 
-def test_numeric_checkpoint_resumes_types_and_old_v1_bases_without_extra_state():
+def test_numeric_checkpoint_resumes_types_and_bases_without_extra_state():
     producer = {"call_id": "numeric", "model": "test", "chat_id": "root", "message_id": "answer"}
     source = Session(SECRET, "actor", "root")
     base = source.token("1234567890", "INN_RU")
-    old_checkpoint = legacy_checkpoint(source, producer)
-    old_resumed = Session(SECRET, "actor", "root")
-    old_resumed.import_checkpoint(old_checkpoint, producer)
-    assert old_resumed.restore(base, json_value=True) == "1234567890"
     integer = source.token("1234567890", "INN_RU", json_type="jint")
     floating = source.token("1234567890.0", "INN_RU", json_type="jfloat")
     checkpoint = source.checkpoint(producer)
@@ -274,12 +260,12 @@ def test_legacy_quoted_org_is_readable_but_neither_full_name_nor_alias_is_remask
 
 
 @pytest.mark.parametrize("entity,value", [("LOCATION", "ул. Офисная, 17"), ("KPP_RU", "770701001"), ("BIK_RU", "044525225")])
-def test_legacy_public_mapping_is_exactly_readable_but_not_a_literal_candidate(entity, value):
+def test_public_mapping_is_exactly_readable_but_not_a_literal_candidate(entity, value):
     source = Session(SECRET, "actor", "root")
     marker = source.token(value, entity)
     producer = {"call_id": "dispatch", "model": "test", "chat_id": "root", "message_id": "answer"}
     resumed = Session(SECRET, "actor", "root")
-    resumed.import_checkpoint(legacy_checkpoint(source, producer), producer)
+    resumed.import_checkpoint(source.checkpoint(producer), producer)
     assert resumed.restore(marker) == value
     assert resumed.mask_known(value) == value
     assert not resumed.known_recognizers([value])
@@ -583,8 +569,7 @@ def test_cold_opaque_origin_requires_protected_input_and_exact_model_and_verifie
 
 def test_complete_snapshot_retains_all_active_calls_opaque_and_exact_values_after_ram_loss():
     source = Session(SECRET, "actor", "root")
-    originals, producers, served, raw, checkpoints = [], [], [], [], []
-    legacy_bytes = 0
+    producers, served, raw, checkpoints = [], [], [], []
     for turn in range(64):
         producer = {"call_id": f"dispatch-{turn}", "model": "model-a" if turn < 32 else "model-b",
             "chat_id": "root", "message_id": f"answer-{turn}"}
@@ -597,16 +582,10 @@ def test_complete_snapshot_retains_all_active_calls_opaque_and_exact_values_afte
         source.record_opaque([hashlib.sha256(str(turn).encode()).hexdigest()], producer,
             producer["model"], "responses", "a" * 64)
         source.bind_url("https://example.org/" + next(iter(markers.values())), f"https://example.org/document/{turn}")
-        originals.append(fields)
         producers.append(producer)
         raw.append(exact_raw)
         served.append(exact_served)
         checkpoints.append(source.checkpoint(producer))
-        legacy_bytes += len(legacy_checkpoint(source, producer))
-    # This is synthetic fixture arithmetic, not a live model acceptance claim.
-    # The old repeated snapshots cross the unchanged 6 MiB bundle cap; one
-    # complete snapshot has ample space without dropping any model history.
-    assert legacy_bytes > 6 * 1024 * 1024
     assert len(checkpoints[-1]) < 1024 * 1024
     assert len(checkpoints[-1]) < 2.5 * len(checkpoints[31])
     cold = Session(SECRET, "actor", "root")
@@ -643,14 +622,13 @@ def test_known_literals_use_only_the_projected_inventory():
     assert session.restore(account + " / " + person) == text
 
 
-def test_complete_snapshot_projects_active_sources_and_accepts_retained_legacy_state():
+def test_complete_snapshot_projects_active_sources_and_requires_current_version():
     source = Session(SECRET, "actor", "root")
     first = {"call_id": "old", "model": "test", "chat_id": "root", "message_id": "a"}
     marker = source.token("Active company", "ORG")
     raw, served = json.dumps({"query": marker}), '{"query":"Active company"}'
     source.record_call(first, "active-call", "research", raw, served)
-    legacy = legacy_checkpoint(source, first)
-    active_sources = source.import_checkpoint(legacy, first)
+    active_sources = source.import_checkpoint(source.checkpoint(first), first)
     sibling = {**first, "call_id": "sibling", "message_id": "sibling"}
     other_marker = source.token("Other branch company", "ORG")
     source.record_call(sibling, "sibling-call", "research", json.dumps({"query": other_marker}),
@@ -665,9 +643,9 @@ def test_complete_snapshot_projects_active_sources_and_accepts_retained_legacy_s
     assert cold.replay_arguments("active-call", "research", served, sources=restored) == raw
     assert cold.replay_arguments("sibling-call", "research", '{"query":"Other branch company"}', sources=restored) is None
     assert cold.opaque_protocol == {}
-    for malformed in (snapshot[3:], "v2:" + legacy):
+    for malformed in (snapshot[3:], "v3:" + snapshot[3:]):
         with pytest.raises(ContextUnavailable):
-            Session(SECRET, "actor", "root").import_checkpoint(malformed, current if malformed == snapshot[3:] else first)
+            Session(SECRET, "actor", "root").import_checkpoint(malformed, current)
 
 
 def test_exact_raw_call_binding_accepts_only_the_existing_responses_id_projection():

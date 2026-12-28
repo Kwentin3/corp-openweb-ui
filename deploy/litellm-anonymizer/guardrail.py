@@ -23,12 +23,7 @@ from anonymizer_detector import DetectorClient, DetectorInputLimitError
 
 
 _URL = re.compile(r"https?://[^\s<>\"']+")
-_PUBLIC_OCCURRENCES = {
-    "PUBLIC_AMOUNT": "ACC",
-    "PUBLIC_BANK_ACCOUNT_RF": "ACC",
-    "PUBLIC_PHONE_RF": "TEL",
-    "PUBLIC_EMAIL_ADDRESS": "EML",
-}
+_PUBLIC_OCCURRENCES = {"PUBLIC_AMOUNT": "ACC"}
 
 _DOCX_FORMTEXT_LOCK_COMMAND = {
     "command": "raw-set", "part": "/document",
@@ -2061,6 +2056,7 @@ class CorporateAnonymizer(CustomGuardrail):
                 index for index, slot in enumerate(slots) if slot[3] in ("protocol", "trusted", "replay")],
                 contexts=[slot[4] for slot in slots], source_kinds=[slot[5] for slot in slots],
                 numeric_types=numeric_types, public_occurrences=public_occurrences)
+            numeric_repeat_kinds = {"ACC", "TEL"}
             for index, ((container, key, original, protected, context, kind), changed) in enumerate(zip(slots, masked)):
                 if protected in (True, "protocol") and original != changed:
                     if protected == "protocol":
@@ -2071,11 +2067,11 @@ class CorporateAnonymizer(CustomGuardrail):
                 occurrences = public_occurrences[index] if public_occurrences else None
                 if protected in (False, "replay") and kind == "text" and number_type is not None and changed == original:
                     # Keep native numeric typing and its detector decision.
-                    # Only the accepted exact account-repeat rule closes a
-                    # previously unknown account seeded in another text slot.
+                    # Close exact account and phone repeats discovered in
+                    # another text slot of this request.
                     changed = state.session.mask_known(
                         changed, json_type=number_type, inventory=state.masking_inventory,
-                        public_occurrences=occurrences, kinds=None if occurrences else {"ACC"})
+                        public_occurrences=occurrences, kinds=None if occurrences else numeric_repeat_kinds)
                 if protected in (False, "replay") and kind in ("text", "json_key") and isinstance(current, str):
                     # All detector batches have now issued their request-local markers.
                     field_number = False
@@ -2090,7 +2086,7 @@ class CorporateAnonymizer(CustomGuardrail):
                     if field_number and changed == original:
                         changed = state.session.mask_known(
                             changed, inventory=state.masking_inventory,
-                            public_occurrences=occurrences, kinds=None if occurrences else {"ACC"})
+                            public_occurrences=occurrences, kinds=None if occurrences else numeric_repeat_kinds)
                     if not field_number:
                         # _mask_many prepared source lookalikes before issuing
                         # these local markers; only this fresh text slot opts in.

@@ -81,9 +81,9 @@ class ReceiptCodecTests(unittest.TestCase):
         self.assertNotIn(packet["checkpoint"], json.dumps(packet["receipt"]))
         self.assertNotIn(packet["checkpoint"], json.dumps(protocol.decode_call(token, SECRET, user_id=USER, model=MODEL)))
         with self.assertRaises(protocol.ProtocolError):
-            protocol.anonymizer_checkpoint_digest("x" * (6 * 1024 * 1024 + 1))
+            protocol.anonymizer_checkpoint_digest("v2:" + "x" * (6 * 1024 * 1024))
         with self.assertRaises(protocol.ProtocolError):
-            protocol.anonymizer_checkpoint_digest("x" * (protocol.ANONYMIZER_CHECKPOINT_TOKEN_MAX_BYTES + 1))
+            protocol.anonymizer_checkpoint_digest("v2:" + "x" * (protocol.ANONYMIZER_CHECKPOINT_TOKEN_MAX_BYTES - 2))
         for producer in ({"call_id": ROOT_ANSWER, "model": MODEL, "operation_id": CHAT},
                          {**packet["receipt"]["producer"], "message_id": None, "service_task": "query_generation"}):
             with self.subTest(producer=producer), self.assertRaises(protocol.ProtocolError):
