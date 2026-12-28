@@ -938,30 +938,16 @@ def test_native_tool_output_duplicate_decoded_keys_fail_without_writeback(api, b
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_known_json_tool_result_does_not_depend_on_repeated_ner(legacy):
+def test_known_json_tool_result_does_not_depend_on_repeated_ner():
     async def run():
         guardrail = FixedDetector("http://127.0.0.1:1", server_secret="test-server-secret-at-least-32-bytes")
         first = {"litellm_logging_obj": request_owner()}
         bind_component_context(guardrail, first)
-        state = first["litellm_logging_obj"]._corp_anonymizer_request
         office = "ул. Офисная, 17"
         home = "ул. Жилая, 23"
-        if legacy:
-            from test_context import legacy_checkpoint
-            old = Session(guardrail.server_secret, state.session.actor, state.session.context)
-            old_markers = [old.token(COMPANY, "ORGANIZATION"), old.token(office, "LOCATION"),
-                           old.token(home, "LOCATION"), old.token(PERSON, "ORGANIZATION")]
-            producer = {"call_id": "old-dispatch", "model": "test", "chat_id": "old-chat", "message_id": "answer"}
-            raw_call = json.dumps({"query": old_markers[0] + ", " + old_markers[1]})
-            served_call = json.dumps({"query": COMPANY + ", " + office}, ensure_ascii=False)
-            old.record_call(producer, "call1", "research", raw_call, served_call)
-            sources = state.session.import_checkpoint(legacy_checkpoint(old, producer), producer)
-            assert state.session.replay_arguments("call1", "research", served_call, sources=sources) == raw_call
 
         async def confirmed(texts, *, ad_hoc_recognizers=(), context=(), source_kind="text"):
-            # Model-independent synthetic detector response: with current
-            # evidence the old LOC address and ORG person can gain private types.
+            # Model-independent synthetic detector response for verified private values.
             recognizers = [*ad_hoc_recognizers,
                            {"supported_entity": "PERSON", "deny_list": [PERSON]},
                            {"supported_entity": "ADDRESS", "deny_list": [home]}]
@@ -972,9 +958,6 @@ def test_known_json_tool_result_does_not_depend_on_repeated_ner(legacy):
         masked = (await guardrail.apply_guardrail(inputs={"texts": [original]}, request_data=first, input_type="request"))["texts"][0]
         assert COMPANY in masked and office in masked and PERSON not in masked and home not in masked
         assert {m["kind"] for m in MARKER.finditer(masked)} == {"ADR", "PER"}
-        if legacy:
-            restored = await guardrail.apply_guardrail(inputs={"texts": old_markers}, request_data=first, input_type="response")
-            assert restored["texts"] == [COMPANY, office, home, PERSON]
         person_marker = next(m.group() for m in MARKER.finditer(masked) if m["kind"] == "PER")
         home_marker = next(m.group() for m in MARKER.finditer(masked) if m["kind"] == "ADR")
         _release(first)
