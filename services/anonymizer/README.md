@@ -784,10 +784,13 @@ the accepted context policy. Qualified bank fields still protect complete raw
 values, including OCR errors and invalid checksums or lengths. Generic “счёт” or “банк”
 supplies context for the ready 20-digit pattern; it does not declare arbitrary
 short or OCR values sensitive. An explicit “счёт на оплату” remains an ordinary
-invoice field, and account context never transfers to other fields or numbers. A payment-order row
-with a valid personal `ИНН`, empty `КПП` and `Сч. №` signs the 20-digit
-account on that same row. A signed `Вид оп.` code bounds
-an adjacent name without hiding either the caption or the code.
+invoice field, and account context never transfers to other fields or numbers.
+A plain-text Form 0401060 row supplies bank context when the whole row
+matches `ИНН … КПП … Сч. №` or `БИК <nine digits> Сч. №` followed by the
+account value. The native recognizer matches the 20-digit value for every
+owner type. In Markdown, the generic `Счёт` heading supplies context in a
+caption/value pair with exactly two nonempty cells. A signed `Вид оп.`
+code bounds an adjacent name and preserves both the caption and the code.
 
 The optional native `/analyze` `context` is `[]` or one decoded immediate JSON
 key, shared by the batch. The same 100,000-codepoint budget includes that key.
