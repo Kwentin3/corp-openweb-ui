@@ -2696,6 +2696,106 @@ class SavedChatProof:
             and ARTIFACT_TEXT in json.dumps(next_calls[0]["body"], ensure_ascii=False), calls=next_calls)
         self.report["history"] = {"failed_round_saved": saved, "continuation_calls": calls, "next_calls": next_calls}
 
+    async def ordinary_preexisting_history(self):
+        """Protect a native saved text chat whose old turns have no anonymizer state."""
+        from open_webui import runs
+        from open_webui.models.models import Models, ModelForm
+        from open_webui.models.users import Users
+        from anonymizer_context import MARKER, Session
+        from employee_budget_provenance import anonymizer_checkpoint_digest, verify_anonymizer_receipt
+        from saved_chat_receipt_fixture import MAPPING_SECRET
+
+        self.user = await Users.update_user_role_by_id(self.user.id, "user")
+        model = MODELS[1]
+        registered = await Models.insert_new_model(ModelForm(id=model, name=model,
+            meta=self.models[model]["info"]["meta"], params={}), self.user.id)
+        self.check("ordinary native actor owns the selected model",
+                   self.user.role == "user" and registered.user_id == self.user.id)
+        old_text = {
+            "user": PERSON + " PREEXISTING_USER_654",
+            "assistant": PERSON + " PREEXISTING_ASSISTANT_654",
+        }
+        await self.create_chat(model, old_text["user"])
+        old_user, old_answer = self.user_message, self.answer
+        await self.Chats.upsert_message_to_chat_by_id_and_message_id(self.chat, old_answer,
+            {"content": old_text["assistant"], "done": True})
+        old_messages = {}
+        for role, message_id in (("user", old_user), ("assistant", old_answer)):
+            message = await self.Chats.get_message_by_id_and_message_id(self.chat, message_id)
+            self.check("persisted ordinary source has literal text and no anonymizer metadata",
+                       message["content"] == old_text[role]
+                       and not (set(message.get("meta") or {}) & {"owui_anonymizer", "owui_anonymizer_checkpoints"}),
+                       role=role)
+            old_messages[message_id] = message
+
+        before = await self.observation()
+        self.check("synthetic ordinary seed made no provider calls", not before["requests"])
+        self.user_message, self.answer = identifier(), identifier()
+        prompt = "Напомни, о ком шла речь в сохранённой переписке."
+        body = self.body(model, prompt)
+        # A stock saved turn reads its history from Chats rather than from
+        # caller-submitted messages. The new prompt cannot seed the old match.
+        body.pop("messages")
+        body.update(parent_id=old_answer, session_id="isolated-ordinary-history",
+                    message_ids=[{"model_id": model, "message_id": self.answer, "modelIdx": 0}])
+        body["params"]["stream_response"] = True
+        body["user_message"].update(parentId=old_answer, childrenIds=[self.answer], user_id=self.user.id,
+                                    models=[model], user={"id": self.user.id, "name": self.user.name})
+        dispatched = await self.main.chat_completion(self.request(), body, self.user)
+        owned = dispatched.get("run_ids", [])
+        self.check("one native saved worker admitted", len(owned) == 1)
+        task = runs.runs.get(owned[0])
+        if task is not None:
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=38)
+            finally:
+                if not task.done():
+                    await runs.stop_run(None, owned[0])
+        self.check("native saved worker finished", not await runs.list_run_ids_by_item_id(None, self.chat))
+
+        after = await self.observation()
+        calls = after["requests"][len(before["requests"]):]
+        self.check("one actual Responses provider call", len(calls) == 1 and calls[0]["path"] == "/v1/responses")
+        wire = calls[0]["body"]["input"]
+        self.check("protected provider input contains new prompt and no original name",
+                   prompt in json.dumps(wire, ensure_ascii=False)
+                   and PERSON not in json.dumps(calls[0]["body"], ensure_ascii=False))
+        marks = []
+        for role, suffix in (("user", "PREEXISTING_USER_654"), ("assistant", "PREEXISTING_ASSISTANT_654")):
+            items = [json.dumps(item, ensure_ascii=False) for item in wire if item.get("role") == role
+                     and suffix in json.dumps(item, ensure_ascii=False)]
+            aliases = [match.group() for item in items for match in MARKER.finditer(item) if match["kind"] == "PER"]
+            self.check("actual persisted source item was masked", len(items) == 1 and len(aliases) == 1, role=role)
+            marks.append(aliases[0])
+        self.check("exact old repeats use one stable marker", marks[0] == marks[1])
+
+        reloaded = await self.Chats.get_chat_by_id_and_user_id(self.chat, self.user.id)
+        messages = reloaded.chat["history"]["messages"]
+        for message_id, old in old_messages.items():
+            self.check("protected follow-up did not rewrite old message data",
+                       all(messages[message_id].get(key) == old.get(key)
+                           for key in ("role", "content", "output", "parentId", "model", "meta")))
+        saved = messages[self.answer]
+        self.check("same native branch saved the exact restored reply",
+                   messages[self.user_message]["parentId"] == old_answer and saved["parentId"] == self.user_message
+                   and saved["done"] is True and not saved.get("error") and saved["content"] == "Принято: " + PERSON)
+        meta = saved.get("meta") or {}
+        receipts = [verify_anonymizer_receipt(SECRET, receipt, actor_id=self.user.id, root_chat_id=self.chat)
+                    for receipt in meta.get("owui_anonymizer", [])]
+        self.check("new saved reply owns a single signed checkpoint", len(receipts) == 1)
+        receipt = receipts[0]
+        producer = receipt["producer"]
+        token = meta.get("owui_anonymizer_checkpoints", {}).get(producer["call_id"])
+        self.check("native readback binds current v2 to selected reply and model",
+                   producer["message_id"] == self.answer and producer["chat_id"] == self.chat
+                   and producer["model"] == model and token is not None and token.startswith("v2:")
+                   and anonymizer_checkpoint_digest(token) == receipt.get("checkpoint_sha256"))
+        fresh = Session(MAPPING_SECRET.encode("utf-8"), self.user.id, self.chat)
+        restored_inventory = set()
+        fresh.import_checkpoint(token, producer, inventory=restored_inventory)
+        self.check("fresh Session restores the saved marker from current v2",
+                   set(receipt["inventory"]) <= restored_inventory and fresh.restore(marks[0]) == PERSON)
+
     async def recovery_off(self):
         await self.recovery(off_only=True)
 
