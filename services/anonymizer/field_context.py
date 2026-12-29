@@ -29,12 +29,14 @@ from rubert_person import split_signatures
 ORG = r"(?:организация|компания|поставщик|покупатель|заказчик|банк|клиент|подрядчик|исполнитель|продавец|плательщик|отправитель|получатель|перевозчик)(?:[ \t]+(?:покупателя|поставщика|получателя|отправителя))?"
 FULL_NAME_LABEL = r"(?:фио|ф\.[ \t]*и\.[ \t]*о\.)"
 PERSON = rf"(?:{FULL_NAME_LABEL}|представитель|заявитель|менеджер|секретарь|контакт(?:ное лицо)?)(?:[ \t]+(?:покупателя|продавца|поставщика|получателя))?"
+SEPARATOR = r"[:№—–]"
 PERSONAL_ADDRESS_OWNER = r"(?:физлица|физического[ \t]+лица|ИП)"
 RESIDENCE_LABEL = (
     r"(?:(?:адрес[ \t]+проживания|(?:адрес[ \t]+)?(?:фактического[ \t]+)?мест[оа][ \t]+жительства)"
     rf"(?:[ \t]+{PERSONAL_ADDRESS_OWNER})?(?:[ \t]*\((?:регистрации|при[ \t]+несовпадении|если[ \t]+отличается)\))?"
     r"(?:[ \t]+или[ \t]+места[ \t]+пребывания)?"
-    rf"|адрес[ \t]+регистрации[ \t]+(?:{PERSONAL_ADDRESS_OWNER}|по[ \t]+месту[ \t]+жительства))"
+    rf"|адрес[ \t]+регистрации[ \t]+(?:{PERSONAL_ADDRESS_OWNER}|по[ \t]+месту[ \t]+жительства)"
+    rf"|адрес[ \t]+(?:фактического[ \t]+проживания|места[ \t]+регистрации)(?=[ \t]*(?:{SEPARATOR}|$)))"
     r"(?:[ \t]+(?:на[ \t]+территории|за[ \t]+пределами[ \t]+территории)[ \t]+Российской[ \t]+Федерации)?"
     r"(?:[ \t]*,[ \t]*(?:почтовый[ \t]+)?индекс)?"
 )
@@ -114,7 +116,7 @@ SENSITIVE_TYPES = (
     ("SNILS", rf"(?:{_rf_label('СНИЛС')}|страховой[ \t]+номер[ \t]+индивидуального[ \t]+лицевого[ \t]+сч[её]та)"),
     ("PASSPORT_RF", rf"(?:{_rf_label('паспорт')}(?:а|у|ом|е|ные[ \t]+данные)?|серия[ \t]+паспорта)"),
     ("BANK_ACCOUNT_RF", BANK_ACCOUNT_HEADING),
-    ("CREDIT_CARD", r"(?:карта|номер[ \t]+(?:банковской[ \t]+)?карты)"),
+    ("CREDIT_CARD", r"(?:(?:банковская[ \t]+)?карта|номер[ \t]+(?:банковской[ \t]+)?карты)"),
     ("PHONE_RF", PHONE_LABEL),
     ("EMAIL_ADDRESS", r"(?:(?:эл\.?[ \t]*)?почта|e-?mail)"),
 )
@@ -154,12 +156,12 @@ POST_ACCOUNT_VALUE = re.compile(r"(?i)^[ \t]*на[ \t]+сч[её]т[ \t:№]+(?P
 POST_ACCOUNT_CAPTION = re.compile(
     r"(?i)^[ \t]*\([ \t]*(?:указывается|указать)[ \t]+номер[ \t]+сч[её]та"
     r"(?:[ \t]+[^\W\d_]+){0,3}[ \t]*\)[ \t]*$")
-SEPARATOR = r"[:№—–]"
-HEADER = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS}|{CITY}|{ORG}|{PERSON}|{BUSINESS}|{SENSITIVE}|{BANK_CONTEXT}|{AMOUNT})(?!\w)[ \t]*(?P<sep>{SEPARATOR})[ \t]*")
+PASSPORT_ISSUE_DATE = r"дата[ \t]+выдачи[ \t]+паспорта"
+HEADER = re.compile(rf"(?i)(?<!\w)(?P<label>{ADDRESS}|{CITY}|{ORG}|{PERSON}|{BUSINESS}|{PASSPORT_ISSUE_DATE}|{SENSITIVE}|{BANK_CONTEXT}|{AMOUNT})(?!\w)[ \t]*(?P<sep>{SEPARATOR})[ \t]*")
 BUSINESS_HEADER = re.compile(rf"(?i)(?<!\w)(?P<label>{BUSINESS})(?!\w)[ \t]+(?:{SEPARATOR}[ \t]*)?")
 PAYMENT_OPERATION_CODE = re.compile(r"(?i)(?<!\w)вид[ \t]+оп\.[ \t]+(?P<value>[0-9]{2})(?=[ \t]|$)")
 AMOUNT_SLOT = re.compile(rf"(?i)(?<!\w)(?P<label>{AMOUNT})(?!\w)[ \t]+(?:{SEPARATOR}[ \t]*)?(?=\d)")
-STANDALONE = re.compile(rf"(?i)^[ \t]*(?P<label>{ADDRESS}|{CITY}|{ORG}|{PERSON}|{SENSITIVE}|{BANK_CONTEXT}|{AMOUNT})[ \t]*{SEPARATOR}?[ \t]*$")
+STANDALONE = re.compile(rf"(?i)^[ \t]*(?P<label>{ADDRESS}|{CITY}|{ORG}|{PERSON}|{PASSPORT_ISSUE_DATE}|{SENSITIVE}|{BANK_CONTEXT}|{AMOUNT})[ \t]*{SEPARATOR}?[ \t]*$")
 RESIDENCE_CAPTION = regex.compile(
     rf"(?P<label>{RESIDENCE_LABEL})(?!\w)[ \t]*(?:{SEPARATOR}|,)?[ \t]*", regex.I)
 
@@ -556,6 +558,8 @@ def _field_role(label):
         return _CONTEXT_FIELDS[label.casefold()]
     if re.fullmatch(AMOUNT, label, re.I):
         return "AMOUNT", None
+    if re.fullmatch(PASSPORT_ISSUE_DATE, label, re.I):
+        return "BOUNDARY", None
     if re.fullmatch(rf"(?:{RESIDENCE_LABEL}|{RESIDENCE_SLOT})", label, re.I):
         return "LOCATION", "ADDRESS"
     entity = next((entity for entity, head in SENSITIVE_TYPES
@@ -1246,6 +1250,10 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
         for extra in [*RESIDENCE_FORM_INLINE.finditer(body), *ADDRESS_SLOT.finditer(body),
                       *bank_slots, *BANK_SEMICOLON.finditer(body),
                       *SENSITIVE_NUMBER.finditer(body), *COMPANY_SLOT.finditer(body), *FULL_NAME_SLOT.finditer(body)]:
+            # A bare prose «карта» can introduce a map count. The native
+            # card recognizer still validates unqualified card numbers.
+            if extra.re is SENSITIVE_NUMBER and extra["label"].casefold() == "карта":
+                continue
             if extra.re is BANK_SLOT:
                 if (any(company.start() < extra.start() < company.end() for company in QUOTED_COMPANY.finditer(body))
                         or any(business.start() == extra.start() for business in BUSINESS_HEADER.finditer(body))):
@@ -1493,6 +1501,10 @@ def source_fields(text, morph=None, *, nlp_artifacts=None):
                 start += 1
             while end > start and (text[end - 1].isspace() or text[end - 1] in ".,"):
                 end -= 1
+            if entity == "ADDRESS" and text[start:end].endswith(")"):
+                value = text[start:end]
+                if value.count(")") > value.count("("):
+                    end = start + len(value[:-1].rstrip())
             if kind == "AMOUNT":
                 amount = AMOUNT_VALUE.match(text, start, end)
                 if amount is None:

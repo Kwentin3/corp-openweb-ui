@@ -468,6 +468,45 @@ class SourceFieldTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertFalse(any(r.entity_type == 'CREDIT_CARD' for r in self.analyze(text)))
 
+    def test_map_heading_does_not_declare_a_card(self):
+        number = "4276 38O5 7219 6048"
+        text = (
+            "## Карта 71 вхождения FORMTEXT\n"
+            "| № | Поле | Путь |\n"
+            "|---|---|---|\n"
+            "| 71 | Подпись | `/formfield[71]` |\n"
+            f"Банковская карта {number}"
+        )
+        cards = [r for r in self.analyze(text) if r.entity_type == "CREDIT_CARD"]
+        self.assertEqual([(r.start, r.end) for r in cards],
+                         [(text.index(number), text.index(number) + len(number))])
+        self.assert_span(f"Карта: {number}", "CREDIT_CARD", number)
+
+    def test_explicit_personal_address_labels_keep_adjacent_punctuation_public(self):
+        registration = "123456, г. Москва, ул. Учебная, д. 7"
+        residence = "654321, г. Тула, ул. Примерная, д. 8"
+        self.assert_span(f"Адрес места регистрации: {registration}", "ADDRESS", registration)
+        self.assert_span(f"Текст (адрес фактического проживания: {residence}).",
+                         "ADDRESS", residence)
+        for label in ("Адрес места регистрации организации", "Адрес места\nрегистрации организации"):
+            with self.subTest(label=label):
+                legal = self.analyze(f"{label}: {registration}")
+                self.assertFalse(any(r.entity_type == "ADDRESS" for r in legal))
+        personal = f"Адрес места\nжительства заявителя: {residence}"
+        start = personal.index(residence)
+        self.assertTrue(any(r.entity_type == "ADDRESS" and r.start <= start and r.end >= len(personal)
+                            for r in self.analyze(personal)))
+
+    def test_passport_issue_date_is_not_the_passport_number(self):
+        number, issue_date = "4507 123456", "30.04.2025"
+        text = f"Паспорт: {number}; Дата выдачи паспорта: {issue_date}"
+        self.assert_span(text, "PASSPORT_RF", number)
+        start = text.index(issue_date)
+        self.assertFalse(any(r.start < len(text) and start < r.end
+                             for r in self.analyze(text)))
+        card = "4532015112830366"
+        self.assert_span(f"Дата выдачи паспорта: {card}", "CREDIT_CARD", card)
+
     def test_card_number_bank_qualifier_stops_before_next_signed_field(self):
         value, ordinary = '4276 3805 7219 6048', '84000321098765432109'
         for separator in ('; ', '\n'):
