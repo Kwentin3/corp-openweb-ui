@@ -14,7 +14,9 @@ from pathlib import Path
 import re
 from urllib.parse import unquote, urlsplit
 
+import httpx
 from fastapi.encoders import jsonable_encoder
+from litellm._logging import verbose_proxy_logger
 from litellm.integrations.custom_guardrail import CustomGuardrail
 from litellm.llms.openai.chat.guardrail_translation.handler import OpenAIChatCompletionsHandler
 from litellm.llms.openai.responses.guardrail_translation.handler import OpenAIResponsesHandler
@@ -1113,7 +1115,12 @@ class CorporateAnonymizer(CustomGuardrail):
                 "Уменьшите объём документа или результата инструмента и повторите запрос; "
                 "исходные значения внешней модели не отправлены."
             ) from None
-        except Exception:
+        except Exception as error:
+            status = getattr(error.response, "status_code", None) if isinstance(error, httpx.HTTPStatusError) else None
+            if type(status) is int:
+                verbose_proxy_logger.error("Anonymizer detection failed (%s, HTTP %d)", type(error).__name__, status)
+            else:
+                verbose_proxy_logger.error("Anonymizer detection failed (%s)", type(error).__name__)
             raise ContextUnavailable("Сервис защиты данных недоступен; исходные значения внешней модели не отправлены.") from None
         result = [[] for _ in unique]
         for index in actionable:
