@@ -37,9 +37,16 @@ class DetectorClient:
         if parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise ValueError("Invalid private detector URL")
         self.url = url.rstrip("/") + "/analyze"
-        self.client = httpx.AsyncClient(
-            verify=verify, trust_env=False, timeout=httpx.Timeout(timeout, connect=5.0),
+        transport = httpx.AsyncHTTPTransport(
+            verify=verify,
+            trust_env=False,
             limits=httpx.Limits(max_connections=4, max_keepalive_connections=4),
+            retries=1,
+        )
+        self.client = httpx.AsyncClient(
+            transport=transport,
+            trust_env=False,
+            timeout=httpx.Timeout(timeout, connect=5.0),
             headers={"Authorization": "Bearer " + token},
         )
 
