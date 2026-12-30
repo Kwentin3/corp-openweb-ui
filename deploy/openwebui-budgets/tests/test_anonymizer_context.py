@@ -332,6 +332,7 @@ class RawDestinationTests(unittest.TestCase):
         self.live = [self.row]
         self.router = SimpleNamespace(
             model_group_alias={}, default_litellm_params={}, has_model_id=lambda model: False,
+            model_list=self.live,
             get_candidate_model_ids_for_route=lambda model: {self.destination["model_id"]},
             get_model_list=lambda **kwargs: self.live,
             config_deployments=lambda: self.static,
@@ -380,18 +381,45 @@ class RawDestinationTests(unittest.TestCase):
     def test_live_profile_requires_both_config_owned_native_model_gates(self):
         general = {"store_model_in_db": False, "supported_db_objects": ["model_cost_map"]}
         settings = SimpleNamespace(config_value=general.get, owned_by_config=general.__contains__)
+        class StickyHook:
+            pass
+
+        default_sticky_hook = StickyHook()
         server = SimpleNamespace(
             llm_router=self.router, proxy_config=SimpleNamespace(settings=settings),
             store_model_in_db=False, general_settings=general, user_model=None, user_api_base=None,
             should_load_db_object=lambda kind: kind in general.get("supported_db_objects", ["models"]),
+            proxy_logging_obj=SimpleNamespace(get_proxy_hook=lambda name: default_sticky_hook),
         )
         lite = ModuleType("litellm")
         lite.model_alias_map = {}
         lite.model_fallbacks = None
         proxy = ModuleType("litellm.proxy")
         proxy.proxy_server = server
-        with patch.dict(sys.modules, {"litellm": lite, "litellm.proxy": proxy}):
+
+        class NativeGuardrail:
+            def __init__(self, reroute):
+                self.reroute = reroute
+
+            def should_route_on_sensitive_data(self):
+                return self.reroute
+
+        lite.callbacks = [default_sticky_hook, NativeGuardrail(False)]
+        with patch.dict(sys.modules, {
+            "litellm": lite, "litellm.proxy": proxy,
+            "litellm.integrations.custom_guardrail": SimpleNamespace(CustomGuardrail=NativeGuardrail),
+            "litellm.proxy.hooks.sensitive_data_routing": SimpleNamespace(_PROXY_SensitiveDataRoutingHandler=StickyHook),
+        }):
             self.assertEqual(auth.gateway_auth.anonymizer_raw_destination(self.model), self.destination)
+            for callback in (NativeGuardrail(True), StickyHook()):
+                with self.subTest(callback=type(callback).__name__), patch.object(
+                    lite, "callbacks", [default_sticky_hook, callback]
+                ):
+                    self.assertIsNone(auth.gateway_auth.anonymizer_raw_destination(self.model))
+            shadow = {"model_name": "synthetic-other",
+                      "litellm_params": {"silent_model": "synthetic-mirror"}, "model_info": {}}
+            with patch.object(self.router, "model_list", [self.row, shadow]):
+                self.assertIsNone(auth.gateway_auth.anonymizer_raw_destination(self.model))
             with patch.object(server, "store_model_in_db", True):
                 self.assertIsNone(auth.gateway_auth.anonymizer_raw_destination(self.model))
             with patch.object(lite, "model_fallbacks", ["synthetic-external"]):
@@ -408,7 +436,8 @@ class RawDestinationTests(unittest.TestCase):
         with patch.object(auth, "anonymizer_raw_destination", return_value=self.destination):
             for route in ("/chat/completions", "/v1/responses"):
                 body = {"model": self.model}
-                self.assertEqual(auth._admit_raw_destination(request, body, principal, route, context), self.destination)
+                self.assertEqual(auth._admit_raw_destination(
+                    request, body, principal, route, context, self.router), self.destination)
                 self.assertIs(body["disable_fallbacks"], True)
             for key, value in (("api_base", "https://other.example/v1"), ("router_settings_override", {}),
                                ("fallbacks", []), ("disable_fallbacks", False), ("silent_model", None),
@@ -417,11 +446,11 @@ class RawDestinationTests(unittest.TestCase):
                     with self.subTest(key=key, slot=slot):
                         body = {"model": self.model, **({slot: {key: value}} if slot else {key: value})}
                         with self.assertRaises(auth.HTTPException) as denied:
-                            auth._admit_raw_destination(request, body, principal, "/v1/responses", context)
+                            auth._admit_raw_destination(request, body, principal, "/v1/responses", context, self.router)
                         self.assertEqual(denied.exception.status_code, 403)
             with self.assertRaises(auth.HTTPException):
                 auth._admit_raw_destination(request, {"model": self.model, "extra_body": {"model": "foreign"}},
-                                            principal, "/v1/responses", context)
+                                            principal, "/v1/responses", context, self.router)
             for route, category, metadata in (("/v1/embeddings", "personal", {}),
                                               ("/v1/responses", "service", {}),
                                               ("/v1/responses", "personal", {"disable_fallbacks": False})):
@@ -429,8 +458,17 @@ class RawDestinationTests(unittest.TestCase):
                     body = {"model": self.model}
                     principal.metadata = metadata
                     self.assertIsNone(auth._admit_raw_destination(
-                        request, body, principal, route, context | {"category": category}))
+                        request, body, principal, route, context | {"category": category}, self.router))
                     self.assertEqual(body, {"model": self.model})
+            principal.metadata = {}
+            for interval in (7.0, None):
+                processing = SimpleNamespace(ttft_keepalive_interval=lambda data, router: interval)
+                with patch.dict(sys.modules, {"litellm.proxy.common_request_processing": processing}):
+                    body = {"model": self.model, "stream": True}
+                    expected = self.destination if interval is None else None
+                    self.assertEqual(auth._admit_raw_destination(
+                        request, body, principal, "/v1/responses", context, self.router), expected)
+                    self.assertEqual(body.get("disable_fallbacks"), True if expected is not None else None)
 
 
 class SignedExecutorTests(unittest.TestCase):

@@ -382,13 +382,16 @@ def _static_raw_destination(router: Router, model: str) -> dict | None:
 def anonymizer_raw_destination(model: str) -> dict | None:
     """Read the live native destination for admission and the selected-attempt check."""
     import litellm
+    from litellm.integrations.custom_guardrail import CustomGuardrail
     from litellm.proxy import proxy_server
+    from litellm.proxy.hooks.sensitive_data_routing import _PROXY_SensitiveDataRoutingHandler
 
     # DB reconciliation can replace a deployment before the Router's deployment
     # hook, and the native shadow call happens before that hook. Pin both model
     # mutation surfaces to the config file for original text.
+    router = proxy_server.llm_router
     settings = proxy_server.proxy_config.settings
-    if (proxy_server.llm_router is None or proxy_server.store_model_in_db is not False
+    if (router is None or proxy_server.store_model_in_db is not False
             or settings.config_value("store_model_in_db") is not False
             or not settings.owned_by_config("supported_db_objects")
             or proxy_server.should_load_db_object("models")
@@ -396,14 +399,22 @@ def anonymizer_raw_destination(model: str) -> dict | None:
             or proxy_server.user_model or proxy_server.user_api_base or litellm.model_fallbacks is not None
             or model in litellm.model_alias_map):
         return None
-    destination = _static_raw_destination(proxy_server.llm_router, model)
-    if destination is not None and destination["provider_model"] in litellm.model_alias_map:
+    destination = _static_raw_destination(router, model)
+    if destination is None or destination["provider_model"] in litellm.model_alias_map:
+        return None
+    # Native rerouting can run after proxy guardrails. A shadow on any live
+    # deployment starts before the selected-attempt guard can stop it.
+    default_sticky_hook = proxy_server.proxy_logging_obj.get_proxy_hook("sensitive_data_routing")
+    if (any(row["litellm_params"].get("silent_model") is not None for row in router.model_list)
+            or any((isinstance(callback, CustomGuardrail) and callback.should_route_on_sensitive_data())
+                   or (isinstance(callback, _PROXY_SensitiveDataRoutingHandler) and callback is not default_sticky_hook)
+                   for callback in litellm.callbacks)):
         return None
     return destination
 
 
 def _admit_raw_destination(request: Request, data: dict, auth: UserAPIKeyAuth,
-                           route: str, context: dict) -> dict | None:
+                           route: str, context: dict, router: Router) -> dict | None:
     model = context["model"]
     if (context["category"] != "personal" or context.get("protected_content")
             or request.method != "POST" or route not in _RAW_TEXT_ROUTES
@@ -415,6 +426,11 @@ def _admit_raw_destination(request: Request, data: dict, auth: UserAPIKeyAuth,
     destination = anonymizer_raw_destination(model)
     if destination is None:
         return None
+    if data.get("stream") is True:
+        from litellm.proxy.common_request_processing import ttft_keepalive_interval
+
+        if ttft_keepalive_interval(data, router) is not None:
+            return None
     extra = data.get("extra_body")
     _require(not any(_RAW_REQUEST_OVERRIDES.intersection(value) for value in (data, *_metadata_maps(data)))
              and not (isinstance(extra, dict) and "model" in extra),
@@ -795,7 +811,8 @@ async def gateway_auth(request: Request, api_key: str) -> UserAPIKeyAuth:
             if bulk is not None:
                 context["checkpoints"] = bulk
             if proxy_server.llm_router is not None and not worker_call:
-                destination = _admit_raw_destination(request, request_data, auth, route, context)
+                destination = _admit_raw_destination(
+                    request, request_data, auth, route, context, proxy_server.llm_router)
                 if destination is not None:
                     context["raw_destination"] = destination
                     _safe_set_request_parsed_body(request=request, parsed_body=request_data)

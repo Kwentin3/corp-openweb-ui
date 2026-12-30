@@ -429,7 +429,8 @@ class CorporateAnonymizer(CustomGuardrail):
         try:
             replay = self._saved_call_slots(data, state)
             destination = scope.get("raw_destination")
-            if destination and not replay and self._original_text_input(data, state, call_type):
+            if (destination and data.get("model") == scope.get("model") and not replay
+                    and self._original_text_input(data, state, call_type)):
                 self._require_original_logging()
                 checker = getattr(configured_auth, "anonymizer_raw_destination", None)
                 if not callable(checker) or checker(scope["model"]) != destination:
@@ -487,7 +488,9 @@ class CorporateAnonymizer(CustomGuardrail):
                                          "extra_headers", "extra_query", "additional_headers")):
             return False
         if call_type == "aresponses":
-            if data.get("store") not in (None, False) or not isinstance(data.get("instructions"), (str, type(None))):
+            if (data.get("store") not in (None, False) or data.get("prompt") is not None
+                    or data.get("background") not in (None, False)
+                    or not isinstance(data.get("instructions"), (str, type(None)))):
                 return False
             messages = data.get("input")
             if isinstance(messages, str):
