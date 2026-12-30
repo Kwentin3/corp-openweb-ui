@@ -1223,7 +1223,10 @@ def create_app(
             "Complete a requested DOCX edit after inspection: apply official OfficeCLI batch items to "
             "the single nearest native DOCX attachment, validate it, and attach the resulting DOCX to this "
             "assistant message. Omit file_id only when that attachment is unambiguous; otherwise use an "
-            "explicit file_id rather than guessing. Execute the edit, then verify the published result."
+            "explicit file_id rather than guessing. Execute the edit, then verify the published result. "
+            "To deliver an edited ordinary DOCX with legacy text fields as a ready-to-download copy, use "
+            "complete_ordinary_docx=true with the inspected file_id and exact expected_source_sha256. Treat "
+            "the attachment as ready for download when the tool returns ordinary_docx_ready=true."
         ),
     )
     def apply_office_batch(
