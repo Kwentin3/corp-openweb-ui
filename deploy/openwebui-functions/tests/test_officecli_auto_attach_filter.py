@@ -123,6 +123,123 @@ def configured_filter():
     return instance
 
 
+@pytest.mark.parametrize("case", [
+    "stopped", "running", "mismatched_report", "changed_source", "wrong_proof", "not_office", "final",
+    "parent_failed", "parent_final", "parent_draft", "masked", "bound_file", "changed_draft",
+])
+def test_outlet_recovers_only_verified_draft_on_native_terminal_report(monkeypatch, case):
+    import sys
+    from types import SimpleNamespace
+
+    body = publication_body()
+    body.update(model="gpt-6-luna", chat_id="root")
+    answer = body["messages"][0]
+    card = {"type": "function_call", "call_id": "ask", "name": "ask_user", "status": "completed"}
+    answer["output"] = [card, answer["output"][-1]]
+    if case in {"parent_failed", "parent_final", "parent_draft"}:
+        call, output = publication_body()["messages"][0]["output"][:2]
+        block = output["output"][0]
+        publication = json.loads(block["text"])
+        publication["result_file"]["filename"] = "parent.docx"
+        if case != "parent_draft":
+            publication["anonymizer_stage"] = "final"
+        if case == "parent_failed":
+            output["status"] = "failed"
+        block["text"] = json.dumps(publication)
+        answer["output"][1:1] = [call, output]
+    before = copy.deepcopy(body)
+    metadata = {"chat_id": "root", "message_id": "answer", "tool_ids": ["server:officecli"]}
+    source, draft = "original-file", "draft-file"
+    arguments = {"file_id": source, "expected_source_sha256": "source-sha"}
+    effect = {"source_file_id": source, "source_sha256": "source-sha",
+              "result_file_id": draft, "result_sha256": "draft-sha",
+              "result_file": {"id": draft, "filename": "draft.docx" if case != "not_office" else "draft.xlsx"}}
+    if case in {"final", "masked"}:
+        effect["anonymizer_stage"] = case
+    result = json.dumps(effect)
+    child_branch = [
+        {"id": "worker-turn", "role": "assistant", "output": [
+            {"type": "function_call", "status": "completed", "call_id": "apply",
+             "name": "apply_office_batch", "arguments": json.dumps(arguments)},
+            {"type": "function_call_output", "status": "completed", "call_id": "apply",
+             "output": [{"type": "input_text", "text": result}]},
+        ]},
+        {"id": "worker-terminal", "role": "assistant", "done": case != "running",
+         "error": {"content": "Native tool continuation was stopped."}},
+    ]
+    child_meta = {"internal": True, "type": "subagent", "mode": "background", "parent_chat_id": "root",
+                  "parent_message_id": "delegated", "delegation_id": "delegation"}
+    root_branch = [
+        {"id": "delegated"},
+        {"id": "short"},
+        {"id": "report", "role": "user", "meta": {
+            "internal": True, "type": "subagent", "subagent_chat_id": "child",
+            "delegation_id": "different" if case == "mismatched_report" else "delegation",
+        }},
+        {"id": "answer", "done": True, "output": answer["output"]},
+    ]
+    actor = SimpleNamespace(id="employee")
+    claim = {"root_chat_id": "root", "producer": {"chat_id": "root", "message_id": "answer"}}
+    scope = {"user": actor, "secret": "test", "saved_checkpoint_required": True, "receipt": claim}
+    request = SimpleNamespace(state=SimpleNamespace(_corp_anonymizer_native_producers={id(metadata): scope}))
+
+    async def get_owned_chat(chat_id, user_id):
+        assert user_id == actor.id
+        if chat_id == "root":
+            return SimpleNamespace(current_message_id="answer")
+        assert chat_id == "child"
+        return SimpleNamespace(current_message_id="worker-terminal", meta=child_meta)
+
+    async def get_messages(chat_id):
+        return root_branch if chat_id == "root" else child_branch
+
+    def native_branch(messages, message_id):
+        assert message_id == messages[-1]["id"]
+        return messages
+
+    async def read_history(pair, request_arg, user, chat_id, secret, *, checkpoints_enabled, metadata):
+        assert (request_arg, user, chat_id, secret, checkpoints_enabled) == (request, actor, "root", "test", False)
+        assert metadata["message_id"] == "answer"
+        call = pair["messages"][0]["tool_calls"][0]
+        assert call["id"] == pair["messages"][1]["tool_call_id"] == "apply"
+        assert json.loads(call["function"]["arguments"]) == arguments and pair["messages"][1]["content"] == result
+        proof = {"kind": "office_response", "file_id": draft, "source_sha256": "draft-sha"}
+        return {"trusted_inputs": {} if case == "wrong_proof" else {"apply": proof}}
+
+    async def office_file(file_id, user, chat_id, secret, *, require_classified):
+        assert (user, chat_id, secret, require_classified) == (actor, "root", "test", False)
+        if file_id == source:
+            return None, "changed-sha" if case == "changed_source" else "source-sha", None
+        assert file_id == draft
+        binding = {"stage": "masked"} if case == "bound_file" else None
+        return None, "changed-sha" if case == "changed_draft" else "draft-sha", binding
+
+    for name, exports in {
+        "open_webui.env": {"VERSION": "0.14.0"},
+        "open_webui.models.chats": {"Chats": SimpleNamespace(get_chat_by_id_and_user_id=get_owned_chat,
+                                                             get_messages_map_by_chat_id=get_messages)},
+        "open_webui.utils.misc": {"get_message_list": native_branch},
+        "employee_budget_anonymizer_native": {"native_history_context": read_history, "_office_file": office_file},
+    }.items():
+        monkeypatch.setitem(sys.modules, name, SimpleNamespace(**exports))
+
+    instance = configured_filter()
+    instance.valves.target_model_ids = ""
+    asyncio.run(instance.outlet(body, __metadata__=metadata, __request__=request))
+    if case in {"stopped", "parent_failed", "parent_draft"}:
+        assert "остановилась с ошибкой" in answer["content"]
+        assert "Итоговый документ не выпущен" in answer["content"]
+        assert f"[сохранённую рабочую копию](/api/v1/files/{draft}/content)" in answer["content"]
+        assert answer["output"][:-1] == before["messages"][0]["output"][:-1]
+        assert answer["output"][-1]["content"][0]["text"] == answer["content"]
+        assert child_branch[0]["output"][1]["output"][0]["text"] == result
+    elif case in {"wrong_proof", "changed_source", "masked", "bound_file", "changed_draft"}:
+        assert "Итоговый документ не выпущен" in answer["content"]
+        assert "/api/v1/files/" not in answer["content"]
+    else:
+        assert body == before
+
+
 def native_metadata(task=None):
     metadata = {"params": {"function_calling": "native"}}
     if task is not None:

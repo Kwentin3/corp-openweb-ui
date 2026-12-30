@@ -139,7 +139,7 @@ def _scope_corporate_delegation_schema(body: dict, tools: dict) -> None:
             body["tools"] = schemas
 
 
-def _returned_download_urls(output: list[Any]) -> set[str]:
+def _returned_download_urls(output: list[Any], *, final_docx: bool = False) -> set[str]:
     """Read successful native publication receipts from this assistant turn only."""
     calls = {
         item.get("call_id"): item.get("name") for item in output
@@ -173,6 +173,10 @@ def _returned_download_urls(output: list[Any]) -> set[str]:
             if not isinstance(file_id, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,128}", file_id):
                 continue
             if not isinstance(native_file, dict) or native_file.get("id") != file_id:
+                continue
+            if final_docx and (not _has_office_file([native_file], {".docx"})
+                    or (receipt.get("anonymizer_stage") != "final"
+                        and calls[item["call_id"]] != "publish_terminal_file")):
                 continue
             url = receipt.get("download_url")
             if url == f"/api/v1/files/{file_id}/content":
@@ -306,6 +310,116 @@ def _seen_tool_pairs(messages: Any) -> dict | None:
         return {call_id: (*call, *results[call_id]) for call_id, call in calls.items()}
     except (ValueError, TypeError, AttributeError):
         return None
+
+
+async def _stopped_office_message(body: dict, metadata: dict, request) -> str | None:
+    """Present a stopped Office task using its native report and saved effect."""
+    chat_id, answer_id = body.get("chat_id"), body.get("id")
+    if not answer_id or OFFICECLI_TOOL_ID not in (metadata.get("tool_ids") or []):
+        return None
+    context = getattr(request.state, "_corp_anonymizer_native_producers", {}).get(id(metadata), {})
+    claim = context.get("receipt", {})
+    producer = claim.get("producer", {})
+    if (not context.get("saved_checkpoint_required") or not chat_id
+            or (claim.get("root_chat_id"), producer.get("chat_id"), producer.get("message_id"))
+            != (chat_id, chat_id, answer_id)):
+        return None
+
+    from open_webui.env import VERSION
+    from open_webui.models.chats import Chats
+    from open_webui.utils.misc import get_message_list
+
+    if VERSION != "0.14.0":
+        return None
+    user = context["user"]
+    root = await Chats.get_chat_by_id_and_user_id(chat_id, user.id)
+    if root is None or root.current_message_id != answer_id:
+        return None
+    root_branch = get_message_list(await Chats.get_messages_map_by_chat_id(chat_id) or {}, answer_id)
+    if len(root_branch) < 3 or root_branch[-1].get("done") is not True or root_branch[-1].get("error"):
+        return None
+    report = root_branch[-2]
+    report_meta = report.get("meta") or {}
+    child_id, delegation_id = report_meta.get("subagent_chat_id"), report_meta.get("delegation_id")
+    if (report.get("role") != "user" or report_meta.get("internal") is not True
+            or report_meta.get("type") != "subagent" or not child_id or not delegation_id):
+        return None
+    child = await Chats.get_chat_by_id_and_user_id(child_id, user.id)
+    child_meta = (child.meta or {}) if child else {}
+    parent_message_id = child_meta.get("parent_message_id")
+    if (child_meta.get("internal") is not True or child_meta.get("type") != "subagent"
+            or child_meta.get("mode") != "background" or child_meta.get("parent_chat_id") != chat_id
+            or child_meta.get("delegation_id") != delegation_id or not parent_message_id
+            or not any(item.get("id") == parent_message_id for item in root_branch[:-2])):
+        return None
+    child_branch = get_message_list(await Chats.get_messages_map_by_chat_id(child_id) or {}, child.current_message_id)
+    if not child_branch or child_branch[-1].get("done") is not True or not child_branch[-1].get("error"):
+        return None
+
+    if _returned_download_urls(root_branch[-1].get("output") or [], final_docx=True):
+        return None  # The parent already published the document.
+
+    draft = None
+    for message in child_branch:
+        pairs = _seen_tool_pairs([message])
+        if pairs is None:
+            return None
+        for call_id, (name, arguments, result, _) in pairs.items():
+            if name not in OFFICECLI_PUBLISH_TOOLS:
+                continue
+            try:
+                effect = json.loads(result)
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(effect, dict):
+                continue
+            file = effect.get("result_file")
+            if not _has_office_file([file], {".docx"}) or effect.get("result_file_id") != file.get("id"):
+                continue
+            if effect.get("anonymizer_stage") == "final":
+                return None
+            draft = call_id, name, arguments, result, effect
+    if draft is None:
+        return None
+
+    notice = "Фоновая подготовка Word остановилась с ошибкой. Итоговый документ не выпущен."
+    call_id, name, arguments, result, effect = draft
+    if effect.get("anonymizer_stage") is not None:
+        return notice  # A classified draft keeps its existing continuation contract.
+    result_id, result_hash = effect["result_file_id"], effect.get("result_sha256")
+    source_id, source_hash = effect.get("source_file_id"), effect.get("source_sha256")
+    if (not isinstance(result_id, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,128}", result_id)
+            or not isinstance(arguments, dict) or not source_id or source_id == result_id
+            or not source_hash or not result_hash
+            or arguments.get("file_id") != source_id or arguments.get("expected_source_sha256") != source_hash):
+        return notice
+
+    from employee_budget_anonymizer_native import _office_file, native_history_context
+
+    # The existing reader validates the native pair, its signed execution and the File bytes.
+    pair = {"messages": [
+        {"role": "assistant", "tool_calls": [{"id": call_id,
+            "function": {"name": name, "arguments": json.dumps(arguments)}}]},
+        {"role": "tool", "tool_call_id": call_id, "content": result},
+    ]}
+    secret = context["secret"]
+    try:
+        history = await native_history_context(pair, request, user, chat_id, secret,
+                                               checkpoints_enabled=False, metadata=metadata)
+        proof = history["trusted_inputs"].get(call_id, {})
+        if (proof.get("kind"), proof.get("file_id"), proof.get("source_sha256")) != (
+                "office_response", result_id, result_hash):
+            return notice
+        _, actual_source, _ = await _office_file(source_id, user, chat_id, secret, require_classified=False)
+        if actual_source != source_hash:
+            return notice
+        _, actual_result, binding = await _office_file(result_id, user, chat_id, secret, require_classified=False)
+    except (OSError, ValueError):
+        return notice
+    if actual_result != result_hash or binding is not None:
+        return notice
+    return (f"{notice} Скачайте [сохранённую рабочую копию](/api/v1/files/{result_id}/content). "
+            "Для продолжения прикрепите её в этом чате как исходный документ.")
 
 
 def _seen_docx_layout_needs_preview(file_id: str, seen: dict) -> bool:
@@ -994,11 +1108,10 @@ class Filter:
         self,
         body: dict[str, Any],
         __metadata__: dict[str, Any] | None = None,
+        __request__=None,
     ) -> dict[str, Any]:
-        """Adapt a proven file URL at the native response boundary, without I/O."""
+        """Present verified Office results on the native saved response."""
         if (__metadata__ or {}).get("task") is not None:
-            return body
-        if body.get("model") not in _comma_separated_values(self.valves.target_model_ids):
             return body
         messages = body.get("messages")
         if not isinstance(messages, list) or not messages:
@@ -1010,6 +1123,19 @@ class Filter:
             return body
         output = message.get("output")
         if not isinstance(output, list):
+            return body
+        recovery = await _stopped_office_message(body, __metadata__, __request__) if __request__ and __metadata__ else None
+        if recovery:
+            blocks = [block for item in output
+                      if isinstance(item, dict) and item.get("type") == "message" and item.get("role") == "assistant"
+                      for block in item.get("content", []) if isinstance(block, dict) and block.get("type") == "output_text"]
+            if blocks:
+                message["content"] = recovery
+                for block in blocks[:-1]:
+                    block["text"] = ""
+                blocks[-1]["text"] = recovery
+                return body
+        if body.get("model") not in _comma_separated_values(self.valves.target_model_ids):
             return body
         urls = _returned_download_urls(output)
         if not urls:
