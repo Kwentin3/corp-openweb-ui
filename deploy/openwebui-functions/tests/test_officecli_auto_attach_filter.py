@@ -126,8 +126,9 @@ def configured_filter():
 @pytest.mark.parametrize("case", [
     "stopped", "running", "mismatched_report", "changed_source", "wrong_proof", "not_office", "final",
     "parent_failed", "parent_final", "parent_draft", "masked", "bound_file", "changed_draft",
+    "parent_ordinary", "child_ordinary", "child_ordinary_unverified", "child_ordinary_with_draft",
 ])
-def test_outlet_recovers_only_verified_draft_on_native_terminal_report(monkeypatch, case):
+def test_outlet_reports_verified_word_on_native_terminal_report(monkeypatch, case):
     import sys
     from types import SimpleNamespace
 
@@ -136,12 +137,17 @@ def test_outlet_recovers_only_verified_draft_on_native_terminal_report(monkeypat
     answer = body["messages"][0]
     card = {"type": "function_call", "call_id": "ask", "name": "ask_user", "status": "completed"}
     answer["output"] = [card, answer["output"][-1]]
-    if case in {"parent_failed", "parent_final", "parent_draft"}:
+    if case in {"parent_failed", "parent_final", "parent_draft", "parent_ordinary"}:
         call, output = publication_body()["messages"][0]["output"][:2]
         block = output["output"][0]
         publication = json.loads(block["text"])
         publication["result_file"]["filename"] = "parent.docx"
-        if case != "parent_draft":
+        if case == "parent_ordinary":
+            call["name"] = "apply_office_batch"
+            publication["ordinary_docx_ready"] = True
+            answer["content"] = f'[Готовый Word]({publication["download_url"]})'
+            answer["output"][-1]["content"][0]["text"] = answer["content"]
+        elif case != "parent_draft":
             publication["anonymizer_stage"] = "final"
         if case == "parent_failed":
             output["status"] = "failed"
@@ -156,6 +162,10 @@ def test_outlet_recovers_only_verified_draft_on_native_terminal_report(monkeypat
               "result_file": {"id": draft, "filename": "draft.docx" if case != "not_office" else "draft.xlsx"}}
     if case in {"final", "masked"}:
         effect["anonymizer_stage"] = case
+    if case in {"child_ordinary", "child_ordinary_unverified", "child_ordinary_with_draft"}:
+        arguments["complete_ordinary_docx"] = True
+        effect["result_file"]["filename"] = "ready.docx"
+        effect.update(ordinary_docx_ready=True, download_url=f"/api/v1/files/{draft}/content")
     result = json.dumps(effect)
     child_branch = [
         {"id": "worker-turn", "role": "assistant", "output": [
@@ -167,6 +177,19 @@ def test_outlet_recovers_only_verified_draft_on_native_terminal_report(monkeypat
         {"id": "worker-terminal", "role": "assistant", "done": case != "running",
          "error": {"content": "Native tool continuation was stopped."}},
     ]
+    if case == "child_ordinary_with_draft":
+        previous = copy.deepcopy(child_branch[0])
+        previous["id"] = "previous-turn"
+        call, output = previous["output"]
+        call["call_id"] = output["call_id"] = "previous-apply"
+        call["arguments"] = json.dumps({"file_id": source, "expected_source_sha256": "source-sha"})
+        previous_effect = {
+            "source_file_id": source, "source_sha256": "source-sha",
+            "result_file_id": "previous-file", "result_sha256": "previous-sha",
+            "result_file": {"id": "previous-file", "filename": "previous.docx"},
+        }
+        output["output"][0]["text"] = json.dumps(previous_effect)
+        child_branch.insert(0, previous)
     child_meta = {"internal": True, "type": "subagent", "mode": "background", "parent_chat_id": "root",
                   "parent_message_id": "delegated", "delegation_id": "delegation"}
     root_branch = [
@@ -201,15 +224,27 @@ def test_outlet_recovers_only_verified_draft_on_native_terminal_report(monkeypat
         assert (request_arg, user, chat_id, secret, checkpoints_enabled) == (request, actor, "root", "test", False)
         assert metadata["message_id"] == "answer"
         call = pair["messages"][0]["tool_calls"][0]
-        assert call["id"] == pair["messages"][1]["tool_call_id"] == "apply"
+        assert call["id"] == pair["messages"][1]["tool_call_id"]
+        if call["id"] == "previous-apply":
+            assert case == "child_ordinary_with_draft"
+            assert json.loads(pair["messages"][1]["content"]) == previous_effect
+            return {"trusted_inputs": {"previous-apply": {
+                "kind": "office_response", "file_id": "previous-file", "source_sha256": "previous-sha",
+            }}}
+        assert call["id"] == "apply"
         assert json.loads(call["function"]["arguments"]) == arguments and pair["messages"][1]["content"] == result
         proof = {"kind": "office_response", "file_id": draft, "source_sha256": "draft-sha"}
-        return {"trusted_inputs": {} if case == "wrong_proof" else {"apply": proof}}
+        if case in {"wrong_proof", "child_ordinary_unverified", "child_ordinary_with_draft"}:
+            return {"trusted_inputs": {}}
+        return {"trusted_inputs": {"apply": proof}}
 
     async def office_file(file_id, user, chat_id, secret, *, require_classified):
         assert (user, chat_id, secret, require_classified) == (actor, "root", "test", False)
         if file_id == source:
             return None, "changed-sha" if case == "changed_source" else "source-sha", None
+        if file_id == "previous-file":
+            assert case == "child_ordinary_with_draft"
+            return None, "previous-sha", None
         assert file_id == draft
         binding = {"stage": "masked"} if case == "bound_file" else None
         return None, "changed-sha" if case == "changed_draft" else "draft-sha", binding
@@ -233,6 +268,17 @@ def test_outlet_recovers_only_verified_draft_on_native_terminal_report(monkeypat
         assert answer["output"][:-1] == before["messages"][0]["output"][:-1]
         assert answer["output"][-1]["content"][0]["text"] == answer["content"]
         assert child_branch[0]["output"][1]["output"][0]["text"] == result
+    elif case == "child_ordinary":
+        assert f"[Скачать готовый Word](/api/v1/files/{draft}/content)" in answer["content"]
+        assert "Итоговый документ не выпущен" not in answer["content"]
+        assert answer["output"][-1]["content"][0]["text"] == answer["content"]
+    elif case == "child_ordinary_with_draft":
+        assert "Готовую версию подтвердить не удалось" in answer["content"]
+        assert "[сохранённую рабочую копию](/api/v1/files/previous-file/content)" in answer["content"]
+        assert f"/api/v1/files/{draft}/content" not in answer["content"]
+    elif case == "child_ordinary_unverified":
+        assert "Готовую версию подтвердить не удалось" in answer["content"]
+        assert "/api/v1/files/" not in answer["content"]
     elif case in {"wrong_proof", "changed_source", "masked", "bound_file", "changed_draft"}:
         assert "Итоговый документ не выпущен" in answer["content"]
         assert "/api/v1/files/" not in answer["content"]

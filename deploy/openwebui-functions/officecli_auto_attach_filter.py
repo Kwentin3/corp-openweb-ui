@@ -142,6 +142,11 @@ def _scope_corporate_delegation_schema(body: dict, tools: dict) -> None:
             body["tools"] = schemas
 
 
+def _ordinary_docx_ready(tool_name: str, receipt: dict) -> bool:
+    return (tool_name == "apply_office_batch" and receipt.get("ordinary_docx_ready") is True
+            and receipt.get("anonymizer_stage") is None)
+
+
 def _returned_download_urls(output: list[Any], *, final_docx: bool = False) -> set[str]:
     """Read successful native publication receipts from this assistant turn only."""
     calls = {
@@ -169,7 +174,8 @@ def _returned_download_urls(output: list[Any], *, final_docx: bool = False) -> s
                 continue
             if not isinstance(receipt, dict):
                 continue
-            if calls[item["call_id"]] == "publish_terminal_file" and receipt.get("status") != "published":
+            tool_name = calls[item["call_id"]]
+            if tool_name == "publish_terminal_file" and receipt.get("status") != "published":
                 continue
             file_id = receipt.get("result_file_id")
             native_file = receipt.get("result_file")
@@ -179,7 +185,8 @@ def _returned_download_urls(output: list[Any], *, final_docx: bool = False) -> s
                 continue
             if final_docx and (not _has_office_file([native_file], {".docx"})
                     or (receipt.get("anonymizer_stage") != "final"
-                        and calls[item["call_id"]] != "publish_terminal_file")):
+                        and tool_name != "publish_terminal_file"
+                        and not _ordinary_docx_ready(tool_name, receipt))):
                 continue
             url = receipt.get("download_url")
             if url == f"/api/v1/files/{file_id}/content":
@@ -362,7 +369,7 @@ async def _stopped_office_message(body: dict, metadata: dict, request) -> str | 
     if _returned_download_urls(root_branch[-1].get("output") or [], final_docx=True):
         return None  # The parent already published the document.
 
-    draft = None
+    draft = ready = None
     for message in child_branch:
         pairs = _seen_tool_pairs([message])
         if pairs is None:
@@ -381,48 +388,64 @@ async def _stopped_office_message(body: dict, metadata: dict, request) -> str | 
                 continue
             if effect.get("anonymizer_stage") == "final":
                 return None
-            draft = call_id, name, arguments, result, effect
-    if draft is None:
+            candidate = call_id, name, arguments, result, effect
+            if _ordinary_docx_ready(name, effect):
+                ready = candidate
+            else:
+                draft = candidate
+    if ready is None and draft is None:
         return None
 
-    notice = "Фоновая подготовка Word остановилась с ошибкой. Итоговый документ не выпущен."
-    call_id, name, arguments, result, effect = draft
-    if effect.get("anonymizer_stage") is not None:
-        return notice  # A classified draft keeps its existing continuation contract.
-    result_id, result_hash = effect["result_file_id"], effect.get("result_sha256")
-    source_id, source_hash = effect.get("source_file_id"), effect.get("source_sha256")
-    if (not isinstance(result_id, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,128}", result_id)
-            or not isinstance(arguments, dict) or not source_id or source_id == result_id
-            or not source_hash or not result_hash
-            or arguments.get("file_id") != source_id or arguments.get("expected_source_sha256") != source_hash):
-        return notice
+    stopped = "Фоновая подготовка Word остановилась с ошибкой."
+    outcome = ("Готовую версию подтвердить не удалось." if ready
+               else "Итоговый документ не выпущен.")
+    notice = f"{stopped} {outcome}"
+    for candidate in (ready, draft):
+        if candidate is None:
+            continue
+        call_id, name, arguments, result, effect = candidate
+        if effect.get("anonymizer_stage") is not None:
+            continue  # A classified draft keeps its existing continuation contract.
+        result_id, result_hash = effect["result_file_id"], effect.get("result_sha256")
+        source_id, source_hash = effect.get("source_file_id"), effect.get("source_sha256")
+        url = f"/api/v1/files/{result_id}/content"
+        is_ready = candidate is ready
+        if (not isinstance(result_id, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,128}", result_id)
+                or not isinstance(arguments, dict) or not source_id or source_id == result_id
+                or not source_hash or not result_hash
+                or arguments.get("file_id") != source_id or arguments.get("expected_source_sha256") != source_hash
+                or (is_ready and effect.get("download_url") != url)):
+            continue
 
-    from employee_budget_anonymizer_native import _office_file, native_history_context
+        from employee_budget_anonymizer_native import _office_file, native_history_context
 
-    # The existing reader validates the native pair, its signed execution and the File bytes.
-    pair = {"messages": [
-        {"role": "assistant", "tool_calls": [{"id": call_id,
-            "function": {"name": name, "arguments": json.dumps(arguments)}}]},
-        {"role": "tool", "tool_call_id": call_id, "content": result},
-    ]}
-    secret = context["secret"]
-    try:
-        history = await native_history_context(pair, request, user, chat_id, secret,
-                                               checkpoints_enabled=False, metadata=metadata)
-        proof = history["trusted_inputs"].get(call_id, {})
-        if (proof.get("kind"), proof.get("file_id"), proof.get("source_sha256")) != (
-                "office_response", result_id, result_hash):
-            return notice
-        _, actual_source, _ = await _office_file(source_id, user, chat_id, secret, require_classified=False)
-        if actual_source != source_hash:
-            return notice
-        _, actual_result, binding = await _office_file(result_id, user, chat_id, secret, require_classified=False)
-    except (OSError, ValueError):
-        return notice
-    if actual_result != result_hash or binding is not None:
-        return notice
-    return (f"{notice} Скачайте [сохранённую рабочую копию](/api/v1/files/{result_id}/content). "
-            "Для продолжения прикрепите её в этом чате как исходный документ.")
+        # The existing reader validates the native pair, its signed execution and the File bytes.
+        pair = {"messages": [
+            {"role": "assistant", "tool_calls": [{"id": call_id,
+                "function": {"name": name, "arguments": json.dumps(arguments)}}]},
+            {"role": "tool", "tool_call_id": call_id, "content": result},
+        ]}
+        secret = context["secret"]
+        try:
+            history = await native_history_context(pair, request, user, chat_id, secret,
+                                                   checkpoints_enabled=False, metadata=metadata)
+            proof = history["trusted_inputs"].get(call_id, {})
+            if (proof.get("kind"), proof.get("file_id"), proof.get("source_sha256")) != (
+                    "office_response", result_id, result_hash):
+                continue
+            _, actual_source, _ = await _office_file(source_id, user, chat_id, secret, require_classified=False)
+            if actual_source != source_hash:
+                continue
+            _, actual_result, binding = await _office_file(result_id, user, chat_id, secret, require_classified=False)
+        except (OSError, ValueError):
+            continue
+        if actual_result != result_hash or binding is not None:
+            continue
+        if is_ready:
+            return f"{stopped} [Скачать готовый Word]({url})."
+        return (f"{notice} Скачайте [сохранённую рабочую копию]({url}). "
+                "Для продолжения прикрепите её в этом чате как исходный документ.")
+    return notice
 
 
 def _seen_docx_layout_needs_preview(file_id: str, seen: dict) -> bool:
