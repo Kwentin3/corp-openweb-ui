@@ -371,6 +371,7 @@ class Filter:
                                                    metadata=metadata)
             permissions = {"operations": {}, "url_hashes": [], "inventory": sorted(history["inventory"]),
                 "protocol_calls": history["protocol_calls"], "continuity": history["continuity"],
+                **({"protected_content": True} if history.get("protected_content") else {}),
                 **({"checkpoint_sha256": history["checkpoint_sha256"]} if "checkpoint_sha256" in history else {})}
         if saved_checkpoint:
             permissions = {**permissions, "saved_checkpoint": True}

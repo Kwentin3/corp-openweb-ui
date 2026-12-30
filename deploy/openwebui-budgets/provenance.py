@@ -169,7 +169,13 @@ def _anonymizer_receipt_payload(value: dict) -> dict:
                 "url_hashes", "protocol_calls", "executions"}
     _check(isinstance(value, dict) and required <= set(value)
            and set(value) <= required | {"request_sha256", "native_api", "checkpoint_sha256", "checkpoint_inputs",
-                                        "opaque_protocol", "response_terminal"})
+                                        "opaque_protocol", "response_terminal", "text_mode"})
+    if "text_mode" in value:
+        _check(value["text_mode"] == "original"
+               and not any(key in value for key in ("request_sha256", "native_api", "checkpoint_sha256",
+                                                    "checkpoint_inputs", "opaque_protocol"))
+               and all(value[key] == empty for key, empty in (
+                   ("inventory", []), ("protocol_calls", {}), ("executions", {}))))
     if "response_terminal" in value:
         terminal = value["response_terminal"]
         _check(isinstance(terminal, dict))
@@ -183,6 +189,8 @@ def _anonymizer_receipt_payload(value: dict) -> dict:
             _check(set(terminal) == {"native_api", "id", "index", "finish_reason"}
                    and type(terminal["index"]) is int and terminal["index"] == 0
                    and terminal["finish_reason"] in ("stop", "tool_calls"))
+            if value.get("text_mode") == "original":
+                _check(terminal["finish_reason"] == "stop")
         _check("native_api" not in value or value["native_api"] == api)
     if "checkpoint_sha256" in value:
         _sha256(value["checkpoint_sha256"])
@@ -210,7 +218,7 @@ def _anonymizer_receipt_payload(value: dict) -> dict:
         {"call_id", "model", "operation_id"},
         {"call_id", "model", "chat_id", "message_id"},
         {"call_id", "model", "chat_id", "message_id", "service_task"}))
-    if "checkpoint_sha256" in value:
+    if "checkpoint_sha256" in value or "text_mode" in value:
         _check("operation_id" not in producer and "service_task" not in producer)
     _uuid(producer["call_id"])
     if "operation_id" in producer:
@@ -331,7 +339,8 @@ def merge_anonymizer_receipts(secret: str, left: dict, right: dict) -> dict:
     actor, root = right.get("actor_id"), right.get("root_chat_id")
     first = verify_anonymizer_receipt(secret, left, actor_id=actor, root_chat_id=root)
     second = verify_anonymizer_receipt(secret, right, actor_id=actor, root_chat_id=root)
-    _check(first["producer"] == second["producer"] and first["context_id"] == second["context_id"])
+    _check(first["producer"] == second["producer"] and first["context_id"] == second["context_id"]
+           and first.get("text_mode") == second.get("text_mode"))
     result = {key: item for key, item in second.items() if key != "signature"}
     if "response_terminal" in first:
         _check("response_terminal" not in second or first["response_terminal"] == second["response_terminal"])
@@ -437,7 +446,7 @@ def tool_schema_digest(schema: dict) -> str:
 def validate_anonymizer_context(value: dict) -> dict:
     """Bound signed operation permissions; this does not establish their origin."""
     _check(isinstance(value, dict) and {"operations", "url_hashes"} <= set(value)
-           and set(value) <= {"operations", "url_hashes", "images", "trusted_inputs", "inventory", "protocol_calls", "continuity", "checkpoint_sha256", "saved_checkpoint", "schema_roles", "public_skill", "office_instruction", "native_preloads"})
+           and set(value) <= {"operations", "url_hashes", "images", "trusted_inputs", "inventory", "protocol_calls", "continuity", "checkpoint_sha256", "saved_checkpoint", "schema_roles", "public_skill", "office_instruction", "native_preloads", "protected_content"})
     operations, urls = value["operations"], value["url_hashes"]
     _check(isinstance(operations, dict) and len(operations) <= 32)
     for name, descriptor in operations.items():
@@ -584,9 +593,10 @@ def validate_anonymizer_context(value: dict) -> dict:
     if "checkpoint_sha256" in value:
         _sha256(value["checkpoint_sha256"])
         result["checkpoint_sha256"] = value["checkpoint_sha256"]
-    if "saved_checkpoint" in value:
-        _check(value["saved_checkpoint"] is True)
-        result["saved_checkpoint"] = True
+    for key in ("saved_checkpoint", "protected_content"):
+        if key in value:
+            _check(value[key] is True)
+            result[key] = True
     return result
 
 

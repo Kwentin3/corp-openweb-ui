@@ -315,6 +315,124 @@ class NativeSchemaRoleTests(unittest.TestCase):
             protocol.validate_anonymizer_context(permission)
 
 
+class RawDestinationTests(unittest.TestCase):
+    def setUp(self):
+        self.model = "synthetic-internal"
+        self.endpoint = "https://internal.example/v1"
+        self.destination = {
+            "model_id": "synthetic-deployment", "api_base": self.endpoint,
+            "provider_model": "openai/synthetic-model",
+        }
+        self.row = {
+            "model_name": self.model,
+            "model_info": {"id": self.destination["model_id"], "allow_original_text_to": self.endpoint},
+            "litellm_params": {"model": self.destination["provider_model"], "api_base": self.endpoint},
+        }
+        self.static = [self.row]
+        self.live = [self.row]
+        self.router = SimpleNamespace(
+            model_group_alias={}, default_litellm_params={}, has_model_id=lambda model: False,
+            get_candidate_model_ids_for_route=lambda model: {self.destination["model_id"]},
+            get_model_list=lambda **kwargs: self.live,
+            config_deployments=lambda: self.static,
+        )
+
+    def test_only_the_unique_static_native_destination_is_eligible(self):
+        self.assertEqual(auth._static_raw_destination(self.router, self.model), self.destination)
+        for change in ({}, {"allow_original_text_to": True},
+                       {"allow_original_text_to": "https://other.example/v1"},
+                       {"allow_original_text_to": self.endpoint, "team_id": "synthetic-team"}):
+            with self.subTest(change=change):
+                self.row["model_info"] = {"id": self.destination["model_id"], **change}
+                self.assertIsNone(auth._static_raw_destination(self.router, self.model))
+        self.row["model_info"] = {"id": self.destination["model_id"], "allow_original_text_to": self.endpoint}
+        for key, value in (("silent_model", "synthetic-external"), ("litellm_credential_name", "synthetic"),
+                           ("base_url", "https://other.example/v1"), ("ssl_verify", False),
+                           ("custom_llm_provider", "azure"), ("model", "openai/chat_completions/synthetic")):
+            with self.subTest(key=key), patch.dict(self.row["litellm_params"], {key: value}):
+                self.assertIsNone(auth._static_raw_destination(self.router, self.model))
+        self.router.default_litellm_params["api_base"] = "https://other.example/v1"
+        self.assertIsNone(auth._static_raw_destination(self.router, self.model))
+        self.router.default_litellm_params.clear()
+        self.live.append(copy.deepcopy(self.row))
+        self.assertIsNone(auth._static_raw_destination(self.router, self.model))
+        self.live.pop()
+        self.static.append(copy.deepcopy(self.row) | {"model_name": "synthetic-external"})
+        self.assertIsNone(auth._static_raw_destination(self.router, self.model))
+        self.static.clear()
+        self.assertIsNone(auth._static_raw_destination(self.router, self.model))
+        self.static.append(self.row)
+        self.router.model_group_alias[self.model] = "synthetic-external"
+        self.assertIsNone(auth._static_raw_destination(self.router, self.model))
+
+    def test_https_destination_must_be_literal_and_unambiguous(self):
+        self.assertTrue(auth._static_https_base(self.endpoint))
+        for value in (
+            "http://internal.example/v1", "os.environ/DESTINATION", "https://user@internal.example/v1",
+            "https://internal.example/v1?", "https://internal.example/v1#",
+            "https://internal.example/v1/../other", "https://internal.example/v1/%2E",
+            "https://internal.example:0/v1", "https://internal.example:65536/v1",
+            "https://internal.example/v1\\other", "https:///v1", "https://internal.example: /v1",
+        ):
+            with self.subTest(value=value):
+                self.assertFalse(auth._static_https_base(value))
+
+    def test_live_profile_requires_both_config_owned_native_model_gates(self):
+        general = {"store_model_in_db": False, "supported_db_objects": ["model_cost_map"]}
+        settings = SimpleNamespace(config_value=general.get, owned_by_config=general.__contains__)
+        server = SimpleNamespace(
+            llm_router=self.router, proxy_config=SimpleNamespace(settings=settings),
+            store_model_in_db=False, general_settings=general, user_model=None, user_api_base=None,
+            should_load_db_object=lambda kind: kind in general.get("supported_db_objects", ["models"]),
+        )
+        lite = ModuleType("litellm")
+        lite.model_alias_map = {}
+        lite.model_fallbacks = None
+        proxy = ModuleType("litellm.proxy")
+        proxy.proxy_server = server
+        with patch.dict(sys.modules, {"litellm": lite, "litellm.proxy": proxy}):
+            self.assertEqual(auth.gateway_auth.anonymizer_raw_destination(self.model), self.destination)
+            with patch.object(server, "store_model_in_db", True):
+                self.assertIsNone(auth.gateway_auth.anonymizer_raw_destination(self.model))
+            with patch.object(lite, "model_fallbacks", ["synthetic-external"]):
+                self.assertIsNone(auth.gateway_auth.anonymizer_raw_destination(self.model))
+            with patch.dict(general, {"supported_db_objects": ["model_cost_map", "models"]}):
+                self.assertIsNone(auth.gateway_auth.anonymizer_raw_destination(self.model))
+            del general["supported_db_objects"]
+            self.assertIsNone(auth.gateway_auth.anonymizer_raw_destination(self.model))
+
+    def test_only_verified_personal_request_gets_native_no_fallback_flag(self):
+        request = SimpleNamespace(method="POST")
+        principal = SimpleNamespace(team_id=None, metadata={})
+        context = {"category": "personal", "model": self.model}
+        with patch.object(auth, "anonymizer_raw_destination", return_value=self.destination):
+            for route in ("/chat/completions", "/v1/responses"):
+                body = {"model": self.model}
+                self.assertEqual(auth._admit_raw_destination(request, body, principal, route, context), self.destination)
+                self.assertIs(body["disable_fallbacks"], True)
+            for key, value in (("api_base", "https://other.example/v1"), ("router_settings_override", {}),
+                               ("fallbacks", []), ("disable_fallbacks", False), ("silent_model", None),
+                               ("model_info", {"id": "synthetic-deployment"}), ("allow_original_text_to", self.endpoint)):
+                for slot in (None, "metadata", "litellm_metadata"):
+                    with self.subTest(key=key, slot=slot):
+                        body = {"model": self.model, **({slot: {key: value}} if slot else {key: value})}
+                        with self.assertRaises(auth.HTTPException) as denied:
+                            auth._admit_raw_destination(request, body, principal, "/v1/responses", context)
+                        self.assertEqual(denied.exception.status_code, 403)
+            with self.assertRaises(auth.HTTPException):
+                auth._admit_raw_destination(request, {"model": self.model, "extra_body": {"model": "foreign"}},
+                                            principal, "/v1/responses", context)
+            for route, category, metadata in (("/v1/embeddings", "personal", {}),
+                                              ("/v1/responses", "service", {}),
+                                              ("/v1/responses", "personal", {"disable_fallbacks": False})):
+                with self.subTest(route=route, category=category, metadata=metadata):
+                    body = {"model": self.model}
+                    principal.metadata = metadata
+                    self.assertIsNone(auth._admit_raw_destination(
+                        request, body, principal, route, context | {"category": category}))
+                    self.assertEqual(body, {"model": self.model})
+
+
 class SignedExecutorTests(unittest.TestCase):
     def test_plain_office_wrap_is_only_a_boolean_cell_style(self):
         command = {"command": "set", "path": "/Sheet1/B2",

@@ -39,8 +39,10 @@ from functools import lru_cache
 from importlib.metadata import version
 import json
 import os
+import re
 import secrets
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
 
@@ -56,6 +58,20 @@ PROVENANCE_FIELD = "owui_budget_provenance"
 CHECKPOINT_INPUT = "owui_anonymizer_checkpoints"
 _PERSONAL_DENIAL_MARKER = object()
 _ANONYMIZER_MARKER = object()
+_RAW_TEXT_ROUTES = {
+    "/chat/completions", "/v1/chat/completions", "/responses", "/v1/responses", "/openai/v1/responses",
+}
+_RAW_DESTINATION_OVERRIDES = {
+    "api_base", "base_url", "api_version", "client", "custom_llm_provider",
+    "extra_headers", "headers", "extra_query", "query_params",
+    "litellm_credential_name", "workload_identity_config", "silent_model", "use_chat_completions_api",
+    "fallbacks", "default_fallbacks", "context_window_fallbacks", "content_policy_fallbacks",
+    "model_list", "prompt_id",
+}
+_RAW_REQUEST_OVERRIDES = _RAW_DESTINATION_OVERRIDES | {
+    "allow_original_text_to", "raw_destination", "api_key", "model_info", "litellm_params",
+    "user_config", "router_settings_override", "specific_deployment", "disable_fallbacks", "ssl_verify",
+}
 
 
 def verified_anonymizer_context(auth) -> dict | None:
@@ -93,7 +109,8 @@ def anonymizer_opaque_bindings(value: dict) -> list:
 def anonymizer_receipt_signer(auth, *, inventory: list, protocol_calls: dict | None = None,
                               request_sha256: str | None = None, native_api: str | None = None,
                               checkpoint_sha256: str | None = None, opaque_protocol: list | None = None,
-                              response_terminal: dict | None = None) -> dict | None:
+                              response_terminal: dict | None = None,
+                              text_mode: str | None = None) -> dict | None:
     """Sign model evidence only from this callback's verified native principal.
 
     File/executor evidence is issued by the portal's actual native executor, not
@@ -145,6 +162,10 @@ def anonymizer_receipt_signer(auth, *, inventory: list, protocol_calls: dict | N
         value["opaque_protocol"] = opaque_protocol
     if response_terminal is not None:
         value["response_terminal"] = response_terminal
+    if text_mode is not None:
+        _require(text_mode == "original" and bool(scope.get("raw_destination")), 403,
+                 "Original text receipt requires its verified native destination")
+        value["text_mode"] = text_mode
     secret = os.environ.get("OWUI_BUDGET_GATEWAY_SECRET", "")
     _require(bool(secret), 503, "Anonymizer receipt signing secret unavailable")
     if "checkpoint_inputs" in value:
@@ -312,6 +333,98 @@ def _metadata_maps(data: dict) -> list[dict]:
         if isinstance(value, dict):
             maps.append(value)
     return maps
+
+
+def _static_https_base(value: object) -> bool:
+    if not isinstance(value, str) or not value.startswith("https://") or not value.isascii():
+        return False
+    if any(not char.isprintable() or char.isspace() or char in "\\?#%" for char in value):
+        return False
+    try:
+        url = urlsplit(value)
+        return (bool(url.hostname) and url.username is None and url.port != 0
+                and not url.netloc.endswith(":")
+                and re.fullmatch(r"(?:/[a-zA-Z0-9._~-]+)*/?", url.path) is not None
+                and not {".", ".."}.intersection(url.path.split("/")))
+    except ValueError:
+        return False
+
+
+def _static_raw_destination(router: Router, model: str) -> dict | None:
+    if any(char in model for char in ("*", ",")) or model in router.model_group_alias:
+        return None
+    rows = router.get_model_list(model_name=model, team_id=None) or ()
+    if len(rows) != 1:
+        return None
+    row = rows[0]
+    info, params = row["model_info"], row["litellm_params"]
+    model_id = info.get("id")
+    endpoint = info.get("allow_original_text_to")
+    provider_model = params.get("model")
+    if (row["model_name"] != model or info.get("team_id") is not None
+            or not isinstance(model_id, str) or not model_id
+            or not _static_https_base(endpoint) or endpoint != params.get("api_base")
+            or not isinstance(provider_model, str)
+            or re.fullmatch(r"openai/[a-zA-Z0-9][a-zA-Z0-9._:-]*", provider_model) is None):
+        return None
+    # Alias, wildcard and routing-group lookups may materialize rows under
+    # the requested name. Require the same unique row from the config owner.
+    static = [item for item in router.config_deployments() if item["model_info"].get("id") == model_id]
+    if (static != [row] or router.has_model_id(model)
+            or router.get_candidate_model_ids_for_route(model) != {model_id}
+            or any(params.get(name) is not None for name in _RAW_DESTINATION_OVERRIDES - {"api_base"})
+            or any(router.default_litellm_params.get(name) is not None for name in _RAW_DESTINATION_OVERRIDES)
+            or any(values.get("ssl_verify") not in (None, True) for values in (params, router.default_litellm_params))):
+        return None
+    return {"model_id": model_id, "api_base": endpoint, "provider_model": provider_model}
+
+
+def anonymizer_raw_destination(model: str) -> dict | None:
+    """Read the live native destination for admission and the selected-attempt check."""
+    import litellm
+    from litellm.proxy import proxy_server
+
+    # DB reconciliation can replace a deployment before the Router's deployment
+    # hook, and the native shadow call happens before that hook. Pin both model
+    # mutation surfaces to the config file for original text.
+    settings = proxy_server.proxy_config.settings
+    if (proxy_server.llm_router is None or proxy_server.store_model_in_db is not False
+            or settings.config_value("store_model_in_db") is not False
+            or not settings.owned_by_config("supported_db_objects")
+            or proxy_server.should_load_db_object("models")
+            or proxy_server.general_settings.get("completion_model")
+            or proxy_server.user_model or proxy_server.user_api_base or litellm.model_fallbacks is not None
+            or model in litellm.model_alias_map):
+        return None
+    destination = _static_raw_destination(proxy_server.llm_router, model)
+    if destination is not None and destination["provider_model"] in litellm.model_alias_map:
+        return None
+    return destination
+
+
+def _admit_raw_destination(request: Request, data: dict, auth: UserAPIKeyAuth,
+                           route: str, context: dict) -> dict | None:
+    model = context["model"]
+    if (context["category"] != "personal" or context.get("protected_content")
+            or request.method != "POST" or route not in _RAW_TEXT_ROUTES
+            or data.get("model") != model or not isinstance(model, str)
+            or getattr(auth, "team_id", None) is not None
+            or any(model in (getattr(auth, slot, None) or {}) for slot in ("aliases", "team_model_aliases"))
+            or getattr(auth, "router_settings", None)):
+        return None
+    destination = anonymizer_raw_destination(model)
+    if destination is None:
+        return None
+    extra = data.get("extra_body")
+    _require(not any(_RAW_REQUEST_OVERRIDES.intersection(value) for value in (data, *_metadata_maps(data)))
+             and not (isinstance(extra, dict) and "model" in extra),
+             403, "Original text route forbids client routing and destination overrides")
+    # Native key controls can replace this flag after custom-auth validation.
+    key_metadata = getattr(auth, "metadata", None)
+    if isinstance(key_metadata, dict) and key_metadata.get("disable_fallbacks") is False:
+        return None
+    data["disable_fallbacks"] = True
+    return destination
 
 
 def _require_declared_buffered_profile(request: Request, data: dict, identity: UserAPIKeyAuth,
@@ -681,6 +794,11 @@ async def gateway_auth(request: Request, api_key: str) -> UserAPIKeyAuth:
             bulk = getattr(request.state, "_corp_anonymizer_checkpoints", None)
             if bulk is not None:
                 context["checkpoints"] = bulk
+            if proxy_server.llm_router is not None and not worker_call:
+                destination = _admit_raw_destination(request, request_data, auth, route, context)
+                if destination is not None:
+                    context["raw_destination"] = destination
+                    _safe_set_request_parsed_body(request=request, parsed_body=request_data)
             object.__setattr__(auth, "_corp_anonymizer_verified", (_ANONYMIZER_MARKER, context))
     return auth
 
@@ -688,6 +806,7 @@ async def gateway_auth(request: Request, api_key: str) -> UserAPIKeyAuth:
 # The actual configured callable is the public seam. Dynamic module loaders can
 # create multiple module instances; private marker identity stays with this one.
 gateway_auth.anonymizer_context = verified_anonymizer_context
+gateway_auth.anonymizer_raw_destination = anonymizer_raw_destination
 gateway_auth.anonymizer_tool_digest = anonymizer_tool_digest
 gateway_auth.anonymizer_arguments_digest = anonymizer_arguments_digest
 gateway_auth.anonymizer_opaque_bindings = anonymizer_opaque_bindings

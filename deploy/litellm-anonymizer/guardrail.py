@@ -8,6 +8,7 @@ import copy
 import hashlib
 from itertools import chain
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -16,7 +17,7 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 from fastapi.encoders import jsonable_encoder
-from litellm._logging import verbose_proxy_logger
+from litellm._logging import verbose_logger, verbose_proxy_logger, verbose_router_logger
 from litellm.integrations.custom_guardrail import CustomGuardrail
 from litellm.llms.openai.chat.guardrail_translation.handler import OpenAIChatCompletionsHandler
 from litellm.llms.openai.responses.guardrail_translation.handler import OpenAIResponsesHandler
@@ -107,10 +108,14 @@ class _RequestState:
         self.projected_protocol = False
         self.native_results = ()
         self.native_preloads = {}
+        self.raw_destination = None
+        self.raw_http = None
+        self.raw_client = None
+        self.raw_sent = False
 
     @property
     def checkpoint_producer(self):
-        if self.saved_receipt and self.scope.get("category") == "personal" and self.scope.get("saved_checkpoint") is True:
+        if self.raw_destination is None and self.saved_receipt and self.scope.get("category") == "personal" and self.scope.get("saved_checkpoint") is True:
             return {"call_id": self.scope["call_id"], "model": self.scope["model"],
                     "chat_id": self.scope["chat_id"], "message_id": self.scope["message_id"]}
         return None
@@ -134,6 +139,8 @@ class _RequestState:
         return marker
 
     def restore(self, text, *, json_fragment=False, json_value=False, fallback_person_case=False):
+        if self.raw_destination is not None:
+            return text
         restored = self.session.restore(text, json_fragment=json_fragment, json_value=json_value,
                                         fallback_person_case=fallback_person_case)
         self.remember_markers(text)
@@ -321,6 +328,14 @@ def _release(request_data):
         delattr(owner, "_corp_anonymizer_request")
 
 
+async def _release_after_response(request_data):
+    owner = request_data.get("litellm_logging_obj")
+    state = getattr(owner, "_corp_anonymizer_request", None)
+    _release(request_data)
+    if isinstance(state, _RequestState) and state.raw_http is not None:
+        await state.raw_http.aclose()
+
+
 class CorporateAnonymizer(CustomGuardrail):
     use_native_lifecycle_hooks = True
 
@@ -413,6 +428,16 @@ class CorporateAnonymizer(CustomGuardrail):
             raise
         try:
             replay = self._saved_call_slots(data, state)
+            destination = scope.get("raw_destination")
+            if destination and not replay and self._original_text_input(data, state, call_type):
+                self._require_original_logging()
+                checker = getattr(configured_auth, "anonymizer_raw_destination", None)
+                if not callable(checker) or checker(scope["model"]) != destination:
+                    raise ContextUnavailable("Original text destination changed before routing")
+                if state.api == "responses":
+                    data["store"] = False
+                state.raw_destination = destination
+                return data
         except BaseException:
             _release(data)
             raise
@@ -449,6 +474,119 @@ class CorporateAnonymizer(CustomGuardrail):
         except BaseException:
             _release(data)
             raise
+
+    @staticmethod
+    def _original_text_input(data, state, call_type):
+        if call_type not in ("acompletion", "aresponses"):
+            return False
+        if any(state.scope.get(key) for key in ("protected_content", "operations", "trusted_inputs",
+                                                "public_skill", "native_preloads", "office_instruction")):
+            return False
+        if any(data.get(key) for key in ("tools", "functions", "function_call", "extra_body", "include",
+                                         "file_ids", "files", "attachments", "audio", "modalities",
+                                         "extra_headers", "extra_query", "additional_headers")):
+            return False
+        if call_type == "aresponses":
+            if data.get("store") not in (None, False) or not isinstance(data.get("instructions"), (str, type(None))):
+                return False
+            messages = data.get("input")
+            if isinstance(messages, str):
+                return True
+        else:
+            messages = data.get("messages")
+        if not isinstance(messages, list) or not messages or CorporateAnonymizer._opaque_bindings(data, state):
+            return False
+        for message in messages:
+            if (not isinstance(message, dict) or message.get("role") not in {"system", "developer", "user", "assistant"}
+                    or message.get("type", "message") != "message"
+                    or any(message.get(key) for key in ("tool_calls", "function_call", "tool_call_id"))):
+                return False
+            content = message.get("content")
+            if isinstance(content, str):
+                continue
+            if not isinstance(content, list) or not all(
+                isinstance(part, dict) and part.get("type") in {"text", "input_text", "output_text"}
+                and isinstance(part.get("text"), str) for part in content
+            ):
+                return False
+        return True
+
+    @staticmethod
+    def _require_original_logging():
+        import litellm
+
+        if (litellm.turn_off_message_logging is not True or litellm.set_verbose
+                or any(logger.isEnabledFor(logging.DEBUG)
+                       for logger in (verbose_logger, verbose_proxy_logger, verbose_router_logger))):
+            raise ContextUnavailable("Original text requires native message log redaction")
+
+    @staticmethod
+    def _log_dispatch(state, mode, deployment_id):
+        if isinstance(deployment_id, str) and state.scope.get("call_id"):
+            verbose_proxy_logger.info("anonymizer_dispatch call_id=%r text_mode=%s deployment_id=%r",
+                                      state.scope["call_id"], mode, deployment_id)
+
+    async def async_pre_call_deployment_hook(self, kwargs, call_type):
+        from litellm.router_utils.fallback_event_handlers import fallbacks_disabled_for_request
+
+        owner = kwargs.get("litellm_logging_obj")
+        state = getattr(owner, "_corp_anonymizer_request", None)
+        model_info = kwargs.get("model_info")
+        deployment_id = model_info.get("id") if isinstance(model_info, dict) else None
+        if not isinstance(state, _RequestState) or state.raw_destination is None:
+            if isinstance(state, _RequestState):
+                self._log_dispatch(state, "protected", deployment_id)
+            return await super().async_pre_call_deployment_hook(kwargs, call_type)
+
+        destination = state.raw_destination
+        checker = state.auth_owner.anonymizer_raw_destination
+        if (checker(state.scope["model"]) != destination
+                or deployment_id != destination["model_id"] or kwargs.get("api_base") != destination["api_base"]
+                or kwargs.get("model") != destination["provider_model"]
+                or kwargs.get("custom_llm_provider") not in (None, "openai")
+                or kwargs.get("litellm_credential_name")
+                or state.api == "responses" and kwargs.get("store") is not False
+                or not fallbacks_disabled_for_request(kwargs)
+                or not self._original_text_input(kwargs, state, call_type)):
+            raise ContextUnavailable("Original text destination or native request changed before dispatch")
+        self._require_original_logging()
+        if state.raw_http is None:
+            self._bind_original_transport(kwargs, state)
+        kwargs["client"] = state.raw_client
+        kwargs["max_retries"] = 0
+        kwargs["caching"] = False
+        return kwargs
+
+    def _bind_original_transport(self, kwargs, state):
+        from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler, get_ssl_configuration
+
+        destination = state.raw_destination
+        base = destination["api_base"]
+        path = "/responses" if state.api == "responses" else "/chat/completions"
+        expected = httpx.URL(base.rstrip("/") + path)
+
+        async def verify_request(request):
+            if request.method != "POST" or request.url != expected or request.headers.get("host") != expected.netloc.decode():
+                raise ContextUnavailable("Original text request is outside its approved HTTPS destination")
+            if not state.raw_sent:
+                state.raw_sent = True
+                self._log_dispatch(state, "original", destination["model_id"])
+
+        transport = httpx.AsyncHTTPTransport(verify=get_ssl_configuration(True), trust_env=False)
+        event_hooks = {"request": [verify_request]}
+        if state.api == "responses":
+            state.raw_client = AsyncHTTPHandler(transport=transport, event_hooks=event_hooks, follow_redirects=False)
+            state.raw_http = state.raw_client.client
+        else:
+            from litellm.llms.openai.common_utils import get_openai_credentials
+            from openai import AsyncOpenAI
+
+            credentials = get_openai_credentials(api_base=base, api_key=kwargs.get("api_key"),
+                                                 organization=kwargs.get("organization"))
+            state.raw_http = httpx.AsyncClient(transport=transport, trust_env=False,
+                                              event_hooks=event_hooks, follow_redirects=False)
+            state.raw_client = AsyncOpenAI(api_key=credentials.api_key, organization=credentials.organization,
+                                           base_url=base, http_client=state.raw_http, max_retries=0)
 
     @staticmethod
     def _native_preload_pairs(data, state):
@@ -584,6 +722,18 @@ class CorporateAnonymizer(CustomGuardrail):
             state.input_sha256 = hashlib.sha256(serialized.encode()).hexdigest()
 
     def _record_opaque(self, response, state):
+        if state.raw_destination is not None:
+            envelope = _get(response, "response") or response
+            items = list(_get(envelope, "output") or [])
+            items.append(_get(response, "item"))
+            choices = _get(response, "choices") or []
+            kind = str(_get(response, "type", ""))
+            if (self._opaque_bindings(response, state) or kind.startswith("response.function_call")
+                    or any(item is not None and _get(item, "type") not in {"message", "reasoning"} for item in items)
+                    or any(_get(choice, "finish_reason") == "tool_calls"
+                           or any(_get(part, key) for part in (_get(choice, "message"), _get(choice, "delta"))
+                                  for key in ("tool_calls", "function_call")) for choice in choices)):
+                raise ContextUnavailable("Original text response contains unadmitted provider state or tool calls")
         if state.checkpoint_producer is not None:
             bindings = self._opaque_bindings(response, state)
             if bindings:
@@ -711,7 +861,7 @@ class CorporateAnonymizer(CustomGuardrail):
             self._record_rejected_response_usage(data, _get(native_response, "usage"), native_response=native_response)
             raise
         finally:
-            _release(data)
+            await _release_after_response(data)
 
     async def async_post_call_response_headers_hook(self, data, user_api_key_dict, response, **kwargs):
         # LiteLLM rewrites Responses IDs after guardrails. This final native
@@ -726,7 +876,7 @@ class CorporateAnonymizer(CustomGuardrail):
         return {}
 
     async def async_post_call_failure_hook(self, request_data, original_exception, user_api_key_dict, traceback_str=None):
-        _release(request_data)
+        await _release_after_response(request_data)
 
     @staticmethod
     def _record_rejected_response_usage(data, usage, *, native_response=None):
@@ -837,7 +987,12 @@ class CorporateAnonymizer(CustomGuardrail):
         if (fields is not None and not isinstance(fields, dict)) or (
                 isinstance(fields, dict) and {"corporate_anonymizer_receipt", "corporate_anonymizer_checkpoint"}.intersection(fields)):
             raise ContextUnavailable("Недоверенный источник квитанции обезличивания.")
-        inventory = sorted(state.active_inventory) if state.checkpoint_producer is not None else state.session.inventory()
+        if state.raw_destination is not None:
+            if not state.raw_sent:
+                raise ContextUnavailable("Original text dispatch did not pass the approved HTTPS transport")
+            inventory = []
+        else:
+            inventory = sorted(state.active_inventory) if state.checkpoint_producer is not None else state.session.inventory()
         snapshot = (tuple(inventory), tuple(sorted((key, json.dumps(item, sort_keys=True))
                     for key, item in state.protocol_calls.items())), state.session.revision)
         if snapshot == state.receipt_snapshot and response_terminal is None:
@@ -848,6 +1003,8 @@ class CorporateAnonymizer(CustomGuardrail):
         checkpoint = state.session.checkpoint(state.checkpoint_producer, inventory=inventory,
             sources=state.replay_sources, url_keys=state.saved_url_keys) if state.checkpoint_producer is not None else None
         options = {"checkpoint_sha256": hashlib.sha256(checkpoint.encode("ascii")).hexdigest()} if checkpoint is not None else {}
+        if state.raw_destination is not None:
+            options["text_mode"] = "original"
         if response_terminal is not None:
             options["response_terminal"] = response_terminal
         if checkpoint is not None:
@@ -1453,6 +1610,8 @@ class CorporateAnonymizer(CustomGuardrail):
 
     @staticmethod
     def _restore_text(text, state, *, fallback_person_case=False):
+        if getattr(state, "raw_destination", None) is not None:
+            return text
         parts, encoded = _json_text_parts(text)
         def restored(value):
             if isinstance(value, str):
@@ -1889,7 +2048,7 @@ class CorporateAnonymizer(CustomGuardrail):
         # explicit replacement, which takes precedence over their texts rewrite.
         # Keep every untouched view by identity; copy only the fields we modify.
         result = dict(inputs)
-        if state.scope.get("service_operation") == "document_ocr":
+        if state.scope.get("service_operation") == "document_ocr" or state.raw_destination is not None:
             return result
         argument_names = {}
         for message in inputs.get("structured_messages", []):
@@ -2166,6 +2325,8 @@ class CorporateAnonymizer(CustomGuardrail):
         kind = None
 
         def delta(key, text, *, json_fragment=False, final=False):
+            if state.raw_destination is not None:
+                return text
             if key not in channels and len(channels) >= 256:
                 raise ContextUnavailable("Превышен лимит каналов ответа; поток остановлен.")
             pending = channels.setdefault(key, _PendingToken(state, json_fragment=json_fragment))
@@ -2367,7 +2528,7 @@ class CorporateAnonymizer(CustomGuardrail):
                 self._record_rejected_response_usage(request_data, native_usage)
             raise
         finally:
-            _release(request_data)
+            await _release_after_response(request_data)
 
     async def _restore_item(self, item, state):
         if _get(item, "type") == "function_call":

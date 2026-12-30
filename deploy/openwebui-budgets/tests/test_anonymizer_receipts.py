@@ -62,6 +62,19 @@ class ReceiptCodecTests(unittest.TestCase):
         with self.assertRaises(protocol.ProtocolError):
             protocol.sign_anonymizer_receipt(SECRET, {**payload, "inventory": ["forged marker"]})
 
+    def test_original_receipt_cannot_claim_protected_checkpoint_or_merge_with_protected_receipt(self):
+        raw = {**receipt_payload(), "text_mode": "original"}
+        signed = protocol.sign_anonymizer_receipt(SECRET, raw)
+        self.assertEqual(protocol.verify_anonymizer_receipt(SECRET, signed, actor_id=USER, root_chat_id=CHAT), signed)
+        self.assertEqual(protocol.merge_anonymizer_receipts(SECRET, signed, signed), signed)
+        for fields in ({"checkpoint_sha256": "a" * 64}, {"inventory": [MARKER]}, {"text_mode": "protected"}):
+            with self.subTest(fields=fields), self.assertRaises(protocol.ProtocolError):
+                protocol.sign_anonymizer_receipt(SECRET, {**raw, **fields})
+        for value in (receipt_payload(), {**signed, "text_mode": None}):
+            with self.assertRaises(protocol.ProtocolError):
+                other = protocol.sign_anonymizer_receipt(SECRET, value) if "signature" not in value else value
+                protocol.merge_anonymizer_receipts(SECRET, signed, other)
+
     def checkpoint_packet(self):
         session = grammar_owner().Session(b"synthetic-mapping-secret-at-least-32-bytes", USER, CHAT)
         marker = session.token('ООО "Ромашка"', "ORG")
@@ -843,6 +856,34 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
             await issuer.persist_native_anonymizer_receipt(self.request, self.metadata, signed)
         self.assertEqual(self.normalized, {})
         self.assertNotIn(issuer.RECEIPT_META_KEY, self.chat.chat["history"]["messages"][ANSWER]["meta"])
+
+    async def test_original_terminal_is_saved_without_a_protected_checkpoint(self):
+        producer = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]
+        producer["saved_checkpoint_required"] = True
+        terminal = {"native_api": "acompletion", "id": "chatcmpl-raw", "index": 0, "finish_reason": "stop"}
+        payload = {**producer["receipt"], "response_terminal": terminal}
+        event = {"id": terminal["id"], "choices": [{"index": 0, "finish_reason": "stop",
+                 "message": {"role": "assistant", "content": "Петров отвечает за приёмку."}}]}
+        protected = protocol.sign_anonymizer_receipt(SECRET, payload)
+        with self.assertRaisesRegex(ValueError, "anonymizer_checkpoint_required"):
+            await issuer.persist_native_anonymizer_receipt(self.request, self.metadata, protected,
+                response_event=event, streaming=False)
+        raw = protocol.sign_anonymizer_receipt(SECRET, {**payload, "text_mode": "original"})
+        with self.assertRaisesRegex(ValueError, "anonymizer_response_terminal_binding"):
+            await issuer.persist_native_anonymizer_receipt(self.request, self.metadata, raw,
+                response_event={**event, "id": "another"}, streaming=False)
+        event["provider_specific_fields"] = {"corporate_anonymizer_receipt": raw}
+        self.assertEqual(await issuer.accept_native_anonymizer_receipt(
+            event, self.metadata, self.request, required=True, streaming=False), event)
+        self.assertTrue(producer["terminal_accepted"])
+        self.assertEqual(event["choices"][0]["message"]["content"], "Петров отвечает за приёмку.")
+        meta = self.normalized[(CHAT, ANSWER)]["meta"]
+        self.assertEqual(meta[issuer.RECEIPT_META_KEY], [raw])
+        self.assertNotIn(issuer.CHECKPOINT_META_KEY, meta)
+        prepared = {"messages": [event["choices"][0]["message"]]}
+        history = await issuer.native_history_context(prepared, self.request, self.user, CHAT, SECRET)
+        self.assertEqual(history["inventory"], set())
+        self.assertNotIn(protocol.ANONYMIZER_CHECKPOINT_INPUT, prepared["litellm_metadata"])
 
     async def test_checkpoint_and_receipt_share_native_transaction_and_fresh_acl_source(self):
         source = grammar_owner().Session(b"synthetic-mapping-secret-at-least-32-bytes", USER, CHAT)

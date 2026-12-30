@@ -205,7 +205,8 @@ async def persist_native_anonymizer_receipt(request, metadata, receipt, checkpoi
     require(verified["producer"] == own["producer"] and verified["context_id"] == own["context_id"],
             "anonymizer_receipt_producer")
     incoming = verified
-    if response_event is not None and context.get("saved_checkpoint_required") is True:
+    if (response_event is not None and context.get("saved_checkpoint_required") is True
+            and verified.get("text_mode") != "original"):
         # The verified request owner imposes this obligation. An incoming
         # receipt cannot remove it by omitting BOTH packet and signed digest.
         require(checkpoint is not None and "checkpoint_sha256" in verified,
@@ -607,6 +608,11 @@ def _active_history_messages(body, metadata, chat, messages, root_chat_id):
     return chain
 
 
+def _has_native_file_context(body, metadata):
+    return any(isinstance(source, dict) and any(source.get(key) for key in ("files", "folder_knowledge", "sources"))
+               for source in (body, metadata))
+
+
 async def native_history_context(body, request, user, root_chat_id, secret, *, checkpoints_enabled=True, model=None,
                                  metadata=None):
     """Recover signed source/inventory evidence from native ACL-owned history."""
@@ -628,6 +634,9 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
     if producer.get("root_message_id") and (producer.get("receipt", {}).get("producer") or {}).get("chat_id") != root_chat_id:
         metadata = {"chat_id": root_chat_id, "message_id": producer["root_message_id"]}
     active_messages = _active_history_messages(body, metadata, chat, messages, root_chat_id)
+    protected_content = _has_native_file_context(body, metadata) or any(
+        _has_native_file_context(message, message.get("meta")) for message in active_messages
+        if isinstance(message, dict))
     prepared = {}
     call_ids = []
     results = [(message.get("tool_call_id"), message.get("content"))
@@ -650,6 +659,8 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
             except (KeyError, TypeError, ValueError):
                 continue
     result = {"inventory": set(), "url_hashes": set(), "protocol_calls": {}, "trusted_inputs": {}, "continuity": "new"}
+    if protected_content:
+        result["protected_content"] = True
     checkpoints = []
     replay_packets = {}
     required_opaque = set(anonymizer_opaque_bindings(body)) if checkpoints_enabled else set()
@@ -1954,6 +1965,7 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
         **({"trusted_inputs": trusted_inputs} if trusted_inputs else {}),
         **({"inventory": sorted(history["inventory"]), "protocol_calls": history["protocol_calls"],
              "continuity": history["continuity"],
+             **({"protected_content": True} if history.get("protected_content") else {}),
              **({"checkpoint_sha256": history["checkpoint_sha256"]} if "checkpoint_sha256" in history else {})} if history is not None else {}),
         "images": {"user_original_sha256": user_images,
                    "masked_office_sha256": sorted(getattr(request.state, "_corp_anonymizer_masked_office_images", set()))}})
