@@ -288,13 +288,15 @@ def require_docx_package(path: Path) -> None:
         raise OfficeCliFailure('native Word text response requires actual DOCX bytes') from error
 
 
-def synchronize_formtext_defaults(path: Path, officecli, field_paths: set[str] | None = None) -> None:
+def synchronize_formtext_defaults(path: Path, officecli, field_paths: set[str] | None = None, *,
+                                  expected_text: dict[str, str] | None = None) -> None:
     """Keep edited FORMTEXT values durable across Word's open/F9.
 
     OfficeCLI 1.0.152 writes only the result cache. Native query owns reading that
     cache; this compatibility step changes only the corresponding default attrs.
     With selected body paths, other fields retain their original defaults.
-    Complete final restoration also refuses header fields instead of guessing.
+    Complete synchronization refuses fields outside the body. When completing
+    ordinary edits, confirm their exact native text before changing defaults.
     """
     failure = 'FORMTEXT synchronization requires unambiguous native body field bindings'
     temporary = None
@@ -303,6 +305,8 @@ def synchronize_formtext_defaults(path: Path, officecli, field_paths: set[str] |
             document = minidom.parseString(package.read('word/document.xml'))
             wrappers = document.getElementsByTagNameNS(WORD_NS, 'ffData')
             if not wrappers:
+                if expected_text:
+                    raise ValueError('ordinary edit did not reach a body text field')
                 return
             body = document.getElementsByTagNameNS(WORD_NS, 'body')
             if len(body) != 1 or list(wrappers) != list(body[0].getElementsByTagNameNS(WORD_NS, 'ffData')):
@@ -321,9 +325,11 @@ def synchronize_formtext_defaults(path: Path, officecli, field_paths: set[str] |
                     or (field_paths is None and len(rows) != len(wrappers))):
                 raise ValueError('native field enumeration differs')
             changed = False
+            remaining = set(expected_text or {})
             # Native formfield ordinals enumerate the body before headers/footers.
             for index, (wrapper, row) in enumerate(zip(wrappers, rows), 1):
-                if field_paths is not None and f'/formfield[{index}]' not in field_paths:
+                field_path = f'/formfield[{index}]'
+                if field_paths is not None and field_path not in field_paths:
                     continue
                 elements = [child for child in wrapper.childNodes if child.nodeType == child.ELEMENT_NODE]
                 names = [child for child in elements if child.namespaceURI == WORD_NS and child.localName == 'name']
@@ -346,12 +352,16 @@ def synchronize_formtext_defaults(path: Path, officecli, field_paths: set[str] |
                 if old is not None and field_type == 'dropdown':
                     old = int(old)
                 metadata = row.get('format', {})
-                if (row.get('path') != f'/formfield[{index}]' or row.get('type') != 'formfield'
+                if (row.get('path') != field_path or row.get('type') != 'formfield'
                         or not isinstance(row.get('text'), str) or not isinstance(metadata, dict)
                         or metadata.get('type') != field_type
                         or metadata.get('name', '') != (names[0].getAttributeNS(WORD_NS, 'val') if names else '')
                         or metadata.get('default') != old):
                     raise ValueError('native field identity differs')
+                if field_path in remaining:
+                    if field_type != 'text' or row['text'] != expected_text[field_path]:
+                        raise ValueError('ordinary edit did not produce the requested text')
+                    remaining.remove(field_path)
                 if field_type != 'text' or old == row['text']:
                     continue
                 if defaults:
@@ -365,6 +375,8 @@ def synchronize_formtext_defaults(path: Path, officecli, field_paths: set[str] |
                     types[0].insertBefore(default, following)
                     default.setAttributeNS(WORD_NS, types[0].prefix + ':val', row['text'])
                 changed = True
+            if remaining:
+                raise ValueError('ordinary edit did not reach a selected body field')
             if not changed:
                 return
             with NamedTemporaryFile(dir=path.parent, prefix='formtext-final-', suffix='.docx', delete=False) as output:

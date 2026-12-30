@@ -11,7 +11,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict, Field, SerializeAsAny, StrictStr, ValidationError, WrapValidator, computed_field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SerializeAsAny, StrictBool, StrictStr, ValidationError, WrapValidator, computed_field, field_validator, model_validator
 
 from .config import Settings, load_settings
 from .discovery import ObjectReadPayload, bounded_result, help_arguments, object_arguments
@@ -434,6 +434,10 @@ NativeWordBatchItem = SerializeAsAny[Annotated[
 
 
 class ApplyOfficeBatchRequest(NativeDocxReference):
+    complete_ordinary_docx: StrictBool = Field(default=False, description=
+        "Issue an ordinary DOCX from its exact file_id and current expected_source_sha256. Use native set commands "
+        "with inspected /formfield[N] paths and literal props.text. The server saves current legacy text field "
+        "values as defaults before validating and attaching a new copy. Do not combine with anonymizer_finalize.")
     anonymizer_finalize: bool = Field(default=False, description="Final local restoration after inspecting the masked layout. Pass file_id, its exact expected_source_sha256 and output_name, and omit commands: the authorized server enumerates this file's actual markers and restores them locally. Completed legacy FORMTEXT values also become their defaults; the existing explicit lock variant preserves original defaults. Never send the restored preview to an external model.")
     expected_source_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$",
         description="For every masked FORMTEXT draft batch and final restoration, pass the current file_id and its SHA256. Start with the inspected source_sha256. For each next batch use the preceding result_file_id and result_sha256.")
@@ -475,6 +479,12 @@ class ApplyOfficeBatchRequest(NativeDocxReference):
 
     @model_validator(mode="after")
     def require_commands_or_finalization_intent(self):
+        if self.complete_ordinary_docx:
+            if self.anonymizer_finalize or not self.file_id or not self.expected_source_sha256 or not self.commands:
+                raise ValueError("ordinary DOCX completion requires an explicit current file, its SHA256, and text field edits")
+            paths = [WordFormFieldTextCommand.model_validate(command).path for command in self.commands]
+            if len(paths) != len(set(paths)):
+                raise ValueError("ordinary DOCX completion requires one edit per selected text field")
         if self.commands is None and not (
                 "commands" not in self.model_fields_set and self.anonymizer_finalize
                 and self.file_id and self.expected_source_sha256):
@@ -764,6 +774,12 @@ class CreateResponse(BaseModel):
     def download_url(self) -> str:
         """Use the same native file route as authorized downloads."""
         return native_file_content_path(self.result_file_id)
+
+
+class ApplyDocxResponse(ApplyResponse):
+    ordinary_docx_ready: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None,
+        description="The ordinary DOCX edit was validated and attached after legacy text fields were synchronized.",
+        json_schema_extra={"readOnly": True})
 
 
 class CreateDocumentResponse(CreateResponse):
@@ -1201,7 +1217,7 @@ def create_app(
 
     @app.post(
         "/v1/officecli/documents/apply-batch",
-        response_model=ApplyResponse,
+        response_model=ApplyDocxResponse,
         operation_id="apply_office_batch",
         description=AUTHOR_WORKFLOW_TRIGGER + (
             "Complete a requested DOCX edit after inspection: apply official OfficeCLI batch items to "
@@ -1217,7 +1233,7 @@ def create_app(
         message_id: Annotated[
             str | None, Header(alias="X-OpenWebUI-Message-Id")
         ] = None,
-    ) -> ApplyResponse:
+    ) -> ApplyDocxResponse:
         bearer = authenticated_bearer(authorization)
         native_chat_id, native_message_id = _native_chat_message_ids(
             chat_id, message_id
@@ -1263,7 +1279,10 @@ def create_app(
                     batch_result = _officecli_json(batch_output, "batch")
                 if cached_draft:
                     require_cached_text_replacements(source_path, request.commands, result_path)
-                if request.anonymizer_finalize:
+                if request.complete_ordinary_docx:
+                    synchronize_formtext_defaults(result_path, officecli,
+                        expected_text={command["path"]: command["props"]["text"] for command in native_commands})
+                elif request.anonymizer_finalize:
                     if copy_only or request.commands[-1] != FORMTEXT_LOCK_COMMAND:
                         synchronize_formtext_defaults(result_path, officecli)
                 elif all(command.get("command") == "set"
@@ -1305,7 +1324,8 @@ def create_app(
                     pass
             raise _http_error(error) from error
 
-        return ApplyResponse(
+        return ApplyDocxResponse(
+            ordinary_docx_ready=True if request.complete_ordinary_docx else None,
             cached_text_only=cached_draft,
             source=f"officecli v{active_settings.expected_version}",
             source_file_id=source_file_id,

@@ -1353,6 +1353,22 @@ def _office_current_file_ids(body, mutations, selections=None):
             yield identifier, explicit, data, call_id, text_sha256
 
 
+def _office_verified_source(body, mutations, selections, history):
+    trusted = (history or {}).get("trusted_inputs", {})
+    for file_id, explicit, data, call_id, text_sha256 in _office_current_file_ids(body, mutations, selections):
+        if text_sha256 is None:
+            continue
+        proof = trusted.get(call_id, {})
+        expected = data.get("result_sha256") if explicit else data.get("source_sha256")
+        if (expected and proof.get("kind") == "office_response"
+                and proof.get("text_sha256") == text_sha256 and proof.get("file_id") == file_id
+                and proof.get("source_sha256") == expected):
+            return file_id, expected
+        if explicit:
+            break  # An unverified newer write cannot fall back to an older draft.
+    return None
+
+
 async def _office_permissions(body, metadata, request, user, root_chat_id, secret, advertised, *, history=None):
     """Use the current native operation/result ID and direct Files ownership."""
     from employee_budget_provenance import tool_schema_digest
@@ -1450,9 +1466,21 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
                          _tool=tool, **kwargs):
             format = creates.get(_operation, applies.get(_operation))
             source = None
+            complete_ordinary = _operation == "apply_office_batch" and kwargs.get("complete_ordinary_docx")
             if _operation in applies or _operation == "render_office_file":
                 file_id = kwargs.get("file_id")
-                if file_id:
+                if complete_ordinary:
+                    from anonymizer_context import MARKER_LIKE
+                    require(not MARKER_LIKE.search(json.dumps(kwargs.get("commands"), ensure_ascii=False)),
+                            "anonymizer_office_ordinary_literal")
+                    expected = kwargs.get("expected_source_sha256")
+                    ready_field = (_contract or {}).get("schema", {}).get("properties", {}).get("ordinary_docx_ready", {})
+                    require(ready_field.get("readOnly") is True, "anonymizer_office_ordinary_contract")
+                    require(_office_verified_source(body, mutations, selections, history) == (file_id, expected),
+                            "anonymizer_office_ordinary_source")
+                    _, actual, binding = await _office_file(file_id, user, root_chat_id, secret, require_classified=False)
+                    require(binding is None and actual == expected, "anonymizer_office_ordinary_source")
+                elif file_id:
                     try:
                         _, _, source = await _office_file(file_id, user, root_chat_id, secret)
                     except (ValueError, OSError):
@@ -1472,6 +1500,15 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
                             and kwargs.get("expected_source_sha256") == source["sha256"], "anonymizer_office_final_source")
             result = await _function(*args, **kwargs)
             data, headers = result if isinstance(result, tuple) and len(result) == 2 else (result, {})
+            if complete_ordinary and isinstance(data, dict) and data.keys() & {"ordinary_docx_ready", "result_file_id"}:
+                result_file = data.get("result_file")
+                result_id = data.get("result_file_id")
+                require(data.get("ordinary_docx_ready") is True
+                        and data.get("source_file_id") == kwargs["file_id"]
+                        and data.get("source_sha256") == kwargs["expected_source_sha256"]
+                        and result_id and result_id != data["source_file_id"] and data.get("result_sha256")
+                        and isinstance(result_file, dict) and result_file.get("id") == result_id,
+                        "anonymizer_office_ordinary_result")
             if _operation in inspects and isinstance(data, dict) and data.get("file_id"):
                 file_id = data["file_id"]
                 payload = kwargs.get("command_payload") or {}

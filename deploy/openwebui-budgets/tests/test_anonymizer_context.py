@@ -787,6 +787,60 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
                 await execute(file_id=CHAT, anonymizer_finalize=True, expected_source_sha256="a" * 64,
                     commands=[{"command": "set", "path": "/body", "props": {"find": "A", "replace": "A"}}])
 
+    async def test_ordinary_completion_requires_a_current_signed_unclassified_source(self):
+        name = "apply_office_batch"
+        spec = {"name": name, "parameters": {"type": "object"}}
+        params = {"file_id": CHAT, "expected_source_sha256": "a" * 64, "complete_ordinary_docx": True,
+                  "commands": [{"command": "set", "path": "/formfield[12]", "props": {"text": "7"}}]}
+        previous = issuer._native_tool_text({"result_file_id": CHAT, "result_sha256": "a" * 64})
+        result = {"type": "function_call_output", "call_id": "prior", "output": previous}
+        body = {"input": [{"type": "function_call", "call_id": "prior", "name": name}, result]}
+        proof = {"kind": "office_response", "file_id": CHAT, "source_sha256": "a" * 64,
+                 "text_sha256": hashlib.sha256(previous.encode()).hexdigest()}
+        history = {"trusted_inputs": {"prior": proof}}
+        ready = {"ordinary_docx_ready": True, "source_file_id": CHAT, "source_sha256": "a" * 64,
+                 "result_file_id": ANSWER, "result_sha256": "b" * 64, "result_file": {"id": ANSWER}}
+        apply = AsyncMock(return_value=(ready.copy(), {}))
+        async def native_apply(**kwargs):
+            return await apply(**kwargs)
+        metadata = {"tools": {name: {"tool_id": "server:officecli", "type": "external",
+                                     "callable": native_apply, "spec": spec}}}
+        request = SimpleNamespace(state=SimpleNamespace())
+        contract = {"schema_id": "officecli:" + name, "schema_sha256": "c" * 64,
+                    "schema": {"type": "object", "properties": {"ordinary_docx_ready": {"readOnly": True}}}}
+        file = AsyncMock(side_effect=[ValueError("unclassified"), (None, "a" * 64, {"stage": "masked"}),
+                                      (None, "a" * 64, None), (None, "b" * 64, None)])
+        with patch.dict(sys.modules, {"employee_budget_provenance": protocol}), \
+                patch.object(issuer, "_native_schema_roles", return_value={name: {"name": name}}), \
+                patch.object(issuer, "_office_response_contract", return_value=contract), \
+                patch.object(issuer, "_office_file", file), \
+                patch.object(issuer, "_record_native_execution", AsyncMock()) as record:
+            await issuer._office_permissions(body, metadata, request, SimpleNamespace(id=USER),
+                                             ROOT_CHAT, SECRET, {name: spec}, history=history)
+            execute = metadata["tools"][name]["callable"]
+            result["output"] = previous + " "
+            with self.assertRaisesRegex(ValueError, "anonymizer_office_ordinary_source"):
+                await execute(**params)
+            result["output"] = previous
+            body["input"].extend([
+                {"type": "function_call", "call_id": "newer", "name": name},
+                {"type": "function_call_output", "call_id": "newer", "output": issuer._native_tool_text(ready)},
+            ])
+            with self.assertRaisesRegex(ValueError, "anonymizer_office_ordinary_source"):
+                await execute(**params)
+            del body["input"][-2:]
+            with self.assertRaisesRegex(ValueError, "anonymizer_office_ordinary_source"):
+                await execute(**params)
+            masked = {**params["commands"][0], "props": {"text": "[[PER:B:AAAAAAAAAAAAA]]"}}
+            with self.assertRaisesRegex(ValueError, "anonymizer_office_ordinary_literal"):
+                await execute(**{**params, "commands": [masked]})
+            apply.assert_not_awaited()
+            data, _ = await execute(**params)
+            self.assertEqual(data, ready)
+            self.assertNotIn("anonymizer_stage", data)
+            self.assertEqual(record.await_args.kwargs["file_id"], ANSWER)
+            self.assertEqual(record.await_args.kwargs["source_sha256"], "b" * 64)
+
     async def test_cached_stage_comes_from_native_result_and_matching_source_not_caller_flags(self):
         spec = {"name": "apply_office_batch", "parameters": {"type": "object"}}
         data = {"result_file_id": ANSWER, "result_sha256": "b" * 64,

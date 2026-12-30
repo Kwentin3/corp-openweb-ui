@@ -289,12 +289,127 @@ def test_marker_free_docx_issues_new_file_without_batch_and_keeps_formtext_durab
     assert issued["result_file_id"] != issued["source_file_id"]
     assert issued["result_sha256"] == sha256(files.uploaded_bytes).hexdigest()
     assert (issued["result_sha256"] == issued["source_sha256"]) is (current == "Original role")
+    assert "ordinary_docx_ready" not in issued
     assert issued["source_bytes_preserved"] and files.source == original
     assert [operation for operation, _ in files.calls] == ["download", "download", "upload", "attach"]
     with ZipFile(BytesIO(files.uploaded_bytes)) as result, ZipFile(BytesIO(original)) as source:
         for part in ("word/styles.xml", "word/media/image1.png"):
             assert result.read(part) == source.read(part)
         assert f'w:default w:val="{current}"'.encode() in result.read("word/document.xml")
+
+
+@pytest.mark.parametrize("case", ["ready", "ordinary", "stale", "wrong_text", "attach_failed"])
+def test_ordinary_docx_completion_issues_only_the_validated_attached_copy(case):
+    from xml.dom import minidom
+    from officecli_openapi_proof.openwebui_client import OpenWebUiFailure
+
+    draft = BytesIO()
+    with ZipFile(BytesIO(formtext_package("5", default="5"))) as original, ZipFile(draft, "w") as package:
+        document = minidom.parseString(original.read("word/document.xml"))
+        term = document.getElementsByTagNameNS(W, "p")[0]
+        for role, signer in [("principal", "Signer A"), ("contractor", "Signer B")]:
+            paragraph = term.cloneNode(deep=True)
+            paragraph.getElementsByTagNameNS(W, "name")[0].setAttributeNS(W, "w:val", role)
+            paragraph.getElementsByTagNameNS(W, "default")[0].setAttributeNS(W, "w:val", "Old prompt")
+            paragraph.getElementsByTagNameNS(W, "t")[0].firstChild.data = signer
+            term.parentNode.appendChild(paragraph)
+        for item in original.infolist():
+            data = document.toxml(encoding="utf-8") if item.filename == "word/document.xml" else original.read(item)
+            package.writestr(item, data)
+    source = draft.getvalue()
+    edit = {"command": "set", "path": "/formfield[1]", "props": {"text": "7"}}
+
+    class NativeCli(RecordingOfficeCli):
+        def run(self, *args, input_text=None):
+            path = Path(args[1])
+            with ZipFile(path) as package:
+                document = minidom.parseString(package.read("word/document.xml"))
+                texts = document.getElementsByTagNameNS(W, "t")
+                defaults = document.getElementsByTagNameNS(W, "default")
+                if args[0] == "batch":
+                    self.calls.append(args)
+                    assert json.loads(input_text) == [edit]
+                    if case != "wrong_text":
+                        texts[0].firstChild.data = edit["props"]["text"]
+                    output = BytesIO()
+                    with ZipFile(output, "w") as result:
+                        for item in package.infolist():
+                            data = document.toxml(encoding="utf-8") if item.filename == "word/document.xml" else package.read(item)
+                            result.writestr(item, data)
+                elif args[0] == "query":
+                    self.calls.append(args)
+                    assert args[2:] == ("formfield", "--json")
+                    names = document.getElementsByTagNameNS(W, "name")
+                    rows = [{"path": f"/formfield[{index}]", "type": "formfield", "text": text.firstChild.data,
+                             "format": {"type": "text", "name": name.getAttributeNS(W, "val"),
+                                        "default": default.getAttributeNS(W, "val")}}
+                            for index, (text, name, default) in enumerate(zip(texts, names, defaults), 1)]
+                    return office_output(*args, payload={"success": True, "data": {"matches": len(rows), "results": rows}})
+                elif args[0] == "validate":
+                    expected_defaults = ["7", "Old prompt", "Old prompt"] if case == "ordinary" else ["7", "Signer A", "Signer B"]
+                    assert [node.getAttributeNS(W, "val") for node in defaults] == expected_defaults
+                    assert [node.firstChild.data for node in texts] == ["7", "Signer A", "Signer B"]
+            if args[0] == "batch":
+                path.write_bytes(output.getvalue())
+                return office_output(*args, payload={"success": True})
+            return super().run(*args, input_text=input_text)
+
+    class Files(RecordingOpenWebUi):
+        def attach(self, *args, **kwargs):
+            if case == "attach_failed":
+                raise OpenWebUiFailure("test native attachment failed")
+            return super().attach(*args, **kwargs)
+
+    files, cli = Files(source=source), NativeCli()
+    source_hash = sha256(source).hexdigest()
+    request = {"file_id": "source", "output_name": "updated.docx", "commands": [edit],
+               "expected_source_sha256": "a" * 64 if case == "stale" else source_hash}
+    if case != "ordinary":
+        request["complete_ordinary_docx"] = True
+    reply = TestClient(create_app(cli, files, settings())).post(
+        "/v1/officecli/documents/apply-batch", headers=HEADERS, json=request)
+    assert files.source == source
+    if case in {"stale", "wrong_text", "attach_failed"}:
+        assert reply.status_code >= 400, reply.text
+        assert "ordinary_docx_ready" not in reply.json()
+        assert [call[0] for call in cli.calls] == {
+            "stale": [], "wrong_text": ["batch", "query"], "attach_failed": ["batch", "query", "validate"],
+        }[case]
+        assert [call[0] for call in files.calls] == {
+            "stale": ["download"], "wrong_text": ["download"],
+            "attach_failed": ["download", "download", "upload", "delete"],
+        }[case]
+        return
+
+    assert reply.status_code == 200, reply.text
+    receipt = reply.json()
+    if case == "ready":
+        assert receipt["ordinary_docx_ready"] is True
+    else:
+        assert "ordinary_docx_ready" not in receipt
+    assert receipt["cached_text_only"] is False and "anonymizer_stage" not in receipt
+    assert receipt["download_url"] == "/api/v1/files/result-file-id/content"
+    assert receipt["result_file_id"] != receipt["source_file_id"] == "source"
+    assert receipt["source_sha256"] == source_hash and receipt["source_bytes_preserved"]
+    assert receipt["result_sha256"] == sha256(files.uploaded_bytes).hexdigest() != source_hash
+    assert [call[0] for call in files.calls] == ["download", "download", "upload", "attach"]
+    with ZipFile(BytesIO(files.uploaded_bytes)) as result, ZipFile(BytesIO(source)) as original:
+        for part in ("word/styles.xml", "word/media/image1.png"):
+            assert result.read(part) == original.read(part)
+
+
+@pytest.mark.parametrize("invalid", [{"file_id": None}, {"expected_source_sha256": None},
+    {"anonymizer_finalize": True}, {"commands": None},
+    {"commands": [{"command": "set", "path": "/body", "props": {"find": "5", "replace": "7"}}]}])
+def test_ordinary_docx_completion_refuses_unbound_or_generic_edits(invalid):
+    files, cli = RecordingOpenWebUi(), RecordingOfficeCli()
+    request = {"file_id": "source", "expected_source_sha256": sha256(files.source).hexdigest(),
+               "output_name": "updated.docx", "complete_ordinary_docx": True,
+               "commands": [{"command": "set", "path": "/formfield[1]", "props": {"text": "7"}}]}
+    reply = TestClient(create_app(cli, files, settings())).post(
+        "/v1/officecli/documents/apply-batch", headers=HEADERS, json={**request, **invalid})
+    assert reply.status_code == 422, reply.text
+    assert not cli.calls and not files.calls
 
 
 @pytest.mark.parametrize("value", ['Person & "Company"', ""])
