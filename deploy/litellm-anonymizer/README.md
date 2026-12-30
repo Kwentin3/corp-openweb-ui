@@ -276,6 +276,15 @@ Office image for a release. `67c77fcd` can read the issued files but requires
 at least one verified marker for new DOCX finalization, so keep marker-free
 finalization paused on that fallback.
 
+GOAL #654 original-text mode adds a signed `text_mode: original` receipt. The
+`20b5c091` reader accepts both the older protected receipt and the new
+original-text receipt. The `6c01d7e4` reader rejects the new receipt, including
+after the original-text option is removed. To restore protection after those
+writes, remove `model_info.allow_original_text_to` and apply the gateway config
+with the matched, mode-aware Gateway and WebUI modules still in place. Existing
+signed history and the budget database stay in use. Treat `20b5c091` as the
+reader floor for chats that have used original-text mode.
+
 Keep the current Chats database, Files storage, Office metadata, receipts,
 checkpoints, ACLs, native credential/budget rows and spend/audit history, including
 all post-cutover writes. Keep the same `ANONYMIZER_MAPPING_SECRET`,

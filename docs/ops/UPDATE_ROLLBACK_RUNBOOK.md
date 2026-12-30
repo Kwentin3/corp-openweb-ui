@@ -1,4 +1,4 @@
-﻿# Update Rollback Runbook
+# Update Rollback Runbook
 
 ## Before update
 
@@ -119,6 +119,11 @@ Office, селекторы systemd Detector, пакеты, веса и защи�
    файла. При несовместимости сохраняйте данные и держите затронутый маршрут
    закрытым до восстановления совместимого читателя.
    [Граница совместимости при откате](../../deploy/litellm-anonymizer/README.md#rollback-boundary-after-post-cutover-writes)
+
+   Для возврата защиты удалите `model_info.allow_original_text_to` и примените
+   конфиг шлюза. Сохраните совместимые модули Gateway и WebUI, начиная с
+   `20b5c091`, если запись `text_mode: original` уже появилась в чате.
+   Читатель `6c01d7e4` такую запись отклоняет, даже после удаления настройки.
 
 ### Что подтвердить на выбранной версии
 
