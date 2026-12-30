@@ -537,7 +537,7 @@ class CorporateAnonymizer(CustomGuardrail):
         model_info = kwargs.get("model_info")
         deployment_id = model_info.get("id") if isinstance(model_info, dict) else None
         if not isinstance(state, _RequestState) or state.raw_destination is None:
-            if isinstance(state, _RequestState):
+            if isinstance(state, _RequestState) and state.scope.get("service_operation") != "document_ocr":
                 self._log_dispatch(state, "protected", deployment_id)
             return await super().async_pre_call_deployment_hook(kwargs, call_type)
 
