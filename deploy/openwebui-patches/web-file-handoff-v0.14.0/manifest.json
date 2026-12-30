@@ -1,0 +1,27 @@
+{
+  "version": "0.14.0",
+  "upstream_commit": "f8e9e6cef585b4bb83029d717ac4bef47ddb2a28",
+  "prerequisite_fix": "native upstream #32523 in pinned v0.14.0",
+  "kind": "custom-native-file-user-integration",
+  "patch": "files-user.patch",
+  "patch_sha256": "e683e187063acc4d80acbea2218ad6d6b21d3f2d767bb155737815882b858a9f",
+  "files": {
+    "backend/open_webui/retrieval/utils.py": {
+      "upstream_sha256": "59c73fa68ffd55ee34c987c025ac0d67712d37e27f8cbd7d056b741a31bf5a69",
+      "candidate_sha256": "92f5020f39b07111ed1718b45b3dd2a2af057738998b145992d1e2e2cf45c7c4"
+    },
+    "backend/open_webui/tools/builtin.py": {
+      "upstream_sha256": "53edb1b7e301b4d7f957ac34ed13c35650c51364696900b91c4f7ac902c811c5",
+      "candidate_sha256": "219a9cff706050a9f8d1cfee69774dc39a8080fd08ebe7d0f49758a3e817169e"
+    }
+  },
+  "scope": "Trusted builtin fetch_url actor handed to native Files upload/processing; existing web transport, parsers, providers and storage remain native owners. This is a custom integration patch, not upstream #32523. Reject the observed raw %PDF- HTML/fallback result without a second fetch or parser.",
+  "removal_condition": "Remove on an explicitly qualified upstream release providing actor-bound persistent native web documents with equivalent ACL, extraction status, returned text and ordinary-user acceptance.",
+  "limitations": [
+    "Each binary fetch may create a new native File; no custom URL/hash cache or automatic deletion.",
+    "Native web download size and fetch result length retain their existing configuration; Luna OCR byte/page/time/concurrency limits remain owned by the existing extractor.",
+    "Other get_content_from_url callers without an actor retain the legacy temporary extraction path.",
+    "Files persist for native user management; no automatic chat attachment or repair of previously saved tool results.",
+    "Audio/video/image MIME families retain the existing temporary-loader path; no new media upload processing or events."
+  ]
+}

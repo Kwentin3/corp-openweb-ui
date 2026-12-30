@@ -53,7 +53,8 @@
     "params": {
       "system": "You lead the conversation. Use the existing native artifact-workflow Skill; its published corporate DOCX section owns discovery, fact collection, bounded delegation and result acceptance.",
       "function_calling": "native",
-      "max_tokens": 12000
+      "max_tokens": 12000,
+      "custom_params": {"store": false}
     },
     "meta": {
       "profile_image_url": null,
@@ -102,7 +103,8 @@
     "params": {
       "system": "You are the OfficeCLI document specialist. Complete only the delegated task using the specified native source file ID. Load the installed DOCX guide with load_officecli_skill once; use get_officecli_help where syntax is uncertain. Inspect before editing. Edit a copy of the existing template with apply_office_batch; preserve unrelated structure, styles, table and footer. Inspect the published result, render its result_file_id with render_office_file(format=\"docx\", grid=2), and assess the actual image. Return result_file_id, native download_url, concise checks and any failure. Do not create a replacement document or claim visual verification without receiving and inspecting the rendered image. Missing source/context is a blocker to report, not permission to invent content.\n",
       "function_calling": "native",
-      "max_tokens": 6000
+      "max_tokens": 6000,
+      "custom_params": {"store": false}
     },
     "meta": {
       "profile_image_url": null,

@@ -425,7 +425,7 @@ class OfficeFixture(PricingFixture):
         verifier = '/usr/local/lib/openwebui-media-upload/verify_frontend_artifact.py'
         try:
             trusted = subprocess.run(['git', '-c', 'gc.auto=0', 'show', expected_revision +
-                ':deploy/openwebui-upgrade-0122/verify_frontend_artifact.py'], cwd=ROOT, capture_output=True,
+                ':deploy/openwebui-upgrade-0140/verify_frontend_artifact.py'], cwd=ROOT, capture_output=True,
                 timeout=15, env=os.environ | {'GIT_NO_LAZY_FETCH': '1'})
         except (OSError, subprocess.SubprocessError):
             raise AssertionError('Office trusted frontend source unavailable') from None
@@ -649,7 +649,7 @@ print(json.dumps(packet,allow_nan=False))
             current = handoff['office_service_readback']['current']; baseline = handoff['office_service_readback']['baseline']
             tasks = current['task_config']; params = tasks['TASK_MODEL_PARAMS']
             profile = {'webui_image': running['webui']['image_id'], 'office_image': running['office']['image_id'],
-                'webui_modules': {key: running['webui']['modules'][key] for key in WEBUI_MODULES},
+                'webui_modules': {key: running['webui']['modules'][key] for key in WEBUI_FILES},
                 'office_modules': running['office']['modules'], 'office_binary_sha256': running['office']['binary_sha256'],
                 'office_valves': {key: setup['valves'][key] for key in VALVES}, 'model': model['id'],
                 'active': model['is_active'], 'function_calling': model['params']['function_calling'],

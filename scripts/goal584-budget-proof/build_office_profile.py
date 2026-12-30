@@ -6,21 +6,23 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tarfile
 
-UPSTREAM = '6a18585ff4c2e5f6805f682222cfbc46dc669ef8'
+UPSTREAM = 'f8e9e6cef585b4bb83029d717ac4bef47ddb2a28'
 NODE = 'node:22-alpine3.20@sha256:2289fb1fba0f4633b08ec47b94a89c7e20b829fc5679f9b7b298eaa2f1ed8b7e'
-NODE_OPTIONS = '--max-old-space-size=5120'
-INPUTS = ('deploy/openwebui-upgrade-0122', 'deploy/openwebui-patches/media-upload-v0.12.2',
-    'deploy/openwebui-patches/tool-context-v0.12.2', 'deploy/openwebui-patches/provider-context-v0.12.2',
-    'services/officecli-openapi-proof', 'deploy/openwebui-patches/status-position-v0.12.2',
-    'deploy/openwebui-patches/web-pdf-probe-v0.12.2', 'deploy/openwebui-patches/web-file-handoff-v0.12.2',
-    'deploy/openwebui-patches/brotli-compat-v0.12.2')
-WEBUI_FILES = ('config.py', 'utils/middleware.py', 'routers/openai.py', 'utils/payload.py',
-    'routers/terminals.py', 'utils/tools.py', 'utils/misc.py', 'routers/files.py', 'storage/provider.py',
+NODE_OPTIONS = ''  # The pinned npm build script owns its native 12 GiB Vite heap.
+INPUTS = ('deploy/openwebui-upgrade-0140', 'deploy/openwebui-patches/media-upload-v0.14.0',
+    'deploy/openwebui-patches/tool-context-v0.14.0', 'deploy/openwebui-patches/provider-context-v0.14.0',
+    'services/officecli-openapi-proof', 'deploy/openwebui-patches/status-position-v0.14.0',
+    'deploy/openwebui-patches/provider-response-v0.14.0',
+    'deploy/openwebui-patches/web-file-handoff-v0.14.0',
+    'deploy/openwebui-patches/web-link-metadata-v0.14.0')
+WEBUI_FILES = ('main.py', 'config.py', 'utils/middleware.py', 'routers/openai.py', 'utils/payload.py',
+    'routers/machines.py', 'utils/tools.py', 'utils/misc.py', 'routers/files.py', 'storage/provider.py',
     'retrieval/utils.py', 'retrieval/web/utils.py', 'tools/builtin.py')
 OFFICE_FILES = ('app.py', 'openwebui_client.py', 'rendering.py', 'config.py', 'officecli.py')
 
@@ -42,7 +44,7 @@ def manifest(root):
         for p in paths if p.is_file()}
 
 
-def main(work, receipt, webui_only=False):
+def main(work, receipt, webui_only=False, builder=None, docker_config=None):
     repo = Path(__file__).resolve().parents[2]
     if sys.platform != 'linux':
         raise ValueError('Execution requires a separately prepared Linux CI runner')
@@ -50,6 +52,13 @@ def main(work, receipt, webui_only=False):
         raise ValueError('work-root must be a fresh absolute directory with an existing parent')
     if not receipt.is_absolute() or not receipt.resolve().is_relative_to(work) or receipt.exists():
         raise ValueError('receipt must be a fresh absolute file inside work-root')
+    if (builder is None) != (docker_config is None):
+        raise ValueError('--builder and --docker-config must be supplied together')
+    if builder is not None:
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', builder):
+            raise ValueError('Invalid Buildx builder name')
+        if not docker_config.is_absolute() or not docker_config.is_dir():
+            raise ValueError('--docker-config must be an existing absolute directory')
     head = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip()
     if os.environ.get('GITHUB_SHA', head) != head:
         raise ValueError('GITHUB_SHA differs from source HEAD')
@@ -59,8 +68,9 @@ def main(work, receipt, webui_only=False):
     (work / 'logs').mkdir()
     (work / 'home').mkdir()
     env = {'PATH': os.environ['PATH'], 'HOME': str(work / 'home'), 'LC_ALL': 'C.UTF-8',
-        'DOCKER_BUILDKIT': '1', 'DOCKER_CONFIG': str(work / 'docker-config'),
+        'DOCKER_BUILDKIT': '1', 'DOCKER_CONFIG': str(docker_config or work / 'docker-config'),
         'GIT_CONFIG_NOSYSTEM': '1', 'GIT_TERMINAL_PROMPT': '0', 'PYTHONDONTWRITEBYTECODE': '1'}
+    docker_build = ('docker', 'buildx', 'build', '--builder', builder, '--load') if builder else ('docker', 'build')
     commands = []
 
     def run(*args, cwd=repo, capture=False):
@@ -126,7 +136,7 @@ def main(work, receipt, webui_only=False):
     (work / '.build_identity').write_text(identity + '\n', encoding='ascii')
     names = ('frontend', 'webui') if webui_only else ('frontend', 'webui', 'office')
     tags = {name: f'goal584-office-{name}:{head[:12]}-{identity[:12]}' for name in names}
-    run('docker', 'build', '--platform=linux/amd64', '--target', 'frontend', '--build-context', f'media_overlay={media}',
+    run(*docker_build, '--platform=linux/amd64', '--target', 'frontend', '--build-context', f'media_overlay={media}',
         '--build-arg', f'NODE_IMAGE={NODE}', '--build-arg', f'BUILD_HASH={identity}',
         '--build-arg', f'NODE_OPTIONS={NODE_OPTIONS}',
         '--iidfile', work / 'frontend.iid', '-f', media / 'frontend.Dockerfile', '-t', tags['frontend'], upstream)
@@ -144,7 +154,7 @@ def main(work, receipt, webui_only=False):
     artifact = frontend / 'frontend.tar'
     with tarfile.open(artifact, 'w') as bundle:
         bundle.add(frontend / 'build', arcname='build')
-    write(frontend / 'frontend-artifact-receipt.json', {'upstream_version': '0.12.2', 'upstream_commit': UPSTREAM,
+    write(frontend / 'frontend-artifact-receipt.json', {'upstream_version': '0.14.0', 'upstream_commit': UPSTREAM,
         'build_identity': identity, 'native_build_command': 'npm run build', 'source_archive_sha256': sha(upstream_archive),
         'input_receipt_sha256': sha(work / 'build-inputs.json'), 'frontend_sources_sha256': sha(work / 'frontend-sources.json'),
         'status_patch_manifest_sha256': sha(status / 'manifest.json'),
@@ -153,10 +163,10 @@ def main(work, receipt, webui_only=False):
         'sourcemap': any(name.endswith('.map') for name in files), 'build_directory': str(frontend / 'build')})
     runtime = work / 'runtime-context'
     run(sys.executable, source / INPUTS[0] / 'make_runtime_context.py', '--frontend', frontend, '--output', runtime)
-    run('docker', 'build', '--platform=linux/amd64', '--network=none', '--target', 'runtime',
+    run(*docker_build, '--platform=linux/amd64', '--network=none', '--target', 'runtime',
         '--build-arg', f'BUILD_HASH={identity}', '--iidfile', work / 'webui.iid', '-f', runtime / 'runtime.Dockerfile', '-t', tags['webui'], runtime)
     if not webui_only:
-        run('docker', 'build', '--platform=linux/amd64', '--iidfile', work / 'office.iid', '-f', source / INPUTS[4] / 'Dockerfile', '-t', tags['office'], source)
+        run(*docker_build, '--platform=linux/amd64', '--iidfile', work / 'office.iid', '-f', source / INPUTS[4] / 'Dockerfile', '-t', tags['office'], source)
     images = {}
     for name, tag in tags.items():
         frozen_id = (work / f'{name}.iid').read_text().strip()
@@ -164,15 +174,15 @@ def main(work, receipt, webui_only=False):
         if image['Os'] != 'linux' or image['Architecture'] != 'amd64':
             raise ValueError('Unexpected image platform')
         images[name] = {'id': image['Id'], 'tag': tag, 'repo_digests': image['RepoDigests']}
-    node_version = run('docker', 'run', '--rm', '--network=none', '--read-only', '--entrypoint', 'node', images['frontend']['id'], '--version', capture=True)
+    node_version = run('docker', 'run', '--rm', '--network=none', '--read-only', '--memory=128m', '--pids-limit=64', '--cpus=1', '--cidfile', work / 'node-version.cid', '--entrypoint', 'node', images['frontend']['id'], '--version', capture=True)
     inspect_webui = 'import hashlib,json,os,pathlib; r=pathlib.Path("/app/backend/open_webui"); print(json.dumps({"modules":{n:hashlib.sha256((r/n).read_bytes()).hexdigest() for n in ' + repr(WEBUI_FILES) + '},"build_hash":os.environ["WEBUI_BUILD_HASH"],"version":json.loads(pathlib.Path("/app/build/_app/version.json").read_text())["version"]}))'
-    webui = json.loads(run('docker', 'run', '--rm', '--network=none', '--read-only', '--entrypoint', 'python', images['webui']['id'], '-c', inspect_webui, capture=True))
+    webui = json.loads(run('docker', 'run', '--rm', '--network=none', '--read-only', '--memory=128m', '--pids-limit=64', '--cpus=1', '--cidfile', work / 'webui-inspect.cid', '--entrypoint', 'python', images['webui']['id'], '-c', inspect_webui, capture=True))
     if webui['build_hash'] != identity or webui['version'] != identity:
         raise ValueError('In-image native build identity differs')
     office = None
     if not webui_only:
         inspect_office = 'import hashlib,json,pathlib,subprocess; r=pathlib.Path("/app/officecli_openapi_proof"); print(json.dumps({"modules":{n:hashlib.sha256((r/n).read_bytes()).hexdigest() for n in ' + repr(OFFICE_FILES) + '},"binary_sha256":hashlib.sha256(pathlib.Path("/usr/local/bin/officecli").read_bytes()).hexdigest(),"version":subprocess.check_output(["/usr/local/bin/officecli","--version"],text=True).strip()}))'
-        office = json.loads(run('docker', 'run', '--rm', '--network=none', '--read-only', '--tmpfs', '/tmp', '--entrypoint', 'python', images['office']['id'], '-c', inspect_office, capture=True))
+        office = json.loads(run('docker', 'run', '--rm', '--network=none', '--read-only', '--memory=128m', '--pids-limit=64', '--cpus=1', '--cidfile', work / 'office-inspect.cid', '--tmpfs', '/tmp', '--entrypoint', 'python', images['office']['id'], '-c', inspect_office, capture=True))
         if office['modules'] != {n: sha(source / INPUTS[4] / 'officecli_openapi_proof' / n) for n in OFFICE_FILES}:
             raise ValueError('In-image Office source differs from committed inputs')
     if {name: sha(upstream / name) for name in tracked} != frontend_sources or run('git', '-C', upstream, 'status', '--porcelain', '--untracked-files=all', capture=True) != upstream_status:
@@ -194,5 +204,7 @@ if __name__ == '__main__':
     parser.add_argument('--work-root', required=True, type=Path)
     parser.add_argument('--receipt', required=True, type=Path)
     parser.add_argument('--webui-only', action='store_true', help='Build and inspect WebUI only; skip the Office image entirely')
+    parser.add_argument('--builder', help='Explicit existing Buildx builder; requires --docker-config')
+    parser.add_argument('--docker-config', type=Path, help='Task-owned Docker configuration for the explicit builder')
     options = parser.parse_args()
-    main(options.work_root, options.receipt, options.webui_only)
+    main(options.work_root, options.receipt, options.webui_only, options.builder, options.docker_config)

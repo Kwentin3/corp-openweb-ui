@@ -39,7 +39,7 @@ async def context(request, actor, metadata, task):
     from open_webui.models.users import Users
     from open_webui.utils.auth import VERIFIED_USER_ROLES
 
-    require(VERSION == "0.12.2" and request is not None
+    require(VERSION in {"0.12.2", "0.14.0"} and request is not None
             and isinstance(actor, dict) and isinstance(metadata, dict))
     require(not task and metadata.get("task") in (None, "")
             and not metadata.get("internal") and not metadata.get("direct")
