@@ -175,9 +175,11 @@ Verify the new chain before switching, and retain the old key and certificate
 together for rollback. Check the health unit and an authenticated request over
 the full route after the restart. The timer covers only the detector leaf.
 
-Add `compose/openwebui.anonymizer.compose.yml` to the existing Compose invocation
-with a reviewed native guardrail config. Preserve its other overlays, budgets,
-connections and provider credentials. Mount only the public certificate trust
+Use the shared `compose/openwebui.anonymizer-runtime.compose.yml` in both modes.
+Add `compose/openwebui.anonymizer.compose.yml` last for ON. Its native guardrail
+configuration includes the same `EMPLOYEE_BUDGET_CONFIG_FILE` used for OFF.
+See [the switching runbook](../../docs/ops/UPDATE_ROLLBACK_RUNBOOK.md#переключение-защиты-на-стенде-662).
+Mount only the public certificate trust
 bundle appropriate to the actual frontend. Put detector
 token and mapping secret in the protected gateway env file; use an explicit
 detector CA with the extension's HTTP client. The native `DetectorClient` sets

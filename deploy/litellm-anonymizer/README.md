@@ -196,13 +196,15 @@ image identities for the selected release.
 Use the Compose overlays from the selected checkout and their existing
 read-only binds from
 [`openwebui.employee-budgets.compose.yml`](../../compose/openwebui.employee-budgets.compose.yml)
-and [`openwebui.anonymizer.compose.yml`](../../compose/openwebui.anonymizer.compose.yml):
+[`openwebui.anonymizer-runtime.compose.yml`](../../compose/openwebui.anonymizer-runtime.compose.yml),
+and, for ON, [`openwebui.anonymizer.compose.yml`](../../compose/openwebui.anonymizer.compose.yml).
+See [the switching runbook](../../docs/ops/UPDATE_ROLLBACK_RUNBOOK.md#переключение-защиты-на-стенде-662).
 
 | Git source | Native mount target | Required agreement after new writes |
 | --- | --- | --- |
 | `deploy/litellm-anonymizer/guardrail.py` | Gateway `/app/corporate_anonymizer.py` | Whole-result URL qualification |
 | `deploy/openwebui-budgets/anonymizer_native.py` | WebUI `/app/backend/employee_budget_anonymizer_native.py` | Native result admission, exact issued-final→masked-source selection and current Office worker's signed replay source |
-| `deploy/openwebui-budgets/pricing_snapshot.py` | Gateway `/app/pricing_snapshot.py` | Buffered Responses accounting after Stop uses `OWUI_FINISH_BUFFERED_RESPONSES=1` from the anonymizer overlay |
+| `deploy/openwebui-budgets/pricing_snapshot.py` | Gateway `/app/pricing_snapshot.py` | Buffered Responses accounting after Stop uses `OWUI_FINISH_BUFFERED_RESPONSES=1` from the shared anonymizer runtime overlay |
 | `deploy/openwebui-budgets/provenance.py` | Gateway `/app/provenance.py` **and** WebUI `/app/backend/employee_budget_provenance.py` | One codec from the selected source release; both aliases accept `research_fetch` and CALL_AUDIENCE up to 512 KiB; other provenance audiences, receipts and opaque IDs remain 64 KiB |
 | `deploy/litellm-anonymizer/anonymizer_context.py` | Gateway/Office `/app/anonymizer_context.py`, WebUI `/app/backend/anonymizer_context.py` | One shared grammar and compatible authenticated v2 reader from the selected source |
 

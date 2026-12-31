@@ -160,6 +160,15 @@ systemd, HTTPS и существующий Compose-владелец шлюза.
 владеет маршрутом и учётом. Подтверждение ответа связывает вызов с фактическим
 режимом. [Настройка подключения](infra-ops/employee-budgets-installation.md#исходный-текст-для-доверенной-внутренней-модели)
 
+В кандидате #662 одна конфигурация Compose задаёт режим WebUI и Gateway.
+[Базовый профиль OFF](../compose/openwebui.anonymizer-runtime.compose.yml)
+сохраняет Office, проверку стадии Word и читателей сохранённых чатов без
+настроек Detector. [Профиль ON](../compose/openwebui.anonymizer.compose.yml)
+подключает Guard к тому же каталогу и учёту через штатный `include` LiteLLM.
+При расхождении режимов Gateway отклоняет затронутые запросы до передачи модели.
+Ранее подтверждённые операции Office читаются как данные, а маршрут 1С сохраняет
+штатный ключ и плательщика на том же Gateway. [Переключение и возврат](ops/UPDATE_ROLLBACK_RUNBOOK.md#переключение-защиты-на-стенде-662)
+
 03.12 владелец отдельно согласовал изолированную реализацию
 [`provider-response-v0.12.2`](../deploy/openwebui-patches/provider-response-v0.12.2/README.md)
 по [#630](https://github.com/Kwentin3/corp-openweb-ui/issues/630).
