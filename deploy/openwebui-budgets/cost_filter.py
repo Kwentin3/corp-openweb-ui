@@ -17,6 +17,7 @@ from __future__ import annotations
 from decimal import Decimal
 import json
 import logging
+import os
 import uuid
 
 from pydantic import BaseModel, Field
@@ -125,15 +126,36 @@ async def monthly_balance_text(request, actor, metadata, scope):
         return "Остаток недоступен"
 
 
-async def native_answer(chat_id, answer_id, user, *, permission="write"):
+async def native_answer(chat_id, answer_id, user, *, permission="write", owner_only=False):
     from open_webui.models.chats import Chats
 
     chat = await Chats.get_accessible_chat_by_id(chat_id, user, permission=permission)
-    require(chat is not None, "chat_access")
+    require(chat is not None and (not owner_only or chat.user_id == user.id), "chat_access")
     message = await Chats.get_message_by_id_and_message_id(chat_id, answer_id)
     require(isinstance(message, dict) and message.get("role") == "assistant"
             and (message.get("user_id") or chat.user_id) == user.id, "answer_owner")
     return message
+
+
+def native_1c_saved_root(request, metadata, user_id):
+    """Native API-key owner on the synchronous saved 1C chat route."""
+    state = request.state
+    initial = getattr(state, "metadata", None)
+    return (
+        user_id == os.environ.get("OWUI_1C_API_OWNER_ID")
+        and getattr(state, "auth_type", None) == "api_key"
+        and getattr(getattr(state, "user", None), "id", None) == user_id
+        and request.scope.get("method") == "POST"
+        and request.scope.get("path") in {"/api/chat/completions", "/api/v1/chat/completions"}
+        and not getattr(state, "internal", False)
+        and not getattr(state, "subagent", False)
+        and isinstance(initial, dict)
+        and initial.get("user_id") == user_id
+        and all(initial.get(name) and initial[name] == metadata.get(name)
+                for name in ("chat_id", "message_id", "user_message_id"))
+        and not any(value.get(name) for value in (initial, metadata)
+                    for name in ("task", "internal", "subagent", "automation_id", "session_id"))
+    )
 
 
 def native_arena_answer(message, body, metadata, request, model):
@@ -276,17 +298,20 @@ class Filter:
             return body
         require(not response_barrier or not auxiliary,
                 "anonymizer_response_auxiliary_not_qualified")
-        if mode == "on":
-            from employee_budget_anonymizer_native import native_provider_response_available
-
-            if not native_provider_response_available():
-                raise HTTPException(503, "Staff protection response barrier is unavailable")
         require(metadata.get("task") in (None, "", "sub_agent") and not metadata.get("direct")
                 and not getattr(__request__.state, "direct", False), "unsupported_task_or_direct")
         user_id = canonical_uuid(__user__.get("id"), "user_id")
         require(metadata.get("user_id") == user_id, "authenticated_user")
         user = await Users.get_user_by_id(user_id)
         require(user is not None and user.role in ("user", "admin"), "active_user")
+        one_c = mode is not None and native_1c_saved_root(__request__, metadata, user_id)
+        if one_c:
+            response_barrier = operations = office_workflow = False
+        elif mode == "on":
+            from employee_budget_anonymizer_native import native_provider_response_available
+
+            if not native_provider_response_available():
+                raise HTTPException(503, "Staff protection response barrier is unavailable")
         # Native auth resolves both API keys and session JWTs to this principal.
         # An unsaved operation is never a chat.
         if (getattr(__request__.state, "auth_type", None) in {"api_key", "jwt"}
@@ -325,7 +350,10 @@ class Filter:
             return body
         chat_id = canonical_uuid(metadata.get("chat_id"), "chat_id")
         answer_id = canonical_uuid(metadata.get("message_id"), "answer_id")
-        message = await native_answer(chat_id, answer_id, user)
+        message = await native_answer(chat_id, answer_id, user, owner_only=one_c)
+        if one_c:
+            user_message_id = canonical_uuid(metadata.get("user_message_id"), "user_message_id")
+            require(message.get("parentId") == user_message_id, "integration_answer_parent")
         if metadata.get("task") != "sub_agent":
             require(message.get("model") == body.get("model")
                     or native_arena_answer(message, body, metadata, __request__, __model__), "answer_model")
@@ -391,13 +419,13 @@ class Filter:
             permissions = {**permissions, "saved_checkpoint": True}
         token = encode_call(secret, user_id=user_id,
             chat_id=chat_id, answer_id=answer_id, root_chat_id=root_chat_id,
-            root_answer_id=root_answer_id, model=wire_model, anonymizer=permissions)
+            root_answer_id=root_answer_id, model=wire_model, anonymizer=permissions, one_c=one_c)
         claims = decode_call(token, secret, user_id=user_id, model=wire_model)
-        if operations or response_barrier or mode == "off":
+        if operations or response_barrier or (mode == "off" and not one_c):
             from employee_budget_anonymizer_native import bind_native_anonymizer_producer
 
             bind_native_anonymizer_producer(__request__, metadata, claims, secret, user)
-        if mode == "off":
+        if mode == "off" and not one_c:
             from employee_budget_anonymizer_native import bind_native_office_history
 
             await bind_native_office_history(body, metadata, __request__, user, root_chat_id, secret)
@@ -407,7 +435,7 @@ class Filter:
                                   "model": body["model"], "nonstream": body.get("stream") is False}
         response_scopes[id(metadata)] = {"metadata": metadata, "protected": response_barrier,
             "scope": metadata[ISSUED_SCOPE], "token": token}
-        if (mode == "off" and not task and metadata.get("internal") is not True
+        if (mode == "off" and not one_c and not task and metadata.get("internal") is not True
                 and getattr(__request__.state, "internal", False) is not True
                 and metadata.get("session_id") and callable(__event_emitter__)):
             notices = getattr(__request__.state, STAFF_OFF_NOTICES, None)

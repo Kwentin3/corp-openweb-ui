@@ -198,6 +198,51 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
             await self.sign(emitter=emitter)
             owner.assert_awaited_once()
 
+    async def test_1c_native_api_key_uses_owned_saved_root_in_both_staff_modes(self):
+        user_message_id = str(uuid5(NAMESPACE_URL, "1c-user-message"))
+        self.request.scope = {"method": "POST", "path": "/api/chat/completions"}
+        self.request.state.auth_type = "api_key"
+        self.request.state.user = self.user
+        self.metadata["user_message_id"] = user_message_id
+        self.messages[(CHAT, ANSWER)]["parentId"] = user_message_id
+        # Native dispatch shallow-merges its initial metadata before request Filters.
+        self.request.state.metadata = self.metadata.copy()
+        original = self.body()
+        native = module(native_provider_response_available=lambda: False)
+        with patch.dict(sys.modules, {"employee_budget_anonymizer_native": native}):
+            for mode in ("off", "on", "off", "on"):
+                with self.subTest(mode=mode), patch.dict(os.environ, {
+                    "OWUI_ANONYMIZER_MODE": mode, "OWUI_1C_API_OWNER_ID": USER,
+                }):
+                    result = await self.sign(copy.deepcopy(original))
+                    self.assertEqual({key: result[key] for key in original}, original)
+                    claims = protocol.decode_call(result["litellm_metadata"]["owui_budget_provenance"],
+                                                  SECRET, user_id=USER, model=MODEL)
+                    self.assertEqual((claims["sub"], claims["root_chat_id"], claims["root_answer_id"]),
+                                     (USER, CHAT, ANSWER))
+                    self.assertIs(claims["one_c"], True)
+                    self.assertNotIn("anonymizer", claims)
+                    self.assertFalse(await self.filter.provider_response_enabled(
+                        result, self.metadata, self.request))
+
+            with patch.dict(os.environ, {"OWUI_ANONYMIZER_MODE": "on", "OWUI_1C_API_OWNER_ID": USER}):
+                self.request.state.auth_type = "jwt"
+                with self.assertRaises(extension.HTTPException) as denied:
+                    await self.sign()
+                self.assertEqual(denied.exception.status_code, 503)
+                self.request.state.auth_type = "api_key"
+                self.request.state.metadata["user_message_id"] = NEXT_ANSWER
+                with self.assertRaises(extension.HTTPException):
+                    await self.sign()
+                self.request.state.metadata["user_message_id"] = user_message_id
+                self.messages[(CHAT, ANSWER)]["parentId"] = NEXT_ANSWER
+                with self.assertRaisesRegex(ValueError, "integration_answer_parent"):
+                    await self.sign()
+                self.messages[(CHAT, ANSWER)]["parentId"] = user_message_id
+                self.chats.get_accessible_chat_by_id.return_value = SimpleNamespace(user_id=OTHER)
+                with self.assertRaisesRegex(ValueError, "chat_access"):
+                    await self.sign()
+
     async def test_response_barrier_flag_is_separate_and_binds_each_signed_round(self):
         issuer = load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")
         self.filter.valves.anonymizer_response_barrier = True

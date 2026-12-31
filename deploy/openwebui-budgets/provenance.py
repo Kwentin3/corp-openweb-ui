@@ -649,6 +649,10 @@ def _validate(claims: dict, audience: str, limit: int) -> None:
         _check(audience in (CALL_AUDIENCE, API_AUDIENCE, SERVICE_AUDIENCE))
         validate_anonymizer_context(claims["anonymizer"])
         expected.add("anonymizer")
+    if "one_c" in claims:
+        _check(audience == CALL_AUDIENCE and claims["one_c"] is True and "anonymizer" not in claims
+               and claims["chat_id"] == claims["root_chat_id"] and claims["answer_id"] == claims["root_answer_id"])
+        expected.add("one_c")
     _check(set(claims) == expected)
     _check(type(claims["schema"]) is int and claims["schema"] == 1)
     _check(claims["iss"] == ISSUER and claims["aud"] == audience)
@@ -745,12 +749,14 @@ def _decode(token: str, secret: str, audience: str, limit: int) -> dict:
 
 def encode_call(secret: str, *, user_id: str, chat_id: str, answer_id: str,
                 root_chat_id: str, root_answer_id: str, model: str,
-                anonymizer: dict | None = None,
+                anonymizer: dict | None = None, one_c: bool = False,
                 now: int | None = None, ttl_seconds: int = CALL_TTL) -> str:
+    _check(type(one_c) is bool)
     return _encode(secret, audience=CALL_AUDIENCE, limit=CALL_TTL, user_id=user_id,
                    scope={"chat_id": chat_id, "answer_id": answer_id,
                           "root_chat_id": root_chat_id, "root_answer_id": root_answer_id,
-                          "model": model, **({"anonymizer": anonymizer} if anonymizer is not None else {})},
+                          "model": model, **({"anonymizer": anonymizer} if anonymizer is not None else {}),
+                          **({"one_c": True} if one_c else {})},
                    ttl_seconds=ttl_seconds, now=now)
 
 

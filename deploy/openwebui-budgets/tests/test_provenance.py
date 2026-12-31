@@ -835,7 +835,7 @@ class ServiceGatewayTests(unittest.TestCase):
                     self.assertEqual(getattr(result, "status_code", 200), status)
                     self.assertEqual(sum(name == "validate" for name, _ in events), int(status == 200))
 
-    def test_staff_mode_keeps_virtual_key_attribution_for_1c_and_signed_file_operation(self):
+    def test_staff_mode_keeps_stock_virtual_key_and_signed_file_operation(self):
         token = protocol.encode_service_operation(SECRET, user_id=USER, payer_id=OTHER, file_id=FILE, model=MODEL)
         for mode in ("off", "on", "off", "on"):
             guard = SimpleNamespace(default_on=True, event_hook=["pre_call", "post_call"]) if mode == "on" else None
@@ -843,7 +843,7 @@ class ServiceGatewayTests(unittest.TestCase):
             registry_module = SimpleNamespace(IN_MEMORY_GUARDRAIL_HANDLER=registry)
             with self.subTest(mode=mode), patch.dict(os.environ, {"OWUI_ANONYMIZER_MODE": mode}), patch.dict(
                     sys.modules, {"litellm.proxy.guardrails.guardrail_registry": registry_module}):
-                result, events, data = self.run_gateway(task=None, api_key="sk-synthetic-1c",
+                result, events, data = self.run_gateway(task=None, api_key="sk-synthetic-native",
                     assignment_user=USER, validated_metadata={"opted_out_global_guardrails": ["corporate-anonymizer"]})
                 self.assertEqual(result.user_id, USER)
                 self.assertNotIn("assignment", [name for name, _ in events])
@@ -856,6 +856,47 @@ class ServiceGatewayTests(unittest.TestCase):
                 self.assertEqual(sum(name == "validate" for name, _ in events), 1)
                 scope = data["litellm_metadata"]["spend_logs_metadata"]["owui_budget"]
                 self.assertEqual((scope["task"], scope["file_id"], scope["user_id"]), ("document_ocr", FILE, OTHER))
+
+    def test_1c_saved_claim_keeps_payer_and_scopes_native_opt_out_to_request(self):
+        token = call(one_c=True, root_chat_id=CHAT, root_answer_id=ANSWER)
+        self.assertIs(protocol.decode_call(token, SECRET, user_id=USER, model=MODEL)["one_c"], True)
+        with self.assertRaises(protocol.ProtocolError):
+            call(one_c=True)
+        with self.assertRaises(protocol.ProtocolError):
+            call(one_c=True, root_chat_id=CHAT, root_answer_id=ANSWER,
+                 anonymizer={"operations": {}, "url_hashes": []})
+        validated = SimpleNamespace(user_id=USER, budget_reservation=None, metadata={}, team_metadata={})
+        async def native_validate(**kwargs):
+            return validated
+
+        for mode in ("off", "on"):
+            with self.subTest(mode=mode), patch.dict(os.environ, {
+                "OWUI_ANONYMIZER_MODE": mode, "OWUI_1C_API_OWNER_ID": USER,
+            }):
+                supplied = payload(token)
+                before = copy.deepcopy(supplied)
+                result, events, data = self.run_gateway(task="", token=token, assignment_user=USER,
+                    supplied_data=supplied, native_validate=native_validate)
+                self.assertEqual(sum(name == "validate" for name, _ in events), 1)
+                self.assertIsNot(result, validated)
+                self.assertEqual(result.user_id, USER)
+                self.assertNotIn("opted_out_global_guardrails", validated.metadata)
+                self.assertEqual(result.metadata["opted_out_global_guardrails"], ["corporate-anonymizer"])
+                self.assertIsNone(auth.verified_anonymizer_context(result))
+                scope = protocol.validate_persisted_scope(data["metadata"]["spend_logs_metadata"]["owui_budget"])
+                self.assertEqual((scope["user_id"], scope["root_chat_id"], scope["root_answer_id"]),
+                                 (USER, CHAT, ANSWER))
+                self.assertEqual(data["messages"], before["messages"])
+                self.assertEqual(data["tools"], before["tools"])
+                self.assertNotIn("one_c", scope)
+
+        for owner, task in ((OTHER, ""), (USER, "sub_agent")):
+            with self.subTest(owner=owner, task=task), patch.dict(os.environ, {
+                "OWUI_ANONYMIZER_MODE": "on", "OWUI_1C_API_OWNER_ID": owner,
+            }):
+                result, events, _ = self.run_gateway(task=task, token=token, assignment_user=USER)
+                self.assertEqual(result.status_code, 403)
+                self.assertEqual(sum(name == "validate" for name, _ in events), 0)
 
     def test_managed_scopes_reject_native_key_or_team_pricing_optin(self):
         tasks = ("", "sub_agent", "title_generation", "tags_generation", "follow_up_generation")

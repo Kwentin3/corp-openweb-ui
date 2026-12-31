@@ -357,6 +357,7 @@ jobs:
           PYTHONPATH="$PWD/deploy/openwebui-budgets/tests" python -m unittest \
             test_cost_filter.CostFilterTests.test_server_mode_preserves_off_context_and_requires_on_response_capability \
             test_cost_filter.CostFilterTests.test_off_emits_native_status_once_only_for_qualified_interactive_root \
+            test_cost_filter.CostFilterTests.test_1c_native_api_key_uses_owned_saved_root_in_both_staff_modes \
             test_cost_filter.CostFilterTests.test_response_barrier_flag_is_separate_and_binds_each_signed_round \
             test_cost_filter.CostFilterTests.test_response_barrier_on_unsaved_api_binds_native_operation_and_preserves_input \
             test_cost_filter.CostFilterTests.test_response_barrier_api_refuses_missing_receipt_and_resolved_executor \

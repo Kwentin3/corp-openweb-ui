@@ -9,6 +9,7 @@ services:
   google-gateway-0122:
     environment:
       OWUI_ANONYMIZER_MODE: "off"
+      OWUI_1C_API_OWNER_ID: ${OWUI_1C_API_OWNER_ID:-}
       OWUI_FINISH_BUFFERED_RESPONSES: "1"
 
   officecli-0122:
@@ -24,6 +25,7 @@ services:
   openwebui-0122:
     environment:
       OWUI_ANONYMIZER_MODE: "off"
+      OWUI_1C_API_OWNER_ID: ${OWUI_1C_API_OWNER_ID:-}
     volumes:
       - <<: *anonymizer-bind
         source: ${ANONYMIZER_GATEWAY_MODULES_DIR:?Reviewed guardrail directory}/anonymizer_context.py

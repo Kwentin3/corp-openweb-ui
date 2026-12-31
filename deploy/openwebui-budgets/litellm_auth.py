@@ -64,6 +64,7 @@ PROVENANCE_FIELD = "owui_budget_provenance"
 CHECKPOINT_INPUT = "owui_anonymizer_checkpoints"
 _PERSONAL_DENIAL_MARKER = object()
 _ANONYMIZER_MARKER = object()
+CORPORATE_GUARD = "corporate-anonymizer"
 _RAW_TEXT_ROUTES = {
     "/chat/completions", "/v1/chat/completions", "/responses", "/v1/responses", "/openai/v1/responses",
 }
@@ -229,8 +230,17 @@ def _require_managed_guardrails(data: dict, auth) -> None:
         _require(not overrides.intersection(extra), 403, "Managed requests cannot override protected provider input")
 
 
-def _require_staff_anonymizer_mode(claims: dict, task: str) -> None:
+def _require_staff_anonymizer_mode(request: Request, claims: dict, task: str) -> None:
     mode = os.environ.get("OWUI_ANONYMIZER_MODE")
+    if claims.get("one_c") is True:
+        _require(mode in ("on", "off"), 503, "Staff protection mode is unavailable")
+        _require(not task and not _header(request, TASK_HEADER, required=False)
+                 and request.method == "POST" and request.url.path in _RAW_TEXT_ROUTES
+                 and claims["sub"] == os.environ.get("OWUI_1C_API_OWNER_ID")
+                 and claims.get("chat_id") == claims.get("root_chat_id")
+                 and claims.get("answer_id") == claims.get("root_answer_id"),
+                 403, "Invalid integration provenance")
+        return
     if mode is None:
         return
     _require(mode in ("on", "off"), 503, "Staff protection mode is unavailable")
@@ -245,7 +255,7 @@ def _require_staff_anonymizer_mode(claims: dict, task: str) -> None:
 
     from litellm.proxy.guardrails.guardrail_registry import IN_MEMORY_GUARDRAIL_HANDLER
 
-    guard = IN_MEMORY_GUARDRAIL_HANDLER.get_initialized_guardrail_callback("corporate-anonymizer")
+    guard = IN_MEMORY_GUARDRAIL_HANDLER.get_initialized_guardrail_callback(CORPORATE_GUARD)
     hooks = getattr(guard, "event_hook", None)
     ready = (getattr(guard, "default_on", None) is True
              and isinstance(hooks, list) and "pre_call" in hooks and "post_call" in hooks)
@@ -567,7 +577,7 @@ def _apply_provenance(request: Request, data: dict, *, shared_gateway: bool,
         claims = decoder(token, secret, **scope_args)
     except ValueError:
         _require(False, 403, "Invalid signed budget provenance")
-    _require_staff_anonymizer_mode(claims, task)
+    _require_staff_anonymizer_mode(request, claims, task)
     expected_checkpoint = (claims.get("anonymizer") or {}).get("checkpoint_sha256")
     _require((bulk is None) == (expected_checkpoint is None), 403, "Saved checkpoint binding is missing")
     request.state._corp_anonymizer_checkpoints = None
@@ -849,6 +859,13 @@ async def gateway_auth(request: Request, api_key: str) -> UserAPIKeyAuth:
         # Consume the private request-local decode, never persisted/log-only scope.
         verified = getattr(request.state, "_corp_anonymizer_claims", None)
         if isinstance(verified, tuple) and verified[0] is _ANONYMIZER_MARKER:
+            if verified[1].get("one_c") is True:
+                # Native pre-call metadata uses this returned key object. Do not
+                # attach an opt-out to the cached or persisted native identity.
+                integration_auth = copy.copy(auth)
+                integration_auth.metadata = {**(auth.metadata or {}),
+                                             "opted_out_global_guardrails": [CORPORATE_GUARD]}
+                return integration_auth
             context = _anonymizer_context(verified[1], request_data,
                 validate=get_instance_fn("provenance.validate_anonymizer_context", config_file_path=__file__),
                 digest=get_instance_fn("provenance.tool_schema_digest", config_file_path=__file__))
