@@ -1492,6 +1492,8 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
                 operations[name] = {"operation": "office_skill", "tool_id": tool["tool_id"],
                     "schema_digest": tool_schema_digest(spec)}
             continue
+        if ordinary and operation == "render_office_file":
+            continue  # Native ACL only. An OFF preview never grants masked image trust on replay.
         if operation not in creates and operation not in applies and operation not in inspects and operation != "render_office_file":
             continue
         # The registry is supplied by the authenticated native resolver.

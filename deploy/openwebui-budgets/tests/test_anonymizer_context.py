@@ -841,6 +841,23 @@ class NativeRegistryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(record.await_args.kwargs["file_id"], ANSWER)
             self.assertEqual(record.await_args.kwargs["source_sha256"], "b" * 64)
 
+    async def test_off_ready_word_preview_keeps_native_acl_without_masked_image_authority(self):
+        name = "render_office_file"
+        spec = {"name": name, "parameters": {"type": "object"}}
+        image = "data:image/png;base64,bmF0aXZl"
+        async def render(**kwargs):
+            self.assertEqual(kwargs, {"file_id": CHAT, "format": "docx"})
+            return image, {"X-OfficeCLI-Source-SHA256": "a" * 64}
+        tool = {"tool_id": "server:officecli", "type": "external", "callable": render, "spec": spec}
+        request = SimpleNamespace(state=SimpleNamespace())
+        with patch.dict(sys.modules, {"employee_budget_provenance": protocol}), \
+                patch.object(issuer, "_office_file", AsyncMock(side_effect=ValueError("unclassified"))):
+            await issuer._office_permissions({}, {"tools": {name: tool}}, request, SimpleNamespace(id=USER),
+                                             ROOT_CHAT, SECRET, {name: spec}, ordinary=True)
+            self.assertEqual((await tool["callable"](file_id=CHAT, format="docx"))[0], image)
+            self.assertIs(tool["callable"], render)
+            self.assertFalse(getattr(request.state, "_corp_anonymizer_masked_office_images", None))
+
     async def test_off_edits_only_the_exact_issued_word_not_its_masked_source(self):
         name = "apply_office_batch"
         spec = {"name": name, "parameters": {"type": "object"}}
