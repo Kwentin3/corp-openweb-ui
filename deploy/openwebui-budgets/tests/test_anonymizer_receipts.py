@@ -572,6 +572,12 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
         claims = protocol.decode_call(token, SECRET, user_id=USER, model=MODEL)
         issuer.bind_native_anonymizer_producer(self.request, self.metadata, claims, SECRET, self.user)
 
+    async def _dispatch_off(self, request, metadata, body, model=MODEL):
+        token = protocol.encode_call(SECRET, user_id=USER, chat_id=CHAT, answer_id=ANSWER,
+            root_chat_id=CHAT, root_answer_id=ANSWER, model=model)
+        claims = protocol.decode_call(token, SECRET, user_id=USER, model=model)
+        issuer.bind_native_anonymizer_producer(request, metadata, claims, SECRET, self.user)
+        await issuer.bind_native_off_history(body, metadata, request, self.user, CHAT, SECRET)
 
     async def test_saved_off_native_pairs_survive_on_as_data_without_replaying_preview(self):
         for flatten in (False, True):
@@ -585,20 +591,13 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
         self.normalized.clear()
         self.chat.chat["history"]["messages"][ANSWER]["meta"] = {}
         self.chat.chat["history"]["currentId"] = ANSWER
-        async def dispatch(request, metadata, body, model=MODEL):
-            token = protocol.encode_call(SECRET, user_id=USER, chat_id=CHAT, answer_id=ANSWER,
-                root_chat_id=CHAT, root_answer_id=ANSWER, model=model)
-            claims = protocol.decode_call(token, SECRET, user_id=USER, model=model)
-            issuer.bind_native_anonymizer_producer(request, metadata, claims, SECRET, self.user)
-            await issuer.bind_native_off_history(body, metadata, request, self.user, CHAT, SECRET)
-
         output = []
         names = ("search_web", "fetch_url", "inspect_office_spreadsheet", "inspect_office_presentation",
                  "load_officecli_skill", "render_office_file")
         def project():
             return {"messages": convert_output_to_messages(output, raw=True, flatten_tool_images=flatten)}
 
-        await dispatch(self.request, self.metadata, project())
+        await self._dispatch_off(self.request, self.metadata, project())
         for name in names:
             parts = [{"type": "input_text", "text": json.dumps({"content": "Test Recipient"})}]
             if name == "render_office_file":
@@ -606,7 +605,7 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
             output.extend([{"type": "function_call", "call_id": name, "status": "completed",
                             "name": name, "arguments": json.dumps({"query": "Test Recipient"})},
                            {"type": "function_call_output", "call_id": name, "status": "completed", "output": parts}])
-            await dispatch(self.request, self.metadata, project())
+            await self._dispatch_off(self.request, self.metadata, project())
         # The native streaming loop persists output after the last tool round.
         self.normalized[CHAT, ANSWER]["output"] = deepcopy(output)
         body = project()
@@ -636,10 +635,53 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
         # No new request, metadata object or model can sign a prior turn.
         with patch.object(issuer, "persist_native_anonymizer_receipt", AsyncMock()) as persist:
             request = SimpleNamespace(state=SimpleNamespace())
-            await dispatch(request, self.metadata, project())
-            await dispatch(request, dict(self.metadata), project())
-            await dispatch(request, self.metadata, project(), "other-model")
+            await self._dispatch_off(request, self.metadata, project())
+            await self._dispatch_off(request, dict(self.metadata), project())
+            await self._dispatch_off(request, self.metadata, project(), "other-model")
             persist.assert_not_awaited()
+
+    async def test_off_preview_follows_the_native_tool_group_in_either_order(self):
+        from open_webui.utils.misc import convert_output_to_messages
+        from open_webui.utils.middleware import process_tool_result
+
+        render, apply = "render_office_file", "apply_office_batch"
+        snapshot = "a" * 64
+        args = {"file_id": CHAT}
+        result = {"result_file_id": ROOT_CHAT, "result_sha256": snapshot}
+        text, _, _ = await process_tool_result(self.request, apply, result, "external", metadata=self.metadata)
+        parts = {render: [{"type": "input_text", "text": "Preview"},
+                          {"type": "input_image", "image_url": "data:image/png;base64,bmF0aXZl"}],
+                 apply: [{"type": "input_text", "text": text}]}
+        for order in ((render, apply), (apply, render)):
+            with self.subTest(order=order):
+                self.normalized.clear()
+                self.chat.chat["history"]["messages"][ANSWER]["meta"] = {}
+                metadata = {"chat_id": CHAT, "message_id": ANSWER}
+                request = SimpleNamespace(state=SimpleNamespace(metadata=metadata))
+                await self._dispatch_off(request, metadata, {"messages": []})
+                await issuer._record_native_execution(request, metadata, apply, args, result, "office_response",
+                    file_id=ROOT_CHAT, source_sha256=snapshot, ordinary=True, response_roles={
+                        "schema_id": "officecli:" + apply, "schema_sha256": "b" * 64,
+                        "projection": {"properties": {"result_file_id": {}}}})
+                output = [{"type": "function_call", "call_id": name, "name": name, "status": "completed",
+                           "arguments": json.dumps(args)} for name in order]
+                output.extend({"type": "function_call_output", "call_id": name, "status": "completed",
+                               "output": parts[name]} for name in order)
+                messages = convert_output_to_messages(output, raw=True, flatten_tool_images=True)
+                await self._dispatch_off(request, metadata, {"messages": messages})
+                self.normalized[CHAT, ANSWER]["output"] = deepcopy(output)
+                upload = deepcopy(messages[-1])
+                upload["content"][0]["text"] = "My attachment"
+                upload["content"][1]["image_url"]["url"] = "data:image/png;base64,b3du"
+                body = {"messages": messages + [upload]}
+                with patch.object(issuer, "_office_file", AsyncMock(return_value=(None, snapshot, None))):
+                    history = await issuer.native_history_context(body, SimpleNamespace(state=SimpleNamespace()),
+                                                                  self.user, CHAT, SECRET)
+                self.assertEqual(history["protocol_calls"][render]["origin"], "off_history")
+                self.assertEqual(history["protocol_calls"][apply]["origin"], "office_history")
+                self.assertEqual(set(history["trusted_inputs"]), {apply})
+                self.assertEqual(body["messages"], messages[:-1] + [upload])
+                self.assertEqual(self.normalized[CHAT, ANSWER]["output"], output)
 
     async def test_reviewed_cold_off_pair_is_only_history_not_file_authority(self):
         # Operator evidence from the frozen, pre-activation OFF snapshot.

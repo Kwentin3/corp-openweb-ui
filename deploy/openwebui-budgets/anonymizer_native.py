@@ -655,23 +655,32 @@ def _native_input_slots(body, *, signing_off=False):
 def _tool_previews(body):
     # Native Responses embeds tool images. Chat Completions emits a following
     # synthetic user message. Only these exact media shapes can be projected.
-    messages = body.get("messages") or []
     previews = {}
-    for index, tool in enumerate(messages):
-        if not isinstance(tool, dict) or tool.get("role") != "tool" or not tool.get("tool_call_id"):
+    detached = None
+    # A single flattened carrier follows the whole run of tool results.
+    # Its last call can already have a typed receipt, so keep the group.
+    for carrier in reversed(body.get("messages") or []):
+        role = carrier.get("role") if isinstance(carrier, dict) else None
+        if role == "tool" and carrier.get("tool_call_id") and isinstance(carrier.get("content"), str):
+            if detached is not None:
+                previews[carrier["tool_call_id"]] = detached
             continue
-        carrier, text, image = tool, "input_text", "input_image"
-        if isinstance(tool.get("content"), str):
-            if (index + 1 >= len(messages) or not isinstance(messages[index + 1], dict)
-                    or messages[index + 1].get("role") != "user"):
-                continue
-            carrier, text, image = messages[index + 1], "text", "image_url"
+        detached = None
+        if role == "user":
+            text, image = "text", "image_url"
+        elif role == "tool" and carrier.get("tool_call_id"):
+            text, image = "input_text", "input_image"
+        else:
+            continue
         parts = carrier.get("content")
         if (isinstance(parts, list) and len(parts) > 1 and all(isinstance(p, dict) for p in parts)
                 and parts[0].get("type") == text and isinstance(parts[0].get("text"), str)
                 and all(p.get("type") == image for p in parts[1:])
                 and len(list(_image_urls([carrier]))) == len(parts) - 1):
-            previews[tool["tool_call_id"]] = carrier
+            if role == "user":
+                detached = carrier
+            else:
+                previews[carrier["tool_call_id"]] = carrier
     return previews
 
 
