@@ -16,6 +16,25 @@
 
 При подготовке кандидата проверьте повторный вход через HTTPS на компьютере и телефоне, открытие прежнего чата и срок действия браузерной сессии. Сверьте действующий срок JWT с целевым `BROWSER_SESSION_MAX_AGE`. Атрибуты cookie проверяйте по ответу браузеру через рабочий Traefik.
 
+До первого запроса сотрудника через штатный Workspace обновите исходники существующих объектов по таблице. Используйте исходники одного утверждённого коммита. До замены сохраните локально ID, SHA-256 кода с LF, активность, глобальность, привязки к моделям, права и Valves. После замены перечитайте те же ID через Workspace/API, сверьте код с поставкой и убедитесь, что прежние права и привязки сохранились. Если объект отсутствует или отличается от реестра действующей установки, выясните причину до открытия портала.
+
+| Workspace | Исходник поставки |
+| --- | --- |
+| `employee_budget_cost` | [cost_filter.py](../../deploy/openwebui-budgets/cost_filter.py) |
+| `employee_budget_service` | [service_pipe.py](../../deploy/openwebui-budgets/service_pipe.py) |
+| `employee_budget_monthly_view` | [monthly_view.py](../../deploy/openwebui-budgets/monthly_view.py) |
+| `employee_budget_user` | [user_tools.py](../../deploy/openwebui-budgets/user_tools.py) |
+| `employee_budget_admin_entry` | [admin_entry_filter.py](../../deploy/openwebui-budgets/admin_entry_filter.py) |
+| `employee_budget_admin` | [admin_tools.py](../../deploy/openwebui-budgets/admin_tools.py) |
+| `luna_pdf_ocr` | [luna_pdf_ocr.py](../../deploy/openwebui-functions/luna_pdf_ocr.py) |
+| `stage2_audio_context_filter` | [stage2_audio_context_filter.py](../../services/stage2-stt/openwebui_filters/stage2_audio_context_filter.py) |
+| `corporate_templates` | [corporate_templates.py](../../deploy/openwebui-tools/corporate_templates.py) |
+| `terminal_file_transfer` | [terminal_file_transfer.py](../../deploy/openwebui-tools/terminal_file_transfer.py) |
+| `officecli_auto_attach_filter` | [officecli_auto_attach_filter.py](../../deploy/openwebui-functions/officecli_auto_attach_filter.py) |
+
+Для штатной передачи файлов в Terminal и публикации шаблонов из браузера требуется сохранять действующее `ENABLE_BEARER_SESSIONS=true`. Инструменты используют сессию сотрудника при вызове нативного API. Перед открытием портала сверяйте параметр с фактическим запуском кандидата.
+
+
 В Workspace кандидата обновите исходник существующего фильтра протоколов из [кода поставки](../../services/stage2-stt/openwebui_filters/stage2_audio_context_filter.py). Сверьте ID, SHA, активность, глобальность и сохранённые Valves. Передайте в `/valves/update` полную сохранённую карту Valves с добавленным `native_upload_transcription=true`. Штатный API заменяет карту целиком. Open WebUI расшифрует вложение при загрузке, а фильтр возьмёт готовый текст. При отправке этой записи проверьте, что в журнале ровно один STT.
 
 Перед обновлением опубликованного Skill `corporate-template-authoring` сверяйте ID, версию, SHA и права действующего Skill. Выбор другой версии требует проверки опубликованного шаблона.
@@ -27,3 +46,22 @@
 Перед согласованием окна измерьте на сопоставимой копии подготовку согласованного снимка с действующими объёмами SQLite, WAL и Files. Учтите время на завершение активных задач, проверку прежнего чата, скачивания и учёта, а также отдельно время на возврат с проверкой. От конца окна отсчитайте резерв на возврат и зафиксируйте время, к которому нужно принять решение. Остановите переключение при потере данных, прав или доступа, ошибке учёта, новой обязательной регрессии либо исчерпании времени на приёмку.
 
 На переключении только одна версия портала пишет в данные. До первой новой записи можно вернуться к согласованному прежнему снимку. После неё остановите запись и сохраните актуальные БД и Files перед возвратом. Штатная обратная миграция истории не восстанавливает исходные API-ключи. На копии заранее проверьте новое сообщение, скачиваемый Word, права и авторизацию 1С и других API-клиентов. При возврате сохраняйте действующий журнал LiteLLM. Запрос, по которому уже проведено списание, повторно не отправляйте. [Миграция ключей](https://github.com/open-webui/open-webui/blob/v0.14.3/backend/open_webui/migrations/versions/3b7e1c9a5f20_hash_api_keys.py#L29-L51)
+
+
+### Репетиция возврата после новой записи
+
+Работайте с тремя отдельными остановленными копиями данных. В `pre-0143-snapshot` хранится исходный снимок 0.12.2, в `post-0143-snapshot` — снимок 0.14.3 после записи нового сообщения и Word, в `returned-snapshot` — рабочая копия второго снимка. В снимок входят SQLite с необходимыми WAL и SHM и том Files. Исходные снимки держите закрытыми для записи.
+
+1. Подготовьте защищённый env-файл с `WEBUI_SECRET_KEY` репетиции. Без него отдельный запуск Alembic в проверенном образе 0.14.3 остановился при импорте настроек. Значение ключа и снимки не кладите в Git.
+2. На рабочей копии запустите штатную обратную миграцию. Укажите закреплённый образ кандидата в `OB11_CANDIDATE_IMAGE`, закрытый env-файл в `OB11_ROLLBACK_ENV` и абсолютный каталог `returned-snapshot` в `OB11_RETURN_COPY`.
+
+   ```bash
+   docker run --rm --network none --env-file "$OB11_ROLLBACK_ENV" \
+     --mount "type=bind,src=$OB11_RETURN_COPY,dst=/app/backend/data" \
+     -e DATABASE_URL=sqlite:////app/backend/data/webui.db -e ENABLE_DB_MIGRATIONS=false \
+     --workdir /app/backend/open_webui --entrypoint python "$OB11_CANDIDATE_IMAGE" \
+     -m alembic -c alembic.ini downgrade 0bd252b206fb
+   ```
+
+3. Вызовите [восстановление ключей и настроек 0.12.2 на копии](../../scripts/restore-openwebui-0122-access.py) командой `python scripts/restore-openwebui-0122-access.py "$OB11_SNAPSHOT_ROOT"`, где `OB11_SNAPSHOT_ROOT` содержит три каталога из шага репетиции. Скрипт проверяет ревизии и целостность, берёт значения из закрытого старого снимка только для совпавших активных ключей по ID, владельцу и SHA-256. Он возвращает старые настройки задач и Terminal. Новый активный ключ без точного совпадения останавливает возврат. Значения ключей не выводятся.
+4. Поднимите точный прежний образ на `returned-snapshot`. Обычным сотрудником откройте новое сообщение. Сверьте File ID, SHA-256 скачанного Word, владельца, доступ сотрудника и отказ другому пользователю. Выполните один новый тестовый запрос 1С со старым ключом. В неизменённом журнале LiteLLM у прежнего плательщика должна появиться ровно одна новая запись. Проверьте на копии до решения о рабочем окне.

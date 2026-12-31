@@ -271,6 +271,31 @@ class ServicePipeTests(unittest.IsolatedAsyncioTestCase):
                 await self.invoke()
         self.dispatch.assert_not_awaited()
 
+    async def test_native_browser_background_uses_parent_model_id_without_model_object(self):
+        if not (native_root / "routers/system_model.py").is_file():
+            self.skipTest("Native browser fan-out contract applies to system-model versions")
+        source = {"id": "browser-native-source", "owned_by": "openai", "name": "Browser source"}
+        self.request.app.state.MODELS[source["id"]] = source
+        self.background(source=source)
+        # The stock browser request keeps the original model ID in request.state.
+        # main.py adds the model object only to the per-model metadata copy.
+        del self.request.state.metadata["model"]
+        del self.metadata["model"]
+        inherited = copy.deepcopy(self.request.state.metadata)
+        original = copy.deepcopy(self.metadata)
+
+        self.assertIs(await self.invoke(), self.response)
+
+        self.dispatch.assert_awaited_once()
+        sent = self.dispatch.await_args.args[1]
+        self.assertEqual(sent["metadata"], original)
+        self.assertEqual(self.request.state.metadata, inherited)
+        self.assertEqual(sent["model"], TARGET)
+        claims = protocol.decode_service_call(sent["litellm_metadata"]["owui_budget_provenance"],
+                                              SECRET, user_id=USER, model=WIRE, task=extension.TASK)
+        self.assertEqual((claims["payer_id"], claims["chat_id"]), (PAYER, CHAT))
+
+
     async def test_native_request_state_cannot_override_signed_task_context_during_stock_dispatch(self):
         for inherited in [None, {"task": None}, {"chat_id": OTHER}, {"new_context": "not-in-task"}]:
             self.request.state.metadata = inherited

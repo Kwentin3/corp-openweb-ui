@@ -200,13 +200,14 @@ async def _require_active_native_tasks(chat_id: str, user_id: str) -> None:
     from open_webui.models.chats import Chats
 
     chat = await Chats.get_chat_by_id_and_user_id(chat_id, user_id)
+    tasks = (chat.todos if hasattr(chat, "todos") else getattr(chat, "tasks", None)) if chat else None
     if chat and any(
         isinstance(task, dict) and task.get("status") in ("pending", "in_progress")
         and isinstance(task.get("content"), str) and task["content"].strip()
-        for task in (chat.tasks or [])
+        for task in (tasks or [])
     ):
         return
-    raise ValueError("Create an active native Tasks plan with create_tasks before this Office operation.")
+    raise ValueError("Create an active native checklist with write_todos (or legacy create_tasks) before this Office operation.")
 
 
 def _known_layout_set_batch(params: dict) -> bool:
@@ -445,6 +446,8 @@ async def _template_handoff_messages(prompt: str, messages: list, metadata: dict
             or files[0].get("encoding") or files[0].get("content") != content):
         raise ValueError("Template handoff requires the published text-only SKILL.md snapshot, with no omitted supporting files.")
     overview = skill_overview(content, [], tools_enabled=False)
+    if inspect.isawaitable(overview):
+        overview = await overview
     if overview.get("next_offset") is not None or overview.get("content") != content:
         raise ValueError("The native Skill formatter cannot transfer the complete template; delegation was not started.")
     formatted = format_skill_content(overview, skill_id, False)

@@ -51,6 +51,18 @@ def canonical_id(value):
     return value
 
 
+def _background_source(request):
+    inherited = request.state.metadata
+    if "model" in inherited or "direct" in inherited:
+        return inherited.get("model")
+    # The browser fan-out leaves model_id on the parent Request. The model
+    # object is added only to the per-model context, not to the parent state.
+    model_id = inherited.get("model_id")
+    if type(model_id) is str and model_id:
+        return request.app.state.MODELS.get(model_id)
+    return None
+
+
 def native_context(request, actor, task, task_body, metadata):
     scope = getattr(request, "scope", None)
     require(isinstance(scope, dict) and getattr(request, "state", None) is not None, "unsupported_context")
@@ -84,7 +96,7 @@ def native_context(request, actor, task, task_body, metadata):
                 and inherited.get("user_id") == user_id and inherited.get("chat_id") == chat_id
                 and inherited.get("internal") is False
                 and inherited.get("automation_id") is None, "invalid_background_context")
-        source = inherited.get("model")
+        source = _background_source(request)
         require(isinstance(source, dict) and source.get("owned_by") == "openai"
                 and not source.get("pipe") and not source.get("arena")
                 and source.get("id") != FUNCTION_ID and task_body.get("model") == source.get("id"),
@@ -164,7 +176,7 @@ class Pipe:
         source = None
         if request.scope.get("path") in MAIN_PATHS:
             require(not model.get("pipe"), "unsupported_background_target_pipe")
-            source = copy.deepcopy(request.state.metadata.get("model"))
+            source = copy.deepcopy(_background_source(request))
             require(isinstance(source, dict) and isinstance(source.get("id"), str) and bool(source["id"])
                     and request.app.state.MODELS.get(source["id"]) == source, "unsupported_background_source_cache")
             await check_model_access(user, source)
@@ -201,7 +213,7 @@ class Pipe:
                 and self.valves.target_model_id == cached_target
                 and request.app.state.MODELS.get(binding.configuration[0]) == binding.model
                 and (binding.source_model is None or (
-                    request.state.metadata.get("model") == binding.source_model
+                    _background_source(request) == binding.source_model
                     and request.app.state.MODELS.get(binding.source_model["id"]) == binding.source_model)), "stale_context")
         target, _, payer = binding.configuration
         prepared["model"] = target
