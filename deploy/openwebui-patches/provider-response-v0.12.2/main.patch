@@ -1,0 +1,22 @@
+--- a/backend/open_webui/main.py
++++ b/backend/open_webui/main.py
+@@ -1645,4 +1645,5 @@
+-    async def process_chat(request, form_data, user, metadata, model, tasks=None):
++    async def process_chat(request, form_data, user, metadata, model, tasks=None,
++                           *, response_errors_via_events=False):
+         error_detail = None
+         try:
+             try:
+@@ -1684,3 +1685,4 @@
++                ctx['response_errors_via_events'] = response_errors_via_events
+                 return await process_chat_response(response, ctx)
+             except asyncio.CancelledError:
+                 log.info('Chat processing was cancelled')
+@@ -1865,6 +1867,7 @@
+                     k: v for k, v in (tasks or {}).items() if k not in (TASKS.TITLE_GENERATION, TASKS.TAGS_GENERATION)
+                 }
+                 or None,
++                response_errors_via_events=not is_internal and not metadata.get('automation_id'),
+             )
+             if is_internal:
+                 subagent_results.append(await process)

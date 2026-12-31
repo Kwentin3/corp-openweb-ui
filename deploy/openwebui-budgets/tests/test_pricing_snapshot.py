@@ -819,6 +819,100 @@ class PricingSnapshotTests(unittest.TestCase):
         self.run_hooks(owner)
         self.assertEqual(self.snapshot(owner)["availability"], "available")
 
+    def test_buffered_responses_waits_through_a_second_native_cancel(self):
+        native = {"asyncio": asyncio, "anyio": __import__("anyio"), "Final": Final,
+                  "Generic": __import__("typing").Generic, "_T": __import__("typing").TypeVar("_T"),
+                  "verbose_proxy_logger": logging.getLogger(__name__)}
+        execute(selected("proxy/utils.py", {"_UpstreamStreamBoundary"})
+                + selected("responses/streaming_iterator.py", {"BaseResponsesAPIStreamingIterator"})
+                + selected("proxy/common_request_processing.py", {
+                    "_ClientDisconnectedBeforeFirstChunk", "_wait_for_http_disconnect",
+                    "_buffer_first_chunk_honoring_disconnect"}), native)
+        base = native["BaseResponsesAPIStreamingIterator"]
+        deployment_type = self.native["Deployment"]
+        deployment = deployment_type(model_name="buffered", litellm_params=SimpleNamespace(
+            model="openai/buffered", custom_llm_provider="openai"),
+            model_info={"mode": "responses", "supports_native_streaming": False})
+        identity = self.bind_auth_route(self.Auth(), self.http_request("/v1/responses"))
+        modules = {
+            "litellm.proxy.utils": SimpleNamespace(_UpstreamStreamBoundary=native["_UpstreamStreamBoundary"]),
+            "litellm.responses.streaming_iterator": SimpleNamespace(BaseResponsesAPIStreamingIterator=base),
+            "litellm.types.router": SimpleNamespace(Deployment=deployment_type),
+        }
+        hook = self.adapter.BufferedResponsesPricingSnapshot().async_post_call_streaming_iterator_hook
+
+        async def exercise(stop, fails):
+            started, release, disconnected = asyncio.Event(), asyncio.Event(), asyncio.Event()
+            terminal = SimpleNamespace(type="response.completed")
+            upstream_error = RuntimeError("provider failed")
+            upstream_cancellations, client_cancellations = [], []
+
+            class Source(base):
+                completed_response = None
+
+                async def __aiter__(self):
+                    started.set()
+                    try:
+                        await release.wait()
+                    except asyncio.CancelledError:
+                        upstream_cancellations.append(True)
+                        raise
+                    if fails:
+                        raise upstream_error
+                    self.completed_response = terminal
+                    yield terminal
+
+            source = Source.__new__(Source)
+
+            async def responses():
+                try:
+                    async for item in hook(identity, native["_UpstreamStreamBoundary"](source),
+                                           {"deployment": deployment, "stream": True}):
+                        yield item
+                except asyncio.CancelledError as error:
+                    client_cancellations.append(error.args)
+                    raise
+
+            async def receive():
+                await disconnected.wait()
+                return {"type": "http.disconnect"}
+
+            async def first_cancellation(owner):
+                # Join the exact pinned first-chunk task after its disconnect cancel.
+                while not getattr(owner.get_coro().cr_frame.f_locals.get("chunk_task"), "cancelling", lambda: 0)():
+                    await asyncio.sleep(0)
+                await asyncio.sleep(0)
+
+            if stop:
+                owner = asyncio.create_task(native["_buffer_first_chunk_honoring_disconnect"](
+                    responses(), SimpleNamespace(receive=receive)))
+                try:
+                    await asyncio.wait_for(started.wait(), 2)
+                    disconnected.set()
+                    await asyncio.wait_for(first_cancellation(owner), 2)
+                    owner.cancel("second request cancellation")
+                finally:
+                    release.set()
+                    with self.assertRaises(native["_ClientDisconnectedBeforeFirstChunk"]):
+                        await asyncio.wait_for(owner, 2)
+                self.assertEqual(client_cancellations, [()])
+            else:
+                release.set()
+                if fails:
+                    with self.assertRaises(RuntimeError) as error:
+                        _ = [item async for item in responses()]
+                    self.assertIs(error.exception, upstream_error)
+                else:
+                    self.assertEqual([item async for item in responses()], [terminal])
+            self.assertEqual(upstream_cancellations, [])
+            self.assertIs(getattr(source, "has_buffered_provider_output", False), not fails)
+
+        with patch.dict(sys.modules, modules):
+            for stop in (False, True):
+                for fails in (False, True):
+                    with self.subTest(stop=stop, fails=fails):
+                        asyncio.run(exercise(stop, fails))
+
     def test_pinned_native_lifecycle_orders_cost_before_hooks_before_tracker(self):
         lifecycle = next(node for node in self.logging_source.body if getattr(node, "name", None) == "_async_success_handler_body")
         calls = [(node.lineno, node.func.attr) for node in ast.walk(lifecycle)

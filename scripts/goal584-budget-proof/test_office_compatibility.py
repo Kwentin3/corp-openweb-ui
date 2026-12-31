@@ -50,7 +50,7 @@ from officecli_openapi_proof.openwebui_client import HttpOpenWebUiClient
 from test_guidance_routes import RecordingOfficeCli, office_output
 from test_prepared_text import native_history
 
-NATIVE = ROOT / "local/goal584/cost-display/open-webui/backend/open_webui"
+NATIVE = Path(os.environ.get("GOAL584_NATIVE_SOURCE_ROOT", str(ROOT / "local/goal584/cost-display/open-webui/backend/open_webui")))
 LLM = ROOT / "local/goal584/litellm/upstream"
 LLM_PIN = "d665dc1a6315847fcad6cc2c1264ceb47c06abce"
 
@@ -1389,7 +1389,7 @@ def test_current_profile_assertion(): P.verify_profile(exact_profile())
 @pytest.mark.parametrize("mutation", ["stock_image", "stock_router", "binary", "valves", "model", "connection", "session", "compaction"])
 def test_current_profile_mutations_fail(mutation):
     profile = copy.deepcopy(exact_profile())
-    if mutation == "stock_image": profile["webui_image"] = "stock-v0.12.2-slim"
+    if mutation == "stock_image": profile["webui_image"] = "stock-v0.14.0-slim"
     elif mutation == "stock_router": profile["webui_modules"]["routers/openai.py"] = "af02463b799a817b307da5d03af25874ca14f477b883e913051b3b797d365955"
     elif mutation == "binary": profile["office_binary_sha256"] = "0" * 64
     elif mutation == "valves": profile["office_valves"]["no_reasoning_model_ids"] += ",gpt-6-luna"
@@ -1402,7 +1402,7 @@ def test_current_profile_mutations_fail(mutation):
 
 def frontend_owner(build, package, identity):
     """Run the existing complete-byte verifier; only its absolute IO paths move."""
-    path = ROOT / "deploy/openwebui-upgrade-0122/verify_frontend_artifact.py"
+    path = ROOT / "deploy/openwebui-upgrade-0140/verify_frontend_artifact.py"
     tree = ast.parse(path.read_bytes())
     tree.body = [n for n in tree.body if not isinstance(n, (ast.Import, ast.ImportFrom))]
     paths = {"/app/build": build, "/usr/local/lib/openwebui-media-upload": package}
@@ -1419,7 +1419,7 @@ def built_candidate(tmp_path):
     revision = "a" * 40
     inputs = {"source_commit": revision, "upstream_commit": builder.UPSTREAM, "node_image": builder.NODE,
         "node_options": builder.NODE_OPTIONS,
-        "runtime_base": (ROOT / "deploy/openwebui-upgrade-0122/runtime.Dockerfile").read_text().splitlines()[0].partition("=")[2],
+        "runtime_base": (ROOT / "deploy/openwebui-upgrade-0140/runtime.Dockerfile").read_text().splitlines()[0].partition("=")[2],
         "source_archive_sha256": "b" * 64, "git_inputs_sha256": "c" * 64, "frontend_sources_sha256": "d" * 64}
     builder.write(tmp_path / "build-inputs.json", inputs)
     # The supported builder executes on Linux; reproduce its actual LF bytes
@@ -1435,12 +1435,17 @@ def built_candidate(tmp_path):
         "source_archive_sha256": inputs["source_archive_sha256"], "frontend_sources_sha256": inputs["frontend_sources_sha256"],
         "build_files_manifest_sha256": builder.sha(package / "frontend-files.json"), "build_files": 2}
     builder.write(package / "frontend-receipt.json", front)
-    media = json.loads((ROOT / "deploy/openwebui-patches/media-upload-v0.12.2/manifest.json").read_bytes())
-    tool = ast.parse((ROOT / "deploy/openwebui-patches/tool-context-v0.12.2/apply_context.py").read_bytes())
-    patched = ast.literal_eval(next(n.value for n in tool.body if isinstance(n, ast.Assign)
-        and any(isinstance(t, ast.Name) and t.id == "PATCHED" for t in n.targets)))
-    modules = copy.deepcopy(P.WEBUI_MODULES) | {"utils/misc.py": patched["utils/misc.py"],
-        **{n: media["files"]["backend/open_webui/" + n]["candidate_sha256"] for n in ("routers/files.py", "storage/provider.py")}}
+    modules = {name: sha256(("synthetic built module " + name).encode()).hexdigest()
+               for name in builder.WEBUI_FILES}
+    for index in (1, 6, 7, 8):
+        patch_manifest = json.loads((ROOT / builder.INPUTS[index] / "manifest.json").read_bytes())
+        files = patch_manifest.get("files")
+        if isinstance(files, dict):
+            files = [{"path": path, **value} for path, value in files.items()]
+        elif files is None:
+            files = [patch_manifest]
+        modules.update({item["path"].removeprefix("backend/open_webui/"): item["candidate_sha256"]
+                        for item in files if item["path"].startswith("backend/open_webui/")})
     images = {n: {"id": "sha256:" + str(i) * 64,
         "tag": "goal584-office-" + n + ":" + revision[:12] + "-" + identity[:12], "repo_digests": []}
         for i, n in enumerate(("frontend", "webui", "office"), 1)}
@@ -1453,7 +1458,7 @@ def built_candidate(tmp_path):
     running["webui"].update(frontend_receipt=front, frontend_manifest_sha256=front["build_files_manifest_sha256"],
         frontend_result=frontend_owner(build, package, identity))
     profile = {"webui_image": images["webui"]["id"], "office_image": images["office"]["id"],
-        "webui_modules": copy.deepcopy(P.WEBUI_MODULES), "office_modules": copy.deepcopy(P.OFFICE_MODULES),
+        "webui_modules": copy.deepcopy(modules), "office_modules": copy.deepcopy(P.OFFICE_MODULES),
         "office_binary_sha256": P.OFFICE_BINARY_SHA256, "office_valves": copy.deepcopy(P.VALVES), "model": P.MODEL,
         "active": True, "function_calling": "native", "connection_index": 0, "api_type": "responses",
         "session_tool_server": {"id": "officecli", "enabled": True, "auth_type": "session",
@@ -1472,7 +1477,7 @@ def test_built_candidate_requires_explicit_independent_inputs_and_keeps_default_
         "sha256:df3acf071d04215006950e53738f20065b9174ef49d5f1c18864f061f18d16c3")
     P.verify_profile(profile, build_receipt=receipt, expected_revision=revision, running=running)
     with pytest.raises(P.ProofError): P.verify_profile(profile)
-    baseline = copy.deepcopy(profile); baseline.update(webui_image=P.WEBUI_IMAGE, office_image=P.OFFICE_IMAGE)
+    baseline = copy.deepcopy(profile); baseline.update(webui_image=P.WEBUI_IMAGE, office_image=P.OFFICE_IMAGE, webui_modules=copy.deepcopy(P.WEBUI_MODULES))
     P.verify_profile(baseline)
     with pytest.raises(P.ProofError): P.verify_profile(baseline, build_receipt=receipt, expected_revision=revision, running=running)
     for options in ({"build_receipt": receipt}, {"expected_revision": revision}, {"running": running},

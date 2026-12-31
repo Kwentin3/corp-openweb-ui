@@ -1,0 +1,9 @@
+-r requirements-spacy-candidate.txt
+# Verified together on Python 3.12, native CPU ONNX, no PyTorch.
+onnxruntime==1.26.0
+tokenizers==0.22.2
+huggingface-hub==1.33.0
+flatbuffers==25.12.19
+protobuf==6.33.6
+fsspec==2025.3.0
+hf-xet==1.8.0 ; platform_machine == 'AMD64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64'

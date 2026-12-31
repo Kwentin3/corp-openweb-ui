@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -11,7 +11,7 @@ import pytest
 
 from officecli_openapi_proof.app import create_app
 from officecli_openapi_proof.config import Settings
-from officecli_openapi_proof.officecli import OfficeCliOutput, SubprocessOfficeCliExecutor
+from officecli_openapi_proof.officecli import OfficeCliFailure, OfficeCliOutput, SubprocessOfficeCliExecutor
 from officecli_openapi_proof.openwebui_client import (
     HttpOpenWebUiClient,
     NativeAttachment,
@@ -190,6 +190,32 @@ def test_openapi_exposes_only_the_proof_operations() -> None:
     assert "bare verb" in schema["components"]["schemas"]["ApplyOfficeBatchRequest"]["properties"][
         "commands"
     ]["description"]
+    from officecli_openapi_proof.app import ApplyOfficeBatchRequest, _native_batch_commands
+
+    definitions = schema["components"]["schemas"]
+    command_shape = definitions["WordFormFieldTextCommand"]["properties"]
+    assert command_shape["command"]["const"] == "set"
+    assert command_shape["path"]["examples"] == ["/formfield[1]"]
+    props_shape = definitions["WordFormFieldTextProps"]
+    assert props_shape["required"] == ["text"]
+    assert props_shape["properties"]["text"]["type"] == "string"
+    command_array = next(item for item in definitions["ApplyOfficeBatchRequest"]["properties"]["commands"]["anyOf"]
+                         if item.get("type") == "array")
+    assert {"$ref": "#/components/schemas/WordFormFieldTextCommand"} in command_array["items"]["anyOf"]
+    assert {"$ref": "#/components/schemas/WordFormFieldValueRefCommand"} in command_array["items"]["anyOf"]
+    assert definitions["WordFormFieldValueRefCommand"]["properties"]["value_ref"]["type"] == "string"
+    assert not definitions["WordFormFieldValueRefCommand"]["additionalProperties"]
+    # Same 71 synthetic field values as the one qualified native batch, split at API maxItems.
+    commands = [{"command": "set", "path": f"/formfield[{i}]",
+                 "props": {"text": "" if i in (40, 46) else f"SYNTH_FIELD_{i:03d}"}}
+                for i in range(1, 72)]
+    for chunk in (commands[:36], commands[36:]):
+        request = ApplyOfficeBatchRequest(file_id="source-71", expected_source_sha256="a" * 64,
+                                         output_name="filled.docx", commands=chunk)
+        assert request.model_dump()["commands"] == chunk
+        assert _native_batch_commands(request) == chunk
+    legacy = [{"command": "set", "path": "/body/p[1]", "props": {"text": "VALUE", "bold": True}}]
+    assert _native_batch_commands(ApplyOfficeBatchRequest(output_name="legacy.docx", commands=legacy)) == legacy
     skill_description = schema["paths"]["/v1/officecli/skills/load"]["post"]["description"]
     help_description = schema["paths"]["/v1/officecli/help"]["post"]["description"]
     assert "Word, Excel, or PowerPoint" in skill_description
@@ -207,6 +233,33 @@ def test_openapi_exposes_only_the_proof_operations() -> None:
     assert "apply_office_presentation_batch" in presentation_description
     assert "source_intent" in schema["components"]["schemas"]["CreatePresentationRequest"]["properties"]
 
+
+
+@pytest.mark.parametrize("failed_element", [None, "document", "section"])
+def test_root_schema_uses_installed_help_once_and_unavailable_help_grants_no_properties(failed_element) -> None:
+    class SchemaOfficeCli(RecordingOfficeCli):
+        def run(self, *arguments, input_text=None):
+            if arguments[:2] == ("help", "docx") and arguments[-1] == "--json":
+                self.calls.append(arguments)
+                self.inputs.append(input_text)
+                element = arguments[2]
+                if element == failed_element:
+                    raise OfficeCliFailure("unavailable help")
+                return office_output(*arguments, payload={"format": "docx", "element": element,
+                    "properties": {"lastModifiedBy" if element == "document" else "defaultTabStop": {"get": False}}})
+            return super().run(*arguments, input_text=input_text)
+    executor = SchemaOfficeCli()
+    app = create_app(executor, RecordingOpenWebUi(), replace(settings(), expected_version="1.0.152"))
+    schema = app.openapi()
+    calls = list(executor.calls)
+    assert app.openapi() is schema
+    assert executor.calls == calls
+    definitions = schema["components"]["schemas"]
+    assert definitions["OfficeCliWordRootFormat"]["properties"] == (
+        {} if failed_element else {"defaultTabStop": {}, "lastModifiedBy": {}})
+    assert "OfficeCliWordTextEnvelope" in definitions and "OfficeCliWordOutlineEnvelope" in definitions
+    assert executor.calls.count(("help", "docx", "document", "--json")) == 1
+    assert executor.calls.count(("help", "docx", "section", "--json")) == (0 if failed_element == "document" else 1)
 
 
 def test_help_uses_only_a_whitelisted_official_topic() -> None:
@@ -413,6 +466,7 @@ def test_apply_uses_native_file_result_and_preserves_source_bytes() -> None:
         },
         json={
             "output_name": "document-updated.docx",
+            "cached_text_only": True,  # Caller metadata cannot issue the server result.
             "commands": [{"command": "set", "path": "/body/p[1]", "props": {"text": "updated"}}],
         },
     )
@@ -421,6 +475,7 @@ def test_apply_uses_native_file_result_and_preserves_source_bytes() -> None:
     body = response.json()
     assert body["result_file_id"] == "result-file-id"
     assert body["source_bytes_preserved"] is True
+    assert body["cached_text_only"] is False
     assert body["bounded_processes_completed"] is True
     assert body["source_file_id"] == "resolved-file-id"
     assert [call[0] for call in files.calls] == ["resolve", "download", "download", "upload", "attach"]
@@ -751,6 +806,64 @@ def test_create_presentation_allows_explicitly_independent_deck_with_attached_pp
     assert response.status_code == 200, response.text
     assert [call[0] for call in executor.calls] == ["create", "batch", "validate"]
     assert [call[0] for call in files.calls] == ["upload", "attach"]
+
+
+def test_presentation_source_intent_openapi_exposes_single_string_enum() -> None:
+    client = TestClient(create_app(RecordingOfficeCli(), RecordingOpenWebUi(), settings()))
+    schema = client.get("/openapi.json").json()
+    components = schema["components"]["schemas"]
+    intent = components["CreatePresentationRequest"]["properties"]["source_intent"]
+
+    assert intent["anyOf"] == [
+        {"$ref": "#/components/schemas/PresentationSourceIntent"},
+        {"type": "null"},
+    ]
+    assert "source_intent" not in components["CreatePresentationRequest"]["required"]
+    assert components["PresentationSourceIntent"] == {
+        "type": "string",
+        "enum": ["new_independent_presentation"],
+        "title": "PresentationSourceIntent",
+    }
+
+
+@pytest.mark.parametrize("source_intent", [None, "new_independent_presentation"])
+def test_create_presentation_accepts_optional_source_intent(source_intent: str | None) -> None:
+    executor = RecordingOfficeCli()
+    files = RecordingOpenWebUi()
+    response = TestClient(create_app(executor, files, settings())).post(
+        "/v1/officecli/presentations/create",
+        headers={"Authorization": "Bearer user-session", "X-OpenWebUI-Chat-Id": "chat",
+                 "X-OpenWebUI-Message-Id": "assistant-now"},
+        json={"output_name": "proposal.pptx", "source_intent": source_intent,
+              "commands": [{"command": "add", "type": "slide"}]},
+    )
+
+    assert response.status_code == 200, response.text
+    assert [call[0] for call in executor.calls] == ["create", "batch", "validate"]
+    assert files.uploaded is not None
+    if source_intent is None:
+        assert ("has-pptx", ("chat", "assistant-now")) in files.calls
+    else:
+        assert not any(call[0] == "has-pptx" for call in files.calls)
+
+
+@pytest.mark.parametrize("source_intent", ["", "other", "NEW_INDEPENDENT_PRESENTATION", True, 0, [], {}])
+def test_create_presentation_rejects_other_source_intents_before_effects(source_intent: object) -> None:
+    executor = RecordingOfficeCli()
+    files = RecordingOpenWebUi()
+    response = TestClient(create_app(executor, files, settings())).post(
+        "/v1/officecli/presentations/create",
+        headers={"Authorization": "Bearer user-session", "X-OpenWebUI-Chat-Id": "chat",
+                 "X-OpenWebUI-Message-Id": "assistant-now"},
+        json={"output_name": "proposal.pptx", "source_intent": source_intent,
+              "commands": [{"command": "add", "type": "slide"}]},
+    )
+
+    assert response.status_code == 422
+    assert any(error["loc"] == ["body", "source_intent"] for error in response.json()["detail"])
+    assert executor.calls == []
+    assert files.calls == []
+    assert files.uploaded is None
 
 
 def test_create_presentation_does_not_guess_when_native_history_is_unavailable() -> None:
@@ -1466,7 +1579,7 @@ def test_inspect_returns_422_before_download_when_docx_source_is_ambiguous() -> 
     assert files.calls == [("resolve", ("native-chat-id", "native-message-id"))]
 
 
-def test_http_client_uses_native_openwebui_session_endpoint_and_rejects_fake_bearer(monkeypatch) -> None:
+def test_http_client_uses_native_verified_user_endpoint_and_rejects_fake_bearer(monkeypatch) -> None:
     requested: list[tuple[str, str, dict[str, object]]] = []
 
     def request(method, url, **kwargs):
@@ -1483,7 +1596,7 @@ def test_http_client_uses_native_openwebui_session_endpoint_and_rejects_fake_bea
     assert requested == [
         (
             "GET",
-            "http://openwebui:8080/api/v1/auths/",
+            "http://openwebui:8080/api/v1/users/permissions",
             {
                 "headers": {"Authorization": "Bearer fake-session"},
                 "timeout": 30,

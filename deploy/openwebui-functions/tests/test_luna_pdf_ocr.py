@@ -515,7 +515,7 @@ def test_nonpdf_uses_native_loader_and_only_request_local_config(native):
 
 def test_event_routes_before_spa_and_idempotent_across_startup_and_enable(native):
     async def repeat():
-        for name in ["system.startup.completed", "function.enable_started"]:
+        for name in ["system.startup.completed", "function.enable_started", "function.enabling"]:
             await native.event.event({"subject": {"type": "function", "id": native.active.id}},
                                      __event_name__=name, __id__=native.active.id, __app__=native.app)
     asyncio.run(repeat())
@@ -526,17 +526,33 @@ def test_event_routes_before_spa_and_idempotent_across_startup_and_enable(native
     assert asyncio.run(native.request()).status_code == 200
 
 
-def test_disable_removes_only_own_route_and_reenable_restores_it(native):
+@pytest.mark.parametrize("enable_event, disable_event", [
+    ("function.enable_started", "function.disable_started"),
+    ("function.enabling", "function.disabling"),
+])
+def test_disable_removes_only_own_route_and_reenable_restores_it(native, enable_event, disable_event):
     async def lifecycle(name, subject_id):
         await native.event.event({"subject": {"type": "function", "id": subject_id}},
                                  __event_name__=name, __id__=native.active.id, __app__=native.app)
-    asyncio.run(lifecycle("function.disable_started", "unrelated"))
+    asyncio.run(lifecycle(disable_event, "unrelated"))
     assert asyncio.run(native.request()).status_code == 200
-    asyncio.run(lifecycle("function.disable_started", native.active.id))
+    asyncio.run(lifecycle(disable_event, native.active.id))
     response = asyncio.run(native.request())
     assert response.status_code == 404 and response.text == "SPA catch-all"
-    asyncio.run(lifecycle("function.enable_started", native.active.id))
+    asyncio.run(lifecycle(enable_event, native.active.id))
     assert asyncio.run(native.request()).status_code == 200
+
+
+@pytest.mark.parametrize("version, status", [("0.12.2", 200), ("0.14.0", 200), ("0.14.1", 503)])
+def test_native_version_gate_preserves_platform_ocr_dispatch(native, monkeypatch, version, status):
+    monkeypatch.setattr(sys.modules["open_webui.env"], "VERSION", version)
+    response = asyncio.run(native.request())
+    assert response.status_code == status
+    if status != 200:
+        native.provider.assert_not_awaited()
+        return
+    native.provider.assert_awaited_once()
+    assert native.provider.call_args.kwargs["user"].id == ACTOR
 
 
 @pytest.mark.parametrize("deleted", [False, True])

@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodically check corporate detector and certificate
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Unit=anonymizer-health.service
+
+[Install]
+WantedBy=timers.target
