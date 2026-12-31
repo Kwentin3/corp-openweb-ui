@@ -720,7 +720,7 @@ class ServiceGatewayTests(unittest.TestCase):
                     key_hash="synthetic-key-hash", identity_token=None, native_validate=None,
                     native_budget_error=None, actual_request=None, supplied_data=None,
                     route="/v1/chat/completions", return_invocation=False,
-                    validated_metadata=None, validated_team_metadata=None):
+                    validated_metadata=None, validated_team_metadata=None, native_router=None):
         assignment = load("gateway_assignment_under_test", HERE.parents[1] / "assignment.py")
         events = []
         row = SimpleNamespace(user_id=assignment_user, team_id=None, models=[assignment_model],
@@ -774,7 +774,7 @@ class ServiceGatewayTests(unittest.TestCase):
         proxy = SimpleNamespace(version=auth.REQUIRED_VERSION, master_key="synthetic-master",
                                 general_settings={"custom_auth_run_common_checks": True,
                                                   "fail_closed_budget_enforcement": True},
-                                prisma_client=object(), llm_router=None, user_api_key_cache=None,
+                                prisma_client=object(), llm_router=native_router, user_api_key_cache=None,
                                 proxy_logging_obj=None)
         namespace = {**vars(auth), "version": lambda name: auth.REQUIRED_VERSION,
                      "litellm": SimpleNamespace(block_requests_for_models_without_pricing=True, BudgetExceededError=native_budget_error),
@@ -872,11 +872,14 @@ class ServiceGatewayTests(unittest.TestCase):
         for mode in ("off", "on"):
             with self.subTest(mode=mode), patch.dict(os.environ, {
                 "OWUI_ANONYMIZER_MODE": mode, "OWUI_1C_API_OWNER_ID": USER,
-            }):
+            }), patch.object(auth, "_admit_raw_destination", return_value=None) as qualify:
                 supplied = payload(token)
                 before = copy.deepcopy(supplied)
+                router = object()
                 result, events, data = self.run_gateway(task="", token=token, assignment_user=USER,
-                    supplied_data=supplied, native_validate=native_validate)
+                    supplied_data=supplied, native_validate=native_validate, native_router=router)
+                qualify.assert_called_once()
+                self.assertIs(qualify.call_args.args[-1], router)
                 self.assertEqual(sum(name == "validate" for name, _ in events), 1)
                 self.assertIsNot(result, validated)
                 self.assertEqual(result.user_id, USER)

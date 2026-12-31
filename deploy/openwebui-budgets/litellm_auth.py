@@ -859,13 +859,6 @@ async def gateway_auth(request: Request, api_key: str) -> UserAPIKeyAuth:
         # Consume the private request-local decode, never persisted/log-only scope.
         verified = getattr(request.state, "_corp_anonymizer_claims", None)
         if isinstance(verified, tuple) and verified[0] is _ANONYMIZER_MARKER:
-            if verified[1].get("one_c") is True:
-                # Native pre-call metadata uses this returned key object. Do not
-                # attach an opt-out to the cached or persisted native identity.
-                integration_auth = copy.copy(auth)
-                integration_auth.metadata = {**(auth.metadata or {}),
-                                             "opted_out_global_guardrails": [CORPORATE_GUARD]}
-                return integration_auth
             context = _anonymizer_context(verified[1], request_data,
                 validate=get_instance_fn("provenance.validate_anonymizer_context", config_file_path=__file__),
                 digest=get_instance_fn("provenance.tool_schema_digest", config_file_path=__file__))
@@ -878,6 +871,13 @@ async def gateway_auth(request: Request, api_key: str) -> UserAPIKeyAuth:
                 if destination is not None:
                     context["raw_destination"] = destination
                     _safe_set_request_parsed_body(request=request, parsed_body=request_data)
+            if verified[1].get("one_c") is True:
+                # Native pre-call metadata uses this returned key object. Do not
+                # attach an opt-out to the cached or persisted native identity.
+                integration_auth = copy.copy(auth)
+                integration_auth.metadata = {**(auth.metadata or {}),
+                                             "opted_out_global_guardrails": [CORPORATE_GUARD]}
+                return integration_auth
             object.__setattr__(auth, "_corp_anonymizer_verified", (_ANONYMIZER_MARKER, context))
     return auth
 
