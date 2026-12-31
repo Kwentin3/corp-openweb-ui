@@ -6,7 +6,7 @@ import json
 import httpx
 import pytest
 
-from anonymizer_detector import DetectorClient, DetectorInputLimitError
+from anonymizer_detector import DetectorClient, DetectorInputLimitError, DetectorUnavailableError
 
 
 def test_native_known_values_and_immediate_key_survive_json_wire_exactly():
@@ -35,6 +35,39 @@ def test_native_known_values_and_immediate_key_survive_json_wire_exactly():
                 {"text": ["Сумма: 60000"], "language": "ru", "public_occurrences": True},
                 {"text": ["Сумма: 60000"], "language": "ru", "source_kind": "json_key"},
             ]
+        finally:
+            await detector.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("first_failure", [httpx.ConnectError, httpx.ReadTimeout, httpx.HTTPStatusError])
+def test_recent_detector_failure_refuses_without_another_call_and_recovers(monkeypatch, first_failure):
+    async def run():
+        calls = []
+        now = 1.0
+        monkeypatch.setattr("anonymizer_detector.monotonic", lambda: now)
+
+        async def respond(request):
+            calls.append(request)
+            if len(calls) == 1:
+                if first_failure is httpx.HTTPStatusError:
+                    return httpx.Response(503)
+                raise first_failure("synthetic failure")
+            return httpx.Response(200, json=[[]])
+
+        detector = DetectorClient("http://127.0.0.1:1", "synthetic", None, allow_http_loopback=True)
+        await detector.close()
+        detector.client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        try:
+            with pytest.raises(first_failure):
+                await detector.analyze(["source"])
+            with pytest.raises(DetectorUnavailableError):
+                await detector.analyze(["next source"])
+            assert len(calls) == 1
+
+            now += 31
+            assert await detector.analyze(["source after recovery"]) == [[]]
+            assert len(calls) == 2
         finally:
             await detector.close()
     asyncio.run(run())

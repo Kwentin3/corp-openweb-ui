@@ -3,9 +3,13 @@
 import ipaddress
 import json
 import ssl
+from time import monotonic
 from urllib.parse import urlsplit
 
 import httpx
+
+
+RETRY_AFTER_FAILURE_SECONDS = 30.0
 
 
 class DetectorInputLimitError(ValueError):
@@ -16,6 +20,10 @@ class DetectorInputLimitError(ValueError):
         self.actual = actual
         self.maximum = maximum
         super().__init__(f"Detector input limit exceeded ({reason}: {actual} > {maximum})")
+
+
+class DetectorUnavailableError(RuntimeError):
+    """A recent transport failure still holds this connection closed."""
 
 
 class DetectorClient:
@@ -37,6 +45,7 @@ class DetectorClient:
         if parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise ValueError("Invalid private detector URL")
         self.url = url.rstrip("/") + "/analyze"
+        self._unavailable_until = 0.0
         transport = httpx.AsyncHTTPTransport(
             verify=verify,
             trust_env=False,
@@ -92,8 +101,17 @@ class DetectorClient:
             violation = limit_violation(batch, known_batch)
             if violation is not None:
                 raise DetectorInputLimitError(*violation)
-            response = await self.client.post(self.url, content=raw, headers={"Content-Type": "application/json"})
-            response.raise_for_status()
+            if monotonic() < self._unavailable_until:
+                raise DetectorUnavailableError("Private detector is temporarily unavailable")
+            try:
+                response = await self.client.post(self.url, content=raw, headers={"Content-Type": "application/json"})
+                response.raise_for_status()
+            except httpx.HTTPError as error:
+                transport_failed = isinstance(error, httpx.TransportError) and not isinstance(error, httpx.PoolTimeout)
+                server_failed = isinstance(error, httpx.HTTPStatusError) and error.response.is_server_error
+                if transport_failed or server_failed:
+                    self._unavailable_until = monotonic() + RETRY_AFTER_FAILURE_SECONDS
+                raise
             result = response.json()
             if not isinstance(result, list) or len(result) != len(batch) or any(not isinstance(row, list) for row in result):
                 raise ValueError("Detector returned an incomplete batch")
