@@ -627,14 +627,14 @@ def _has_native_file_context(body, metadata):
                for source in (body, metadata))
 
 
-def _native_input_slots(body):
+def _native_input_slots(body, *, signing_off=False):
     from employee_budget_provenance import execution_arguments_digest
 
     prepared = {}
     call_ids = []
     previews = _tool_previews(body)
     results = [(message.get("tool_call_id"), _native_result_text(message.get("content"))
-                if previews.get(message.get("tool_call_id")) is message else message.get("content"))
+                if signing_off and previews.get(message.get("tool_call_id")) is message else message.get("content"))
         for message in body.get("messages") or [] if isinstance(message, dict) and message.get("role") == "tool"]
     result_ids = [call_id for call_id, text in results if isinstance(text, str)]
     texts = {call_id: hashlib.sha256(text.encode()).hexdigest()
@@ -756,16 +756,18 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
                         if provider_slots is None:
                             provider_slots = _native_output_slots(message, provider_view=True)
                         expected = descriptor["name"], descriptor["arguments_sha256"], descriptor["result_sha256"]
+                        preview = previews.get(call_id)
+                        inline = preview is not None and preview["role"] == "tool"
+                        ids, hashes = (image_result_ids, image_texts) if inline else (result_ids, texts)
                         require(is_root and packet is None and provider_slots.get(call_id) == expected
-                                and call_ids.count(call_id) == result_ids.count(call_id) == 1
-                                and (*prepared[call_id], texts.get(call_id)) == expected,
+                                and call_ids.count(call_id) == ids.count(call_id) == 1
+                                and (*prepared[call_id], hashes.get(call_id)) == expected,
                                 "anonymizer_off_history_pair")
-                        if "preview_sha256" in descriptor and call_id in previews:
-                            preview = previews[call_id]
-                            require(execution_arguments_digest(preview) == descriptor["preview_sha256"],
+                        if inline or "preview_sha256" in descriptor and preview is not None:
+                            require(execution_arguments_digest(preview) == descriptor.get("preview_sha256"),
                                     "anonymizer_off_history_preview")
                             projected[id(preview)] = ({**preview, "content": _native_result_text(preview["content"])}
-                                                      if preview["role"] == "tool" else None)
+                                                      if inline else None)
                         descriptor = {k: v for k, v in descriptor.items() if k != "preview_sha256"}
                     require(call_id not in result["protocol_calls"] or result["protocol_calls"][call_id] == descriptor,
                             "anonymizer_conflicting_protocol_receipt")
@@ -1467,7 +1469,7 @@ async def bind_native_off_history(body, metadata, request, user, root_chat_id, s
     producer = own["producer"]
     turn = (user.id, root_chat_id, context["root_message_id"], producer["model"])
     if (producer["chat_id"], producer["message_id"]) == turn[1:3] and not metadata.get("task"):
-        prepared, calls, texts, results, _, previews = _native_input_slots(body)
+        prepared, calls, texts, results, _, previews = _native_input_slots(body, signing_off=True)
         previous = context["off_turn"]
         seen = set(calls)
         if (previous and previous["request"] is request and previous["metadata"] is metadata
