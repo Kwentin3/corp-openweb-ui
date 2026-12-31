@@ -1,0 +1,27 @@
+--- a/backend/open_webui/routers/openai.py
++++ b/backend/open_webui/routers/openai.py
+@@ -61,6 +61,7 @@
+     stream_wrapper,
+ )
+ from pydantic import BaseModel, ConfigDict
++from starlette.background import BackgroundTask
+ from sqlalchemy.ext.asyncio import AsyncSession
+ 
+ log = logging.getLogger(__name__)
+@@ -1482,6 +1483,8 @@
+             }
+         ],
+         'usage': convert_responses_usage_to_chat_completions(response.get('usage')) or None,
++        **({'provider_specific_fields': response['provider_specific_fields']}
++           if 'provider_specific_fields' in response else {}),
+     }
+ 
+ 
+@@ -1736,6 +1739,7 @@
+                 stream_wrapper(r, relay),
+                 status_code=r.status,
+                 headers=_clean_proxy_headers(r.headers),
++                background=BackgroundTask(cleanup_response, r, relay),
+             )
+         else:
+             try:

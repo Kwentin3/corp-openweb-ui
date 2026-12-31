@@ -23,6 +23,15 @@ RUN cd /usr/local/lib/openwebui-web-file-handoff \
     && sha256sum -c /usr/local/lib/openwebui-web-file-handoff/candidate.sha256 \
     && python /usr/local/lib/openwebui-web-file-handoff/verify_handoff.py /app
 LABEL corp.web_file_handoff="native-files-user-v0.12.2"
+COPY web-link-metadata/ /usr/local/lib/openwebui-web-link-metadata/
+RUN cd /usr/local/lib/openwebui-web-link-metadata \
+    && sha256sum -c patch.sha256 \
+    && cd /app \
+    && sha256sum -c /usr/local/lib/openwebui-web-link-metadata/source.sha256 \
+    && git -c core.autocrlf=false apply --check /usr/local/lib/openwebui-web-link-metadata/metadata.patch \
+    && git -c core.autocrlf=false apply /usr/local/lib/openwebui-web-link-metadata/metadata.patch \
+    && sha256sum -c /usr/local/lib/openwebui-web-link-metadata/candidate.sha256
+LABEL corp.web_link_metadata="native-documents-v0.12.2"
 COPY brotli-compat/ /usr/local/lib/openwebui-brotli-compat/
 RUN cd /usr/local/lib/openwebui-brotli-compat \
     && sha256sum -c wheel.sha256 \
@@ -50,6 +59,11 @@ COPY provider-context/capture_control.py /app/backend/open_webui/utils/provider_
 RUN python /usr/local/lib/openwebui-provider-capture/apply_capture.py --check \
     && python /usr/local/lib/openwebui-provider-capture/apply_capture.py \
     && python -m unittest discover -s /usr/local/lib/openwebui-provider-capture -p verify_capture.py -v
+COPY provider-response/ /usr/local/lib/openwebui-provider-response/
+RUN python /usr/local/lib/openwebui-provider-response/verify_installer.py \
+    && python /usr/local/lib/openwebui-provider-response/apply_response.py --check \
+    && python /usr/local/lib/openwebui-provider-response/apply_response.py \
+    && python /usr/local/lib/openwebui-provider-response/apply_response.py --check
 FROM backend AS runtime
 ARG BUILD_HASH
 RUN python -c "import pathlib,shutil; p=pathlib.Path('/app/build'); assert p.is_dir(); shutil.rmtree(p)"
@@ -63,4 +77,5 @@ LABEL corp.upstream.version="0.12.2" \
       corp.upstream.commit="6a18585ff4c2e5f6805f682222cfbc46dc669ef8" \
       corp.overlay="native-media-responses-context-and-provider-capture" \
       corp.provider_context_capture="available-default-off" \
+      corp.provider_response_barrier="available-default-off" \
       corp.frontend.build="${BUILD_HASH}"

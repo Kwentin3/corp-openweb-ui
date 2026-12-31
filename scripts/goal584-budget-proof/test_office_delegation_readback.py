@@ -384,7 +384,9 @@ def context_case(monkeypatch, tmp_path, *, quota=False, encrypted_reasoning=Fals
     import test_mock_provider as provider_test
     import test_office_compatibility as native_test
     root = Path(__file__).resolve().parents[2]
-    source = root.with_name('corp-openweb-ui-goal584') / 'local/goal584/cost-display/open-webui/backend/open_webui'
+    source = native_test.NATIVE
+    if not source.is_dir():
+        source = root.with_name('corp-openweb-ui-goal584') / 'local/goal584/cost-display/open-webui/backend/open_webui'
     monkeypatch.setenv('GOAL584_NATIVE_SOURCE_ROOT', str(source))
     provider_test.DelegatedProviderTests.setUpClass()
     # worker_history has already exercised the real native Task source. Its
@@ -396,10 +398,9 @@ def context_case(monkeypatch, tmp_path, *, quota=False, encrypted_reasoning=Fals
     workflow = (root / 'deploy/openwebui-skills/artifact-workflow.md').read_text(encoding='utf-8')
     with provider_test.patch.object(native_test, 'NATIVE', source):
         _, router, media = native_test.native.__wrapped__()
-    from collections.abc import Callable
-    params_owner = native_test.native_owner('utils/payload.py',
-        {'remove_open_webui_params', 'apply_model_params_to_body', 'apply_model_params_to_body_openai'},
-        namespace={'Callable': Callable})
+    from test_provision_webui import DelegatedNativeBaseAccessTests
+    DelegatedNativeBaseAccessTests.setUpClass()
+    params_owner = DelegatedNativeBaseAccessTests.namespace
     content_owner = native_test.native_owner('utils/middleware.py', {'tool_result_content'})
     profiles_raw = (root / 'deploy/openwebui-tools/corporate_template_models.json').read_bytes().replace(b'\r\n', b'\n')
     assert R.sha256(profiles_raw).hexdigest() == provision.DELEGATION_PROFILES_SHA256
@@ -432,6 +433,7 @@ def context_case(monkeypatch, tmp_path, *, quota=False, encrypted_reasoning=Fals
     monkeypatch.setattr(provider_test.MOCK, 'REQUESTS', physical)
     monkeypatch.setitem(provider_test.MOCK.CONTROL, 'response_status', 200)
     def dispatch(payload, model):
+        assert payload.get('store') is False
         handler = object.__new__(provider_test.MOCK.Handler); statuses = []
         handler.send_response = statuses.append; handler.send_header = lambda *args: None; handler.end_headers = lambda: None
         handler.wfile = io.BytesIO(); handler.serve_responses(copy.deepcopy(payload))
@@ -472,6 +474,7 @@ def context_case(monkeypatch, tmp_path, *, quota=False, encrypted_reasoning=Fals
                     'tools': copy.deepcopy(native_worker_tools), 'messages': [
                         {'role': 'developer', 'content': workflow + '\n' + case.skill['content']},
                         {'role': 'user', 'content': json.dumps(packet)}]}))
+                assert worker.get('store') is False
                 provider_test.DelegatedQuotaProviderTests.setUpClass()
                 result=json.loads(provider_test.DelegatedQuotaProviderTests.quota_output)
                 append_response(case.parent,response,result)
@@ -636,16 +639,16 @@ print(json.dumps({'specs':namespace['specs'],'cases':namespace['cases'],'source'
     assert (groups,context)==before
 
 
-def test_context_accepts_native_profile_store_omission_and_rejects_explicit_invalid_provider_contract(monkeypatch,tmp_path):
+def test_context_accepts_stateless_store_and_rejects_invalid_provider_contract(monkeypatch,tmp_path):
     values = context_case(monkeypatch,tmp_path)
     groups = values[0]; before = copy.deepcopy(groups)
-    assert all('store' not in call['wire_before_auth'] and 'store' not in call['provider']['body']
-               for model in R.MODELS for call in groups[model])
     assert R.verify_context(*values) and groups == before
-    explicit = copy.deepcopy(groups)
+    legacy = copy.deepcopy(groups)
     for model in R.MODELS:
-        for call in explicit[model]: call['wire_before_auth']['store'] = False
-    assert R.verify_context(explicit,*values[1:])
+        for call in legacy[model]:
+            call['wire_before_auth'].pop('store')
+            call['provider']['body'].pop('store', None)
+    assert R.verify_context(legacy, *values[1:])
     changes = [lambda c,v=value:c['wire_before_auth'].update(store=v) for value in (True,None,0,1,'false','')]
     changes += [lambda c:c['wire_before_auth'].update(previous_response_id='unrelated-response'),
                 lambda c:c['wire_before_auth'].update(background=True),

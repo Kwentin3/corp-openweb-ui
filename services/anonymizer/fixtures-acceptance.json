@@ -1,0 +1,69 @@
+[
+  {
+    "id": "fresh_letter_two_participants",
+    "text": "Письмо от ООО «Балтика-Снаб». Ирина Леонидовна Зайцева просит согласовать поставку с Максимом Олеговичем Фёдоровым. Для ответа: irina.zaytseva@example.net; +7 921 555 34 78. Заказ 2026120391 на 240000 рублей.",
+    "expected": [
+      {"entity_type": "ORGANIZATION", "text": "ООО «Балтика-Снаб»"},
+      {"entity_type": "PERSON", "text": "Ирина Леонидовна Зайцева"},
+      {"entity_type": "PERSON", "text": "Максимом Олеговичем Фёдоровым"},
+      {"entity_type": "EMAIL_ADDRESS", "text": "irina.zaytseva@example.net"},
+      {"entity_type": "PHONE_RF", "text": "+7 921 555 34 78"}
+    ]
+  },
+  {
+    "id": "fresh_invoice_ocr",
+    "text": "СЧЁТ № 1234567890\nПоставщик: ИП Лебедева Елена Романовна\nИНН: 5001О0732258\nСНИЛС: 987-654-321 01\nПаспорт: 46 12 345679\nАдрес: г. Тверь, ул. Советская, д. 24, кв. 18.\nИтого: 75000 рублей.",
+    "expected": [
+      {"entity_type": "PERSON", "text": "Лебедева Елена Романовна"},
+      {"entity_type": "INN_RU", "text": "5001О0732258"},
+      {"entity_type": "SNILS", "text": "987-654-321 01"},
+      {"entity_type": "PASSPORT_RF", "text": "46 12 345679"},
+      {"entity_type": "LOCATION", "text": "г. Тверь, ул. Советская, д. 24, кв. 18"}
+    ]
+  },
+  {
+    "id": "fresh_company_forms_and_bare_names",
+    "text": "АО «Меридиан» направило письмо в ЛадогаСофт. Руководитель проекта Борис Николаевич Орлов согласовал условия с Валентиной Петровной Ковалёвой. Номер партии 7351902846, срок 45 дней.",
+    "expected": [
+      {"entity_type": "ORGANIZATION", "text": "АО «Меридиан»"},
+      {"entity_type": "ORGANIZATION", "text": "ЛадогаСофт"},
+      {"entity_type": "PERSON", "text": "Борис Николаевич Орлов"},
+      {"entity_type": "PERSON", "text": "Валентиной Петровной Ковалёвой"}
+    ]
+  },
+  {
+    "id": "fresh_repeated_names_original_offsets",
+    "text": "🙂 Подпись: Сергей  Андреевич Волков.\nВ таблице указан Сергей  Андреевич Волков, контакт sergey.volkov@example.net. У другого участника имя Sergei Volkov. Код 3109728465.",
+    "expected": [
+      {"entity_type": "PERSON", "text": "Сергей  Андреевич Волков", "occurrence": 1},
+      {"entity_type": "PERSON", "text": "Сергей  Андреевич Волков", "occurrence": 2},
+      {"entity_type": "EMAIL_ADDRESS", "text": "sergey.volkov@example.net"},
+      {"entity_type": "PERSON", "text": "Sergei Volkov"}
+    ]
+  },
+  {
+    "id": "fresh_requisites_and_ordinary_numbers",
+    "text": "Контрагент ООО «Гранит». ИНН 7812345679; ОГРН 1187847000123; КПП 781201001; БИК 044030653. р/с 40702810400000012345. Карта 2202 1234 5678 9012. Заявка 2026120307 на 167000 рублей, версия 2.4.1.",
+    "expected": [
+      {"entity_type": "ORGANIZATION", "text": "ООО «Гранит»"},
+      {"entity_type": "INN_RU", "text": "7812345679"},
+      {"entity_type": "OGRN", "text": "1187847000123"},
+      {"entity_type": "KPP_RU", "text": "781201001"},
+      {"entity_type": "BIK_RU", "text": "044030653"},
+      {"entity_type": "BANK_ACCOUNT_RF", "text": "40702810400000012345"},
+      {"entity_type": "CREDIT_CARD", "text": "2202 1234 5678 9012"}
+    ]
+  },
+  {
+    "id": "fresh_role_table_and_address",
+    "text": "Роль\tФИО\tОрганизация\nПокупатель\tАнна-Мария Игоревна Соколова\tООО «Новый путь»\nПродавец\tДмитрий Павлович Громов\tПАО «Рассвет»\nАдрес: 620014, г. Екатеринбург, ул. Малышева, д. 51, офис 304.\nПаспорт 66O1 23456З. Номер заказа 4529138076.",
+    "expected": [
+      {"entity_type": "PERSON", "text": "Анна-Мария Игоревна Соколова"},
+      {"entity_type": "ORGANIZATION", "text": "ООО «Новый путь»"},
+      {"entity_type": "PERSON", "text": "Дмитрий Павлович Громов"},
+      {"entity_type": "ORGANIZATION", "text": "ПАО «Рассвет»"},
+      {"entity_type": "LOCATION", "text": "620014, г. Екатеринбург, ул. Малышева, д. 51, офис 304"},
+      {"entity_type": "PASSPORT_RF", "text": "66O1 23456З"}
+    ]
+  }
+]

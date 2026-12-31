@@ -37,12 +37,15 @@ The internal symbols below require actual-image qualification on every upgrade.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import copy
 from functools import lru_cache
 from importlib.metadata import version
 import json
 import os
+import re
 import secrets
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
 
@@ -58,7 +61,250 @@ USER_ROLE_HEADER = "X-OpenWebUI-User-Role"
 # Both auth and the existing callback read this request-local identity metadata.
 USER_SCOPE_FIELD = "owui_budget_required_user_scope"
 PROVENANCE_FIELD = "owui_budget_provenance"
+CHECKPOINT_INPUT = "owui_anonymizer_checkpoints"
 _PERSONAL_DENIAL_MARKER = object()
+_ANONYMIZER_MARKER = object()
+CORPORATE_GUARD = "corporate-anonymizer"
+_RAW_TEXT_ROUTES = {
+    "/chat/completions", "/v1/chat/completions", "/responses", "/v1/responses", "/openai/v1/responses",
+}
+_RAW_DESTINATION_OVERRIDES = {
+    "api_base", "base_url", "api_version", "client", "custom_llm_provider",
+    "extra_headers", "headers", "extra_query", "query_params",
+    "litellm_credential_name", "workload_identity_config", "silent_model", "use_chat_completions_api",
+    "fallbacks", "default_fallbacks", "context_window_fallbacks", "content_policy_fallbacks",
+    "model_list", "prompt_id",
+}
+_RAW_REQUEST_OVERRIDES = _RAW_DESTINATION_OVERRIDES | {
+    "allow_original_text_to", "raw_destination", "api_key", "model_info", "litellm_params",
+    "user_config", "router_settings_override", "specific_deployment", "disable_fallbacks", "ssl_verify",
+}
+
+
+def verified_anonymizer_context(auth) -> dict | None:
+    """Read only this configured callback's receipt after native authentication.
+
+    Guardrails call gateway_auth.anonymizer_context on the actual configured
+    callback. They must not import a second module instance or trust body metadata.
+    This context contains identities/hashes and opaque Fernet checkpoints,
+    never plaintext originals or mappings.
+    """
+    value = getattr(auth, "_corp_anonymizer_verified", None)
+    if (getattr(auth, "authenticated_by_custom_auth", False) is not True
+            or not isinstance(value, tuple) or len(value) != 2 or value[0] is not _ANONYMIZER_MARKER):
+        return None
+    return copy.deepcopy(value[1])
+
+
+def anonymizer_tool_digest(schema: dict) -> str:
+    from litellm.proxy.types_utils.utils import get_instance_fn
+    return get_instance_fn("provenance.tool_schema_digest", config_file_path=__file__)(schema)
+
+
+def anonymizer_arguments_digest(arguments: dict) -> str:
+    """Reuse the neutral codec for finalized raw provider argument bindings."""
+    from litellm.proxy.types_utils.utils import get_instance_fn
+
+    return get_instance_fn("provenance.execution_arguments_digest", config_file_path=__file__)(arguments)
+
+
+def anonymizer_opaque_bindings(value: dict) -> list:
+    from litellm.proxy.types_utils.utils import get_instance_fn
+    return get_instance_fn("provenance.anonymizer_opaque_bindings", config_file_path=__file__)(value)
+
+
+def anonymizer_receipt_signer(auth, *, inventory: list, protocol_calls: dict | None = None,
+                              request_sha256: str | None = None, native_api: str | None = None,
+                              checkpoint_sha256: str | None = None, opaque_protocol: list | None = None,
+                              response_terminal: dict | None = None,
+                              text_mode: str | None = None) -> dict | None:
+    """Sign model evidence only from this callback's verified native principal.
+
+    File/executor evidence is issued by the portal's actual native executor, not
+    by a provider response. Service tasks use their real chat/call/task scope;
+    unsaved API and file operations do not acquire invented saved-history IDs.
+    """
+    from litellm.proxy.types_utils.utils import get_instance_fn
+
+    scope = verified_anonymizer_context(auth)
+    if not scope:
+        return None
+    api = scope.get("category") == "api"
+    if api:
+        if (scope.get("continuity") not in ("new", "existing")
+                or scope.get("operation_id") != scope.get("context_id")
+                or not scope.get("operation_id")
+                or any(scope.get(key) is not None for key in ("root_chat_id", "chat_id", "message_id", "root_message_id"))):
+            return None
+    elif not all(scope.get(key) for key in ("root_chat_id", "chat_id")):
+        return None
+    service = scope.get("category") == "service" and bool(scope.get("service_task"))
+    # Only the ON Pipe issues this history contract inside signed provenance.
+    # Client metadata never grants receipt emission; OFF keeps its native wire.
+    if service and scope.get("continuity") not in ("new", "existing"):
+        return None
+    if not service and not api and not scope.get("message_id"):
+        return None
+    value = {"schema": 1, "actor_id": scope["actor_id"], "root_chat_id": scope["root_chat_id"],
+        "context_id": scope["context_id"], "producer": {"call_id": scope["call_id"], "model": scope["model"],
+            "chat_id": scope["chat_id"], "message_id": scope["message_id"]},
+        "inventory": inventory, "url_hashes": scope["url_hashes"], "protocol_calls": protocol_calls or {}, "executions": {}}
+    if api:
+        value["producer"] = {"call_id": scope["call_id"], "model": scope["model"],
+                             "operation_id": scope["operation_id"]}
+    elif service:
+        value["producer"]["service_task"] = scope["service_task"]
+    if request_sha256 is not None or native_api is not None:
+        value.update(request_sha256=request_sha256, native_api=native_api)
+    if checkpoint_sha256 is not None:
+        _require(not api and not service and scope.get("saved_checkpoint") is True,
+                 403, "Saved checkpoints require a selected personal response consumer")
+        value["checkpoint_sha256"] = checkpoint_sha256
+        # The Guard emits this snapshot only after importing every verified
+        # input packet, and projects their source keys into the new snapshot.
+        inputs = sorted({item["receipt"]["checkpoint_sha256"] for item in (scope.get("checkpoints") or ())})
+        if inputs:
+            value["checkpoint_inputs"] = inputs
+    if opaque_protocol:
+        value["opaque_protocol"] = opaque_protocol
+    if response_terminal is not None:
+        value["response_terminal"] = response_terminal
+    if text_mode is not None:
+        _require(text_mode == "original" and bool(scope.get("raw_destination")), 403,
+                 "Original text receipt requires its verified native destination")
+        value["text_mode"] = text_mode
+    secret = os.environ.get("OWUI_BUDGET_GATEWAY_SECRET", "")
+    _require(bool(secret), 503, "Anonymizer receipt signing secret unavailable")
+    if "checkpoint_inputs" in value:
+        fits = get_instance_fn("provenance.anonymizer_receipt_fits", config_file_path=__file__)
+        if not fits(value):
+            # Keep the snapshot and every predecessor if a coverage proof
+            # would exceed the existing receipt envelope.
+            del value["checkpoint_inputs"]
+    return get_instance_fn("provenance.sign_anonymizer_receipt", config_file_path=__file__)(secret, value)
+
+
+def anonymizer_receipt_verifier(auth, receipt: dict) -> dict | None:
+    from litellm.proxy.types_utils.utils import get_instance_fn
+
+    scope = verified_anonymizer_context(auth)
+    if not scope or not (scope.get("root_chat_id") or scope.get("category") == "api" and scope.get("operation_id")):
+        return None
+    secret = os.environ.get("OWUI_BUDGET_GATEWAY_SECRET", "")
+    _require(bool(secret), 503, "Anonymizer receipt signing secret unavailable")
+    verified = get_instance_fn("provenance.verify_anonymizer_receipt", config_file_path=__file__)(
+        secret, receipt, actor_id=scope["actor_id"], root_chat_id=scope["root_chat_id"])
+    if scope.get("category") == "api":
+        _require(verified["context_id"] == scope["operation_id"] and verified["producer"] == {
+            "call_id": scope["call_id"], "model": scope["model"], "operation_id": scope["operation_id"]},
+            403, "Anonymizer API receipt scope mismatch")
+    return verified
+
+
+def _require_managed_guardrails(data: dict, auth) -> None:
+    """Native 1.105.1 admin opt-outs cannot disable a mandatory managed route.
+
+    The stock body permission check allows modification to privileged keys.
+    Managed portal scope instead requires global processing for every call;
+    operation exceptions remain inside the guardrail's verified context.
+    """
+    modification_keys = {"guardrails", "disable_global_guardrails", "disable_global_guardrail", "opted_out_global_guardrails"}
+    for value in (data, *_metadata_maps(data)):
+        _require(not modification_keys.intersection(value), 403, "Managed requests cannot modify mandatory guardrails")
+        # Native request debugging prints the raw provider request/response at
+        # WARNING before message redaction, including the accepted OCR exception.
+        _require(not value.get("litellm_request_debug"), 403,
+                 "Managed requests cannot enable raw provider logging")
+    for metadata in (getattr(auth, "metadata", None), getattr(auth, "team_metadata", None)):
+        if isinstance(metadata, dict):
+            _require(not metadata.get("disable_global_guardrails") and not metadata.get("opted_out_global_guardrails"),
+                     403, "Managed assignments cannot opt out of global guardrails")
+    # Native Gemini 1.105.1 merges extra_body into the provider request AFTER
+    # converting checked messages. A root contents/system/tools replacement
+    # would therefore bypass both anonymization and the signed schema/image
+    # grants. Keep ordinary provider generation options on their native path.
+    extra = data.get("extra_body")
+    if isinstance(extra, dict):
+        overrides = {"messages", "input", "prompt", "contents", "instructions", "system",
+                     "system_instruction", "systemInstruction", "tools", "cached_content", "cachedContent"}
+        _require(not overrides.intersection(extra), 403, "Managed requests cannot override protected provider input")
+
+
+def _require_staff_anonymizer_mode(request: Request, claims: dict, task: str) -> None:
+    mode = os.environ.get("OWUI_ANONYMIZER_MODE")
+    if claims.get("one_c") is True:
+        _require(mode in ("on", "off"), 503, "Staff protection mode is unavailable")
+        _require(not task and not _header(request, TASK_HEADER, required=False)
+                 and request.method == "POST" and request.url.path in _RAW_TEXT_ROUTES
+                 and claims["sub"] == os.environ.get("OWUI_1C_API_OWNER_ID")
+                 and claims.get("chat_id") == claims.get("root_chat_id")
+                 and claims.get("answer_id") == claims.get("root_answer_id"),
+                 403, "Invalid integration provenance")
+        return
+    if mode is None:
+        return
+    _require(mode in ("on", "off"), 503, "Staff protection mode is unavailable")
+    permissions = claims.get("anonymizer")
+    if task != "document_ocr":
+        if task or "operation_id" in claims:
+            protected = isinstance(permissions, dict) and permissions.get("continuity") is not None
+        else:
+            protected = isinstance(permissions, dict) and permissions.get("saved_checkpoint") is True
+        _require(protected if mode == "on" else permissions is None, 503,
+                 "Staff protection mode does not match the gateway")
+
+    import litellm
+    from litellm.integrations.custom_guardrail import CustomGuardrail
+
+    # LiteLLM registers initialized custom guardrails in its native callback list.
+    guards = [callback for callback in litellm.callbacks
+              if isinstance(callback, CustomGuardrail) and callback.guardrail_name == CORPORATE_GUARD]
+    message = "Staff protection guard does not match the gateway mode"
+    if mode == "off":
+        _require(not guards, 503, message)
+        return
+    _require(len(guards) == 1, 503, message)
+    guard = guards[0]
+    _require(guard.default_on is True and isinstance(guard.event_hook, list)
+             and "pre_call" in guard.event_hook and "post_call" in guard.event_hook, 503, message)
+
+
+def _anonymizer_context(claims: dict, data: dict, *, validate, digest) -> dict:
+    """Bind signed native executor permissions to the actual advertised schema."""
+    permissions = claims.get("anonymizer", {"operations": {}, "url_hashes": []})
+    permissions = validate(permissions)
+    schemas = {}
+    for schema in data.get("tools") or []:
+        if not isinstance(schema, dict) or schema.get("type") != "function":
+            continue
+        spec = schema.get("function", schema)
+        name = spec.get("name") if isinstance(spec, dict) else None
+        _require(isinstance(name, str) and name not in schemas, 403, "Ambiguous native tool schema")
+        schemas[name] = schema
+    for name, descriptor in permissions["operations"].items():
+        _require(name in schemas and digest(schemas[name]) == descriptor["schema_digest"],
+                 403, "Signed native tool schema changed")
+    for name, descriptor in permissions.get("schema_roles", {}).items():
+        _require(name in schemas and digest(schemas[name]) == descriptor["schema_digest"],
+                 403, "Signed native header schema changed")
+    chat = claims.get("root_chat_id", claims.get("chat_id"))
+    context = chat or claims.get("operation_id") or claims.get("file_id")
+    _require(isinstance(context, str) and bool(context), 403, "Verified anonymizer context unavailable")
+    category = "service" if "payer_id" in claims else "api" if "operation_id" in claims else "personal"
+    _require(not permissions.get("saved_checkpoint") or category == "personal" and bool(claims.get("answer_id")),
+             403, "Saved checkpoints require a selected personal response consumer")
+    for descriptor in permissions["operations"].values():
+        if descriptor["operation"] == "client_return":
+            _require(category == "api" and chat is None and descriptor["tool_id"] == "api:client_return",
+                     403, "Client return requires a verified unsaved API operation")
+    return {"schema": 1, "actor_id": claims["sub"], "context_id": context, "root_chat_id": chat,
+            "call_id": claims["jti"], "model": claims["model"],
+            "chat_id": claims.get("chat_id"), "message_id": claims.get("answer_id"),
+            "root_message_id": claims.get("root_answer_id"),
+            "category": category, **({"operation_id": claims["operation_id"]} if category == "api" else {}),
+            "service_task": claims.get("task"),
+            "service_operation": "document_ocr" if claims.get("task") == "document_ocr" else None,
+            **permissions}
 
 
 def personal_key_budget_denial(request: Request, error: BaseException) -> dict | None:
@@ -135,6 +381,114 @@ def _metadata_maps(data: dict) -> list[dict]:
     return maps
 
 
+def _static_https_base(value: object) -> bool:
+    if not isinstance(value, str) or not value.startswith("https://") or not value.isascii():
+        return False
+    if any(not char.isprintable() or char.isspace() or char in "\\?#%" for char in value):
+        return False
+    try:
+        url = urlsplit(value)
+        return (bool(url.hostname) and url.username is None and url.port != 0
+                and not url.netloc.endswith(":")
+                and re.fullmatch(r"(?:/[a-zA-Z0-9._~-]+)*/?", url.path) is not None
+                and not {".", ".."}.intersection(url.path.split("/")))
+    except ValueError:
+        return False
+
+
+def _static_raw_destination(router: Router, model: str) -> dict | None:
+    if any(char in model for char in ("*", ",")) or model in router.model_group_alias:
+        return None
+    rows = router.get_model_list(model_name=model, team_id=None) or ()
+    if len(rows) != 1:
+        return None
+    row = rows[0]
+    info, params = row["model_info"], row["litellm_params"]
+    model_id = info.get("id")
+    endpoint = info.get("allow_original_text_to")
+    provider_model = params.get("model")
+    if (row["model_name"] != model or info.get("team_id") is not None
+            or not isinstance(model_id, str) or not model_id
+            or not _static_https_base(endpoint) or endpoint != params.get("api_base")
+            or not isinstance(provider_model, str)
+            or re.fullmatch(r"openai/[a-zA-Z0-9][a-zA-Z0-9._:-]*", provider_model) is None):
+        return None
+    # Alias, wildcard and routing-group lookups may materialize rows under
+    # the requested name. Require the same unique row from the config owner.
+    static = [item for item in router.config_deployments() if item["model_info"].get("id") == model_id]
+    if (static != [row] or router.has_model_id(model)
+            or router.get_candidate_model_ids_for_route(model) != {model_id}
+            or any(params.get(name) is not None for name in _RAW_DESTINATION_OVERRIDES - {"api_base"})
+            or any(router.default_litellm_params.get(name) is not None for name in _RAW_DESTINATION_OVERRIDES)
+            or any(values.get("ssl_verify") not in (None, True) for values in (params, router.default_litellm_params))):
+        return None
+    return {"model_id": model_id, "api_base": endpoint, "provider_model": provider_model}
+
+
+def anonymizer_raw_destination(model: str) -> dict | None:
+    """Read the live native destination for admission and the selected-attempt check."""
+    import litellm
+    from litellm.integrations.custom_guardrail import CustomGuardrail
+    from litellm.proxy import proxy_server
+    from litellm.proxy.hooks.sensitive_data_routing import _PROXY_SensitiveDataRoutingHandler
+
+    # DB reconciliation can replace a deployment before the Router's deployment
+    # hook, and the native shadow call happens before that hook. Pin both model
+    # mutation surfaces to the config file for original text.
+    router = proxy_server.llm_router
+    settings = proxy_server.proxy_config.settings
+    if (router is None or proxy_server.store_model_in_db is not False
+            or settings.config_value("store_model_in_db") is not False
+            or not settings.owned_by_config("supported_db_objects")
+            or proxy_server.should_load_db_object("models")
+            or proxy_server.general_settings.get("completion_model")
+            or proxy_server.user_model or proxy_server.user_api_base or litellm.model_fallbacks is not None
+            or model in litellm.model_alias_map):
+        return None
+    destination = _static_raw_destination(router, model)
+    if destination is None or destination["provider_model"] in litellm.model_alias_map:
+        return None
+    # Native rerouting can run after proxy guardrails. A shadow on any live
+    # deployment starts before the selected-attempt guard can stop it.
+    default_sticky_hook = proxy_server.proxy_logging_obj.get_proxy_hook("sensitive_data_routing")
+    if (any(row["litellm_params"].get("silent_model") is not None for row in router.model_list)
+            or any((isinstance(callback, CustomGuardrail) and callback.should_route_on_sensitive_data())
+                   or (isinstance(callback, _PROXY_SensitiveDataRoutingHandler) and callback is not default_sticky_hook)
+                   for callback in litellm.callbacks)):
+        return None
+    return destination
+
+
+def _admit_raw_destination(request: Request, data: dict, auth: UserAPIKeyAuth,
+                           route: str, context: dict, router: Router) -> dict | None:
+    model = context["model"]
+    if (context["category"] != "personal" or context.get("protected_content")
+            or request.method != "POST" or route not in _RAW_TEXT_ROUTES
+            or data.get("model") != model or not isinstance(model, str)
+            or getattr(auth, "team_id", None) is not None
+            or any(model in (getattr(auth, slot, None) or {}) for slot in ("aliases", "team_model_aliases"))
+            or getattr(auth, "router_settings", None)):
+        return None
+    destination = anonymizer_raw_destination(model)
+    if destination is None:
+        return None
+    if data.get("stream") is True:
+        from litellm.proxy.common_request_processing import ttft_keepalive_interval
+
+        if ttft_keepalive_interval(data, router) is not None:
+            return None
+    extra = data.get("extra_body")
+    _require(not any(_RAW_REQUEST_OVERRIDES.intersection(value) for value in (data, *_metadata_maps(data)))
+             and not (isinstance(extra, dict) and "model" in extra),
+             403, "Original text route forbids client routing and destination overrides")
+    # Native key controls can replace this flag after custom-auth validation.
+    key_metadata = getattr(auth, "metadata", None)
+    if isinstance(key_metadata, dict) and key_metadata.get("disable_fallbacks") is False:
+        return None
+    data["disable_fallbacks"] = True
+    return destination
+
+
 def _require_declared_buffered_profile(request: Request, data: dict, identity: UserAPIKeyAuth,
                                       router: Router | None, route: str) -> None:
     """Constrain only a native-declared buffered validated canonical assignment.
@@ -181,10 +535,16 @@ def _apply_provenance(request: Request, data: dict, *, shared_gateway: bool,
     Native key/legacy calls never acquire our trusted namespace from client data.
     """
     maps = _metadata_maps(data)
+    request.state._corp_anonymizer_checkpoints = None
     carrier = data.get("litellm_metadata")
     token = carrier.get(PROVENANCE_FIELD) if isinstance(carrier, dict) else None
+    bulk = carrier.get(CHECKPOINT_INPUT) if isinstance(carrier, dict) else None
+    invalid_checkpoint_slot = any(CHECKPOINT_INPUT in value and value is not carrier for value in [data, *maps])
     for value in [data, *maps]:
+        value.pop("_corp_anonymizer_verified", None)
+        value.pop("owui_anonymizer", None)
         value.pop(PROVENANCE_FIELD, None)
+        value.pop(CHECKPOINT_INPUT, None)
         value.pop("owui_budget_root", None)
         value.pop("owui_budget", None)
         context = value.get("chat_context")
@@ -196,6 +556,7 @@ def _apply_provenance(request: Request, data: dict, *, shared_gateway: bool,
             spend.pop("owui_budget", None)
             spend.pop(PROVENANCE_FIELD, None)
             spend.pop("owui_budget_root", None)
+    _require(not invalid_checkpoint_slot, 403, "Checkpoint bulk requires its internal metadata slot")
 
     header_metadata = _header(request, "x-litellm-spend-logs-metadata", required=False)
     if header_metadata is not None:
@@ -208,10 +569,12 @@ def _apply_provenance(request: Request, data: dict, *, shared_gateway: bool,
         ), 403, "Client budget attribution header is forbidden")
 
     if not shared_gateway:
+        _require(bulk is None, 403, "Native keys cannot supply saved checkpoint state")
         _require(not task, 403, "Native virtual keys cannot authorize service tasks")
         return
     _require(not (required or task) or token is not None, 403, "Signed budget provenance required")
     if token is None:
+        _require(bulk is None, 403, "Saved checkpoint requires signed provenance")
         return
     try:
         scope_args = {"user_id": user_id, "model": model}
@@ -220,6 +583,28 @@ def _apply_provenance(request: Request, data: dict, *, shared_gateway: bool,
         claims = decoder(token, secret, **scope_args)
     except ValueError:
         _require(False, 403, "Invalid signed budget provenance")
+    _require_staff_anonymizer_mode(request, claims, task)
+    expected_checkpoint = (claims.get("anonymizer") or {}).get("checkpoint_sha256")
+    _require((bulk is None) == (expected_checkpoint is None), 403, "Saved checkpoint binding is missing")
+    request.state._corp_anonymizer_checkpoints = None
+    if bulk is not None:
+        from litellm.proxy.types_utils.utils import get_instance_fn
+        _require("operation_id" not in claims and "payer_id" not in claims
+                 and (claims.get("anonymizer") or {}).get("saved_checkpoint") is True
+                 and bool(claims.get("root_chat_id")),
+                 403, "Unsaved API cannot acquire saved checkpoint state")
+        try:
+            actual = get_instance_fn("provenance.anonymizer_checkpoint_bundle_digest", config_file_path=__file__)(bulk)
+            _require(actual == expected_checkpoint, 403, "Saved checkpoint bytes changed")
+            verifier = get_instance_fn("provenance.verify_anonymizer_receipt", config_file_path=__file__)
+            root = claims.get("root_chat_id", claims.get("chat_id"))
+            for item in bulk:
+                receipt = verifier(secret, item["receipt"], actor_id=claims["sub"], root_chat_id=root)
+                _require(receipt["context_id"] == root, 403, "Saved checkpoint context changed")
+        except ValueError:
+            _require(False, 403, "Invalid saved checkpoint binding")
+        request.state._corp_anonymizer_checkpoints = copy.deepcopy(bulk)
+    request.state._corp_anonymizer_claims = (_ANONYMIZER_MARKER, copy.deepcopy(claims))
     # Header processing runs after custom_auth and would overwrite our fields.
     _require(header_metadata is None and chain_id is None
              and "traceparent" not in request.headers and "baggage" not in request.headers,
@@ -390,24 +775,27 @@ async def gateway_auth(request: Request, api_key: str) -> UserAPIKeyAuth:
     # Match the native string-to-object normalization before invoking its
     # session extractor; otherwise JSON-string metadata could evade this check.
     _metadata_maps(request_data)
-    validated_scope = _apply_provenance(
-        request, request_data, shared_gateway=shared_gateway,
-        required=_provenance_required() or worker_call, secret=gateway_secret, user_id=actor_id, model=model,
-        # Keep unsigned legacy/native-key paths independent of this optional
-        # mount. Strict shared calls fail closed before routing without a token.
-        decoder=(lambda token, secret, **scope: get_instance_fn(
-            "provenance.decode_service_operation", config_file_path=__file__
-        )(token, secret, user_id=scope["user_id"], model=scope["model"])) if service_operation else (
-            lambda token, secret, **scope: get_instance_fn(
-                "provenance.decode_service_call" if task else
-                "provenance.decode_call" if worker_call else "provenance.decode_inference_call", config_file_path=__file__
-            )(token, secret, **scope)),
-        chain_id=get_chain_id_from_headers(dict(request.headers)),
-        metadata_slot=metadata_variable_name_for_route(route),
-        metadata_session_id=_get_anthropic_session_id_from_metadata(request_data.get("metadata")),
-        task=task or "",
-    )
-    _safe_set_request_parsed_body(request=request, parsed_body=request_data)
+    try:
+        validated_scope = _apply_provenance(
+            request, request_data, shared_gateway=shared_gateway,
+            required=_provenance_required() or worker_call or os.environ.get("OWUI_ANONYMIZER_MODE") is not None,
+            secret=gateway_secret, user_id=actor_id, model=model,
+            # Keep unsigned legacy/native-key paths independent of this optional
+            # mount. Strict shared calls fail closed before routing without a token.
+            decoder=(lambda token, secret, **scope: get_instance_fn(
+                "provenance.decode_service_operation", config_file_path=__file__
+            )(token, secret, user_id=scope["user_id"], model=scope["model"])) if service_operation else (
+                lambda token, secret, **scope: get_instance_fn(
+                    "provenance.decode_service_call" if task else
+                    "provenance.decode_call" if worker_call else "provenance.decode_inference_call", config_file_path=__file__
+                )(token, secret, **scope)),
+            chain_id=get_chain_id_from_headers(dict(request.headers)),
+            metadata_slot=metadata_variable_name_for_route(route),
+            metadata_session_id=_get_anthropic_session_id_from_metadata(request_data.get("metadata")),
+            task=task or "",
+        )
+    finally:
+        _safe_set_request_parsed_body(request=request, parsed_body=request_data)
 
     if RouteChecks.is_llm_api_route(route):
         # Native writer-fresh identity observes committed key blocks/settings;
@@ -470,6 +858,43 @@ async def gateway_auth(request: Request, api_key: str) -> UserAPIKeyAuth:
     if validated_scope is not None:
         _require(not _key_or_team_allows_client_pricing_override(auth), 403,
                  "Managed budget scopes require server-owned pricing")
+        _require_managed_guardrails(request_data, auth)
     if (not task or service_operation) and RouteChecks.is_llm_api_route(route):
         _require_declared_buffered_profile(request, request_data, auth, proxy_server.llm_router, route)
+    if shared_gateway and isinstance(validated_scope, dict):
+        # Consume the private request-local decode, never persisted/log-only scope.
+        verified = getattr(request.state, "_corp_anonymizer_claims", None)
+        if isinstance(verified, tuple) and verified[0] is _ANONYMIZER_MARKER:
+            context = _anonymizer_context(verified[1], request_data,
+                validate=get_instance_fn("provenance.validate_anonymizer_context", config_file_path=__file__),
+                digest=get_instance_fn("provenance.tool_schema_digest", config_file_path=__file__))
+            bulk = getattr(request.state, "_corp_anonymizer_checkpoints", None)
+            if bulk is not None:
+                context["checkpoints"] = bulk
+            if proxy_server.llm_router is not None and not worker_call:
+                destination = _admit_raw_destination(
+                    request, request_data, auth, route, context, proxy_server.llm_router)
+                if destination is not None:
+                    context["raw_destination"] = destination
+                    _safe_set_request_parsed_body(request=request, parsed_body=request_data)
+            if verified[1].get("one_c") is True:
+                # Native pre-call metadata uses this returned key object. Do not
+                # attach an opt-out to the cached or persisted native identity.
+                integration_auth = copy.copy(auth)
+                integration_auth.metadata = {**(auth.metadata or {}),
+                                             "opted_out_global_guardrails": [CORPORATE_GUARD]}
+                return integration_auth
+            object.__setattr__(auth, "_corp_anonymizer_verified", (_ANONYMIZER_MARKER, context))
     return auth
+
+
+# The actual configured callable is the public seam. Dynamic module loaders can
+# create multiple module instances; private marker identity stays with this one.
+gateway_auth.anonymizer_context = verified_anonymizer_context
+gateway_auth.anonymizer_raw_destination = anonymizer_raw_destination
+gateway_auth.anonymizer_tool_digest = anonymizer_tool_digest
+gateway_auth.anonymizer_arguments_digest = anonymizer_arguments_digest
+gateway_auth.anonymizer_opaque_bindings = anonymizer_opaque_bindings
+gateway_auth.anonymizer_require_guardrails = _require_managed_guardrails
+gateway_auth.anonymizer_receipt_signer = anonymizer_receipt_signer
+gateway_auth.anonymizer_receipt_verifier = anonymizer_receipt_verifier

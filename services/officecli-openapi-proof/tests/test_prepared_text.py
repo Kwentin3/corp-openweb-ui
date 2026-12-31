@@ -89,7 +89,7 @@ def test_export_does_not_start_cli_or_publish_before_note_owner_acceptance(monke
     calls = []
     def request(method,url,**kwargs):
         calls.append((method,url,kwargs['headers']))
-        auth = url.endswith('/api/v1/auths/')
+        auth = url.endswith('/api/v1/users/permissions')
         return httpx.Response(200 if auth else status,json={'id':'caller'} if auth else note,
                               request=httpx.Request(method,url))
     class UncalledExecutor:
@@ -102,7 +102,7 @@ def test_export_does_not_start_cli_or_publish_before_note_owner_acceptance(monke
         headers={'Authorization':'Bearer caller','X-OpenWebUI-Chat-Id':'chat','X-OpenWebUI-Message-Id':'current'},
         json={'output_name':'note.docx','source_note_id':'native-note'})
     assert response.status_code == (401 if status == 403 else 502)
-    assert calls == [('GET','http://native/api/v1/auths/',{'Authorization':'Bearer caller'}),
+    assert calls == [('GET','http://native/api/v1/users/permissions',{'Authorization':'Bearer caller'}),
                      ('GET','http://native/api/v1/notes/native-note',{'Authorization':'Bearer caller'})]
 
 

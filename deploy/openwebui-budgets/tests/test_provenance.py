@@ -16,6 +16,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import sys
 import time
 from types import SimpleNamespace
 import unittest
@@ -72,6 +73,17 @@ def apply(data, *, shared=True, required=True, headers=(), chain_id=None, metada
                            metadata_session_id=metadata_session_id, task=task)
 
 
+class NativeGuardrailFixture(SimpleNamespace):
+    pass
+
+
+def native_guardrail_callbacks(*callbacks):
+    return patch.dict(sys.modules, {
+        "litellm": SimpleNamespace(callbacks=list(callbacks)),
+        "litellm.integrations.custom_guardrail": SimpleNamespace(CustomGuardrail=NativeGuardrailFixture),
+    })
+
+
 def payload(token=None):
     return {"model": MODEL, "messages": [{"role": "user", "content": "Hi"}],
             "tools": [{"type": "function", "function": {"name": "test", "parameters": {}}}],
@@ -114,7 +126,7 @@ class ProtocolTests(unittest.TestCase):
         for validator in (protocol.validate_persisted_scope, protocol.validate_persisted_service_scope):
             with self.assertRaises(protocol.ProtocolError):
                 validator(scope)
-        self.assertEqual(protocol.SERVICE_TASKS, {"title_generation", "tags_generation", "follow_up_generation"})
+        self.assertEqual(protocol.SERVICE_TASKS, {"title_generation", "tags_generation", "follow_up_generation", "query_generation"})
 
     def test_persisted_rag_scope_rejects_missing_extra_identity_and_wrong_values_or_types(self):
         scope = {"schema": 1, "category": "service", "operation": "rag_embedding"}
@@ -197,6 +209,24 @@ class ProtocolTests(unittest.TestCase):
         with self.assertRaises(protocol.ProtocolError):
             protocol.encode_root(SECRET, user_id=USER, root_chat_id=ROOT_CHAT,
                                  root_answer_id=ROOT_ANSWER, ttl_seconds=86401)
+
+
+    def test_response_role_width_uses_the_unchanged_total_node_budget(self):
+        def roles(projection):
+            return {"schema_id": "officecli:inspect_office_document", "schema_sha256": "a" * 64,
+                    "projection": projection}
+        for width in (64, 139, 255):
+            value = roles({"properties": {"field" + str(i): {} for i in range(width)}})
+            self.assertEqual(protocol._anonymizer_response_roles(value), value)
+        excessive = {"properties": {"field" + str(i): {} for i in range(256)}}
+        accumulated = {"properties": {side: {"properties": {"field" + str(i): {} for i in range(127)}}
+                                      for side in ("left", "right")}}
+        too_deep = {}
+        for _ in range(17):
+            too_deep = {"items": too_deep}
+        for projection in (excessive, accumulated, too_deep, {"properties": {"x" * 129: {}}}, {"values": ["data"]}):
+            with self.subTest(projection=projection), self.assertRaises(protocol.ProtocolError):
+                protocol._anonymizer_response_roles(roles(projection))
 
 
 class BoundaryTests(unittest.TestCase):
@@ -480,7 +510,7 @@ class ServiceProtocolTests(unittest.TestCase):
                 protocol.validate_persisted_service_scope(scope | changes)
 
     def test_three_native_task_names_bind_actual_task_without_changing_personal_serialization(self):
-        self.assertEqual(protocol.SERVICE_TASKS, {"title_generation", "tags_generation", "follow_up_generation"})
+        self.assertEqual(protocol.SERVICE_TASKS, {"title_generation", "tags_generation", "follow_up_generation", "query_generation"})
         personal = protocol.decode_call(call(), SECRET, user_id=USER, model=MODEL)
         self.assertEqual(set(personal), {"schema", "iss", "aud", "sub", "jti", "iat", "exp", "chat_id",
                                         "answer_id", "root_chat_id", "root_answer_id", "model"})
@@ -509,7 +539,7 @@ class ServiceOperationTests(unittest.TestCase):
         self.assertEqual((claims["sub"], claims["payer_id"], claims["file_id"], claims["task"]),
                          (USER, OTHER, FILE, "document_ocr"))
         self.assertEqual(set(claims), protocol._COMMON | {"payer_id", "file_id", "model", "task"})
-        self.assertEqual(protocol.SERVICE_TASKS, {"title_generation", "tags_generation", "follow_up_generation"})
+        self.assertEqual(protocol.SERVICE_TASKS, {"title_generation", "tags_generation", "follow_up_generation", "query_generation"})
         scope = {"schema": 1, "user_id": OTHER, "actor_id": USER, "file_id": FILE,
                  "call_id": claims["jti"], "model": MODEL, "category": "service", "task": "document_ocr"}
         self.assertEqual(protocol.validate_persisted_service_scope(scope), scope)
@@ -701,7 +731,7 @@ class ServiceGatewayTests(unittest.TestCase):
                     key_hash="synthetic-key-hash", identity_token=None, native_validate=None,
                     native_budget_error=None, actual_request=None, supplied_data=None,
                     route="/v1/chat/completions", return_invocation=False,
-                    validated_metadata=None, validated_team_metadata=None):
+                    validated_metadata=None, validated_team_metadata=None, native_router=None):
         assignment = load("gateway_assignment_under_test", HERE.parents[1] / "assignment.py")
         events = []
         row = SimpleNamespace(user_id=assignment_user, team_id=None, models=[assignment_model],
@@ -745,7 +775,7 @@ class ServiceGatewayTests(unittest.TestCase):
         async def read(req):
             return data
         def symbol(name, **kwargs):
-            events.append(("decoder", name))
+            events.append(("decoder" if name.split(".")[1].startswith("decode") else "contract", name))
             return getattr(protocol, name.split(".")[1])
         tree = ast.parse((HERE.parents[1] / "litellm_auth.py").read_text(encoding="utf-8"))
         gateway = next(node for node in tree.body if isinstance(node, ast.AsyncFunctionDef)
@@ -755,7 +785,7 @@ class ServiceGatewayTests(unittest.TestCase):
         proxy = SimpleNamespace(version=auth.REQUIRED_VERSION, master_key="synthetic-master",
                                 general_settings={"custom_auth_run_common_checks": True,
                                                   "fail_closed_budget_enforcement": True},
-                                prisma_client=object(), llm_router=None, user_api_key_cache=None,
+                                prisma_client=object(), llm_router=native_router, user_api_key_cache=None,
                                 proxy_logging_obj=None)
         namespace = {**vars(auth), "version": lambda name: auth.REQUIRED_VERSION,
                      "litellm": SimpleNamespace(block_requests_for_models_without_pricing=True, BudgetExceededError=native_budget_error),
@@ -791,6 +821,96 @@ class ServiceGatewayTests(unittest.TestCase):
         except HTTPException as exc:
             return exc, events, data
         return result, events, data
+
+    def test_staff_mode_requires_matching_signed_scope_and_live_guard_before_native_validation(self):
+        permissions = {"operations": {}, "url_hashes": [], "continuity": "new"}
+        protected = call(anonymizer=permissions | {"saved_checkpoint": True})
+        guard = NativeGuardrailFixture(guardrail_name="corporate-anonymizer",
+                                       default_on=True, event_hook=["pre_call", "post_call"])
+        unrelated = NativeGuardrailFixture(guardrail_name="another-guard", default_on=True,
+                                            event_hook=["pre_call", "post_call"])
+        without_post = NativeGuardrailFixture(**(vars(guard) | {"event_hook": ["pre_call"]}))
+        for mode, token, callbacks, status in (
+            ("on", protected, [guard, unrelated], 200),
+            ("on", protected, [], 503),
+            ("on", protected, [guard, copy.copy(guard)], 503),
+            ("on", protected, [without_post], 503),
+            ("on", call(), [guard], 503),
+            ("off", protected, [], 503),
+            ("off", call(), [guard], 503),
+            ("off", call(), [unrelated], 200),
+            ("invalid", call(), [], 503),
+        ):
+            with self.subTest(mode=mode, callbacks=callbacks, status=status), patch.dict(
+                    os.environ, {"OWUI_ANONYMIZER_MODE": mode}), native_guardrail_callbacks(*callbacks):
+                result, events, _ = self.run_gateway(task="", token=token, assignment_user=USER)
+                self.assertEqual(getattr(result, "status_code", 200), status)
+                self.assertEqual(sum(name == "validate" for name, _ in events), int(status == 200))
+
+    def test_staff_mode_keeps_stock_virtual_key_and_signed_file_operation(self):
+        token = protocol.encode_service_operation(SECRET, user_id=USER, payer_id=OTHER, file_id=FILE, model=MODEL)
+        for mode in ("off", "on", "off", "on"):
+            callbacks = [NativeGuardrailFixture(guardrail_name="corporate-anonymizer",
+                         default_on=True, event_hook=["pre_call", "post_call"])] if mode == "on" else []
+            with self.subTest(mode=mode), patch.dict(os.environ, {"OWUI_ANONYMIZER_MODE": mode}), (
+                    native_guardrail_callbacks(*callbacks)):
+                result, events, data = self.run_gateway(task=None, api_key="sk-synthetic-native",
+                    assignment_user=USER, validated_metadata={"opted_out_global_guardrails": ["corporate-anonymizer"]})
+                self.assertEqual(result.user_id, USER)
+                self.assertNotIn("assignment", [name for name, _ in events])
+                self.assertEqual(sum(name == "validate" for name, _ in events), 1)
+                self.assertEqual(result.metadata["opted_out_global_guardrails"], ["corporate-anonymizer"])
+                self.assertNotIn("owui_budget", data["metadata"].get("spend_logs_metadata", {}))
+
+                result, events, data = self.run_gateway(token=token, task=None, route="/v1/responses")
+                self.assertEqual(result.user_id, OTHER)
+                self.assertEqual(sum(name == "validate" for name, _ in events), 1)
+                scope = data["litellm_metadata"]["spend_logs_metadata"]["owui_budget"]
+                self.assertEqual((scope["task"], scope["file_id"], scope["user_id"]), ("document_ocr", FILE, OTHER))
+
+    def test_1c_saved_claim_keeps_payer_and_scopes_native_opt_out_to_request(self):
+        token = call(one_c=True, root_chat_id=CHAT, root_answer_id=ANSWER)
+        self.assertIs(protocol.decode_call(token, SECRET, user_id=USER, model=MODEL)["one_c"], True)
+        with self.assertRaises(protocol.ProtocolError):
+            call(one_c=True)
+        with self.assertRaises(protocol.ProtocolError):
+            call(one_c=True, root_chat_id=CHAT, root_answer_id=ANSWER,
+                 anonymizer={"operations": {}, "url_hashes": []})
+        validated = SimpleNamespace(user_id=USER, budget_reservation=None, metadata={}, team_metadata={})
+        async def native_validate(**kwargs):
+            return validated
+
+        for mode in ("off", "on"):
+            with self.subTest(mode=mode), patch.dict(os.environ, {
+                "OWUI_ANONYMIZER_MODE": mode, "OWUI_1C_API_OWNER_ID": USER,
+            }), patch.object(auth, "_admit_raw_destination", return_value=None) as qualify:
+                supplied = payload(token)
+                before = copy.deepcopy(supplied)
+                router = object()
+                result, events, data = self.run_gateway(task="", token=token, assignment_user=USER,
+                    supplied_data=supplied, native_validate=native_validate, native_router=router)
+                qualify.assert_called_once()
+                self.assertIs(qualify.call_args.args[-1], router)
+                self.assertEqual(sum(name == "validate" for name, _ in events), 1)
+                self.assertIsNot(result, validated)
+                self.assertEqual(result.user_id, USER)
+                self.assertNotIn("opted_out_global_guardrails", validated.metadata)
+                self.assertEqual(result.metadata["opted_out_global_guardrails"], ["corporate-anonymizer"])
+                self.assertIsNone(auth.verified_anonymizer_context(result))
+                scope = protocol.validate_persisted_scope(data["metadata"]["spend_logs_metadata"]["owui_budget"])
+                self.assertEqual((scope["user_id"], scope["root_chat_id"], scope["root_answer_id"]),
+                                 (USER, CHAT, ANSWER))
+                self.assertEqual(data["messages"], before["messages"])
+                self.assertEqual(data["tools"], before["tools"])
+                self.assertNotIn("one_c", scope)
+
+        for owner, task in ((OTHER, ""), (USER, "sub_agent")):
+            with self.subTest(owner=owner, task=task), patch.dict(os.environ, {
+                "OWUI_ANONYMIZER_MODE": "on", "OWUI_1C_API_OWNER_ID": owner,
+            }):
+                result, events, _ = self.run_gateway(task=task, token=token, assignment_user=USER)
+                self.assertEqual(result.status_code, 403)
+                self.assertEqual(sum(name == "validate" for name, _ in events), 0)
 
     def test_managed_scopes_reject_native_key_or_team_pricing_optin(self):
         tasks = ("", "sub_agent", "title_generation", "tags_generation", "follow_up_generation")

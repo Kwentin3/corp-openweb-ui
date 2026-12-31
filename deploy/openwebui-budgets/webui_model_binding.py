@@ -4,7 +4,18 @@ Check existing server model/cache/config owners; no independent catalog or infer
 Callers retain their guards and receive the selected native key/wire model.
 """
 
+import os
 from uuid import UUID
+
+from fastapi import HTTPException
+
+
+def staff_anonymizer_mode():
+    """Read the server profile. Unset preserves the pre-profile deployment."""
+    mode = os.environ.get("OWUI_ANONYMIZER_MODE")
+    if mode not in (None, "on", "off"):
+        raise HTTPException(503, "Staff protection mode is unavailable")
+    return mode
 
 
 async def service_configuration(user_id, *, require):

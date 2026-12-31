@@ -324,11 +324,11 @@ class Event:
         subject = event.get("subject") or {}
         about_me = subject.get("type") == "function" and subject.get("id") == __id__
         if __event_name__ == "system.startup.completed" or (
-            __event_name__ == "function.enable_started" and about_me
+            __event_name__ in ("function.enable_started", "function.enabling") and about_me
         ):
             start_video_intake_reconciler()
         elif __event_name__ == "system.shutdown.started" or (
-            __event_name__ == "function.disable_started" and about_me
+            __event_name__ in ("function.disable_started", "function.disabling") and about_me
         ):
             global _sweeper
             if _sweeper is not None:

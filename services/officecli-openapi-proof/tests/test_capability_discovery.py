@@ -1,5 +1,6 @@
 """Previously hidden objects must be discoverable without publishing an edit."""
 
+import copy
 import pytest
 from fastapi.testclient import TestClient
 
@@ -88,6 +89,68 @@ def test_get_reads_actual_node_at_requested_depth(kind):
     assert executor.calls[0][0] == "get"
     assert executor.calls[0][2:] == ("/", "--depth", "0", "--json")
     assert files.calls == [("download", "result-id")]
+
+
+@pytest.mark.parametrize("command", ["query", "get"])
+def test_pptx_inspection_omits_only_proven_native_shape_preview(command):
+    text = "\n".join(f"field{i}: [[PER:B:{letter * 13}]]" for i, letter in enumerate("ABCDEFG"))
+    node = {"path": "/slide[1]/shape[@id=100000]", "type": "textbox", "text": text,
+        "preview": text[:50] + "...", "childCount": 0,
+        "format": {"name": "TextBox 1", "preview": "user-owned format value"}, "children": []}
+    native = {"success": True, "data": {"matches": 1, "results": [node], "preview": "other metadata"}}
+    expected = copy.deepcopy(native)
+    del expected["data"]["results"][0]["preview"]
+
+    class ShapeOutput(RecordingOfficeCli):
+        def run(self, *arguments, input_text=None):
+            self.calls.append(arguments)
+            return office_output(*arguments, payload=native)
+
+    files, cli = RecordingOpenWebUi(), ShapeOutput()
+    payload = {"command": command, **({"selector": "shape"} if command == "query" else {"path": node["path"]})}
+    response = TestClient(create_app(cli, files, settings())).post(
+        "/v1/officecli/presentations/inspect", headers=HEADERS,
+        json={"file_id": "source", "command_payload": payload})
+    assert response.status_code == 200
+    result = response.json()["officecli_result"]
+    result.pop("pagination", None)
+    assert result == expected
+    assert files.calls == [("download", "source")]
+    assert cli.calls[0][0] == command
+    assert response.json()["officecli_result_sha256"] == office_output(payload=native).content_sha256
+
+
+def test_preview_projection_preserves_unknown_values_and_malformed_fulltext():
+    from officecli_openapi_proof.app import _inspection_result
+
+    text = "a" * 60 + " [[PER:B:UNFINISHED"
+    nodes = [
+        {"path": "/slide[1]/shape[@id=1]", "type": "textbox", "text": text,
+            "preview": "unknown [[PER:B:TRUNCATED", "format": {"preview": "user preview"}},
+        {"path": "/Sheet1/B2", "type": "cell", "text": text, "preview": text[:50] + "..."},
+    ]
+    native = {"success": True, "data": {"results": nodes}, "preview": text[:50] + "..."}
+    assert _inspection_result(office_output(payload=native), ObjectReadPayload(command="query", selector="shape")) == native
+    derived = copy.deepcopy(nodes[0])
+    derived["preview"] = text[:50] + "..."
+    result = _inspection_result(office_output(payload={"success": True, "data": {"results": [derived]}}),
+        ObjectReadPayload(command="get", path=derived["path"]))
+    assert result["data"]["results"][0]["text"] == text  # Invalid source text remains invalid.
+    assert result["data"]["results"][0]["format"] == derived["format"]
+
+
+def test_preview_projection_uses_utf16_units_and_only_native_children():
+    from officecli_openapi_proof.app import _inspection_result
+
+    text = "a" * 49 + "\U0001f642" + " more complete text"
+    node = {"path": "/slide[1]/group[1]/shape[@id=2]", "type": "shape", "text": text,
+        "preview": text.encode("utf-16-le")[:100].decode("utf-16-le", errors="replace") + "..."}
+    native = {"success": True, "data": {"results": [{"path": "/slide[1]/group[1]", "type": "group", "children": [node],
+        "format": {"children": [copy.deepcopy(node)]}}]}}
+    result = _inspection_result(office_output(payload=native), ObjectReadPayload(command="query", selector="shape"))
+    parent = result["data"]["results"][0]
+    assert parent["children"][0] == {key: value for key, value in node.items() if key != "preview"}
+    assert parent["format"] == native["data"]["results"][0]["format"]
 
 
 @pytest.mark.parametrize("payload", [

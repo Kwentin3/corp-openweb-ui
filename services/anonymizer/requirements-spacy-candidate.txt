@@ -1,0 +1,6 @@
+-r requirements.txt
+# Versions already installed together on the actual Python 3.12 VPS with pip check passing.
+spacy==3.8.18
+thinc==8.3.14
+# Official 14 MB CPU checkpoint; the model declares pymorphy3>=1.0.0 (no torch).
+ru_core_news_sm @ https://github.com/explosion/spacy-models/releases/download/ru_core_news_sm-3.8.0/ru_core_news_sm-3.8.0-py3-none-any.whl#sha256=69978d47b43e2c4f329bebdb155e8e9d3861bba1a58ba25551419dae7d7e07fc

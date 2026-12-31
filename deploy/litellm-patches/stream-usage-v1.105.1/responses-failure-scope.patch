@@ -1,0 +1,93 @@
+--- a/litellm/proxy/hooks/proxy_track_cost_callback.py
++++ b/litellm/proxy/hooks/proxy_track_cost_callback.py
+@@ -106,6 +106,44 @@
+     return proxy_logging_obj.db_spend_update_writer
+ 
+ 
++
++def _verified_personal_responses_failure_scope(
++    request_data: dict, auth: UserAPIKeyAuth
++) -> dict | None:
++    # Authentication failures can retain a resolved key. The provider handoff
++    # timestamp is lifted from the native Logging object and cannot come from JSON.
++    if auth.request_route not in ("/responses", "/v1/responses", "/openai/v1/responses") or not isinstance(
++        request_data.get("first_api_call_start_time"), datetime
++    ):
++        return None
++
++    bucket = request_data.get("litellm_metadata")
++    spend = bucket.get("spend_logs_metadata") if isinstance(bucket, dict) else None
++    scope = spend.get("owui_budget") if isinstance(spend, dict) else None
++    if not isinstance(scope, dict) or type(scope.get("schema")) is not int:
++        return None
++
++    from litellm.proxy.proxy_server import user_custom_auth
++
++    read_context = getattr(user_custom_auth, "anonymizer_context", None)
++    context = read_context(auth) if callable(read_context) else None
++    if not isinstance(context, dict) or context.get("category") != "personal" or auth.user_id != context.get("actor_id"):
++        return None
++
++    expected = {
++        "schema": 1,
++        "category": "personal",
++        "user_id": context["actor_id"],
++        "chat_id": context["chat_id"],
++        "answer_id": context["message_id"],
++        "root_chat_id": context["root_chat_id"],
++        "root_answer_id": context["root_message_id"],
++        "model": context["model"],
++        "call_id": context["call_id"],
++    }
++    return expected if scope == expected else None
++
++
+ class _ProxyDBLogger(CustomLogger):
+     def __init__(
+         self,
+@@ -208,7 +246,12 @@
+ 
+         _metadata["used_client_oauth_token"] = _proxy_stamped_used_client_oauth_token(request_data, request_route)
+ 
+-        existing_metadata: Final[dict] = request_data.get("metadata", None) or {}
++        responses_scope = _verified_personal_responses_failure_scope(request_data, user_api_key_dict)
++        existing_metadata: dict = request_data.get("metadata", None) or {}
++        if responses_scope is not None:
++            # Responses body.metadata belongs to the provider. Keep the verified
++            # scope in the same native failure payload as status and error details.
++            existing_metadata = existing_metadata.copy()
+         existing_metadata.update(_metadata)
+ 
+         litellm_metadata_bucket: Final = request_data.get("litellm_metadata")
+@@ -275,13 +318,30 @@
+             existing_metadata.get("standard_logging_guardrail_information")
+         )
+ 
++        failure_data = request_data
++        if responses_scope is not None:
++            parameters = request_data["litellm_params"].copy()
++            # Match get_litellm_metadata_from_kwargs's native bucket preference.
++            slot = "litellm_metadata" if parameters.get("litellm_metadata") else "metadata"
++            logging_metadata = parameters[slot]
++            if isinstance(logging_metadata, dict):
++                spend = logging_metadata.get("spend_logs_metadata")
++                parameters[slot] = {
++                    **logging_metadata,
++                    "spend_logs_metadata": {
++                        **(spend if isinstance(spend, dict) else {}),
++                        "owui_budget": responses_scope,
++                    },
++                }
++                failure_data = {**request_data, "litellm_params": parameters}
++
+         await self._spend_writer().update_database(
+             token=LiteLLMProxyRequestSetup.get_logged_api_key(user_api_key_dict),
+             response_cost=recovered_response_cost,
+             user_id=user_api_key_dict.user_id,
+             end_user_id=user_api_key_dict.end_user_id,
+             team_id=user_api_key_dict.team_id,
+-            kwargs=request_data,
++            kwargs=failure_data,
+             completion_response=original_exception,
+             start_time=actual_start_time,
+             end_time=datetime.now(),
