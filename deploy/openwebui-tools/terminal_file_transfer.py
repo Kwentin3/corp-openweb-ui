@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 
 TRANSIENT_READ_STATUS = {429, 502, 503, 504}
 TRANSIENT_READ_ERRORS = (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError, asyncio.TimeoutError)
+MISSING_ROUTE = object()
 
 
 def _identifier(value: Any) -> str:
@@ -56,7 +57,7 @@ class Tools:
             raise ValueError("File transfer requires a primary saved chat turn")
         chat_id = _identifier(metadata.get("chat_id"))
         _identifier(metadata.get("message_id"))
-        terminal_id = metadata.get("terminal_id")
+        terminal_id = metadata.get("machine_id") or metadata.get("terminal_id")
         if terminal_id is None:
             # 0.9.6 captures Tool extra_params before adding terminal_id to a
             # replacement metadata dict. Read the same native selection from
@@ -64,7 +65,7 @@ class Tools:
             body = json.loads(await request.body())
             if body.get("chat_id") != chat_id:
                 raise ValueError("Native request and Tool chat identities differ")
-            terminal_id = body.get("terminal_id")
+            terminal_id = body.get("machine_id") or body.get("terminal_id")
         if not terminal_id:
             raise ValueError("No Terminal was selected in this native chat request")
         terminal_id = _identifier(terminal_id)
@@ -82,13 +83,18 @@ class Tools:
             timeout=aiohttp.ClientTimeout(total=180, connect=10), trust_env=False,
         )
 
-    async def _json(self, session, method, path, **kwargs):
+    async def _json(self, session, method, path, *, discover=False, **kwargs):
         for attempt in range(2):
             try:
                 async with session.request(method, path, allow_redirects=False, **kwargs) as response:
                     if method == "GET" and response.status in TRANSIENT_READ_STATUS and attempt == 0:
                         await asyncio.sleep(0.25)
                         continue
+                    # Older WebUI can serve its SPA for an unknown API path.
+                    if discover and (response.status == 404 or (
+                        response.status == 200 and response.content_type == "text/html"
+                    )):
+                        return MISSING_ROUTE
                     if not 200 <= response.status < 300:
                         raise ValueError(f"Native API {method} failed with HTTP {response.status}; no further automatic retry")
                     return await response.json()
@@ -98,10 +104,16 @@ class Tools:
                 await asyncio.sleep(0.25)
 
     async def _terminal(self, session, terminal_id):
-        allowed = await self._json(session, "GET", "/api/v1/terminals/")
-        if not any(item.get("id") == terminal_id for item in allowed):
+        prefix = "/api/v1/machines/"
+        allowed = await self._json(session, "GET", prefix, discover=True)
+        if allowed is MISSING_ROUTE:
+            prefix = "/api/v1/terminals/"
+            allowed = await self._json(session, "GET", prefix)
+        if not isinstance(allowed, list) or not any(
+            isinstance(item, dict) and item.get("id") == terminal_id for item in allowed
+        ):
             raise ValueError("The selected Terminal is disabled, missing or not accessible")
-        return f"/api/v1/terminals/{quote(terminal_id, safe='')}/"
+        return f"{prefix}{quote(terminal_id, safe='')}/"
 
     @asynccontextmanager
     async def _download(self, session, path, **kwargs):
