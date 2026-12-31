@@ -482,6 +482,53 @@ class NativePreloadTests(unittest.TestCase):
             with self.assertRaisesRegex(Exception, "raw"):
                 Guard._saved_call_slots(body, state)
 
+    def test_signed_ordinary_office_pair_is_scanned_without_provider_replay(self):
+        import json
+        from datetime import datetime
+        from litellm.litellm_core_utils.litellm_logging import Logging
+
+        name, cid = "apply_office_batch", "ordinary-office"
+        args = {"commands": [{"text": "Test Recipient"}]}
+        output = json.dumps({"filename": "Test Recipient"})
+        proof = {"name": name, "origin": "office_history", "arguments_sha256": protocol.execution_arguments_digest(args),
+                 "result_sha256": hashlib.sha256(output.encode()).hexdigest()}
+        body = {"input": [{"type": "function_call", "call_id": cid, "name": name, "arguments": json.dumps(args)},
+                          {"type": "function_call_output", "call_id": cid, "output": output}]}
+        Guard, state = self.state([], {}, historical={cid: proof})
+        from guardrail import ResponsesInputHandler, ContextUnavailable
+        with self.assertRaises(ContextUnavailable):
+            Guard._saved_call_slots(body, self.state([], {})[1])
+        with self.assertRaises(ContextUnavailable):
+            Guard._saved_call_slots({"input": [body["input"][0], {**body["input"][1], "output": output + " "}]}, state)
+
+        class Detector(Guard):
+            async def detect_many(self, texts, **kwargs):
+                return [[{"start": 0, "end": len(text), "entity_type": "PERSON", "score": 1.0}]
+                        if text == "Test Recipient" else [] for text in texts]
+
+        async def run():
+            guard = Detector("http://127.0.0.1:1", server_secret="native-preload-synthetic-secret-at-least32",
+                             detector_token="synthetic-detector-token-at-least32", allow_http_loopback=True)
+            owner = Logging(model="test", messages=[], stream=False, call_type="aresponses",
+                            start_time=datetime.now(), litellm_call_id="test", function_id="test")
+            state.owner_id = id(owner)
+            owner._corp_anonymizer_request = state
+            body["litellm_logging_obj"] = owner
+            try:
+                replay = Guard._saved_call_slots(body, state)
+                self.assertEqual(replay, [])
+                result = await ResponsesInputHandler().process_input_messages(
+                    data=body, guardrail_to_apply=guard, litellm_logging_obj=owner)
+                guard._finish_input(result, state, replay)
+                call, reply = result["input"]
+                for raw in (call["arguments"], reply["output"]):
+                    self.assertNotIn("Test Recipient", raw)
+                    self.assertIn("Test Recipient", state.session.restore(raw))
+                self.assertFalse(state.session.raw_calls)
+            finally:
+                await guard.detector.close()
+        asyncio.run(run())
+
     def test_native_translator_keeps_admin_content_but_masks_private_wrapper(self):
         import copy
         import json

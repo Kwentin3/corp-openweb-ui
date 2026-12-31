@@ -320,6 +320,20 @@ def test_eligible_native_model_adds_only_existing_tool_and_preserves_system_prom
 
 
 
+def test_office_instruction_follows_pinned_mode_instead_of_stale_valve(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    instance = configured_filter()
+    monkeypatch.setitem(sys.modules, "employee_budget_webui_model_binding",
+                        SimpleNamespace(staff_anonymizer_mode=lambda: MODULE.os.environ["OWUI_ANONYMIZER_MODE"]))
+    for mode in ("off", "on", "off", "on"):
+        monkeypatch.setenv("OWUI_ANONYMIZER_MODE", mode)
+        instance.valves.anonymizer_workflow = mode == "off"
+        body = run_inlet(instance, eligible_body(), native_metadata())
+        assert (MODULE.ANONYMIZER_OFFICE_MARKER in body["messages"][0]["content"]) == (mode == "on")
+
+
 def test_repeated_inlet_is_idempotent():
     body = eligible_body()
     filter_instance = configured_filter()

@@ -14,6 +14,7 @@ import asyncio
 import base64
 import json
 import inspect
+import os
 from html import escape
 from types import SimpleNamespace
 import re
@@ -952,6 +953,13 @@ def _append_instruction(messages: list[Any], instruction=OFFICECLI_INSTRUCTION, 
     messages.insert(0, {"role": "system", "content": instruction})
 
 
+def _anonymizer_workflow(valves):
+    if "OWUI_ANONYMIZER_MODE" not in os.environ:
+        return valves.anonymizer_workflow
+    from employee_budget_webui_model_binding import staff_anonymizer_mode
+    return staff_anonymizer_mode() == "on"
+
+
 class Filter:
     # The native owner exposes the same administrative text it inserts.
     officecli_instruction = OFFICECLI_INSTRUCTION
@@ -1086,7 +1094,7 @@ class Filter:
             def guard(original=original, signature=signature, name=name,
                       corporate_handoff=corporate_handoff, direct_docx=direct_docx, seen_request=body,
                       native_corporate=self.valves.native_corporate_delegation,
-                      anonymizer_workflow=self.valves.anonymizer_workflow):
+                      anonymizer_workflow=_anonymizer_workflow(self.valves)):
                 async def guarded(*args, **kwargs):
                     params = dict(signature.bind_partial(*args, **kwargs).arguments)
                     # Native OpenAPI closures expose **kwargs, whereas local
@@ -1317,7 +1325,7 @@ class Filter:
         messages = body.get("messages")
         if isinstance(messages, list):
             _append_instruction(messages, self.officecli_instruction)
-            if valves.anonymizer_workflow:
+            if _anonymizer_workflow(valves):
                 _append_instruction(messages, self.anonymizer_office_instruction, ANONYMIZER_OFFICE_MARKER)
 
         return body

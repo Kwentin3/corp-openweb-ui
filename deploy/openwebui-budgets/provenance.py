@@ -251,6 +251,9 @@ def _anonymizer_receipt_payload(value: dict) -> dict:
             _check(kind in {"masked_office", "office_response"})
             fields.add("response_roles")
             _anonymizer_response_roles(descriptor["response_roles"])
+        if "origin" in descriptor:
+            _check(descriptor["origin"] == "office_history" and kind == "office_response" and "response_roles" in descriptor)
+            fields.add("origin")
         if "image_sha256" in descriptor:
             _check(kind == "office_response")
             fields.add("image_sha256")
@@ -287,6 +290,11 @@ def _anonymizer_protocol_calls(calls) -> None:
                and all(ord(char) >= 32 for char in call_id))
         if isinstance(descriptor, dict) and descriptor.get("origin") == "native_preload":
             _native_preload_descriptor(descriptor)
+        elif isinstance(descriptor, dict) and descriptor.get("origin") == "office_history":
+            _check(set(descriptor) == {"origin", "name", "arguments_sha256", "result_sha256"})
+            _model(descriptor["name"])
+            _sha256(descriptor["arguments_sha256"])
+            _sha256(descriptor["result_sha256"])
         else:
             _check(isinstance(descriptor, dict) and set(descriptor) == {"name", "arguments_sha256"})
             _model(descriptor["name"])

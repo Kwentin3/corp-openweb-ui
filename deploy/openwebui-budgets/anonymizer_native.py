@@ -497,7 +497,7 @@ def _native_tool_text(result):
     return json.dumps(data, indent=2, ensure_ascii=False) if isinstance(data, dict) else str(data or "")
 
 
-async def _record_native_execution(request, metadata, name, arguments, result, kind, *, urls=None, file_id=None, source_sha256=None, response_roles=None, image_sha256=None):
+async def _record_native_execution(request, metadata, name, arguments, result, kind, *, urls=None, file_id=None, source_sha256=None, response_roles=None, image_sha256=None, ordinary=False):
     from employee_budget_provenance import sign_anonymizer_receipt, execution_arguments_digest
 
     context = getattr(request.state, "_corp_anonymizer_native_producers", {}).get(id(metadata))
@@ -526,6 +526,8 @@ async def _record_native_execution(request, metadata, name, arguments, result, k
             "text_sha256": hashlib.sha256(text.encode()).hexdigest(), "kind": kind}
         if kind in {"masked_office", "office_response"}:
             descriptor.update(file_id=file_id, source_sha256=source_sha256)
+            if ordinary:
+                descriptor["origin"] = "office_history"
             if response_roles:
                 descriptor["response_roles"] = response_roles
             if image_sha256 is not None:
@@ -680,6 +682,8 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
             continue
         receipts = (message.get("meta") or {}).get(RECEIPT_META_KEY) or []
         require(isinstance(receipts, list), "anonymizer_history_receipts")
+        if checkpoints_enabled and (message.get("meta") or {}).get(CHECKPOINT_META_KEY):
+            require(receipts, "anonymizer_checkpoint_without_receipt")
         output_slots = _native_output_slots(message)
         provider_slots = None
         container_active = bool(output_slots.keys() & prepared.keys())
@@ -697,7 +701,7 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
                 require(message.get("role") == "assistant", "anonymizer_checkpoint_message_owner")
                 saved = (message.get("meta") or {}).get(CHECKPOINT_META_KEY)
                 require(isinstance(saved, dict), "anonymizer_checkpoint_missing")
-                checkpoint = saved.get(receipt["producer"]["call_id"])
+                checkpoint = saved.get(producer["call_id"])
                 require(anonymizer_checkpoint_digest(checkpoint) == receipt["checkpoint_sha256"], "anonymizer_checkpoint_binding")
                 packet = {"receipt": receipt, "checkpoint": checkpoint}
                 checkpoints.append(packet)
@@ -783,6 +787,12 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
                             continue
                         result["trusted_inputs"][call_id] = {key: execution[key]
                             for key in ("kind", "text_sha256", "file_id", "source_sha256")}
+                        if execution.get("origin") == "office_history":
+                            require(len(matches) == 1 and call_id not in result["protocol_calls"], "anonymizer_conflicting_protocol_receipt")
+                            result["protocol_calls"][call_id] = {
+                                "origin": "office_history", "name": execution["name"],
+                                "arguments_sha256": execution["arguments_sha256"],
+                                "result_sha256": execution["text_sha256"]}
                         if execution.get("response_roles"):
                             result["trusted_inputs"][call_id]["response_roles"] = execution["response_roles"]
     if checkpoints_enabled:
@@ -1368,16 +1378,42 @@ def _office_verified_source(body, mutations, selections, history):
             continue
         proof = trusted.get(call_id, {})
         expected = data.get("result_sha256") if explicit else data.get("source_sha256")
-        if (expected and proof.get("kind") == "office_response"
-                and proof.get("text_sha256") == text_sha256 and proof.get("file_id") == file_id
-                and proof.get("source_sha256") == expected):
-            return file_id, expected
+        if expected and proof.get("kind") == "office_response" and proof.get("text_sha256") == text_sha256:
+            # Finalization signs the masked source. The returned File has its own signed final binding.
+            final = data.get("anonymizer_stage") == "final"
+            target = ((data.get("source_file_id"), data.get("source_sha256")) if explicit and final
+                      else (file_id, expected))
+            if target == (proof.get("file_id"), proof.get("source_sha256")):
+                return file_id, expected, final
         if explicit:
             break  # An unverified newer write cannot fall back to an older draft.
     return None
 
 
-async def _office_permissions(body, metadata, request, user, root_chat_id, secret, advertised, *, history=None):
+def _advertised_tools(body):
+    advertised = {}
+    for schema in body.get("tools") or []:
+        if not isinstance(schema, dict) or schema.get("type") != "function":
+            continue
+        spec = schema.get("function", schema)
+        name = spec.get("name") if isinstance(spec, dict) else None
+        require(isinstance(name, str) and name not in advertised, "anonymizer_ambiguous_tools")
+        advertised[name] = schema
+    return advertised
+
+
+async def bind_native_office_history(body, metadata, request, user, root_chat_id, secret):
+    """Bind the ordinary Office executor on an authenticated OFF turn."""
+    if not any(isinstance(tool, dict) and tool.get("tool_id") == OFFICE_TOOL_ID
+               for tool in (metadata.get("tools") or {}).values()):
+        return
+    history = await native_history_context(body, request, user, root_chat_id, secret,
+                                           checkpoints_enabled=False, metadata=metadata)
+    await _office_permissions(body, metadata, request, user, root_chat_id, secret,
+                              _advertised_tools(body), history=history, ordinary=True)
+
+
+async def _office_permissions(body, metadata, request, user, root_chat_id, secret, advertised, *, history=None, ordinary=False):
     """Use the current native operation/result ID and direct Files ownership."""
     from employee_budget_provenance import tool_schema_digest
 
@@ -1394,6 +1430,8 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
     bindings, inventories, seen = {}, {}, set()
     inspected_final_id = None
     for file_id, explicit, data, call_id, text_sha256 in _office_current_file_ids(body, mutations, selections):
+        if ordinary:
+            break  # A ready document remains the source in OFF, never its masked draft.
         if inspected_final_id is not None and file_id != inspected_final_id:
             if explicit:
                 break
@@ -1477,6 +1515,8 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
             complete_ordinary = _operation == "apply_office_batch" and kwargs.get("complete_ordinary_docx")
             if _operation in applies or _operation == "render_office_file":
                 file_id = kwargs.get("file_id")
+                if ordinary:
+                    require(not kwargs.get("anonymizer_finalize"), "anonymizer_office_final_source")
                 if complete_ordinary:
                     from anonymizer_context import MARKER_LIKE
                     require(not MARKER_LIKE.search(json.dumps(kwargs.get("commands"), ensure_ascii=False)),
@@ -1484,15 +1524,20 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
                     expected = kwargs.get("expected_source_sha256")
                     ready_field = (_contract or {}).get("schema", {}).get("properties", {}).get("ordinary_docx_ready", {})
                     require(ready_field.get("readOnly") is True, "anonymizer_office_ordinary_contract")
-                    require(_office_verified_source(body, mutations, selections, history) == (file_id, expected),
+                    selected = _office_verified_source(body, mutations, selections, history)
+                    require(selected and selected[:2] == (file_id, expected), "anonymizer_office_ordinary_source")
+                    final = selected[2]
+                    require(not final or ordinary, "anonymizer_office_ordinary_source")
+                    _, actual, binding = await _office_file(file_id, user, root_chat_id, secret, require_classified=final)
+                    require(actual == expected and (binding["stage"] == "final" if final else binding is None),
                             "anonymizer_office_ordinary_source")
-                    _, actual, binding = await _office_file(file_id, user, root_chat_id, secret, require_classified=False)
-                    require(binding is None and actual == expected, "anonymizer_office_ordinary_source")
                 elif file_id:
                     try:
                         _, _, source = await _office_file(file_id, user, root_chat_id, secret)
                     except (ValueError, OSError):
                         source = None
+                if ordinary and source is not None and _operation in applies:
+                    require(source["stage"] != "masked", "anonymizer_office_ordinary_source")
                 if _operation == "render_office_file":
                     require(source is not None and source["stage"] in {"masked", "approved_baseline"}, "anonymizer_office_preview_source")
                 references = [command for command in kwargs.get("commands") or []
@@ -1541,7 +1586,8 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
                     params = {key: value for key, value in kwargs.items() if not key.startswith("__")}
                     await _record_native_execution(request, metadata, _name, params, result,
                         "masked_office" if masked_read else "office_response", file_id=file_id, source_sha256=actual,
-                        **({"response_roles": _office_response_roles(typed)} if typed else {}))
+                        **({"response_roles": _office_response_roles(typed)} if typed else {}),
+                        **({"ordinary": True} if ordinary and typed and not masked_read else {}))
             elif _operation == "render_office_file":
                 require(isinstance(data, str) and data.startswith("data:image/png;base64,")
                         and headers.get("X-OfficeCLI-Source-SHA256") == source["sha256"], "anonymizer_office_preview_snapshot")
@@ -1555,7 +1601,7 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
                           and kwargs.get("expected_source_sha256") == source["sha256"]
                           and data.get("source_sha256") == source["sha256"]
                           and data.get("cached_text_only") is True)
-                masked = (_operation in creates or source is not None and source["stage"] in {"masked", "approved_baseline"}) and (
+                masked = not ordinary and (_operation in creates or source is not None and source["stage"] in {"masked", "approved_baseline"}) and (
                     _plain_office_creation(kwargs) or cached)
                 stage = "final" if kwargs.get("anonymizer_finalize") else "masked" if masked else None
                 if stage:
@@ -1581,7 +1627,7 @@ async def _office_permissions(body, metadata, request, user, root_chat_id, secre
                             and data.get("source_sha256") == selected["sha256"]):
                         await _record_native_execution(request, metadata, _name, kwargs, result,
                             "office_response", file_id=selected["file_id"], source_sha256=selected["sha256"],
-                            response_roles=_office_response_roles(_contract))
+                            response_roles=_office_response_roles(_contract), ordinary=ordinary)
             return result
         office.__signature__ = inspect.signature(function)
         office._anonymizer_office_original = original
@@ -1916,15 +1962,7 @@ async def native_anonymizer_permissions(body, metadata, request, user, root_chat
             "native source context could not be saved; model continuation is stopped")
     resolved = metadata.get("tools") or {}
     require(isinstance(resolved, dict), "anonymizer_native_tools")
-    advertised = {}
-    for schema in body.get("tools") or []:
-        if not isinstance(schema, dict) or schema.get("type") != "function":
-            continue
-        spec = schema.get("function", schema)
-        name = spec.get("name") if isinstance(spec, dict) else None
-        require(isinstance(name, str) and name not in advertised, "anonymizer_ambiguous_tools")
-        advertised[name] = schema
-
+    advertised = _advertised_tools(body)
     schema_roles = _native_schema_roles(resolved, advertised, request, user, metadata)
     public_skill = await _native_public_skill(body, metadata, user)
     native_preloads = await _native_preload_sources(body, metadata, request, user, resolved)

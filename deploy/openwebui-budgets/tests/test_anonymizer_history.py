@@ -73,6 +73,53 @@ class NativeHistoryTests(unittest.IsolatedAsyncioTestCase):
             metadata={"chat_id": CHAT, "message_id": head})
         return result, body
 
+    async def test_missing_on_receipt_is_not_ordinary_history(self):
+        head, _ = self.save(None)
+        del self.messages[head]["meta"][issuer.RECEIPT_META_KEY]
+        with self.assertRaisesRegex(ValueError, "anonymizer_checkpoint_without_receipt"):
+            await self.history(head)
+
+    async def test_ordinary_office_execution_binds_only_its_exact_pair_and_file(self):
+        head, _ = self.save(None)
+        message = self.messages[head]
+        metadata = {"chat_id": CHAT, "message_id": head}
+        claims = {"jti": str(uuid4()), "model": MODEL, "sub": USER, "root_chat_id": CHAT,
+                  "root_answer_id": head, "chat_id": CHAT, "answer_id": head}
+        issuer.bind_native_anonymizer_producer(self.request, metadata, claims, SECRET, self.user)
+        name, call_id, snapshot = "apply_office_batch", "saved-apply", "a" * 64
+        args = {"file_id": CHAT, "commands": [{"text": "Example"}]}
+        result = {"result_file_id": head, "result_sha256": snapshot}
+        text = json.dumps(result)
+        roles = {"schema_id": "officecli:" + name, "schema_sha256": "b" * 64,
+                 "projection": {"properties": {"result_file_id": {}}}}
+        formatter = SimpleNamespace(process_tool_result=AsyncMock(return_value=(text, [], [])))
+        with patch.dict(sys.modules, {"open_webui.env": SimpleNamespace(VERSION="0.14.0"),
+                                     "open_webui.utils.middleware": formatter}), \
+                patch.object(issuer, "persist_native_anonymizer_receipt", AsyncMock()) as persist:
+            await issuer._record_native_execution(self.request, metadata, name, args, result, "office_response",
+                file_id=head, source_sha256=snapshot, response_roles=roles, ordinary=True)
+            message["meta"] = {issuer.RECEIPT_META_KEY: [persist.await_args.args[2]]}
+        function = {"name": name, "arguments": json.dumps(args)}
+        message["output"] = [{"type": "function_call", "call_id": call_id, **function},
+                             {"type": "function_call_output", "call_id": call_id, "output": text}]
+        body = {"messages": [{"role": "assistant", "tool_calls": [{"id": call_id, "function": function}]},
+                             {"role": "tool", "tool_call_id": call_id, "content": text}]}
+        with patch.object(issuer, "_office_file", AsyncMock(return_value=(None, snapshot, None))) as file:
+            history, _ = await self.history(head, deepcopy(body))
+            proof = protocol.validate_anonymizer_context({"operations": {}, "url_hashes": [],
+                "protocol_calls": history["protocol_calls"]})["protocol_calls"][call_id]
+            self.assertEqual(proof, {"name": name, "origin": "office_history",
+                "arguments_sha256": protocol.execution_arguments_digest(args),
+                "result_sha256": hashlib.sha256(text.encode()).hexdigest()})
+            changed = deepcopy(body)
+            changed["messages"][-1]["content"] += " "
+            self.assertFalse((await self.history(head, changed))[0]["protocol_calls"])
+            file.return_value = (None, "c" * 64, None)
+            self.assertFalse((await self.history(head, deepcopy(body)))[0]["protocol_calls"])
+            file.return_value = (None, snapshot, None)
+            message["meta"].clear()
+            self.assertFalse((await self.history(head, deepcopy(body)))[0]["protocol_calls"])
+
     async def test_linear_document_history_sends_one_complete_snapshot_and_keeps_model_context(self):
         question, parent = str(uuid4()), str(uuid4())
         self.messages[question] = {"id": question, "role": "user", "content": "Earlier question"}

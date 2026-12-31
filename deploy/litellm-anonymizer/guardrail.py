@@ -592,15 +592,15 @@ class CorporateAnonymizer(CustomGuardrail):
                                            base_url=base, http_client=state.raw_http, max_retries=0)
 
     @staticmethod
-    def _native_preload_pairs(data, state):
+    def _native_input_pairs(data, state):
         expected = state.scope.get("native_preloads") or []
         historical = {key: value for key, value in state.scope.get("protocol_calls", {}).items()
-                      if value.get("origin") == "native_preload"}
+                      if value.get("origin") in {"native_preload", "office_history"}}
         if not expected and not historical:
             return {}
         digest = getattr(state.auth_owner, "anonymizer_arguments_digest", None)
         if not callable(digest):
-            raise ContextUnavailable("Нет проверенного источника штатной загрузки Skill.")
+            raise ContextUnavailable("Нет проверенного источника штатного вызова.")
         calls, results = {}, {}
         for field in ("input", "messages"):
             for item in data.get(field, []):
@@ -620,7 +620,7 @@ class CorporateAnonymizer(CustomGuardrail):
         for identifier, entries in calls.items():
             if len(entries) != 1 or len(results.get(identifier, [])) != 1:
                 if identifier in historical:
-                    raise ContextUnavailable("Штатная загрузка Skill потеряла точную пару.")
+                    raise ContextUnavailable("Штатный вызов потерял точную пару.")
                 continue
             call, result = entries[0], results[identifier][0]
             try:
@@ -636,13 +636,13 @@ class CorporateAnonymizer(CustomGuardrail):
                     or any(item.get("call_id") == identifier for item in state.session.raw_calls.values())):
                 continue
             candidates = [historical[identifier]] if identifier in historical else expected
-            matches = [piece for piece in candidates if piece.get("origin") == "native_preload"
+            matches = [piece for piece in candidates if piece.get("origin") in {"native_preload", "office_history"}
                        and piece.get("name") == call.get("name")
                        and piece.get("arguments_sha256") == arguments_sha
                        and piece.get("result_sha256") == result_sha]
             if len(matches) != 1:
                 if identifier in historical:
-                    raise ContextUnavailable("Сохранённая штатная загрузка Skill изменилась.")
+                    raise ContextUnavailable("Сохранённая пара вызова и результата изменилась.")
                 continue
             piece = matches[0]
             key = (piece["name"], arguments_sha, result_sha)
@@ -651,13 +651,14 @@ class CorporateAnonymizer(CustomGuardrail):
             used.add(key)
             qualified[identifier] = dict(piece)
         if set(historical) - set(qualified):
-            raise ContextUnavailable("Не найдена сохранённая штатная загрузка Skill.")
+            raise ContextUnavailable("Не найдена сохранённая пара вызова и результата.")
         return qualified
 
     @staticmethod
     def _saved_call_slots(data, state):
         slots = []
-        state.native_preloads = CorporateAnonymizer._native_preload_pairs(data, state)
+        verified = CorporateAnonymizer._native_input_pairs(data, state)
+        state.native_preloads = {key: value for key, value in verified.items() if value["origin"] == "native_preload"}
         for field in ("messages", "input"):
             messages = data.get(field)
             for index, message in enumerate(messages if isinstance(messages, list) else []):
@@ -673,6 +674,11 @@ class CorporateAnonymizer(CustomGuardrail):
                 for offset, function, call_id in calls:
                     raw = state.session.replay_arguments(call_id, function.get("name"), function.get("arguments"),
                                                          sources=state.replay_sources, projected_ids=state.api == "responses")
+                    if verified.get(call_id, {}).get("origin") == "office_history":
+                        if raw is not None:
+                            raise ContextUnavailable("Источники сохранённого вызова Office не совпадают.")
+                        _json_text_parts(function["arguments"])
+                        continue  # Scan as data. Never restore original OFF arguments as raw model output.
                     native = state.native_preloads.get(call_id)
                     if native is not None:
                         # This source was read by the authenticated native owner,
