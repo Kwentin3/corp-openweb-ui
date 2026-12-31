@@ -253,14 +253,20 @@ def _require_staff_anonymizer_mode(request: Request, claims: dict, task: str) ->
         _require(protected if mode == "on" else permissions is None, 503,
                  "Staff protection mode does not match the gateway")
 
-    from litellm.proxy.guardrails.guardrail_registry import IN_MEMORY_GUARDRAIL_HANDLER
+    import litellm
+    from litellm.integrations.custom_guardrail import CustomGuardrail
 
-    guard = IN_MEMORY_GUARDRAIL_HANDLER.get_initialized_guardrail_callback(CORPORATE_GUARD)
-    hooks = getattr(guard, "event_hook", None)
-    ready = (getattr(guard, "default_on", None) is True
-             and isinstance(hooks, list) and "pre_call" in hooks and "post_call" in hooks)
-    _require(ready if mode == "on" else guard is None, 503,
-             "Staff protection guard does not match the gateway mode")
+    # LiteLLM registers initialized custom guardrails in its native callback list.
+    guards = [callback for callback in litellm.callbacks
+              if isinstance(callback, CustomGuardrail) and callback.guardrail_name == CORPORATE_GUARD]
+    message = "Staff protection guard does not match the gateway mode"
+    if mode == "off":
+        _require(not guards, 503, message)
+        return
+    _require(len(guards) == 1, 503, message)
+    guard = guards[0]
+    _require(guard.default_on is True and isinstance(guard.event_hook, list)
+             and "pre_call" in guard.event_hook and "post_call" in guard.event_hook, 503, message)
 
 
 def _anonymizer_context(claims: dict, data: dict, *, validate, digest) -> dict:

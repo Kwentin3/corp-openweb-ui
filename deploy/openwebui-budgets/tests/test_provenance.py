@@ -73,6 +73,17 @@ def apply(data, *, shared=True, required=True, headers=(), chain_id=None, metada
                            metadata_session_id=metadata_session_id, task=task)
 
 
+class NativeGuardrailFixture(SimpleNamespace):
+    pass
+
+
+def native_guardrail_callbacks(*callbacks):
+    return patch.dict(sys.modules, {
+        "litellm": SimpleNamespace(callbacks=list(callbacks)),
+        "litellm.integrations.custom_guardrail": SimpleNamespace(CustomGuardrail=NativeGuardrailFixture),
+    })
+
+
 def payload(token=None):
     return {"model": MODEL, "messages": [{"role": "user", "content": "Hi"}],
             "tools": [{"type": "function", "function": {"name": "test", "parameters": {}}}],
@@ -814,35 +825,35 @@ class ServiceGatewayTests(unittest.TestCase):
     def test_staff_mode_requires_matching_signed_scope_and_live_guard_before_native_validation(self):
         permissions = {"operations": {}, "url_hashes": [], "continuity": "new"}
         protected = call(anonymizer=permissions | {"saved_checkpoint": True})
-        guard = SimpleNamespace(default_on=True, event_hook=["pre_call", "post_call"])
-        registry = SimpleNamespace(get_initialized_guardrail_callback=lambda name: guard if name ==
-                                   "corporate-anonymizer" else None)
-        registry_module = SimpleNamespace(IN_MEMORY_GUARDRAIL_HANDLER=registry)
-        with patch.dict(sys.modules, {"litellm.proxy.guardrails.guardrail_registry": registry_module}):
-            for mode, token, callback, status in (
-                ("on", protected, guard, 200),
-                ("on", protected, None, 503),
-                ("on", call(), guard, 503),
-                ("off", protected, None, 503),
-                ("off", call(), guard, 503),
-                ("off", call(), None, 200),
-                ("invalid", call(), None, 503),
-            ):
-                with self.subTest(mode=mode, callback=callback, status=status), patch.dict(
-                        os.environ, {"OWUI_ANONYMIZER_MODE": mode}), patch.object(
-                            registry, "get_initialized_guardrail_callback", return_value=callback):
-                    result, events, _ = self.run_gateway(task="", token=token, assignment_user=USER)
-                    self.assertEqual(getattr(result, "status_code", 200), status)
-                    self.assertEqual(sum(name == "validate" for name, _ in events), int(status == 200))
+        guard = NativeGuardrailFixture(guardrail_name="corporate-anonymizer",
+                                       default_on=True, event_hook=["pre_call", "post_call"])
+        unrelated = NativeGuardrailFixture(guardrail_name="another-guard", default_on=True,
+                                            event_hook=["pre_call", "post_call"])
+        without_post = NativeGuardrailFixture(**(vars(guard) | {"event_hook": ["pre_call"]}))
+        for mode, token, callbacks, status in (
+            ("on", protected, [guard, unrelated], 200),
+            ("on", protected, [], 503),
+            ("on", protected, [guard, copy.copy(guard)], 503),
+            ("on", protected, [without_post], 503),
+            ("on", call(), [guard], 503),
+            ("off", protected, [], 503),
+            ("off", call(), [guard], 503),
+            ("off", call(), [unrelated], 200),
+            ("invalid", call(), [], 503),
+        ):
+            with self.subTest(mode=mode, callbacks=callbacks, status=status), patch.dict(
+                    os.environ, {"OWUI_ANONYMIZER_MODE": mode}), native_guardrail_callbacks(*callbacks):
+                result, events, _ = self.run_gateway(task="", token=token, assignment_user=USER)
+                self.assertEqual(getattr(result, "status_code", 200), status)
+                self.assertEqual(sum(name == "validate" for name, _ in events), int(status == 200))
 
     def test_staff_mode_keeps_stock_virtual_key_and_signed_file_operation(self):
         token = protocol.encode_service_operation(SECRET, user_id=USER, payer_id=OTHER, file_id=FILE, model=MODEL)
         for mode in ("off", "on", "off", "on"):
-            guard = SimpleNamespace(default_on=True, event_hook=["pre_call", "post_call"]) if mode == "on" else None
-            registry = SimpleNamespace(get_initialized_guardrail_callback=lambda name: guard)
-            registry_module = SimpleNamespace(IN_MEMORY_GUARDRAIL_HANDLER=registry)
-            with self.subTest(mode=mode), patch.dict(os.environ, {"OWUI_ANONYMIZER_MODE": mode}), patch.dict(
-                    sys.modules, {"litellm.proxy.guardrails.guardrail_registry": registry_module}):
+            callbacks = [NativeGuardrailFixture(guardrail_name="corporate-anonymizer",
+                         default_on=True, event_hook=["pre_call", "post_call"])] if mode == "on" else []
+            with self.subTest(mode=mode), patch.dict(os.environ, {"OWUI_ANONYMIZER_MODE": mode}), (
+                    native_guardrail_callbacks(*callbacks)):
                 result, events, data = self.run_gateway(task=None, api_key="sk-synthetic-native",
                     assignment_user=USER, validated_metadata={"opted_out_global_guardrails": ["corporate-anonymizer"]})
                 self.assertEqual(result.user_id, USER)
