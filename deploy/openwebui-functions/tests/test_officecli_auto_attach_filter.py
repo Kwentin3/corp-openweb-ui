@@ -250,7 +250,7 @@ def test_outlet_reports_verified_word_on_native_terminal_report(monkeypatch, cas
         return None, "changed-sha" if case == "changed_draft" else "draft-sha", binding
 
     for name, exports in {
-        "open_webui.env": {"VERSION": "0.14.0"},
+        "open_webui.env": {"VERSION": "0.15.0"},
         "open_webui.models.chats": {"Chats": SimpleNamespace(get_chat_by_id_and_user_id=get_owned_chat,
                                                              get_messages_map_by_chat_id=get_messages)},
         "open_webui.utils.misc": {"get_message_list": native_branch},
@@ -1334,8 +1334,8 @@ def native_office_context(native_template_context, monkeypatch):
         if state.get("deny_model"):
             raise PermissionError("Native model ACL denied")
 
-    async def delegate(**kwargs):
-        state["delegates"].append(kwargs)
+    async def delegate(*, background, **kwargs):
+        state["delegates"].append({**kwargs, "background": background})
         return "Native child completed; history owned by Chats"
 
     for name, attrs in {
@@ -1475,7 +1475,11 @@ def test_native_014_child_hides_only_lead_delegation_tool(native_generic_context
     asyncio.run(scenario())
 
 
-def test_native_014_office_preserves_parent_context_for_stock_async_delivery(native_014_delegate):
+@pytest.mark.parametrize("version", ["0.14.0", "0.15.0"])
+def test_native_office_preserves_parent_context_with_same_delegate_api(native_014_delegate, monkeypatch, version):
+    import sys
+
+    monkeypatch.setattr(sys.modules["open_webui.env"], "VERSION", version)
     state = native_014_delegate
     state["metadata"]["model_id"] = "lead-model"
     before = copy.deepcopy(state["metadata"])
@@ -1540,7 +1544,7 @@ def test_native_office_candidate_defaults_off_and_keeps_native_policy_optional(n
 
 def test_native_office_adapter_returns_native_error_without_success_rewrite(native_office_context, monkeypatch):
     import sys
-    async def failed(**kwargs):
+    async def failed(*, background, **kwargs):
         return "Error: worker did not complete"
     monkeypatch.setattr(sys.modules["open_webui.utils.subagents"], "delegate", failed)
     assert native_handoff(native_office_context) == "Error: worker did not complete"
@@ -1773,7 +1777,7 @@ def test_native_generic_preserves_native_foreground_truncation_notice(native_gen
     import sys
     state = native_generic_context
     native = "bounded\n\n[output truncated]"
-    async def truncated(**kwargs):
+    async def truncated(*, background, **kwargs):
         return native
     monkeypatch.setattr(sys.modules["open_webui.utils.subagents"], "delegate", truncated)
     result = asyncio.run(MODULE._native_generic_delegate(state["owner"].run_sub_agent,
@@ -1802,8 +1806,8 @@ def test_native_generic_parallel_keeps_input_order_native_results_errors_and_met
     state = native_generic_context
     async def scenario():
         second = asyncio.Event()
-        async def delegate(**kwargs):
-            state["delegates"].append(kwargs)
+        async def delegate(*, background, **kwargs):
+            state["delegates"].append({**kwargs, "background": background})
             if kwargs["task"] == "First task":
                 await second.wait()
                 return "First complete native foreground summary"

@@ -107,6 +107,16 @@ def native_delegate_response_context(request, metadata, consumer):
             delattr(request.state, "_corp_anonymizer_delegate_consumer")
 
 
+def native_provider_response_available():
+    try:
+        from open_webui.utils.middleware import (
+            get_provider_response_filters, provider_response_filter_handler,
+        )
+    except ImportError:
+        return False
+    return callable(get_provider_response_filters) and callable(provider_response_filter_handler)
+
+
 def native_delegate_response_qualified(request, consumer=None):
     binding = getattr(request.state, "_corp_anonymizer_delegate_consumer", None)
     if (not isinstance(binding, tuple) or len(binding) != 4
@@ -115,7 +125,6 @@ def native_delegate_response_qualified(request, consumer=None):
             or binding[3] is not asyncio.current_task()):
         return False
     from open_webui.utils.plugin import get_tools_cache
-    from open_webui.utils import middleware
 
     owner = get_tools_cache(request).get(CORPORATE_DELEGATION_TOOL)
     original = getattr(owner, "run_sub_agent", None)
@@ -125,8 +134,7 @@ def native_delegate_response_qualified(request, consumer=None):
     send = globals_.get("_send_loop_request")
     if (not inspect.isfunction(send) or send.__globals__ is not globals_
             or binding[2] is not send or consumer is not None and consumer is not send
-            or not callable(getattr(middleware, "get_provider_response_filters", None))
-            or not callable(getattr(middleware, "provider_response_filter_handler", None))):
+            or not native_provider_response_available()):
         return False
     return True
 
@@ -496,10 +504,10 @@ async def _record_native_execution(request, metadata, name, arguments, result, k
     if context is None:
         return  # Low-level component use has no native producer; it cannot persist authority.
     try:
-        from open_webui.env import VERSION
         from open_webui.utils.middleware import process_tool_result
 
-        require(VERSION in {"0.12.2", "0.14.0"}, "anonymizer_native_tool_result_version")
+        parameters = inspect.signature(process_tool_result).parameters
+        formatting = {"truncate": False} if "truncate" in parameters else {}
         # Reuse the SAME native model-context formatter, without truncation or
         # mutating the result that the actual tool framework still owns.
         # External Office results do not enter its MCP file-persistence path.
@@ -511,7 +519,7 @@ async def _record_native_execution(request, metadata, name, arguments, result, k
                     if isinstance(result, tuple) and len(result) == 2 else copy.deepcopy(result))
         text, _, _ = await process_tool_result(request, name, prepared,
             tool.get("type", "external"), metadata=metadata,
-            **({"truncate": False} if VERSION == "0.14.0" else {}))
+            **formatting)
         require(isinstance(text, str), "anonymizer_native_tool_result_text")
         arguments = {key: value for key, value in arguments.items() if not key.startswith("__")}
         descriptor = {"name": name, "arguments_sha256": execution_arguments_digest(arguments),
@@ -1717,10 +1725,6 @@ def _native_skill_picker_turn(metadata, request):
 
 def capture_native_skill_picker(body, metadata, request):
     """Keep the explicit inlet selection before 0.14 folds it into model defaults."""
-    from open_webui.env import VERSION
-
-    if VERSION != "0.14.0":
-        return
     turn = _native_skill_picker_turn(metadata, request)
     picked = body.get("skill_ids")
     if turn is None or not isinstance(picked, list) or not all(isinstance(value, str) and value for value in picked):
@@ -1747,14 +1751,17 @@ async def _native_preload_sources(body, metadata, request, user, resolved):
                   and item.get("type") == "builtin" and item.get("tool_id") == "builtin:view_skill"]
     if not candidates:
         return []
-    from open_webui.env import VERSION
-    if VERSION != "0.14.0":
+    try:
+        from open_webui.utils.middleware import preload_skills
+    except ImportError:
+        return []
+    if not callable(preload_skills):
         return []
     from open_webui.tools import builtin
     if not any(_executor_original(item.get("callable")) is builtin.view_skill for item in candidates):
         return []
     from open_webui.models.skills import Skills
-    from open_webui.utils.middleware import preload_skills, hidden_tool_result, get_last_tool_result
+    from open_webui.utils.middleware import hidden_tool_result, get_last_tool_result
     from employee_budget_provenance import PUBLIC_SKILL_ID, execution_arguments_digest
 
     context = metadata.get("chat_context") or {}

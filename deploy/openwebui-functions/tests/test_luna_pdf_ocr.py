@@ -543,14 +543,11 @@ def test_disable_removes_only_own_route_and_reenable_restores_it(native, enable_
     assert asyncio.run(native.request()).status_code == 200
 
 
-@pytest.mark.parametrize("version, status", [("0.12.2", 200), ("0.14.0", 200), ("0.14.1", 503)])
-def test_native_version_gate_preserves_platform_ocr_dispatch(native, monkeypatch, version, status):
+@pytest.mark.parametrize("version", ["0.12.2", "0.14.0", "0.15.0"])
+def test_platform_ocr_dispatch_uses_native_binding_at_unchanged_api(native, monkeypatch, version):
     monkeypatch.setattr(sys.modules["open_webui.env"], "VERSION", version)
     response = asyncio.run(native.request())
-    assert response.status_code == status
-    if status != 200:
-        native.provider.assert_not_awaited()
-        return
+    assert response.status_code == 200
     native.provider.assert_awaited_once()
     assert native.provider.call_args.kwargs["user"].id == ACTOR
 

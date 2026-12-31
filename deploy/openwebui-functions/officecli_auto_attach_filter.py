@@ -335,17 +335,17 @@ async def _stopped_office_message(body: dict, metadata: dict, request) -> str | 
             != (chat_id, chat_id, answer_id)):
         return None
 
-    from open_webui.env import VERSION
     from open_webui.models.chats import Chats
     from open_webui.utils.misc import get_message_list
 
-    if VERSION != "0.14.0":
+    read_messages = getattr(Chats, "get_messages_map_by_chat_id", None)
+    if not callable(read_messages):
         return None
     user = context["user"]
     root = await Chats.get_chat_by_id_and_user_id(chat_id, user.id)
-    if root is None or root.current_message_id != answer_id:
+    if getattr(root, "current_message_id", None) != answer_id:
         return None
-    root_branch = get_message_list(await Chats.get_messages_map_by_chat_id(chat_id) or {}, answer_id)
+    root_branch = get_message_list(await read_messages(chat_id) or {}, answer_id)
     if len(root_branch) < 3 or root_branch[-1].get("done") is not True or root_branch[-1].get("error"):
         return None
     report = root_branch[-2]
@@ -362,7 +362,10 @@ async def _stopped_office_message(body: dict, metadata: dict, request) -> str | 
             or child_meta.get("delegation_id") != delegation_id or not parent_message_id
             or not any(item.get("id") == parent_message_id for item in root_branch[:-2])):
         return None
-    child_branch = get_message_list(await Chats.get_messages_map_by_chat_id(child_id) or {}, child.current_message_id)
+    child_answer = getattr(child, "current_message_id", None)
+    if not child_answer:
+        return None
+    child_branch = get_message_list(await read_messages(child_id) or {}, child_answer)
     if not child_branch or child_branch[-1].get("done") is not True or not child_branch[-1].get("error"):
         return None
 
@@ -669,18 +672,25 @@ def _validate_native_worker_tool_ids(tool_ids: list[str], available: str = "", e
         raise ValueError("Native tool scope does not match AVAILABLE_TOOL_IDS/EXCLUDED_TOOL_IDS; align native worker profile toolIds and bind DEFAULT_MODEL before delegation.")
 
 
+def _native_worker_profile_supported(delegate) -> bool:
+    parameters = inspect.signature(delegate).parameters
+    if "model_id" in parameters:
+        return True
+    if "background" in parameters:
+        return False
+    raise ValueError("The native delegate API cannot select an Office worker safely.")
+
+
 async def _native_corporate_delegate(
     original, params: dict, metadata: dict, user: dict, *, anonymizer_workflow: bool = False,
 ) -> str:
     """Translate the existing Office handoff through the stock child owner."""
-    from open_webui.env import VERSION
     from open_webui.models.models import Models
     from open_webui.models.users import UserModel
     from open_webui.utils.models import check_model_access
     from open_webui.utils.subagents import delegate
 
-    if VERSION not in {"0.12.2", "0.14.0"}:
-        raise ValueError("Native Office delegation requires qualification on this OpenWebUI version.")
+    worker_profiles = _native_worker_profile_supported(delegate)
     request = params.get("__request__")
     if (request is None or metadata.get("task") is not None or metadata.get("direct")
             or not user.get("id") or metadata.get("user_id") != user["id"]):
@@ -710,7 +720,7 @@ async def _native_corporate_delegate(
     if snapshot["content"] in prompt:
         raise ValueError("Pass the template Skill ID and confirmed facts; native child loading supplies its complete pinned instructions.")
     profile_meta = profile.meta.model_dump() if hasattr(profile.meta, "model_dump") else profile.meta or {}
-    if VERSION == "0.14.0":
+    if worker_profiles:
         _validate_native_worker_tool_ids(profile_meta.get("toolIds") or [],
             getattr(owner.valves, "AVAILABLE_TOOL_IDS", ""), getattr(owner.valves, "EXCLUDED_TOOL_IDS", ""))
         # Native async delivery reuses this metadata to resume the lead. Its
@@ -760,15 +770,13 @@ async def _native_corporate_delegate(
 
 async def _native_generic_delegate(original, params: dict, metadata: dict, user: dict) -> str:
     """Keep the exposed Tool contract while native Chats owns each child loop."""
-    from open_webui.env import VERSION
     from open_webui.models.models import Models
     from open_webui.models.users import UserModel
     from open_webui.utils.chat_id import is_saved_chat_id
     from open_webui.utils.models import check_model_access
     from open_webui.utils.subagents import delegate
 
-    if VERSION not in {"0.12.2", "0.14.0"}:
-        raise ValueError("Native delegation requires qualification on this OpenWebUI version.")
+    worker_profiles = _native_worker_profile_supported(delegate)
     request = params.get("__request__")
     context = metadata.get("chat_context") or {}
     capsule = context.get("owui_budget_root")
@@ -824,7 +832,7 @@ async def _native_generic_delegate(original, params: dict, metadata: dict, user:
     file_ids = [str(file.get("id") or (file.get("file") or {}).get("id") or file.get("url"))
                 for file in child.get("files") or [] if isinstance(file, dict)
                 and (file.get("id") or (file.get("file") or {}).get("id") or file.get("url"))]
-    if VERSION == "0.14.0":
+    if worker_profiles:
         # With no fixed worker, stock delegate uses the lead's tool selection.
         # Do not apply this Tool's valves to unrelated native child requests.
         if valves.DEFAULT_MODEL:
@@ -846,7 +854,7 @@ async def _native_generic_delegate(original, params: dict, metadata: dict, user:
             raise ValueError("Custom sub-agent system instructions require a scoped native worker profile before delegation.")
 
     async def run(task):
-        if VERSION == "0.14.0":
+        if worker_profiles:
             # Keep parent state intact for stock async completion/auto-resume.
             # Child rules belong to its native profile/subagents.system_prompt,
             # rather than moving a trusted system instruction into task text.
@@ -1210,8 +1218,8 @@ class Filter:
                     raise ValueError("The native Office worker profile is unavailable.")
                 profile_meta = profile.meta.model_dump() if hasattr(profile.meta, "model_dump") else profile.meta or {}
                 tool_ids = deepcopy(profile_meta.get("toolIds") or [])
-                from open_webui.env import VERSION
-                if VERSION == "0.14.0":
+                from open_webui.utils.subagents import delegate
+                if _native_worker_profile_supported(delegate):
                     _validate_native_worker_tool_ids(tool_ids, saved_valves.get("AVAILABLE_TOOL_IDS", ""),
                                                      saved_valves.get("EXCLUDED_TOOL_IDS", ""))
                 body["tool_ids"] = tool_ids

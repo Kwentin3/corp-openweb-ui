@@ -477,7 +477,6 @@ class Event:
         try:
             from employee_budget_provenance import encode_service_operation
             from employee_budget_webui_model_binding import native_connection, service_configuration
-            from open_webui.env import VERSION
             from open_webui.models.users import Users
             from open_webui.utils.models import check_model_access
 
@@ -485,7 +484,6 @@ class Event:
                 if not condition:
                     raise ValueError("unavailable_ocr_budget_binding")
 
-            require(VERSION in {"0.12.2", "0.14.0"}, "version")
             model = copy.deepcopy(request.app.state.MODELS.get(payload.get("model")))
             require(isinstance(model, dict) and not model.get("pipe") and not model.get("pipeline"), "model")
             user = await Users.get_user_by_id(actor.id)

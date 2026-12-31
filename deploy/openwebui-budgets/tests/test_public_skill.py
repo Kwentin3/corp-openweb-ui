@@ -230,8 +230,8 @@ if __name__ == "__main__":
 
 class NativePreloadTests(unittest.TestCase):
     """Current native owner -> signed source -> real Session raw barrier."""
-    def fixtures(self, *, readable=True, active=True, native_version="0.14.0", assistant=False,
-                 original=True, content=CONTENT, db_rows=None, picker=None, lazy=False,
+    def fixtures(self, *, readable=True, active=True, native_version="0.15.0", assistant=False,
+                 original=True, content=CONTENT, db_rows=None, picker=None, lazy=False, has_preload=True,
                  skill_id="artifact-workflow"):
         import json
         native = ModuleType("open_webui.tools.builtin")
@@ -261,7 +261,8 @@ class NativePreloadTests(unittest.TestCase):
             for id in sorted(ids):
                 result += hidden("view_skill", await tool["callable"](id=id), json.dumps({"id": id}))
             return result
-        middleware.preload_skills = preload
+        if has_preload:
+            middleware.preload_skills = preload
         middleware.hidden_tool_result = hidden
         middleware.get_last_tool_result = lambda messages, name: None
         package = ModuleType("open_webui.tools")
@@ -371,7 +372,7 @@ class NativePreloadTests(unittest.TestCase):
         self.assertEqual(protocol.decode_call(token, secret, user_id=VERSION, model="test")["anonymizer"], context)
         with self.assertRaises(protocol.ProtocolError):
             protocol.decode_call(token, secret, user_id="62100000-0000-4000-8000-000000000001", model="test")
-        for kwargs in ({"readable": False}, {"active": False}, {"native_version": "0.12.2"},
+        for kwargs in ({"readable": False}, {"active": False}, {"has_preload": False},
                        {"assistant": True}, {"original": False}):
             with self.subTest(kwargs=kwargs):
                 self.assertEqual(self.fixtures(**kwargs)[0], [])
