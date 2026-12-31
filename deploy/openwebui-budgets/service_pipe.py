@@ -54,10 +54,8 @@ def canonical_id(value):
 
 
 def native_context(request, actor, task, task_body, metadata):
-    from open_webui.env import VERSION
-
-    require(VERSION in {"0.12.2", "0.14.0"} and request is not None, "unsupported_context")
-    scope = getattr(request, "scope", {})
+    scope = getattr(request, "scope", None)
+    require(isinstance(scope, dict) and getattr(request, "state", None) is not None, "unsupported_context")
     background = scope.get("path") in MAIN_PATHS
     require(scope.get("method") == "POST" and (
         scope.get("path") == TITLE_PATH and task == TASK

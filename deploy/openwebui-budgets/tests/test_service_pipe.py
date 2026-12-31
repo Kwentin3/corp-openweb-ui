@@ -378,7 +378,15 @@ class ServicePipeTests(unittest.IsolatedAsyncioTestCase):
                 await self.invoke()
         self.dispatch.assert_not_awaited()
 
-    async def test_direct_internal_override_and_version_drift_are_rejected(self):
+    async def test_native_context_controls_dispatch_across_version_labels(self):
+        self.assertIs(await self.invoke(), self.response)
+        self.dispatch.assert_awaited_once()
+        self.dispatch.reset_mock()
+        self.modules["open_webui.env"].VERSION = "0.15.0"
+
+        for request in (None, SimpleNamespace(scope=self.request.scope), SimpleNamespace(state=self.request.state)):
+            with self.subTest(request=request), self.assertRaisesRegex(extension.ServiceTaskError, "unsupported_context"):
+                await self.invoke(__request__=request)
         for name in ["direct", "internal", "bypass_filter", "bypass_system_prompt"]:
             setattr(self.request.state, name, True)
             with self.subTest(flag=name), self.assertRaises(extension.ServiceTaskError):
@@ -388,10 +396,9 @@ class ServicePipeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(extension.ServiceTaskError):
             await self.invoke()
         del self.request.base_model_id
-        self.modules["open_webui.env"].VERSION = "0.12.3"
-        with self.assertRaises(extension.ServiceTaskError):
-            await self.invoke()
         self.dispatch.assert_not_awaited()
+        self.assertIs(await self.invoke(), self.response)
+        self.dispatch.assert_awaited_once()
 
     async def test_native_request_state_cannot_override_signed_task_context_during_stock_dispatch(self):
         for inherited in [None, {"task": None}, {"chat_id": OTHER}, {"new_context": "not-in-task"}]:
