@@ -246,13 +246,15 @@ class Event:
         subject = event.get("subject") or {}
         own_event = subject.get("type") == "function" and subject.get("id") == __id__
         route_name = ROUTE_PREFIX + __id__
-        if __event_name__ == "system.shutdown.started" or (__event_name__ == "function.disable_started" and own_event):
+        if __event_name__ == "system.shutdown.started" or (
+                __event_name__ in {"function.disable_started", "function.disabling"} and own_event):
             __app__.router.routes[:] = [
                 route for route in __app__.router.routes
                 if not (isinstance(route, APIRoute) and route.name == route_name)
             ]
             return
-        if __event_name__ != "system.startup.completed" and not (__event_name__ == "function.enable_started" and own_event):
+        if __event_name__ != "system.startup.completed" and not (
+                __event_name__ in {"function.enable_started", "function.enabling"} and own_event):
             return
         # Reloads retain one route whose closure only binds the native Function ID.
         for route in __app__.router.routes:
@@ -333,7 +335,7 @@ class Event:
         if not file_id or not user_id or len(file_id) > 128 or len(user_id) > 128:
             raise HTTPException(400, "Native document loader file and user bindings required")
         user = await Users.get_user_by_id(user_id)
-        if user is None or user.role not in {"user", "admin"}:
+        if user is None or user.role not in {"user", "admin"} or getattr(user, "archived_at", None):
             raise HTTPException(403, "Native user is unavailable or unauthorized")
         file = await Files.get_file_by_id(file_id)
         if file is None or not file.path:
@@ -422,8 +424,14 @@ class Event:
                 # completion helper projects them away in this pinned version.
                 # The native converter filters fields: sign its final payload,
                 # then retain the raw Responses owner and terminal semantics.
-                prepared, user = await self._budget_payload(nested, user, file.id,
-                    convert_to_responses_payload(payload))
+                converted = convert_to_responses_payload(payload)
+                inputs = converted.get("input")
+                developer_instruction = {"type": "message", "role": "developer",
+                    "content": [{"type": "input_text", "text": OCR_INSTRUCTION}]}
+                if converted.get("instructions") != OCR_INSTRUCTION and (
+                        not isinstance(inputs, list) or not inputs or inputs[0] != developer_instruction):
+                    raise HTTPException(503, "Native Responses conversion lost the OCR instruction")
+                prepared, user = await self._budget_payload(nested, user, file.id, converted)
                 form = ResponsesForm(**prepared)
                 response = await responses(nested, form, user=user)
             else:
@@ -441,7 +449,8 @@ class Event:
         except asyncio.CancelledError:
             raise
         except HTTPException as exc:
-            if exc.status_code == 503 and exc.detail == "Managed OCR budget binding is unavailable":
+            if exc.status_code == 503 and exc.detail in (
+                    "Managed OCR budget binding is unavailable", "Native Responses conversion lost the OCR instruction"):
                 raise
             raise HTTPException(502, "PDF OCR failed or returned incomplete content") from exc
         except Exception as exc:
@@ -475,7 +484,6 @@ class Event:
         try:
             from employee_budget_provenance import encode_service_operation
             from employee_budget_webui_model_binding import native_connection, service_configuration
-            from open_webui.env import VERSION
             from open_webui.models.users import Users
             from open_webui.utils.models import check_model_access
 
@@ -483,11 +491,11 @@ class Event:
                 if not condition:
                     raise ValueError("unavailable_ocr_budget_binding")
 
-            require(VERSION == "0.12.2", "version")
             model = copy.deepcopy(request.app.state.MODELS.get(payload.get("model")))
             require(isinstance(model, dict) and not model.get("pipe") and not model.get("pipeline"), "model")
             user = await Users.get_user_by_id(actor.id)
-            require(user is not None and user.id == actor.id and user.role in {"user", "admin"}, "actor")
+            require(user is not None and user.id == actor.id and user.role in {"user", "admin"}
+                    and not getattr(user, "archived_at", None), "actor")
             await check_model_access(user, model)
             url, payer = await service_configuration(user.id, require=require)
             secret, wire_model = await native_connection(payload, model, request, url, require=require)

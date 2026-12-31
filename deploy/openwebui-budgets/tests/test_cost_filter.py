@@ -11,9 +11,10 @@ import os
 from pathlib import Path
 import sys
 import subprocess
+import time
 from types import ModuleType, SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import NAMESPACE_URL, uuid5
 
 
@@ -155,6 +156,14 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
             SECRET, user_id=USER, model=MODEL)
         self.assertNotEqual(previous, claims["operation_id"])
 
+    async def test_request_signs_by_native_context_even_when_version_label_changes(self):
+        sys.modules["open_webui.env"].VERSION = "99.0.0"
+        signed = await self.sign()
+        self.assertIn("owui_budget_provenance", signed["litellm_metadata"])
+        self.request.state = None
+        with self.assertRaisesRegex(ValueError, "server_context"):
+            await self.sign()
+
     async def test_api_signing_requires_native_auth_identity_metadata_and_no_partial_chat_or_task(self):
         self.api_context()
         native = self.request.state
@@ -283,6 +292,9 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
                   "get_event_emitter": AsyncMock(return_value=emitter), "get_event_call": AsyncMock(),
                   "get_filter_functions": AsyncMock(return_value=[SimpleNamespace(id="employee_budget_cost")]),
                   "process_filter_functions": dispatch}
+        if (native_root / "routers/system_model.py").exists():
+            native["openai"] = SimpleNamespace(get_tether_model=AsyncMock(return_value=None))
+            native_functions(native_root / "utils/models.py", {"add_tether_model"}, native)
         native_functions(path, {"chat_completed"}, native)
         body = {"id": ANSWER, "chat_id": CHAT, "session_id": "native-session", "model": MODEL,
                 "messages": [{"role": "assistant", "content": "Preserved native answer."}]}
@@ -862,6 +874,7 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("$", emitter.call_args.args[0]["data"]["description"])
 
     async def nonstream_scope(self):
+        self.metadata["enabled_filter_ids"] = ["employee_budget_cost"]
         body = self.body()
         body["stream"] = False
         signed = await self.sign(body)
@@ -891,7 +904,8 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("error", projected["messages"][-1])
             return await self.filter.outlet(projected, __user__=self.actor, __metadata__=self.metadata,
                 __request__=self.request, __event_emitter__=emitter), {}
-        native = {"copy": copy, "Chats": self.chats, "log": extension.log,
+        native = {"copy": copy, "Chats": self.chats, "log": extension.log, "time": time,
+            "log_model_usage": Mock(), "get_response_usage": Mock(return_value=None),
             "JSONResponse": type("UnusedJSONResponse", (), {}), "JSONCodec": json,
             "UserModel": SimpleNamespace, "ENABLE_FUNCTIONS": True,
             "get_filter_functions": AsyncMock(return_value=[object()]),
@@ -907,8 +921,10 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
             "get_response_data", "build_response_object", "merge_events_into_response",
             "outlet_filter_handler", "non_streaming_chat_response_handler"}, native)
         ctx = {"request": self.request, "user": self.user, "model": self.model, "metadata": self.metadata,
-               "events": [], "event_emitter": emitter, "event_caller": None}
-        result = await native["non_streaming_chat_response_handler"](response, ctx)
+               "form_data": {"model": MODEL}, "events": [], "event_emitter": emitter, "event_caller": None}
+        with patch.dict(sys.modules, {"open_webui.utils.subagents": module(
+                has_upcoming_reply=AsyncMock(return_value=False))}):
+            result = await native["non_streaming_chat_response_handler"](response, ctx)
         native["publish_chat_failed_event"].assert_not_awaited()
         return result, native
 

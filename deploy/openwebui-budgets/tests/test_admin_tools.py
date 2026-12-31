@@ -38,11 +38,29 @@ load("employee_budget_provenance", "provenance.py")
 readback = load("employee_budget_cost_readback", "cost_readback.py")
 load("employee_budget_webui_model_binding", "webui_model_binding.py")
 extension = load("admin_tools_under_test", "admin_tools.py")
+entry_filter = load("admin_entry_filter_under_test", "admin_entry_filter.py")
 ADMIN, USER, USER2, CHAT, ANSWER, PARENT, OTHER = (str(uuid5(NAMESPACE_URL, name)) for name in
     ("tool-admin", "tool-user", "tool-user2", "tool-chat", "tool-answer", "tool-parent", "tool-other"))
 MODELS = ("goal584-a", "goal584-b")
 KEY = "sk-synthetic-only-admin-key"
 URL = "http://native-proxy.invalid"
+
+
+class AdminEntryFilterTests(unittest.IsolatedAsyncioTestCase):
+    async def test_inlet_adds_native_skill_context_once_for_admin_and_rejects_malformed_context(self):
+        inlet = entry_filter.Filter().inlet
+        body = {"tool_ids": ["employee_budget_admin"]}
+        metadata = {"chat_id": CHAT, "chat_context": {"mentioned_skill_ids": ["another-skill"]}}
+        actor = {"role": "admin"}
+        with patch.dict(sys.modules, {"open_webui.env": module(VERSION="99.0.0")}):
+            for _ in range(2):
+                self.assertIs(await inlet(body, __user__=actor, __metadata__=metadata), body)
+            self.assertEqual(metadata["chat_context"]["mentioned_skill_ids"], ["another-skill", "goal584-budget-admin-guide"])
+            for context in ("invalid", {"mentioned_skill_ids": "invalid"}):
+                malformed = {"chat_id": CHAT, "chat_context": context}
+                with self.assertRaisesRegex(ValueError, "requires native .* metadata"):
+                    await inlet(body, __user__=actor, __metadata__=malformed)
+                self.assertIs(await inlet(body, __user__={"role": "user"}, __metadata__=malformed), body)
 
 
 def module(**values):
@@ -357,7 +375,7 @@ class AdminToolsTests(unittest.IsolatedAsyncioTestCase):
         self.denied.add((USER2, MODELS[1]))
         text = self.html(await self.open('{"group_by":"department"}'))
         self.assertIn("Ada", text); self.assertIn("Bob", text); self.assertIn("R&amp;D", text)
-        self.users.get_users.assert_awaited_with(filter={"roles": ["user"]}, skip=0, limit=101)
+        self.users.get_users.assert_awaited_with(filter={"roles": ["user"], "archived": False}, skip=0, limit=101)
         self.assertIn((USER2, (MODELS[0],)), self.reads)
         self.assertEqual(self.access.await_count, 4)
         self.factory.assert_called_with(self.session, URL, KEY)
@@ -406,10 +424,11 @@ class AdminToolsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.reads, [])
 
     async def test_role_and_context_fail_before_any_directory_or_client_query(self):
-        for variant in ("user", "missing_actor", "direct", "aux", "temp", "foreign_assistant"):
+        for variant in ("user", "archived", "missing_actor", "direct", "aux", "temp", "foreign_assistant"):
             with self.subTest(variant=variant):
                 old = (self.admin, self.request.state.direct, copy.deepcopy(self.metadata), copy.deepcopy(self.message))
                 if variant == "user": self.admin = SimpleNamespace(id=ADMIN, role="user")
+                if variant == "archived": self.admin = SimpleNamespace(id=ADMIN, role="admin", archived_at=1)
                 if variant == "missing_actor": self.admin = None
                 if variant == "direct": self.request.state.direct = True
                 if variant == "aux": self.metadata["task"] = "title_generation"

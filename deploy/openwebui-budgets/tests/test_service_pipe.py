@@ -5,6 +5,7 @@ import copy
 from enum import Enum
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 from types import ModuleType, SimpleNamespace
@@ -29,12 +30,17 @@ def load(name, path):
 protocol = load("employee_budget_provenance", HERE / "provenance.py")
 load("employee_budget_webui_model_binding", HERE / "webui_model_binding.py")
 extension = load("service_pipe_under_test", HERE / "service_pipe.py")
-native_ids = HERE.parents[1] / "local/goal584/cost-display/open-webui/backend/open_webui/utils/model_ids.py"
-if not native_ids.exists():
-    native_ids = Path("/app/backend/open_webui/utils/model_ids.py")
+native_root = Path(os.environ.get("GOAL584_NATIVE_SOURCE_ROOT", str(
+    HERE.parents[1] / "local/goal584/cost-display/open-webui/backend/open_webui"
+)))
+if "GOAL584_NATIVE_SOURCE_ROOT" not in os.environ and not native_root.exists():
+    native_root = Path("/app/backend/open_webui")
+native_ids = native_root / "utils/model_ids.py"
 prefix_owner = load("native_model_ids_for_service_test", native_ids) if native_ids.exists() else None
 USER, OTHER, CHAT, PAYER, ANSWER = (str(uuid5(NAMESPACE_URL, name)) for name in
                            ("service-actor", "service-other", "service-chat", "service-payer", "service-answer"))
+LEGACY_TITLE_PATH = "/api/v1/tasks/title/completions"
+SYSTEM_MODEL_TITLE_PATH = "/api/v1/system_model/title/completions"
 TARGET = "native-title-model"
 WIRE = "title-wire-model"
 URL = "http://native-proxy.invalid"
@@ -73,7 +79,7 @@ class ServicePipeTests(unittest.IsolatedAsyncioTestCase):
         self.connection = AsyncMock(return_value=(URL + "/v1", SECRET, {"prefix_id": "gateway"}))
         self.response = {"choices": [{"message": {"role": "assistant", "content": '{"title":"Synthetic title"}'}}]}
         self.dispatch = AsyncMock(return_value=self.response)
-        self.request = SimpleNamespace(scope={"method": "POST", "path": extension.TITLE_PATH},
+        self.request = SimpleNamespace(scope={"method": "POST", "path": LEGACY_TITLE_PATH},
             state=SimpleNamespace(direct=False, internal=False),
             app=SimpleNamespace(state=SimpleNamespace(MODELS={TARGET: self.model},
                 OPENAI_MODELS={"gateway." + WIRE: {"urlIdx": 2}})))
@@ -119,8 +125,9 @@ class ServicePipeTests(unittest.IsolatedAsyncioTestCase):
 
     def background(self, task="title_generation", path="/api/chat/completions", source=None):
         """Execute the pinned native task payload constructor, not a hand-made marker."""
-        native = native_ids.parent.parent
-        tasks_path, constants_path = native / "routers/tasks.py", native / "constants.py"
+        new_system_model = (native_root / "routers/system_model.py").is_file()
+        tasks_path = native_root / ("routers/system_model.py" if new_system_model else "routers/tasks.py")
+        constants_path = native_root / "constants.py"
         if not tasks_path.exists() or not constants_path.exists():
             self.skipTest("Exact native task constructor unavailable; installed-image proof is still required")
         controller = {"title_generation": "generate_title", "tags_generation": "generate_chat_tags",
@@ -137,6 +144,10 @@ class ServicePipeTests(unittest.IsolatedAsyncioTestCase):
                      "automation_id": None, "model": source,
                      "chat_context": {"messages": [], "params": {}},
                      "native_extra": {"preserve": ["parent", "context"]}}
+        if new_system_model:
+            del inherited["direct"]
+            inherited.update(subagent=False, model_id=source["id"])
+            self.request.state.subagent = False
         self.request.state.metadata = inherited
         self.task_body = {"model": source["id"], "chat_id": CHAT,
                           "messages": [{"role": "user", "content": "Hi"},
@@ -144,7 +155,8 @@ class ServicePipeTests(unittest.IsolatedAsyncioTestCase):
         if task == "follow_up_generation":
             self.task_body["message_id"] = ANSWER
         namespace = {"Enum": Enum, "request": self.request, "form_data": self.task_body,
-                     "task_model_id": extension.FUNCTION_ID, "content": "NATIVE TASK USER: Hi\nASSISTANT: Proof"}
+                     "task_model_id": extension.FUNCTION_ID, "system_model_id": extension.FUNCTION_ID,
+                     "content": "NATIVE TASK USER: Hi\nASSISTANT: Proof"}
         exec(compile(ast.Module(body=[native_tasks, payload], type_ignores=[]), str(tasks_path), "exec"), namespace)
         prepared = namespace["payload"]
         prepared.update(max_tokens=5, temperature=0, response_format={"type": "json_object"})
@@ -187,13 +199,13 @@ class ServicePipeTests(unittest.IsolatedAsyncioTestCase):
     async def test_only_actual_native_direct_title_route_and_nonstream_task_are_accepted(self):
         for path, method, task in [("/api/chat/completions", "POST", extension.TASK),
                                    ("/openai/chat/completions", "POST", extension.TASK),
-                                   (extension.TITLE_PATH, "GET", extension.TASK),
-                                   (extension.TITLE_PATH, "POST", "tags_generation"),
-                                   (extension.TITLE_PATH, "POST", None)]:
+                                   (LEGACY_TITLE_PATH, "GET", extension.TASK),
+                                   (LEGACY_TITLE_PATH, "POST", "tags_generation"),
+                                   (LEGACY_TITLE_PATH, "POST", None)]:
             self.request.scope = {"path": path, "method": method}
             with self.subTest(path=path, method=method, task=task), self.assertRaises(extension.ServiceTaskError):
                 await self.invoke(__task__=task)
-        self.request.scope = {"path": extension.TITLE_PATH, "method": "POST"}
+        self.request.scope = {"path": LEGACY_TITLE_PATH, "method": "POST"}
         self.body["stream"] = True
         with self.assertRaises(extension.ServiceTaskError):
             await self.invoke()
@@ -226,8 +238,16 @@ class ServicePipeTests(unittest.IsolatedAsyncioTestCase):
                 await self.invoke()
         self.dispatch.assert_not_awaited()
 
-    async def test_direct_internal_override_and_version_drift_are_rejected(self):
-        for name in ["direct", "internal", "bypass_filter", "bypass_system_prompt"]:
+    async def test_native_context_controls_dispatch_across_version_labels(self):
+        self.assertIs(await self.invoke(), self.response)
+        self.dispatch.assert_awaited_once()
+        self.dispatch.reset_mock()
+        self.modules["open_webui.env"].VERSION = "99.0.0"
+
+        for request in (None, SimpleNamespace(scope=self.request.scope), SimpleNamespace(state=self.request.state)):
+            with self.subTest(request=request), self.assertRaisesRegex(extension.ServiceTaskError, "unsupported_context"):
+                await self.invoke(__request__=request)
+        for name in ["direct", "internal", "subagent", "bypass_filter", "bypass_system_prompt"]:
             setattr(self.request.state, name, True)
             with self.subTest(flag=name), self.assertRaises(extension.ServiceTaskError):
                 await self.invoke()
@@ -236,9 +256,19 @@ class ServicePipeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(extension.ServiceTaskError):
             await self.invoke()
         del self.request.base_model_id
-        self.modules["open_webui.env"].VERSION = "0.12.3"
-        with self.assertRaises(extension.ServiceTaskError):
-            await self.invoke()
+        self.dispatch.assert_not_awaited()
+        self.request.scope["path"] = SYSTEM_MODEL_TITLE_PATH
+        self.assertIs(await self.invoke(), self.response)
+        self.dispatch.assert_awaited_once()
+
+    async def test_native_system_model_background_requires_primary_session_and_source_model(self):
+        if not (native_root / "routers/system_model.py").is_file():
+            self.skipTest("Native system-model context is exercised with the target source")
+        for field, value in (("subagent", True), ("model_id", OTHER), ("subagent", None)):
+            self.background()
+            self.request.state.metadata[field] = self.metadata[field] = value
+            with self.subTest(field=field, value=value), self.assertRaises(extension.ServiceTaskError):
+                await self.invoke()
         self.dispatch.assert_not_awaited()
 
     async def test_native_request_state_cannot_override_signed_task_context_during_stock_dispatch(self):
@@ -344,7 +374,7 @@ class ServicePipeTests(unittest.IsolatedAsyncioTestCase):
         for kind in ["foreign_chat", "request_path", "body_context", "metadata_context"]:
             self.body, self.metadata = copy.deepcopy(original_body), copy.deepcopy(original_meta)
             self.task_body = self.metadata["task_body"]
-            self.request.scope["path"] = extension.TITLE_PATH
+            self.request.scope["path"] = LEGACY_TITLE_PATH
             self.chat = SimpleNamespace(id=CHAT, user_id=USER)
             async def changed(_):
                 if kind == "foreign_chat":
@@ -536,6 +566,8 @@ class ServicePipeTests(unittest.IsolatedAsyncioTestCase):
                 self.task_body["model"] = extension.FUNCTION_ID
             elif kind == "other_primary":
                 source["id"] = self.task_body["model"] = "other-native-primary"
+                if "model_id" in self.request.state.metadata:
+                    self.request.state.metadata["model_id"] = self.metadata["model_id"] = source["id"]
             elif kind == "stale_cache_model":
                 source["name"] = "different from fresh native target"
             elif kind == "arena":

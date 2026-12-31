@@ -18,12 +18,12 @@ class Filter:
                 or __task__ or __metadata__.get("task") not in (None, "")
                 or __metadata__.get("internal") or __metadata__.get("direct")):
             return body
-        from open_webui.env import VERSION
-
-        if VERSION != "0.12.2":
-            raise ValueError("Employee budget Skill entry requires qualification on this OpenWebUI version.")
         context = __metadata__.setdefault("chat_context", {})
-        mentioned = context.setdefault("mentioned_skill_ids", [])
+        if not isinstance(context, dict):
+            raise ValueError("Employee budget Skill requires native chat_context metadata.")
+        mentioned = context.get("mentioned_skill_ids", [])
+        if not isinstance(mentioned, list) or any(not isinstance(skill_id, str) for skill_id in mentioned):
+            raise ValueError("Employee budget Skill requires native mentioned_skill_ids metadata.")
         if "goal584-budget-admin-guide" not in mentioned:
             context["mentioned_skill_ids"] = [*mentioned, "goal584-budget-admin-guide"]
         return body
