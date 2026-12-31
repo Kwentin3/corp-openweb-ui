@@ -632,7 +632,9 @@ def _native_input_slots(body):
 
     prepared = {}
     call_ids = []
-    results = [(message.get("tool_call_id"), message.get("content"))
+    previews = _tool_previews(body)
+    results = [(message.get("tool_call_id"), _native_result_text(message.get("content"))
+                if previews.get(message.get("tool_call_id")) is message else message.get("content"))
         for message in body.get("messages") or [] if isinstance(message, dict) and message.get("role") == "tool"]
     result_ids = [call_id for call_id, text in results if isinstance(text, str)]
     texts = {call_id: hashlib.sha256(text.encode()).hexdigest()
@@ -647,17 +649,30 @@ def _native_input_slots(body):
                 prepared[call["id"]] = (function["name"], execution_arguments_digest(json.loads(function["arguments"])))
             except (KeyError, TypeError, ValueError):
                 continue
-    return prepared, call_ids, texts, result_ids, results
+    return prepared, call_ids, texts, result_ids, results, previews
 
 
 def _tool_previews(body):
-    # The native formatter flattens a batch of tool images into the following
-    # user-shaped message. Never select ordinary user messages by text.
+    # Native Responses embeds tool images. Chat Completions emits a following
+    # synthetic user message. Only these exact media shapes can be projected.
     messages = body.get("messages") or []
-    return {item["tool_call_id"]: following for item, following in zip(messages, messages[1:])
-            if isinstance(item, dict) and item.get("role") == "tool" and item.get("tool_call_id")
-            and isinstance(following, dict) and following.get("role") == "user"
-            and any(_image_urls([following]))}
+    previews = {}
+    for index, tool in enumerate(messages):
+        if not isinstance(tool, dict) or tool.get("role") != "tool" or not tool.get("tool_call_id"):
+            continue
+        carrier, text, image = tool, "input_text", "input_image"
+        if isinstance(tool.get("content"), str):
+            if (index + 1 >= len(messages) or not isinstance(messages[index + 1], dict)
+                    or messages[index + 1].get("role") != "user"):
+                continue
+            carrier, text, image = messages[index + 1], "text", "image_url"
+        parts = carrier.get("content")
+        if (isinstance(parts, list) and len(parts) > 1 and all(isinstance(p, dict) for p in parts)
+                and parts[0].get("type") == text and isinstance(parts[0].get("text"), str)
+                and all(p.get("type") == image for p in parts[1:])
+                and len(list(_image_urls([carrier]))) == len(parts) - 1):
+            previews[tool["tool_call_id"]] = carrier
+    return previews
 
 
 async def native_history_context(body, request, user, root_chat_id, secret, *, checkpoints_enabled=True, model=None,
@@ -684,7 +699,7 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
     protected_content = _has_native_file_context(body, metadata) or any(
         _has_native_file_context(message, message.get("meta")) for message in active_messages
         if isinstance(message, dict))
-    prepared, call_ids, texts, result_ids, results = _native_input_slots(body)
+    prepared, call_ids, texts, result_ids, results, previews = _native_input_slots(body)
     image_results = [(call_id, _native_result_text(content)) for call_id, content in results]
     image_result_ids = [call_id for call_id, text in image_results if text is not None]
     image_texts = {call_id: hashlib.sha256(text.encode()).hexdigest()
@@ -692,8 +707,7 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
     result = {"inventory": set(), "url_hashes": set(), "protocol_calls": {}, "trusted_inputs": {}, "continuity": "new"}
     if protected_content:
         result["protected_content"] = True
-    previews = _tool_previews(body)
-    omitted = set()
+    projected = {}
     checkpoints = []
     replay_packets = {}
     required_opaque = set(anonymizer_opaque_bindings(body)) if checkpoints_enabled else set()
@@ -750,7 +764,8 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
                             preview = previews[call_id]
                             require(execution_arguments_digest(preview) == descriptor["preview_sha256"],
                                     "anonymizer_off_history_preview")
-                            omitted.add(id(preview))
+                            projected[id(preview)] = ({**preview, "content": _native_result_text(preview["content"])}
+                                                      if preview["role"] == "tool" else None)
                         descriptor = {k: v for k, v in descriptor.items() if k != "preview_sha256"}
                     require(call_id not in result["protocol_calls"] or result["protocol_calls"][call_id] == descriptor,
                             "anonymizer_conflicting_protocol_receipt")
@@ -834,8 +849,8 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
                                 "result_sha256": execution["text_sha256"]}
                         if execution.get("response_roles"):
                             result["trusted_inputs"][call_id]["response_roles"] = execution["response_roles"]
-    if omitted:
-        body["messages"] = [item for item in body["messages"] if id(item) not in omitted]
+    if projected:
+        body["messages"] = [value for item in body["messages"] if (value := projected.get(id(item), item)) is not None]
     if checkpoints_enabled:
         carrier = body.setdefault("litellm_metadata", {})
         require(isinstance(carrier, dict), "anonymizer_checkpoint_metadata")
@@ -1452,13 +1467,12 @@ async def bind_native_off_history(body, metadata, request, user, root_chat_id, s
     producer = own["producer"]
     turn = (user.id, root_chat_id, context["root_message_id"], producer["model"])
     if (producer["chat_id"], producer["message_id"]) == turn[1:3] and not metadata.get("task"):
-        prepared, calls, texts, results, _ = _native_input_slots(body)
+        prepared, calls, texts, results, _, previews = _native_input_slots(body)
         previous = context["off_turn"]
         seen = set(calls)
         if (previous and previous["request"] is request and previous["metadata"] is metadata
                 and previous["turn"] == turn):
             seen.update(previous["seen"])
-            previews = _tool_previews(body)
             pairs = {}
             for cid in prepared.keys() - previous["seen"]:
                 if calls.count(cid) != 1 or results.count(cid) != 1:

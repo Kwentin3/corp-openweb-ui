@@ -574,9 +574,16 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
 
 
     async def test_saved_off_native_pairs_survive_on_as_data_without_replaying_preview(self):
+        for flatten in (False, True):
+            with self.subTest(flatten=flatten):
+                await self._saved_off_pairs(flatten)
+
+    async def _saved_off_pairs(self, flatten):
         from open_webui.utils.misc import convert_output_to_messages
 
-        self.metadata.update(chat_id=CHAT, message_id=ANSWER)
+        self.metadata = {"chat_id": CHAT, "message_id": ANSWER}
+        self.normalized.clear()
+        self.chat.chat["history"]["messages"][ANSWER]["meta"] = {}
         self.chat.chat["history"]["currentId"] = ANSWER
         async def dispatch(request, metadata, body, model=MODEL):
             token = protocol.encode_call(SECRET, user_id=USER, chat_id=CHAT, answer_id=ANSWER,
@@ -589,7 +596,7 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
         names = ("search_web", "fetch_url", "inspect_office_spreadsheet", "inspect_office_presentation",
                  "load_officecli_skill", "render_office_file")
         def project():
-            return {"messages": convert_output_to_messages(output, raw=True, flatten_tool_images=True)}
+            return {"messages": convert_output_to_messages(output, raw=True, flatten_tool_images=flatten)}
 
         await dispatch(self.request, self.metadata, project())
         for name in names:
@@ -611,10 +618,15 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(history["trusted_inputs"])
         self.assertFalse(history["url_hashes"])
         self.assertFalse(hasattr(fresh.state, "_corp_anonymizer_masked_office_images"))
-        self.assertEqual(body["messages"], project()["messages"][:-1] + [upload])
+        text_only = convert_output_to_messages(output, raw=True, flatten_tool_images=True)[:-1]
+        self.assertEqual(body["messages"], text_only + [upload])
         self.assertEqual(self.normalized[CHAT, ANSWER]["output"], output)
         changed = project()
-        changed["messages"][-1]["content"][-1]["image_url"]["url"] += "changed"
+        image = changed["messages"][-1]["content"][-1]
+        if flatten:
+            image["image_url"]["url"] += "changed"
+        else:
+            image["image_url"] += "changed"
         with self.assertRaisesRegex(ValueError, "off_history_preview"):
             await issuer.native_history_context(changed, fresh, self.user, CHAT, SECRET)
         self.normalized[CHAT, ANSWER]["output"][1]["output"][0]["text"] += "changed"
