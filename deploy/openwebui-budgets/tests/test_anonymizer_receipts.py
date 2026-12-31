@@ -570,6 +570,51 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
         issuer.bind_native_anonymizer_producer(self.request, self.metadata, claims, SECRET, self.user)
 
 
+    async def test_reviewed_cold_off_pair_is_only_history_not_file_authority(self):
+        # Operator evidence from the frozen, pre-activation OFF snapshot.
+        # No live request is allowed to infer this fact from missing metadata.
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "ready.docx"
+            with ZipFile(source, "w") as archive:
+                archive.writestr("word/document.xml", "<document><t>Reviewed text</t></document>")
+            digest = hashlib.sha256(source.read_bytes()).hexdigest()
+            record = SimpleNamespace(id=ROOT_CHAT, user_id=USER, path=str(source), meta={})
+            sys.modules["open_webui.models.files"] = SimpleNamespace(
+                Files=SimpleNamespace(get_file_by_id=AsyncMock(return_value=record)))
+            sys.modules["open_webui.storage.provider"] = SimpleNamespace(Storage=SimpleNamespace(get_file=lambda path: path))
+            name, cid = "apply_office_batch", "reviewed-off"
+            args = {"file_id": CHAT, "commands": []}
+            text = json.dumps({"result_file_id": ROOT_CHAT, "result_sha256": digest})
+            pair = name, protocol.execution_arguments_digest(args), hashlib.sha256(text.encode()).hexdigest()
+            output = [{"type": "function_call", "call_id": cid, "name": name, "arguments": json.dumps(args),
+                       "status": "completed"}, {"type": "function_call_output", "call_id": cid, "status": "completed",
+                       "output": [{"type": "input_text", "text": text}]}]
+            message = self.chat.chat["history"]["messages"][ANSWER]
+            message["output"] = deepcopy(output)
+            self.normalized[CHAT, ANSWER] = deepcopy(message)
+            body = {"messages": [{"role": "assistant", "tool_calls": [{"id": cid,
+                "function": {"name": name, "arguments": json.dumps(args)}}]},
+                {"role": "tool", "tool_call_id": cid, "content": text}]}
+            async def reload_history():
+                return await issuer.native_history_context(body, SimpleNamespace(state=SimpleNamespace()),
+                    self.user, CHAT, SECRET, metadata={"chat_id": CHAT, "message_id": ANSWER})
+            self.assertFalse((await reload_history())["protocol_calls"])
+            saved = await self.store.get_message_by_id_and_message_id(CHAT, ANSWER)
+            self.assertFalse({issuer.RECEIPT_META_KEY, issuer.CHECKPOINT_META_KEY} & saved["meta"].keys())
+            self.assertEqual(issuer._native_output_slots(saved), {cid: pair})
+            file, actual, binding = await issuer._office_file(ROOT_CHAT, self.user, CHAT, SECRET, require_classified=False)
+            self.assertEqual((file.id, actual, binding), (ROOT_CHAT, digest, None))
+            self.assertFalse(issuer._office_marker_inventory(file, digest))
+            own = self.request.state._corp_anonymizer_native_producers[id(self.metadata)]["receipt"]
+            calls = {cid: {"origin": "office_history", "name": name, "arguments_sha256": pair[1], "result_sha256": pair[2]}}
+            await issuer.persist_native_anonymizer_receipt(self.request, self.metadata,
+                protocol.sign_anonymizer_receipt(SECRET, {**own, "protocol_calls": calls}))
+            history = await reload_history()
+            self.assertEqual(history["protocol_calls"], calls)
+            self.assertFalse(history["trusted_inputs"])
+            self.assertEqual(self.normalized[CHAT, ANSWER]["output"], output)
+            self.assertEqual(record.meta, {})
+
     async def test_office_selection_survives_template_review_native_next_turn_and_7r(self):
         # Reuse the installed-profile converter fixture, not a second replay
         # implementation. Only Files/SQL/Office IO are fixture leaves.
