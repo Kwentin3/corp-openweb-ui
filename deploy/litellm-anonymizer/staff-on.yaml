@@ -1,0 +1,10 @@
+# The same native accounting and routing config is the root when protection is off.
+include:
+  - employee-budget-config.yaml
+
+guardrails:
+  - guardrail_name: corporate-anonymizer
+    litellm_params:
+      guardrail: corporate_anonymizer.CorporateAnonymizer
+      mode: [pre_call, post_call]
+      default_on: true

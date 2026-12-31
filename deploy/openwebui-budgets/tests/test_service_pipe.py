@@ -284,6 +284,25 @@ class ServicePipeTests(unittest.IsolatedAsyncioTestCase):
             await self.invoke(__task__="query_generation")
         self.dispatch.assert_not_awaited()
 
+    async def test_server_mode_owns_service_route_without_second_valve(self):
+        self.common_config["anonymizer_response_barrier"] = True
+        with patch.dict(os.environ, {"OWUI_ANONYMIZER_MODE": "off"}):
+            await self.invoke()
+        prepared = self.dispatch.await_args.args[1]
+        claims = protocol.decode_service_call(prepared["litellm_metadata"]["owui_budget_provenance"],
+            SECRET, user_id=USER, model=WIRE, task=extension.TASK)
+        self.assertEqual(claims["payer_id"], PAYER)
+        self.assertNotIn("anonymizer", claims)
+
+        self.dispatch.reset_mock()
+        native = module(native_provider_response_available=lambda: False)
+        with patch.dict(os.environ, {"OWUI_ANONYMIZER_MODE": "on"}), patch.dict(
+                sys.modules, {"employee_budget_anonymizer_native": native}):
+            with self.assertRaises(extension.HTTPException) as denied:
+                await self.invoke()
+        self.assertEqual(denied.exception.status_code, 503)
+        self.dispatch.assert_not_awaited()
+
     async def test_prepared_task_context_restored_verbatim_and_only_target_and_signed_capsule_change(self):
         source = copy.deepcopy({**self.body, "metadata": self.metadata})
         original_body, original_metadata = copy.deepcopy(self.body), copy.deepcopy(self.metadata)

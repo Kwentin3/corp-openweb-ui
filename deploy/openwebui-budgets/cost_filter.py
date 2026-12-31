@@ -215,7 +215,10 @@ class Filter:
         self.toggle = False
 
     async def inlet(self, body: dict, __metadata__: dict = None, __request__=None) -> dict:
-        if self.valves.anonymizer_operations and body.get("skill_ids"):
+        from employee_budget_webui_model_binding import staff_anonymizer_mode
+
+        mode = staff_anonymizer_mode()
+        if (mode == "on" or mode is None and self.valves.anonymizer_operations) and body.get("skill_ids"):
             from employee_budget_anonymizer_native import capture_native_skill_picker
             capture_native_skill_picker(body, __metadata__, __request__)
         return body
@@ -223,14 +226,19 @@ class Filter:
     async def request(self, body: dict, __user__: dict = None, __metadata__: dict = None,
                       __request__=None, __model__: dict = None, __event_emitter__=None) -> dict:
         from employee_budget_provenance import decode_api_call, decode_call, decode_root, encode_api_call, encode_call, encode_root
-        from open_webui.env import VERSION
+        from employee_budget_webui_model_binding import staff_anonymizer_mode
         from open_webui.models.users import Users
+
+        mode = staff_anonymizer_mode()
+        response_barrier = mode == "on" if mode is not None else self.valves.anonymizer_response_barrier
+        operations = mode == "on" if mode is not None else self.valves.anonymizer_operations
+        office_workflow = mode == "on" if mode is not None else self.valves.anonymizer_office_workflow
 
         metadata = __metadata__
         require(isinstance(metadata, dict) and __request__ is not None and isinstance(__user__, dict), "server_context")
         # Browser-managed direct completions never reach the protected proxy.
         # Reject before client model fields can select a non-provider/Pipe skip.
-        require(not self.valves.anonymizer_response_barrier
+        require(not (response_barrier or mode is not None)
                 or not (metadata.get("direct") or getattr(__request__.state, "direct", False)),
                 "unsupported_task_or_direct")
         # Request-local decisions are issued here after native route resolution.
@@ -251,7 +259,7 @@ class Filter:
                                   "emoji_generation", "query_generation", "image_prompt_generation",
                                   "autocomplete_generation", "function_calling", "moa_response_generation"})
         if (__model__.get("owned_by") != "openai" or __model__.get("pipe")
-                or auxiliary and not self.valves.anonymizer_response_barrier):
+                or auxiliary and not response_barrier):
             response_scopes[id(metadata)] = {"metadata": metadata, "protected": False}
             metadata[SKIPPED_SCOPE] = True
             metadata.pop(ISSUED_SCOPE, None)
@@ -259,15 +267,19 @@ class Filter:
         binding = await native_connection(body, __model__, __request__, self.valves.ledger_base_url,
                                           allow_other_gateway=True)
         if binding is None:
-            require(not self.valves.anonymizer_response_barrier,
+            require(not response_barrier and mode is None,
                     "anonymizer_response_connection_not_qualified")
             response_scopes[id(metadata)] = {"metadata": metadata, "protected": False}
             metadata[SKIPPED_SCOPE] = True
             metadata.pop(ISSUED_SCOPE, None)
             return body
-        require(not self.valves.anonymizer_response_barrier or not auxiliary,
+        require(not response_barrier or not auxiliary,
                 "anonymizer_response_auxiliary_not_qualified")
-        require(VERSION in {"0.12.2", "0.14.0"}, "unsupported_webui_version")
+        if mode == "on":
+            from employee_budget_anonymizer_native import native_provider_response_available
+
+            if not native_provider_response_available():
+                raise HTTPException(503, "Staff protection response barrier is unavailable")
         require(metadata.get("task") in (None, "", "sub_agent") and not metadata.get("direct")
                 and not getattr(__request__.state, "direct", False), "unsupported_task_or_direct")
         user_id = canonical_uuid(__user__.get("id"), "user_id")
@@ -292,22 +304,22 @@ class Filter:
             operation = canonical_uuid(operation, "api_operation")
             secret, wire_model = binding
             permissions = None
-            if self.valves.anonymizer_operations or self.valves.anonymizer_response_barrier:
+            if operations or response_barrier:
                 from employee_budget_anonymizer_native import native_api_return_permissions
                 permissions = await native_api_return_permissions(body, metadata, __request__, user, __event_emitter__,
-                    response_barrier=self.valves.anonymizer_response_barrier)
-            if self.valves.anonymizer_response_barrier:
+                    response_barrier=response_barrier)
+            if response_barrier:
                 permissions = {**permissions, "continuity": "new"}
             token = encode_api_call(secret, user_id=user_id, operation_id=operation, model=wire_model,
                                     anonymizer=permissions)
             claims = decode_api_call(token, secret, user_id=user_id, model=wire_model)
-            if self.valves.anonymizer_response_barrier:
+            if response_barrier:
                 from employee_budget_anonymizer_native import bind_native_anonymizer_producer
                 bind_native_anonymizer_producer(__request__, metadata, claims, secret, user)
             replace_provenance(body, token)
             metadata[ISSUED_SCOPE] = {"category": "api", "user_id": user_id,
                 "operation_id": operation, "call_id": claims["jti"], "model": wire_model}
-            response_scopes[id(metadata)] = {"metadata": metadata, "protected": self.valves.anonymizer_response_barrier,
+            response_scopes[id(metadata)] = {"metadata": metadata, "protected": response_barrier,
                 "scope": metadata[ISSUED_SCOPE], "token": token}
             return body
         chat_id = canonical_uuid(metadata.get("chat_id"), "chat_id")
@@ -356,15 +368,15 @@ class Filter:
 
         # Replace client-carried scope. Existing model messages/tools/params stay untouched.
         permissions = None
-        saved_checkpoint = self.valves.anonymizer_response_barrier
+        saved_checkpoint = response_barrier
         if saved_checkpoint and metadata.get("task") == "sub_agent":
             from employee_budget_anonymizer_native import native_delegate_response_qualified
             require(native_delegate_response_qualified(__request__),
                     "anonymizer_delegate_response_unqualified")
-        if self.valves.anonymizer_operations:
+        if operations:
             from employee_budget_anonymizer_native import native_anonymizer_permissions
             permissions = await native_anonymizer_permissions(body, metadata, __request__, user, root_chat_id,
-                __event_emitter__, secret=secret, office_workflow=self.valves.anonymizer_office_workflow,
+                __event_emitter__, secret=secret, office_workflow=office_workflow,
                 saved_checkpoint=saved_checkpoint, wire_model=wire_model)
         elif saved_checkpoint:
             from employee_budget_anonymizer_native import native_history_context
@@ -380,21 +392,29 @@ class Filter:
             chat_id=chat_id, answer_id=answer_id, root_chat_id=root_chat_id,
             root_answer_id=root_answer_id, model=wire_model, anonymizer=permissions)
         claims = decode_call(token, secret, user_id=user_id, model=wire_model)
-        if self.valves.anonymizer_operations or self.valves.anonymizer_response_barrier:
+        if operations or response_barrier or mode == "off":
             from employee_budget_anonymizer_native import bind_native_anonymizer_producer
+
             bind_native_anonymizer_producer(__request__, metadata, claims, secret, user)
+        if mode == "off":
+            from employee_budget_anonymizer_native import bind_native_office_history
+
+            await bind_native_office_history(body, metadata, __request__, user, root_chat_id, secret)
         replace_provenance(body, token)
         metadata[ISSUED_SCOPE] = {"user_id": user_id, "root_chat_id": root_chat_id,
                                   "root_answer_id": root_answer_id, "call_id": claims["jti"],
                                   "model": body["model"], "nonstream": body.get("stream") is False}
-        response_scopes[id(metadata)] = {"metadata": metadata, "protected": self.valves.anonymizer_response_barrier,
+        response_scopes[id(metadata)] = {"metadata": metadata, "protected": response_barrier,
             "scope": metadata[ISSUED_SCOPE], "token": token}
         return body
 
     async def provider_response_enabled(self, body: dict, __metadata__: dict = None, __request__=None,
                                         __provider_response_streaming__=None,
                                         __provider_response_completion__=None) -> bool:
-        if not self.valves.anonymizer_response_barrier:
+        from employee_budget_webui_model_binding import staff_anonymizer_mode
+
+        mode = staff_anonymizer_mode()
+        if mode == "off" or mode is None and not self.valves.anonymizer_response_barrier:
             return False
         metadata = __metadata__
         require(__request__ is not None and isinstance(metadata, dict), "anonymizer_response_server_context")

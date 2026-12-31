@@ -14,7 +14,7 @@ import sys
 import subprocess
 from types import ModuleType, SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import NAMESPACE_URL, uuid5
 
 from test_anonymizer_context import native_builtin_modules
@@ -123,18 +123,50 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
         return await self.filter.request(body,
             __user__=self.actor, __metadata__=self.metadata, __request__=request, __model__=self.model)
 
-    async def test_qualified_webui_versions_preserve_context_and_reject_other_versions(self):
-        for version in ("0.12.2", "0.14.0"):
-            with self.subTest(version=version):
-                sys.modules["open_webui.env"].VERSION = version
-                body = self.body()
-                before = copy.deepcopy(body)
+    async def test_server_mode_preserves_off_context_and_requires_on_response_capability(self):
+        native = module(
+            native_provider_response_available=Mock(return_value=False),
+            native_anonymizer_permissions=AsyncMock(return_value={"operations": {}, "url_hashes": [],
+                "inventory": [], "protocol_calls": {}, "continuity": "new"}),
+            bind_native_anonymizer_producer=Mock(),
+            bind_native_office_history=AsyncMock(),
+        )
+        sys.modules["open_webui.env"].VERSION = "0.14.1"
+        self.filter.valves.anonymizer_response_barrier = True
+        self.filter.valves.anonymizer_operations = True
+        self.filter.valves.anonymizer_office_workflow = True
+        body = self.body()
+        before = copy.deepcopy(body)
+        with patch.dict(sys.modules, {"employee_budget_anonymizer_native": native}):
+            with patch.dict(os.environ, {"OWUI_ANONYMIZER_MODE": "off"}):
                 result = await self.sign(body)
                 self.assertEqual({key: result[key] for key in before}, before)
-        for version in ("0.12.3", "0.13.5", "0.14.1"):
-            with self.subTest(version=version), self.assertRaisesRegex(ValueError, "unsupported_webui_version"):
-                sys.modules["open_webui.env"].VERSION = version
-                await self.sign()
+                self.assertFalse(await self.filter.provider_response_enabled(result, self.metadata, self.request))
+                claims = protocol.decode_call(result["litellm_metadata"]["owui_budget_provenance"],
+                                              SECRET, user_id=USER, model=MODEL)
+                self.assertNotIn("anonymizer", claims)
+                native.bind_native_anonymizer_producer.assert_called_once_with(
+                    self.request, self.metadata, claims, SECRET, self.user)
+                native.bind_native_office_history.assert_awaited_once_with(
+                    body, self.metadata, self.request, self.user, CHAT, SECRET)
+                native.native_provider_response_available.assert_not_called()
+                native.native_anonymizer_permissions.assert_not_awaited()
+
+            self.filter.valves.anonymizer_response_barrier = False
+            self.filter.valves.anonymizer_operations = False
+            self.filter.valves.anonymizer_office_workflow = False
+            with patch.dict(os.environ, {"OWUI_ANONYMIZER_MODE": "on"}):
+                with self.assertRaises(extension.HTTPException) as denied:
+                    await self.sign()
+                self.assertEqual(denied.exception.status_code, 503)
+                native.native_anonymizer_permissions.assert_not_awaited()
+                native.native_provider_response_available.return_value = True
+                result = await self.sign()
+                claims = protocol.decode_call(result["litellm_metadata"]["owui_budget_provenance"],
+                                              SECRET, user_id=USER, model=MODEL)
+                self.assertIs(claims["anonymizer"]["saved_checkpoint"], True)
+                self.assertTrue(native.native_anonymizer_permissions.await_args.kwargs["office_workflow"])
+                native.bind_native_office_history.assert_awaited_once()
 
     async def test_response_barrier_flag_is_separate_and_binds_each_signed_round(self):
         issuer = load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")

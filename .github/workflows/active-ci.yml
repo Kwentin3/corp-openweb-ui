@@ -355,7 +355,7 @@ jobs:
           python -m unittest discover -s deploy/openwebui-budgets/tests -p test_service_pipe.py -v
           python -m pytest -q deploy/openwebui-budgets/tests/test_monthly_view.py
           PYTHONPATH="$PWD/deploy/openwebui-budgets/tests" python -m unittest \
-            test_cost_filter.CostFilterTests.test_qualified_webui_versions_preserve_context_and_reject_other_versions \
+            test_cost_filter.CostFilterTests.test_server_mode_preserves_off_context_and_requires_on_response_capability \
             test_cost_filter.CostFilterTests.test_response_barrier_flag_is_separate_and_binds_each_signed_round \
             test_cost_filter.CostFilterTests.test_response_barrier_on_unsaved_api_binds_native_operation_and_preserves_input \
             test_cost_filter.CostFilterTests.test_response_barrier_api_refuses_missing_receipt_and_resolved_executor \

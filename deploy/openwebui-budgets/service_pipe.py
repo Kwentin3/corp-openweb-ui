@@ -17,10 +17,11 @@ import copy
 from dataclasses import dataclass, field
 from uuid import UUID
 
+from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
 from employee_budget_provenance import SERVICE_TASKS
-from employee_budget_webui_model_binding import native_connection, service_configuration
+from employee_budget_webui_model_binding import native_connection, service_configuration, staff_anonymizer_mode
 
 
 FUNCTION_ID = "employee_budget_service"
@@ -138,6 +139,9 @@ async def configuration(user_id):
     require(isinstance(target, str) and 0 < len(target) <= 256 and target == target.strip()
             and all(ord(char) >= 32 for char in target), "invalid_configuration")
     url, payer = await service_configuration(user_id, require=require)
+    mode = staff_anonymizer_mode()
+    if mode is not None:
+        return target, url, payer, mode == "on"
     common = await Functions.get_function_valves_by_id("employee_budget_cost")
     require(isinstance(common, dict), "configuration_unavailable")
     barrier = common.get("anonymizer_response_barrier", False)
@@ -188,6 +192,11 @@ class Pipe:
 
     async def pipe(self, body: dict, __user__: dict = None, __metadata__: dict = None,
                    __request__=None, __task__=None, __task_body__=None):
+        if staff_anonymizer_mode() == "on":
+            from employee_budget_anonymizer_native import native_provider_response_available
+
+            if not native_provider_response_available():
+                raise HTTPException(503, "Staff protection response barrier is unavailable")
         try:
             return await self._pipe(body, __user__, __metadata__, __request__, __task__, __task_body__)
         except ServiceTaskError:

@@ -1,0 +1,33 @@
+# Add after the release and employee-budget files. This is the staff OFF profile.
+# Add openwebui.anonymizer.compose.yml last to enable protection in both consumers.
+x-anonymizer-bind: &anonymizer-bind
+  type: bind
+  read_only: true
+  bind: {create_host_path: false}
+
+services:
+  google-gateway-0122:
+    environment:
+      OWUI_ANONYMIZER_MODE: "off"
+      OWUI_FINISH_BUFFERED_RESPONSES: "1"
+
+  officecli-0122:
+    image: ${ANONYMIZER_OFFICE_IMAGE:?Reviewed Office API image with protected finalization}
+    environment:
+      PYTHONPATH: /app
+    volumes:
+      # One grammar owner, shared through the same reviewed source selection.
+      - <<: *anonymizer-bind
+        source: ${ANONYMIZER_GATEWAY_MODULES_DIR:?Reviewed guardrail directory}/anonymizer_context.py
+        target: /app/anonymizer_context.py
+
+  openwebui-0122:
+    environment:
+      OWUI_ANONYMIZER_MODE: "off"
+    volumes:
+      - <<: *anonymizer-bind
+        source: ${ANONYMIZER_GATEWAY_MODULES_DIR:?Reviewed guardrail directory}/anonymizer_context.py
+        target: /app/backend/anonymizer_context.py
+      - <<: *anonymizer-bind
+        source: ${EMPLOYEE_BUDGET_MODULES_DIR:?Reviewed shared budget and provenance modules}/anonymizer_native.py
+        target: /app/backend/employee_budget_anonymizer_native.py

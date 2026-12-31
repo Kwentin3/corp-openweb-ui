@@ -229,6 +229,30 @@ def _require_managed_guardrails(data: dict, auth) -> None:
         _require(not overrides.intersection(extra), 403, "Managed requests cannot override protected provider input")
 
 
+def _require_staff_anonymizer_mode(claims: dict, task: str) -> None:
+    mode = os.environ.get("OWUI_ANONYMIZER_MODE")
+    if mode is None:
+        return
+    _require(mode in ("on", "off"), 503, "Staff protection mode is unavailable")
+    permissions = claims.get("anonymizer")
+    if task != "document_ocr":
+        if task or "operation_id" in claims:
+            protected = isinstance(permissions, dict) and permissions.get("continuity") is not None
+        else:
+            protected = isinstance(permissions, dict) and permissions.get("saved_checkpoint") is True
+        _require(protected if mode == "on" else permissions is None, 503,
+                 "Staff protection mode does not match the gateway")
+
+    from litellm.proxy.guardrails.guardrail_registry import IN_MEMORY_GUARDRAIL_HANDLER
+
+    guard = IN_MEMORY_GUARDRAIL_HANDLER.get_initialized_guardrail_callback("corporate-anonymizer")
+    hooks = getattr(guard, "event_hook", None)
+    ready = (getattr(guard, "default_on", None) is True
+             and isinstance(hooks, list) and "pre_call" in hooks and "post_call" in hooks)
+    _require(ready if mode == "on" else guard is None, 503,
+             "Staff protection guard does not match the gateway mode")
+
+
 def _anonymizer_context(claims: dict, data: dict, *, validate, digest) -> dict:
     """Bind signed native executor permissions to the actual advertised schema."""
     permissions = claims.get("anonymizer", {"operations": {}, "url_hashes": []})
@@ -543,6 +567,7 @@ def _apply_provenance(request: Request, data: dict, *, shared_gateway: bool,
         claims = decoder(token, secret, **scope_args)
     except ValueError:
         _require(False, 403, "Invalid signed budget provenance")
+    _require_staff_anonymizer_mode(claims, task)
     expected_checkpoint = (claims.get("anonymizer") or {}).get("checkpoint_sha256")
     _require((bulk is None) == (expected_checkpoint is None), 403, "Saved checkpoint binding is missing")
     request.state._corp_anonymizer_checkpoints = None
@@ -737,7 +762,8 @@ async def gateway_auth(request: Request, api_key: str) -> UserAPIKeyAuth:
     try:
         validated_scope = _apply_provenance(
             request, request_data, shared_gateway=shared_gateway,
-            required=_provenance_required() or worker_call, secret=gateway_secret, user_id=actor_id, model=model,
+            required=_provenance_required() or worker_call or os.environ.get("OWUI_ANONYMIZER_MODE") is not None,
+            secret=gateway_secret, user_id=actor_id, model=model,
             # Keep unsigned legacy/native-key paths independent of this optional
             # mount. Strict shared calls fail closed before routing without a token.
             decoder=(lambda token, secret, **scope: get_instance_fn(
