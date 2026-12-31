@@ -37,7 +37,7 @@ async def owners():
         "original_bytes": b"original bytes never pass through this publication adapter",
         "files": [{"path": "SKILL.md", "encoding": None, "size": 51}],
         "linked": False, "requests": [], "writes": [], "strip_grants": False,
-        "process_status": 200, "update_status": 200, "deny_file": False,
+        "process_status": 200, "update_status": 200, "access_status": 200, "deny_file": False,
         "hide_membership_after_update": False, "grant_drift_after_update": False,
         "extra_binary_after_update": False, "page_size": 30, "collisions": 0,
         "summary_version": None,
@@ -79,19 +79,24 @@ async def owners():
         if request.path == SKILL + "/update":
             data = state["writes"][-1][1]
             assert data["expected_version_id"] == "version-1"
-            assert data["access_grants"] == [READ]
+            assert "access_grants" not in data
             assert "files" not in data and "data" not in data
             if state["update_status"] != 200:
                 return web.Response(status=state["update_status"])
             state["skill"].update({**data, "version_id": "version-2"})
-            # Native grant readback contains generated IDs/resource metadata.
-            state["skill"]["access_grants"] = [] if state["strip_grants"] else [{"id": "saved-grant", **READ}]
             if state["hide_membership_after_update"]:
                 state["linked"] = False
             if state["grant_drift_after_update"]:
                 state["knowledge"]["access_grants"] = []
             if state["extra_binary_after_update"]:
                 state["files"].append({"path": "original.docx", "encoding": "base64", "size": 50})
+            return web.json_response(state["skill"])
+        if request.path == SKILL + "/access/update":
+            assert state["writes"][-1][1] == {"access_grants": [READ]}
+            if state["access_status"] != 200:
+                return web.Response(status=state["access_status"])
+            # Native readback carries generated grant/resource IDs.
+            state["skill"]["access_grants"] = [] if state["strip_grants"] else [{"id": "saved-grant", **READ}]
             return web.json_response(state["skill"])
         return web.Response(status=404)
 
@@ -127,7 +132,7 @@ def test_publication_links_same_original_and_saves_only_instructions_and_native_
             assert "Original native File ID: `original`" in state["skill"]["content"]
             assert state["skill"]["meta"] == {"description": "Keep me"}
             assert [path for path, _ in state["writes"]] == [
-                "/api/v1/retrieval/process/file", KB + "/file/add", SKILL + "/update",
+                "/api/v1/retrieval/process/file", KB + "/file/add", SKILL + "/update", SKILL + "/access/update",
             ]
             assert state["files"] == [{"path": "SKILL.md", "encoding": None, "size": 51}]
             before = len(state["writes"])
@@ -167,13 +172,14 @@ def test_native_preflight_failures_do_not_mutate_any_owner(change):
 
 @pytest.mark.parametrize("change, step", [
     ("process_status", "process_file"), ("update_status", "update_skill"),
+    ("access_status", "update_skill_access"),
     ("strip_grants", "readback"), ("hide_membership_after_update", "readback"),
     ("grant_drift_after_update", "readback"), ("extra_binary_after_update", "readback"),
 ])
 def test_failures_after_mutation_are_explicit_partial_results_without_write_retry(change, step):
     async def run():
         async with owners() as (tool, state):
-            state[change] = 503 if change == "process_status" else 409 if change == "update_status" else True
+            state[change] = {"process_status": 503, "update_status": 409, "access_status": 403}.get(change, True)
             receipt = await tool.publish_template("report-template", "original", REQUEST, META)
             assert receipt["status"] == "partial", receipt
             assert receipt["attempted_step"] == step
@@ -195,7 +201,21 @@ def test_membership_checks_exact_ids_across_filename_collision_pages():
             state["source"]["data"] = {"content": "Already processed"}
             receipt = await tool.publish_template("report-template", "original", REQUEST, META)
             assert receipt["status"] == "published", receipt
-            assert [path for path, _ in state["writes"]] == [SKILL + "/update"]
+            assert [path for path, _ in state["writes"]] == [SKILL + "/update", SKILL + "/access/update"]
+    asyncio.run(run())
+
+
+def test_existing_published_instructions_are_not_rewritten_when_native_grants_need_sync():
+    async def run():
+        async with owners() as (tool, state):
+            first = await tool.publish_template("report-template", "original", REQUEST, META)
+            assert first["status"] == "published", first
+            state["skill"]["access_grants"] = [WRITE]
+            state["writes"].clear()
+            receipt = await tool.publish_template("report-template", "original", REQUEST, META)
+            assert receipt["status"] == "published", receipt
+            assert receipt["skill_version_id"] == first["skill_version_id"]
+            assert state["writes"] == [(SKILL + "/access/update", {"access_grants": [READ]})]
     asyncio.run(run())
 
 
