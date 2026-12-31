@@ -56,12 +56,14 @@ jobs:
           staging=false
           recorder=false
           upgrade0122=false
+          portal_extensions=false
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             officecli=true
             stt=true
             staging=true
             recorder=true
             upgrade0122=true
+            portal_extensions=true
           else
             mapfile -t changed < <(git diff --name-only "$BASE_SHA...$HEAD_SHA")
             if (( ${#changed[@]} == 0 )); then
@@ -83,12 +85,15 @@ jobs:
                 deploy/openwebui-functions/stage2_media_intake.py|deploy/openwebui-patches/media-upload-v0.11.4/*)
                   stt=true
                   staging=true ;;
+                deploy/openwebui-budgets/*.py|deploy/openwebui-functions/luna_pdf_ocr.py|deploy/openwebui-functions/tests/test_luna_pdf_ocr.py)
+                  portal_extensions=true ;;
                 .github/workflows/active-ci.yml)
                   officecli=true
                   stt=true
                   staging=true
                   recorder=true
-                  upgrade0122=true ;;
+                  upgrade0122=true
+                  portal_extensions=true ;;
               esac
             done
           fi
@@ -97,13 +102,53 @@ jobs:
           echo "staging=$staging" >> "$GITHUB_OUTPUT"
           echo "recorder=$recorder" >> "$GITHUB_OUTPUT"
           echo "upgrade0122=$upgrade0122" >> "$GITHUB_OUTPUT"
-          echo "Selected checks: OfficeCLI=$officecli STT=$stt staging=$staging recorder=$recorder upgrade0122=$upgrade0122"
+          echo "portal_extensions=$portal_extensions" >> "$GITHUB_OUTPUT"
+          echo "Selected checks: OfficeCLI=$officecli STT=$stt staging=$staging recorder=$recorder upgrade0122=$upgrade0122 portal_extensions=$portal_extensions"
 
       - name: Set up Python
-        if: steps.scope.outputs.officecli == 'true' || steps.scope.outputs.stt == 'true' || steps.scope.outputs.staging == 'true' || steps.scope.outputs.recorder == 'true' || steps.scope.outputs.upgrade0122 == 'true'
+        if: steps.scope.outputs.officecli == 'true' || steps.scope.outputs.stt == 'true' || steps.scope.outputs.staging == 'true' || steps.scope.outputs.recorder == 'true' || steps.scope.outputs.upgrade0122 == 'true' || steps.scope.outputs.portal_extensions == 'true'
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.11'
+
+      - name: Read qualified OpenWebUI 0.12.2 source
+        if: steps.scope.outputs.portal_extensions == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: open-webui/open-webui
+          ref: 6a18585ff4c2e5f6805f682222cfbc46dc669ef8
+          path: local/portal-contracts/0.12.2
+          sparse-checkout: backend/open_webui
+          persist-credentials: false
+
+      - name: Read qualified OpenWebUI 0.14.3 source
+        if: steps.scope.outputs.portal_extensions == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: open-webui/open-webui
+          ref: dd63cdd5ee1124ca10ac73bdea8fae7744dc5be5
+          path: local/portal-contracts/0.14.3
+          sparse-checkout: backend/open_webui
+          persist-credentials: false
+
+      - name: Check portal extensions against both native source contracts
+        if: steps.scope.outputs.portal_extensions == 'true'
+        run: |
+          python -m pip install -r scripts/goal584-budget-proof/native-patch-requirements.txt \
+            pytest==8.4.2 PyJWT==2.15.1 aiohttp==3.13.2 pypdf==6.7.5
+          for version in 0.12.2 0.14.3; do
+            export GOAL584_NATIVE_SOURCE_ROOT="$GITHUB_WORKSPACE/local/portal-contracts/$version/backend/open_webui"
+            test -f "$GOAL584_NATIVE_SOURCE_ROOT/routers/openai.py"
+            echo "::group::OpenWebUI $version"
+            python -m pytest -q -rs \
+              deploy/openwebui-budgets/tests/test_admin_tools.py \
+              deploy/openwebui-budgets/tests/test_cost_filter.py \
+              deploy/openwebui-budgets/tests/test_monthly_view.py \
+              deploy/openwebui-budgets/tests/test_service_pipe.py \
+              deploy/openwebui-budgets/tests/test_user_tools.py \
+              deploy/openwebui-functions/tests/test_luna_pdf_ocr.py
+            echo "::endgroup::"
+          done
 
       - name: Verify native recorder persistence and privacy contracts
         if: steps.scope.outputs.recorder == 'true'
