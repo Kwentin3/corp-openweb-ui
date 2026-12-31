@@ -43,6 +43,7 @@ def assistant(mid, text, parent):
 def native(monkeypatch, tmp_path):
     """Model the already-authorized native branch and owner-scoped File API."""
     state = SimpleNamespace(records={}, messages={}, reads=[], writes=[], statuses=[], calls=[])
+    state.native_stt_mimes = ["audio/mpeg"]
 
     def add_file(fid="recording", owner="owner", marker=True, display=PROTOCOL):
         path = tmp_path / f"{fid}.mp3"
@@ -53,7 +54,8 @@ def native(monkeypatch, tmp_path):
                 "state": "transcribed-v1", "transcript": PLAIN,
                 "display_transcript": display,
             }
-        record = SimpleNamespace(id=fid, user_id=owner, path=str(path), data=data)
+        record = SimpleNamespace(id=fid, user_id=owner, path=str(path), data=data,
+                                 meta={"content_type": "audio/mpeg"})
         state.records[fid] = record
         return record
 
@@ -79,13 +81,21 @@ def native(monkeypatch, tmp_path):
             leaf = message.get("parentId")
         return list(reversed(chain))
 
+    async def get_config(key, default):
+        assert key == "audio.stt.supported_content_types" and default == []
+        return state.native_stt_mimes
+
+    def match_mime(supported, content_type):
+        return content_type if content_type in supported else None
+
     modules = {
+        "open_webui.models.config": {"Config": SimpleNamespace(get=get_config)},
         "open_webui.models.files": {"Files": SimpleNamespace(
             get_file_by_id_and_user_id=read_file, update_file_data_by_id=write_file)},
         "open_webui.storage.provider": {"Storage": SimpleNamespace(get_file=lambda path: path)},
         "open_webui.models.chats": {"Chats": SimpleNamespace(get_messages_map_by_chat_id=read_messages)},
         "open_webui.utils.chat_id": {"is_saved_chat_id": lambda cid: cid == "native-chat"},
-        "open_webui.utils.misc": {"get_message_list": selected_chain},
+        "open_webui.utils.misc": {"get_message_list": selected_chain, "strict_match_mime_type": match_mime},
     }
     for name, attrs in modules.items():
         module = ModuleType(name)
@@ -135,6 +145,73 @@ async def test_first_upload_keeps_prompt_but_always_requests_summary_and_exact_p
     assert result.endswith(SUFFIX)
     assert result.count(PROTOCOL) == 1
     assert native.writes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage2_cache", [False, True])
+async def test_native_upload_transcript_is_reused_on_send_and_followup(native, stage2_cache):
+    native.filter.valves.native_upload_transcription = True
+    record = native.add_file(marker=stage2_cache)
+    stored_text = "Text already transcribed on native upload."
+    record.data.update(status="completed", error=None, content=stored_text)
+    display = PROTOCOL if stage2_cache else stored_text
+    transcript = PLAIN if stage2_cache else stored_text
+    recording = audio()
+    first = user("u1", "Summarize", files=[recording])
+    native.messages = {"u1": first}
+    body = {"messages": [copy.deepcopy(first)], "files": [recording]}
+    metadata = await invoke(native, body, "u1", {"files": [recording]})
+
+    assert metadata["_stage2_audio_transcript"] == transcript
+    assert body["messages"][-1]["content"].count(display) == 1
+    assert body["files"] == metadata["files"] == []
+    assert body["messages"][0]["files"] == [recording]
+    if stage2_cache:
+        assert stored_text not in body["messages"][-1]["content"]
+    body["messages"].append(assistant("a1", "Summary.", "u1"))
+    await native.filter.outlet(body, __metadata__=metadata)
+    answer = body["messages"][-1]
+    assert answer["content"].count(display) == 1
+
+    followup = user("u2", "Clarify the recording.", "a1")
+    native.messages.update(a1=answer, u2=followup)
+    body = {"messages": [copy.deepcopy(answer), copy.deepcopy(followup)]}
+    await invoke(native, body, "u2")
+    assert display not in body["messages"][0]["content"]
+    assert body["messages"][-1]["content"].count(display) == 1
+    assert native.writes == []
+    assert all(uid == "owner" for _, uid in native.reads)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "error", "content", "mime", "owner"), [
+    ("pending", None, "Text from a pending file.", "audio/mpeg", "owner"),
+    ("processing", None, "Text before completion.", "audio/mpeg", "owner"),
+    ("failed", "Speech failed", "Text from a failed file.", "audio/mpeg", "owner"),
+    ("completed", "Speech failed", "Text with a recorded error.", "audio/mpeg", "owner"),
+    ("completed", None, "", "audio/mpeg", "owner"),
+    ("completed", None, "Text from a native document extractor.", "application/pdf", "owner"),
+    ("completed", None, "Text from an excluded media type.", "audio/webm", "owner"),
+    ("completed", None, "Text from someone else's audio.", "audio/mpeg", "foreign"),
+])
+async def test_native_upload_without_authorized_completed_transcript_never_retranscribes(
+    native, status, error, content, mime, owner,
+):
+    native.filter.valves.native_upload_transcription = True
+    record = native.add_file(marker=False, owner=owner)
+    record.data.update(status=status, error=error, content=content)
+    record.meta["content_type"] = mime
+    first = user("u1", "", files=[audio()])
+    native.messages = {"u1": first}
+    body = {"messages": [copy.deepcopy(first)]}
+    metadata = await invoke(native, body, "u1")
+
+    assert "Штатная транскрипция файла недоступна" in body["messages"][-1]["content"]
+    if content:
+        assert content not in body["messages"][-1]["content"]
+    assert metadata["_stage2_audio_transcript"] is None
+    assert native.writes == []
+    assert all(uid == "owner" for _, uid in native.reads)
 
 
 @pytest.mark.asyncio
