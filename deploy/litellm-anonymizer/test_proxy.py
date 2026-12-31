@@ -204,7 +204,15 @@ def test_complete_native_proxy_http(native_proxy, api, stream):
     assert json.loads(arguments) == {"query": COMPANY}
 
 
-@pytest.mark.parametrize("model", ["synthetic-chat", "synthetic-retry", "synthetic-failing"])
+# The detector's failure pause belongs to the proxy process. Give each outage
+# case its own process so each model encounters a fresh transport failure.
+@pytest.mark.parametrize(
+    ("model", "native_proxy"),
+    [pytest.param(model, {"outage_model": model}, id=model)
+     for model in ("synthetic-chat", "synthetic-retry", "synthetic-failing")],
+    indirect=["native_proxy"],
+    scope="module",
+)
 def test_native_proxy_detector_error_never_reaches_provider(native_proxy, model):
     url, server = native_proxy
     before = len(server.provider_requests)
