@@ -116,16 +116,23 @@ def test_confirmed_outage_checks_without_originals_until_recovery(monkeypatch, f
     asyncio.run(run())
 
 
-def test_successful_concurrent_batch_prevents_stale_outage_pause():
+@pytest.mark.parametrize("success_order", ["before_probe", "during_probe"])
+def test_only_success_during_probe_overrides_its_failure(success_order):
     async def run():
+        first_started = asyncio.Event()
+        first_release = asyncio.Event()
         probe_started = asyncio.Event()
         probe_release = asyncio.Event()
+        calls = []
 
         async def respond(request):
-            text = json.loads(request.content)["text"]
-            if text == ["first source"]:
+            text = json.loads(request.content)["text"][0]
+            calls.append(text)
+            if text == "first source":
+                first_started.set()
+                await first_release.wait()
                 return httpx.Response(503)
-            if text == ["health check"]:
+            if text == "health check":
                 probe_started.set()
                 await probe_release.wait()
                 return httpx.Response(503)
@@ -136,15 +143,147 @@ def test_successful_concurrent_batch_prevents_stale_outage_pause():
         detector.client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
         first = asyncio.create_task(detector.analyze(["first source"]))
         try:
-            await asyncio.wait_for(probe_started.wait(), timeout=1)
-            assert await detector.analyze(["independent source"]) == [[]]
+            await asyncio.wait_for(first_started.wait(), timeout=1)
+            if success_order == "during_probe":
+                first_release.set()
+                await asyncio.wait_for(probe_started.wait(), timeout=1)
+                assert await detector.analyze(["independent source"]) == [[]]
+            else:
+                assert await detector.analyze(["independent source"]) == [[]]
+                first_release.set()
+                await asyncio.wait_for(probe_started.wait(), timeout=1)
             probe_release.set()
             with pytest.raises(httpx.HTTPStatusError):
                 await first
-            assert await detector.analyze(["next source"]) == [[]]
+            if success_order == "during_probe":
+                assert await detector.analyze(["next source"]) == [[]]
+                assert calls == ["first source", "health check", "independent source", "next source"]
+            else:
+                with pytest.raises(DetectorUnavailableError):
+                    await detector.analyze(["next source"])
+                assert calls == ["first source", "independent source", "health check"]
         finally:
+            first_release.set()
             probe_release.set()
             await asyncio.gather(first, return_exceptions=True)
+            await detector.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("first_failure", [httpx.HTTPStatusError, httpx.ReadTimeout])
+def test_lone_failure_does_not_pause_other_work_while_the_probe_queues(first_failure):
+    async def run():
+        workers = asyncio.Semaphore(3)
+        busy = 0
+        all_busy = asyncio.Event()
+        release_workers = asyncio.Event()
+        next_offered = asyncio.Event()
+        calls = []
+
+        async def respond(request):
+            nonlocal busy
+            text = json.loads(request.content)["text"][0]
+            calls.append(text)
+            if text == "first source":
+                if first_failure is httpx.HTTPStatusError:
+                    return httpx.Response(503)
+                raise first_failure("synthetic failure", request=request)
+            if text == "next source":
+                next_offered.set()
+            async with workers:
+                if text.startswith("busy source"):
+                    busy += 1
+                    if busy == 3:
+                        all_busy.set()
+                    await asyncio.sleep(0.8)
+                    await release_workers.wait()
+                return httpx.Response(200, json=[[]])
+
+        detector = DetectorClient("http://127.0.0.1:1", "synthetic", None, allow_http_loopback=True)
+        await detector.close()
+        detector.client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        tasks = [asyncio.create_task(detector.analyze([f"busy source {i}"])) for i in range(3)]
+        try:
+            await asyncio.wait_for(all_busy.wait(), timeout=1)
+            with pytest.raises(first_failure):
+                await detector.analyze(["first source"])
+
+            tasks.append(asyncio.create_task(detector.analyze(["next source"])))
+            await asyncio.wait_for(next_offered.wait(), timeout=1)
+            assert not any(task.done() for task in tasks)
+            assert calls[-3:] == ["first source", "health check", "next source"]
+            release_workers.set()
+            assert await asyncio.gather(*tasks) == [[[]]] * 4
+        finally:
+            release_workers.set()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await detector.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("recovery", ["ready", "503", "read_timeout", "pool_timeout"])
+def test_concurrent_recovery_uses_one_probe_and_one_result(monkeypatch, recovery):
+    async def run():
+        now = 1.0
+        monkeypatch.setattr("anonymizer_detector.monotonic", lambda: now)
+        calls = []
+        probe_started = asyncio.Event()
+        probe_release = asyncio.Event()
+        all_callers_started = asyncio.Event()
+        callers_started = 0
+
+        async def respond(request):
+            text = json.loads(request.content)["text"][0]
+            calls.append(text)
+            if text == "first source":
+                return httpx.Response(503)
+            if text == "health check":
+                if calls.count(text) == 1:
+                    return httpx.Response(503)
+                probe_started.set()
+                await probe_release.wait()
+                if recovery == "503":
+                    return httpx.Response(503)
+                if recovery == "read_timeout":
+                    raise httpx.ReadTimeout("probe still waiting", request=request)
+                if recovery == "pool_timeout":
+                    raise httpx.PoolTimeout("client pool busy", request=request)
+            return httpx.Response(200, json=[[]])
+
+        detector = DetectorClient("http://127.0.0.1:1", "synthetic", None, allow_http_loopback=True)
+        await detector.close()
+        detector.client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+
+        async def call(index):
+            nonlocal callers_started
+            callers_started += 1
+            if callers_started == 8:
+                all_callers_started.set()
+            return await detector.analyze([f"recovery source {index}"])
+
+        tasks = []
+        try:
+            with pytest.raises(httpx.HTTPStatusError):
+                await detector.analyze(["first source"])
+            now += 2.0
+            tasks = [asyncio.create_task(call(i)) for i in range(8)]
+            await asyncio.wait_for(all_callers_started.wait(), timeout=1)
+            await asyncio.wait_for(probe_started.wait(), timeout=1)
+            probe_release.set()
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            assert calls[:3] == ["first source", "health check", "health check"]
+            if recovery == "ready":
+                assert results == [[[]]] * 8
+                assert sorted(calls[3:]) == [f"recovery source {i}" for i in range(8)]
+            else:
+                assert all(isinstance(result, DetectorUnavailableError) for result in results)
+                assert len(calls) == 3
+                with pytest.raises(DetectorUnavailableError):
+                    await detector.analyze(["immediate next source"])
+                assert len(calls) == 3
+        finally:
+            probe_release.set()
+            await asyncio.gather(*tasks, return_exceptions=True)
             await detector.close()
     asyncio.run(run())
 

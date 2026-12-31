@@ -1,6 +1,6 @@
 """One pooled, CA-verified private detector connection owner."""
 
-from asyncio import timeout as async_timeout
+from asyncio import Lock, timeout as async_timeout
 import ipaddress
 import json
 import ssl
@@ -57,6 +57,8 @@ class DetectorClient:
         self.url = url.rstrip("/") + "/analyze"
         self._unavailable_until = 0.0
         self._successful_batches = 0
+        self._active_batches = 0
+        self._recovery_lock = Lock()
         transport = httpx.AsyncHTTPTransport(
             verify=verify,
             trust_env=False,
@@ -70,7 +72,7 @@ class DetectorClient:
             headers={"Authorization": "Bearer " + token},
         )
 
-    async def _probe(self):
+    async def _probe(self, *, after_request_timeout=False):
         """Check the Analyze path itself without employee data or a payload retry."""
         timeout = httpx.Timeout(PROBE_TIMEOUT_SECONDS, pool=0.1)
         try:
@@ -79,8 +81,12 @@ class DetectorClient:
                 response.raise_for_status()
                 batch_result(response, 1)
         except httpx.PoolTimeout:
-            return None  # Saturation of our own pool does not establish a detector outage.
-        except (TimeoutError, httpx.HTTPError, ValueError):
+            return None
+        except (httpx.ReadTimeout, TimeoutError):
+            # A quick probe may queue behind healthy synchronous workers.
+            # Silence only corroborates a prior full timeout while other work is idle.
+            return False if after_request_timeout and not self._active_batches else None
+        except (httpx.HTTPError, ValueError):
             return False
         return True
 
@@ -88,14 +94,16 @@ class DetectorClient:
         if not self._unavailable_until:
             return
         if monotonic() >= self._unavailable_until:
-            available = await self._probe()
-            if available is True:
-                self._unavailable_until = 0.0
-                return
-            if not self._unavailable_until:
-                return  # A concurrent successful batch already cleared the outage.
-            if available is False:
-                self._unavailable_until = monotonic() + OUTAGE_RECHECK_SECONDS
+            async with self._recovery_lock:
+                if not self._unavailable_until:
+                    return
+                if monotonic() >= self._unavailable_until:
+                    available = await self._probe()
+                    if available is True or not self._unavailable_until:
+                        self._unavailable_until = 0.0
+                        return
+                    # Share both a failed and an inconclusive recovery probe.
+                    self._unavailable_until = monotonic() + OUTAGE_RECHECK_SECONDS
         raise DetectorUnavailableError("Private detector is temporarily unavailable")
 
     async def analyze(self, texts, *, ad_hoc_recognizers=(), context=(), source_kind="text", public_occurrences=False):
@@ -141,16 +149,23 @@ class DetectorClient:
             if violation is not None:
                 raise DetectorInputLimitError(*violation)
             await self._require_available()
-            successful_batches = self._successful_batches
             try:
-                response = await self.client.post(self.url, content=raw, headers={"Content-Type": "application/json"})
+                self._active_batches += 1
+                try:
+                    response = await self.client.post(self.url, content=raw, headers={"Content-Type": "application/json"})
+                finally:
+                    self._active_batches -= 1
                 response.raise_for_status()
             except httpx.HTTPError as error:
                 transport_failed = isinstance(error, httpx.TransportError) and not isinstance(error, httpx.PoolTimeout)
                 server_failed = isinstance(error, httpx.HTTPStatusError) and error.response.is_server_error
-                if ((transport_failed or server_failed) and not self._unavailable_until
-                        and await self._probe() is False and self._successful_batches == successful_batches):
-                    self._unavailable_until = monotonic() + OUTAGE_RECHECK_SECONDS
+                if (transport_failed or server_failed) and not self._unavailable_until:
+                    successful_batches = self._successful_batches
+                    timed_out_while_idle = (not self._active_batches
+                                            and isinstance(error, (httpx.ReadTimeout, httpx.ConnectTimeout)))
+                    available = await self._probe(after_request_timeout=timed_out_while_idle)
+                    if available is False and self._successful_batches == successful_batches:
+                        self._unavailable_until = monotonic() + OUTAGE_RECHECK_SECONDS
                 raise
             output.extend(batch_result(response, len(batch)))
             self._successful_batches += 1
