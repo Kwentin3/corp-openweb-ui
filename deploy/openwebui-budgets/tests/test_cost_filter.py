@@ -107,7 +107,7 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
                 {"role": "user", "content": "Hi"}], "tools": [{"type": "function", "function": {"name": "fixture"}}],
                 "stream": True, "max_tokens": 5}
 
-    async def sign(self, body=None):
+    async def sign(self, body=None, emitter=None):
         body = self.body() if body is None else body
         request = self.request
         if self.metadata.get("chat_id") == "":
@@ -121,7 +121,8 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
                 "state": vars(self.request.state)}, receive)
             await request.body()
         return await self.filter.request(body,
-            __user__=self.actor, __metadata__=self.metadata, __request__=request, __model__=self.model)
+            __user__=self.actor, __metadata__=self.metadata, __request__=request, __model__=self.model,
+            __event_emitter__=emitter)
 
     async def test_server_mode_preserves_off_context_and_requires_on_response_capability(self):
         native = module(
@@ -167,6 +168,35 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIs(claims["anonymizer"]["saved_checkpoint"], True)
                 self.assertTrue(native.native_anonymizer_permissions.await_args.kwargs["office_workflow"])
                 native.bind_native_office_history.assert_awaited_once()
+
+    async def test_off_emits_native_status_once_only_for_qualified_interactive_root(self):
+        emitter = AsyncMock()
+        owner = AsyncMock(return_value=emitter)
+        native = module(bind_native_anonymizer_producer=Mock(), bind_native_office_history=AsyncMock())
+        self.metadata["session_id"] = "browser-session"
+        self.actor["valves"] = self.filter.UserValves(enabled=False)
+        with patch.dict(os.environ, {"OWUI_ANONYMIZER_MODE": "off"}), patch.dict(sys.modules, {
+            "employee_budget_anonymizer_native": native, "open_webui.socket.main": module(get_event_emitter=owner),
+        }):
+            self.connection.return_value = ("http://other:4000/v1", SECRET, {})
+            with self.assertRaisesRegex(ValueError, "anonymizer_response_connection_not_qualified"):
+                await self.sign(emitter=emitter)
+            owner.assert_not_called()
+            self.connection.return_value = ("http://proxy:4000/v1", SECRET, {})
+
+            await self.sign(emitter=emitter)
+            await self.sign(emitter=emitter)
+            owner.assert_awaited_once_with(self.metadata, update_db=False)
+            emitter.assert_awaited_once_with({"type": "status", "data": {
+                "action": "staff_anonymizer_mode", "description": "Обезличивание в этом чате выключено",
+                "done": True,
+            }})
+
+            self.metadata.update(internal=True, chat_id=CHILD_CHAT, message_id=CHILD_ANSWER,
+                                 chat_context=self.metadata["chat_context"].copy())
+            self.request.state.internal = True
+            await self.sign(emitter=emitter)
+            owner.assert_awaited_once()
 
     async def test_response_barrier_flag_is_separate_and_binds_each_signed_round(self):
         issuer = load("employee_budget_anonymizer_native", HERE / "anonymizer_native.py")

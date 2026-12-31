@@ -32,6 +32,7 @@ ISSUED_SCOPE = "_owui_budget_current_scope"
 SKIPPED_SCOPE = "_owui_budget_skipped_scope"
 API_OPERATION = "_owui_budget_api_operation"
 RESPONSE_SCOPES = "_corp_anonymizer_response_scopes"
+STAFF_OFF_NOTICES = "_corp_anonymizer_off_notices"
 log = logging.getLogger(__name__)
 
 
@@ -406,6 +407,23 @@ class Filter:
                                   "model": body["model"], "nonstream": body.get("stream") is False}
         response_scopes[id(metadata)] = {"metadata": metadata, "protected": response_barrier,
             "scope": metadata[ISSUED_SCOPE], "token": token}
+        if (mode == "off" and not task and metadata.get("internal") is not True
+                and getattr(__request__.state, "internal", False) is not True
+                and metadata.get("session_id") and callable(__event_emitter__)):
+            notices = getattr(__request__.state, STAFF_OFF_NOTICES, None)
+            if notices is None:
+                notices = set()
+                setattr(__request__.state, STAFF_OFF_NOTICES, notices)
+            address = (root_chat_id, root_answer_id)
+            if address not in notices:
+                from open_webui.socket.main import get_event_emitter
+
+                notices.add(address)
+                emit_status = await get_event_emitter(metadata, update_db=False)
+                await emit_status({"type": "status", "data": {
+                    "action": "staff_anonymizer_mode", "description": "Обезличивание в этом чате выключено",
+                    "done": True,
+                }})
         return body
 
     async def provider_response_enabled(self, body: dict, __metadata__: dict = None, __request__=None,

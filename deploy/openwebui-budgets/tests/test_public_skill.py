@@ -284,6 +284,8 @@ class NativePreloadTests(unittest.TestCase):
 
             modules.update({
                 "employee_budget_anonymizer_native": issuer,
+                "employee_budget_webui_model_binding": load("employee_budget_webui_model_binding",
+                                                           HERE / "webui_model_binding.py"),
                 "open_webui.models.config": SimpleNamespace(Config=SimpleNamespace(get=get_config)),
                 "open_webui.utils.chat_id": SimpleNamespace(is_saved_chat_id=lambda chat_id: chat_id == VERSION),
             })
