@@ -518,9 +518,12 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
             self.skipTest("Exact native models/chats.py source required for the storage-method proof")
         misc_source = root / "utils/misc.py"
         misc = ModuleType("open_webui.utils.misc")
-        walker = next(node for node in ast.parse(misc_source.read_text(encoding="utf-8")).body
-            if isinstance(node, ast.FunctionDef) and node.name == "get_message_list")
-        exec(compile(ast.Module(body=[walker], type_ignores=[]), str(misc_source), "exec"), misc.__dict__)
+        owners = {"get_message_list", "get_provider_function", "convert_output_to_messages",
+                  "reconcile_tool_pairs", "get_paired_tool_call_ids"}
+        native_functions = [node for node in ast.parse(misc_source.read_text(encoding="utf-8")).body
+            if isinstance(node, ast.FunctionDef) and node.name in owners]
+        misc.JSONCodec = json
+        exec(compile(ast.Module(body=native_functions, type_ignores=[]), str(misc_source), "exec"), misc.__dict__)
         sys.modules["open_webui.utils.misc"] = misc
         self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(),
             "b784d932eb521cc0d20f1ce753285d4f7951e32232578feccbb07d4e86305faa")
@@ -569,6 +572,62 @@ class NativeStorageTests(unittest.IsolatedAsyncioTestCase):
         claims = protocol.decode_call(token, SECRET, user_id=USER, model=MODEL)
         issuer.bind_native_anonymizer_producer(self.request, self.metadata, claims, SECRET, self.user)
 
+
+    async def test_saved_off_native_pairs_survive_on_as_data_without_replaying_preview(self):
+        from open_webui.utils.misc import convert_output_to_messages
+
+        self.metadata.update(chat_id=CHAT, message_id=ANSWER)
+        self.chat.chat["history"]["currentId"] = ANSWER
+        async def dispatch(request, metadata, body, model=MODEL):
+            token = protocol.encode_call(SECRET, user_id=USER, chat_id=CHAT, answer_id=ANSWER,
+                root_chat_id=CHAT, root_answer_id=ANSWER, model=model)
+            claims = protocol.decode_call(token, SECRET, user_id=USER, model=model)
+            issuer.bind_native_anonymizer_producer(request, metadata, claims, SECRET, self.user)
+            await issuer.bind_native_off_history(body, metadata, request, self.user, CHAT, SECRET)
+
+        output = []
+        names = ("search_web", "fetch_url", "inspect_office_spreadsheet", "inspect_office_presentation",
+                 "load_officecli_skill", "render_office_file")
+        def project():
+            return {"messages": convert_output_to_messages(output, raw=True, flatten_tool_images=True)}
+
+        await dispatch(self.request, self.metadata, project())
+        for name in names:
+            parts = [{"type": "input_text", "text": json.dumps({"content": "Test Recipient"})}]
+            if name == "render_office_file":
+                parts.append({"type": "input_image", "image_url": "data:image/png;base64,bmF0aXZl"})
+            output.extend([{"type": "function_call", "call_id": name, "status": "completed",
+                            "name": name, "arguments": json.dumps({"query": "Test Recipient"})},
+                           {"type": "function_call_output", "call_id": name, "status": "completed", "output": parts}])
+            await dispatch(self.request, self.metadata, project())
+        # The native streaming loop persists output after the last tool round.
+        self.normalized[CHAT, ANSWER]["output"] = deepcopy(output)
+        body = project()
+        upload = {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,b3du"}}]}
+        body["messages"].append(upload)
+        fresh = SimpleNamespace(state=SimpleNamespace())
+        history = await issuer.native_history_context(body, fresh, self.user, CHAT, SECRET)
+        self.assertEqual(set(history["protocol_calls"]), set(names))
+        self.assertFalse(history["trusted_inputs"])
+        self.assertFalse(history["url_hashes"])
+        self.assertFalse(hasattr(fresh.state, "_corp_anonymizer_masked_office_images"))
+        self.assertEqual(body["messages"], project()["messages"][:-1] + [upload])
+        self.assertEqual(self.normalized[CHAT, ANSWER]["output"], output)
+        changed = project()
+        changed["messages"][-1]["content"][-1]["image_url"]["url"] += "changed"
+        with self.assertRaisesRegex(ValueError, "off_history_preview"):
+            await issuer.native_history_context(changed, fresh, self.user, CHAT, SECRET)
+        self.normalized[CHAT, ANSWER]["output"][1]["output"][0]["text"] += "changed"
+        with self.assertRaisesRegex(ValueError, "off_history_pair"):
+            await issuer.native_history_context(project(), fresh, self.user, CHAT, SECRET)
+
+        # No new request, metadata object or model can sign a prior turn.
+        with patch.object(issuer, "persist_native_anonymizer_receipt", AsyncMock()) as persist:
+            request = SimpleNamespace(state=SimpleNamespace())
+            await dispatch(request, self.metadata, project())
+            await dispatch(request, dict(self.metadata), project())
+            await dispatch(request, self.metadata, project(), "other-model")
+            persist.assert_not_awaited()
 
     async def test_reviewed_cold_off_pair_is_only_history_not_file_authority(self):
         # Operator evidence from the frozen, pre-activation OFF snapshot.

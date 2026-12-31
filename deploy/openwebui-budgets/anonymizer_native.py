@@ -46,7 +46,9 @@ def bind_native_anonymizer_producer(request, metadata, claims, secret, user):
                     "operation_id": claims["operation_id"]},
                 "inventory": [], "url_hashes": [], "protocol_calls": {}, "executions": {}}}
         return
+    prior = producers.get(id(metadata), {}).get("off_turn")
     producers[id(metadata)] = {"secret": secret, "user": user, **outcome, "root_message_id": claims["root_answer_id"],
+        "off_turn": prior,
         "saved_checkpoint_required": (claims.get("anonymizer") or {}).get("saved_checkpoint") is True,
         "receipt": {"schema": 1, "actor_id": claims["sub"], "root_chat_id": claims["root_chat_id"],
             "context_id": claims["root_chat_id"], "producer": {"call_id": claims["jti"], "model": claims["model"],
@@ -537,6 +539,8 @@ async def _record_native_execution(request, metadata, name, arguments, result, k
         value = {**context["receipt"], "url_hashes": sorted(set(urls or [])), "executions": {str(uuid4()): descriptor}}
         receipt = sign_anonymizer_receipt(context["secret"], value)
         await persist_native_anonymizer_receipt(request, metadata, receipt)
+        if ordinary and context.get("off_turn"):
+            context["off_turn"]["typed"].add((name, descriptor["arguments_sha256"], descriptor["text_sha256"]))
     except Exception:
         # Preserve the actual tool result/history even if checkpointing fails;
         # reject model continuation instead of discarding the source text.
@@ -623,6 +627,39 @@ def _has_native_file_context(body, metadata):
                for source in (body, metadata))
 
 
+def _native_input_slots(body):
+    from employee_budget_provenance import execution_arguments_digest
+
+    prepared = {}
+    call_ids = []
+    results = [(message.get("tool_call_id"), message.get("content"))
+        for message in body.get("messages") or [] if isinstance(message, dict) and message.get("role") == "tool"]
+    result_ids = [call_id for call_id, text in results if isinstance(text, str)]
+    texts = {call_id: hashlib.sha256(text.encode()).hexdigest()
+        for call_id, text in results if isinstance(text, str)}
+    for message in body.get("messages") or []:
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        for call in message.get("tool_calls") or []:
+            call_ids.append(call.get("id") if isinstance(call, dict) else None)
+            try:
+                function = call["function"]
+                prepared[call["id"]] = (function["name"], execution_arguments_digest(json.loads(function["arguments"])))
+            except (KeyError, TypeError, ValueError):
+                continue
+    return prepared, call_ids, texts, result_ids, results
+
+
+def _tool_previews(body):
+    # The native formatter flattens a batch of tool images into the following
+    # user-shaped message. Never select ordinary user messages by text.
+    messages = body.get("messages") or []
+    return {item["tool_call_id"]: following for item, following in zip(messages, messages[1:])
+            if isinstance(item, dict) and item.get("role") == "tool" and item.get("tool_call_id")
+            and isinstance(following, dict) and following.get("role") == "user"
+            and any(_image_urls([following]))}
+
+
 async def native_history_context(body, request, user, root_chat_id, secret, *, checkpoints_enabled=True, model=None,
                                  metadata=None):
     """Recover signed source/inventory evidence from native ACL-owned history."""
@@ -647,30 +684,16 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
     protected_content = _has_native_file_context(body, metadata) or any(
         _has_native_file_context(message, message.get("meta")) for message in active_messages
         if isinstance(message, dict))
-    prepared = {}
-    call_ids = []
-    results = [(message.get("tool_call_id"), message.get("content"))
-        for message in body.get("messages") or [] if isinstance(message, dict) and message.get("role") == "tool"]
-    result_ids = [call_id for call_id, text in results if isinstance(text, str)]
-    texts = {call_id: hashlib.sha256(text.encode()).hexdigest()
-        for call_id, text in results if isinstance(text, str)}
+    prepared, call_ids, texts, result_ids, results = _native_input_slots(body)
     image_results = [(call_id, _native_result_text(content)) for call_id, content in results]
     image_result_ids = [call_id for call_id, text in image_results if text is not None]
     image_texts = {call_id: hashlib.sha256(text.encode()).hexdigest()
         for call_id, text in image_results if text is not None}
-    for message in body.get("messages") or []:
-        if not isinstance(message, dict) or message.get("role") != "assistant":
-            continue
-        for call in message.get("tool_calls") or []:
-            call_ids.append(call.get("id") if isinstance(call, dict) else None)
-            try:
-                function = call["function"]
-                prepared[call["id"]] = (function["name"], execution_arguments_digest(json.loads(function["arguments"])))
-            except (KeyError, TypeError, ValueError):
-                continue
     result = {"inventory": set(), "url_hashes": set(), "protocol_calls": {}, "trusted_inputs": {}, "continuity": "new"}
     if protected_content:
         result["protected_content"] = True
+    previews = _tool_previews(body)
+    omitted = set()
     checkpoints = []
     replay_packets = {}
     required_opaque = set(anonymizer_opaque_bindings(body)) if checkpoints_enabled else set()
@@ -713,6 +736,22 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
                             replay_packets["opaque", binding] = packet
             for call_id, descriptor in receipt["protocol_calls"].items():
                 if call_id in prepared:
+                    if descriptor.get("origin") == "off_history":
+                        if not checkpoints_enabled:
+                            continue
+                        if provider_slots is None:
+                            provider_slots = _native_output_slots(message, provider_view=True)
+                        expected = descriptor["name"], descriptor["arguments_sha256"], descriptor["result_sha256"]
+                        require(is_root and packet is None and provider_slots.get(call_id) == expected
+                                and call_ids.count(call_id) == result_ids.count(call_id) == 1
+                                and (*prepared[call_id], texts.get(call_id)) == expected,
+                                "anonymizer_off_history_pair")
+                        if "preview_sha256" in descriptor and call_id in previews:
+                            preview = previews[call_id]
+                            require(execution_arguments_digest(preview) == descriptor["preview_sha256"],
+                                    "anonymizer_off_history_preview")
+                            omitted.add(id(preview))
+                        descriptor = {k: v for k, v in descriptor.items() if k != "preview_sha256"}
                     require(call_id not in result["protocol_calls"] or result["protocol_calls"][call_id] == descriptor,
                             "anonymizer_conflicting_protocol_receipt")
                     result["protocol_calls"][call_id] = descriptor
@@ -795,6 +834,8 @@ async def native_history_context(body, request, user, root_chat_id, secret, *, c
                                 "result_sha256": execution["text_sha256"]}
                         if execution.get("response_roles"):
                             result["trusted_inputs"][call_id]["response_roles"] = execution["response_roles"]
+    if omitted:
+        body["messages"] = [item for item in body["messages"] if id(item) not in omitted]
     if checkpoints_enabled:
         carrier = body.setdefault("litellm_metadata", {})
         require(isinstance(carrier, dict), "anonymizer_checkpoint_metadata")
@@ -1402,8 +1443,38 @@ def _advertised_tools(body):
     return advertised
 
 
-async def bind_native_office_history(body, metadata, request, user, root_chat_id, secret):
-    """Bind the ordinary Office executor on an authenticated OFF turn."""
+async def bind_native_off_history(body, metadata, request, user, root_chat_id, secret):
+    """Attest only tool pairs appended by this saved OFF request's native loop."""
+    from employee_budget_provenance import execution_arguments_digest, sign_anonymizer_receipt
+
+    context = request.state._corp_anonymizer_native_producers[id(metadata)]
+    own = context["receipt"]
+    producer = own["producer"]
+    turn = (user.id, root_chat_id, context["root_message_id"], producer["model"])
+    if (producer["chat_id"], producer["message_id"]) == turn[1:3] and not metadata.get("task"):
+        prepared, calls, texts, results, _ = _native_input_slots(body)
+        previous = context["off_turn"]
+        seen = set(calls)
+        if (previous and previous["request"] is request and previous["metadata"] is metadata
+                and previous["turn"] == turn):
+            seen.update(previous["seen"])
+            previews = _tool_previews(body)
+            pairs = {}
+            for cid in prepared.keys() - previous["seen"]:
+                if calls.count(cid) != 1 or results.count(cid) != 1:
+                    continue
+                name, digest = prepared[cid]
+                if (name, digest, texts[cid]) in previous["typed"]:
+                    continue  # The signed execution retains the stricter Files and response-schema checks.
+                pairs[cid] = {"origin": "off_history", "name": name, "arguments_sha256": digest,
+                              "result_sha256": texts[cid]}
+                if cid in previews:
+                    pairs[cid]["preview_sha256"] = execution_arguments_digest(previews[cid])
+            if pairs:
+                signed = sign_anonymizer_receipt(secret, {**own, "protocol_calls": pairs})
+                await persist_native_anonymizer_receipt(request, metadata, signed)
+        context["off_turn"] = {"request": request, "metadata": metadata, "turn": turn, "seen": seen, "typed": set()}
+
     if not any(isinstance(tool, dict) and tool.get("tool_id") == OFFICE_TOOL_ID
                for tool in (metadata.get("tools") or {}).values()):
         return

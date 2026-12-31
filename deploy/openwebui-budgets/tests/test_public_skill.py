@@ -484,15 +484,21 @@ class NativePreloadTests(unittest.TestCase):
             with self.assertRaisesRegex(Exception, "raw"):
                 Guard._saved_call_slots(body, state)
 
+    def test_saved_search_pair_requires_off_proof_and_is_scanned_without_provider_replay(self):
+        self._ordinary_history_scan("search_web", "off_history")
+
     def test_signed_ordinary_office_pair_is_scanned_without_provider_replay(self):
+        self._ordinary_history_scan("apply_office_batch", "office_history")
+
+    def _ordinary_history_scan(self, name, origin):
         import json
         from datetime import datetime
         from litellm.litellm_core_utils.litellm_logging import Logging
 
-        name, cid = "apply_office_batch", "ordinary-office"
-        args = {"commands": [{"text": "Test Recipient"}]}
-        output = json.dumps({"filename": "Test Recipient"})
-        proof = {"name": name, "origin": "office_history", "arguments_sha256": protocol.execution_arguments_digest(args),
+        cid = "ordinary-call"
+        args = {"query": "Test Recipient"} if name == "search_web" else {"commands": [{"text": "Test Recipient"}]}
+        output = json.dumps([{"snippet": "Test Recipient"}] if name == "search_web" else {"filename": "Test Recipient"})
+        proof = {"name": name, "origin": origin, "arguments_sha256": protocol.execution_arguments_digest(args),
                  "result_sha256": hashlib.sha256(output.encode()).hexdigest()}
         body = {"input": [{"type": "function_call", "call_id": cid, "name": name, "arguments": json.dumps(args)},
                           {"type": "function_call_output", "call_id": cid, "output": output}]}

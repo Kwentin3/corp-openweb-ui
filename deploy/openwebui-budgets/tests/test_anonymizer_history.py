@@ -86,6 +86,7 @@ class NativeHistoryTests(unittest.IsolatedAsyncioTestCase):
         claims = {"jti": str(uuid4()), "model": MODEL, "sub": USER, "root_chat_id": CHAT,
                   "root_answer_id": head, "chat_id": CHAT, "answer_id": head}
         issuer.bind_native_anonymizer_producer(self.request, metadata, claims, SECRET, self.user)
+        await issuer.bind_native_off_history({}, metadata, self.request, self.user, CHAT, SECRET)
         name, call_id, snapshot = "apply_office_batch", "saved-apply", "a" * 64
         args = {"file_id": CHAT, "commands": [{"text": "Example"}]}
         result = {"result_file_id": head, "result_sha256": snapshot}
@@ -104,6 +105,10 @@ class NativeHistoryTests(unittest.IsolatedAsyncioTestCase):
                              {"type": "function_call_output", "call_id": call_id, "output": text}]
         body = {"messages": [{"role": "assistant", "tool_calls": [{"id": call_id, "function": function}]},
                              {"role": "tool", "tool_call_id": call_id, "content": text}]}
+        issuer.bind_native_anonymizer_producer(self.request, metadata, {**claims, "jti": str(uuid4())}, SECRET, self.user)
+        with patch.object(issuer, "persist_native_anonymizer_receipt", AsyncMock()) as persist:
+            await issuer.bind_native_off_history(body, metadata, self.request, self.user, CHAT, SECRET)
+            persist.assert_not_awaited()  # No second data-only proof can bypass the Files check.
         with patch.object(issuer, "_office_file", AsyncMock(return_value=(None, snapshot, None))) as file:
             history, _ = await self.history(head, deepcopy(body))
             proof = protocol.validate_anonymizer_context({"operations": {}, "url_hashes": [],

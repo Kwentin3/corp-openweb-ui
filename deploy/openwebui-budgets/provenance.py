@@ -290,8 +290,12 @@ def _anonymizer_protocol_calls(calls) -> None:
                and all(ord(char) >= 32 for char in call_id))
         if isinstance(descriptor, dict) and descriptor.get("origin") == "native_preload":
             _native_preload_descriptor(descriptor)
-        elif isinstance(descriptor, dict) and descriptor.get("origin") == "office_history":
-            _check(set(descriptor) == {"origin", "name", "arguments_sha256", "result_sha256"})
+        elif isinstance(descriptor, dict) and descriptor.get("origin") in {"office_history", "off_history"}:
+            fields = {"origin", "name", "arguments_sha256", "result_sha256"}
+            if descriptor["origin"] == "off_history" and "preview_sha256" in descriptor:
+                _sha256(descriptor["preview_sha256"])
+                fields.add("preview_sha256")
+            _check(set(descriptor) == fields)
             _model(descriptor["name"])
             _sha256(descriptor["arguments_sha256"])
             _sha256(descriptor["result_sha256"])

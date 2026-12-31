@@ -595,7 +595,7 @@ class CorporateAnonymizer(CustomGuardrail):
     def _native_input_pairs(data, state):
         expected = state.scope.get("native_preloads") or []
         historical = {key: value for key, value in state.scope.get("protocol_calls", {}).items()
-                      if value.get("origin") in {"native_preload", "office_history"}}
+                      if value.get("origin") in {"native_preload", "office_history", "off_history"}}
         if not expected and not historical:
             return {}
         digest = getattr(state.auth_owner, "anonymizer_arguments_digest", None)
@@ -636,7 +636,7 @@ class CorporateAnonymizer(CustomGuardrail):
                     or any(item.get("call_id") == identifier for item in state.session.raw_calls.values())):
                 continue
             candidates = [historical[identifier]] if identifier in historical else expected
-            matches = [piece for piece in candidates if piece.get("origin") in {"native_preload", "office_history"}
+            matches = [piece for piece in candidates if piece.get("origin") in {"native_preload", "office_history", "off_history"}
                        and piece.get("name") == call.get("name")
                        and piece.get("arguments_sha256") == arguments_sha
                        and piece.get("result_sha256") == result_sha]
@@ -674,9 +674,9 @@ class CorporateAnonymizer(CustomGuardrail):
                 for offset, function, call_id in calls:
                     raw = state.session.replay_arguments(call_id, function.get("name"), function.get("arguments"),
                                                          sources=state.replay_sources, projected_ids=state.api == "responses")
-                    if verified.get(call_id, {}).get("origin") == "office_history":
+                    if verified.get(call_id, {}).get("origin") in {"office_history", "off_history"}:
                         if raw is not None:
-                            raise ContextUnavailable("Источники сохранённого вызова Office не совпадают.")
+                            raise ContextUnavailable("Источники сохранённого вызова не совпадают.")
                         _json_text_parts(function["arguments"])
                         continue  # Scan as data. Never restore original OFF arguments as raw model output.
                     native = state.native_preloads.get(call_id)
@@ -1439,7 +1439,8 @@ class CorporateAnonymizer(CustomGuardrail):
             permission = permissions.get(identifier)
             if permission is None:
                 name = calls.get(identifier, {}).get("name")
-                if (name and content_index is None and (_get(message, "role") == "tool"
+                if (name and calls[identifier].get("origin") != "off_history"
+                        and content_index is None and (_get(message, "role") == "tool"
                         or _get(message, "type") == "function_call_output")
                         and state.scope.get("schema_roles", {}).get(name, {}).get("public_schema")):
                     trusted[index] = {"kind": "public_command", "name": name}
@@ -1740,6 +1741,8 @@ class CorporateAnonymizer(CustomGuardrail):
     def _argument_strings(self, holder, slots, state, name, arguments, content_json, *, call_id=None, trusted=False, result=False, data_keys=False, annotation_objects=None, replay=False):
         text_fields = {}
         roles = {}
+        if call_id and state.scope.get("protocol_calls", {}).get(call_id, {}).get("origin") == "off_history":
+            call_id, replay = None, False  # Data only; no public schema or prior marker authority.
         if call_id and isinstance(holder[0], dict) and state.scope.get("protocol_calls", {}).get(call_id, {}).get("name") == name:
             schema = state.tool_schemas.get(name)
             if schema and state.scope.get("schema_roles", {}).get(name, {}).get("public_schema"):

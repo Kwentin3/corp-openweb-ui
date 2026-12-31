@@ -130,7 +130,7 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
             native_anonymizer_permissions=AsyncMock(return_value={"operations": {}, "url_hashes": [],
                 "inventory": [], "protocol_calls": {}, "continuity": "new"}),
             bind_native_anonymizer_producer=Mock(),
-            bind_native_office_history=AsyncMock(),
+            bind_native_off_history=AsyncMock(),
         )
         sys.modules["open_webui.env"].VERSION = "0.14.1"
         self.filter.valves.anonymizer_response_barrier = True
@@ -148,7 +148,7 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("anonymizer", claims)
                 native.bind_native_anonymizer_producer.assert_called_once_with(
                     self.request, self.metadata, claims, SECRET, self.user)
-                native.bind_native_office_history.assert_awaited_once_with(
+                native.bind_native_off_history.assert_awaited_once_with(
                     body, self.metadata, self.request, self.user, CHAT, SECRET)
                 native.native_provider_response_available.assert_not_called()
                 native.native_anonymizer_permissions.assert_not_awaited()
@@ -167,12 +167,12 @@ class CostFilterTests(unittest.IsolatedAsyncioTestCase):
                                               SECRET, user_id=USER, model=MODEL)
                 self.assertIs(claims["anonymizer"]["saved_checkpoint"], True)
                 self.assertTrue(native.native_anonymizer_permissions.await_args.kwargs["office_workflow"])
-                native.bind_native_office_history.assert_awaited_once()
+                native.bind_native_off_history.assert_awaited_once()
 
     async def test_off_emits_native_status_once_only_for_qualified_interactive_root(self):
         emitter = AsyncMock()
         owner = AsyncMock(return_value=emitter)
-        native = module(bind_native_anonymizer_producer=Mock(), bind_native_office_history=AsyncMock())
+        native = module(bind_native_anonymizer_producer=Mock(), bind_native_off_history=AsyncMock())
         self.metadata["session_id"] = "browser-session"
         self.actor["valves"] = self.filter.UserValves(enabled=False)
         with patch.dict(os.environ, {"OWUI_ANONYMIZER_MODE": "off"}), patch.dict(sys.modules, {
