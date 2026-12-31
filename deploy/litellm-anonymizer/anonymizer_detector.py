@@ -1,5 +1,6 @@
 """One pooled, CA-verified private detector connection owner."""
 
+from asyncio import timeout as async_timeout
 import ipaddress
 import json
 import ssl
@@ -9,7 +10,9 @@ from urllib.parse import urlsplit
 import httpx
 
 
-RETRY_AFTER_FAILURE_SECONDS = 30.0
+PROBE_TIMEOUT_SECONDS = 0.5
+OUTAGE_RECHECK_SECONDS = 2.0
+PROBE_INPUT = {"text": ["health check"], "language": "ru"}
 
 
 class DetectorInputLimitError(ValueError):
@@ -23,7 +26,14 @@ class DetectorInputLimitError(ValueError):
 
 
 class DetectorUnavailableError(RuntimeError):
-    """A recent transport failure still holds this connection closed."""
+    """The detector could not process an independent short control input."""
+
+
+def batch_result(response, count):
+    result = response.json()
+    if not isinstance(result, list) or len(result) != count or any(not isinstance(row, list) for row in result):
+        raise ValueError("Detector returned an incomplete batch")
+    return result
 
 
 class DetectorClient:
@@ -46,6 +56,7 @@ class DetectorClient:
             raise ValueError("Invalid private detector URL")
         self.url = url.rstrip("/") + "/analyze"
         self._unavailable_until = 0.0
+        self._successful_batches = 0
         transport = httpx.AsyncHTTPTransport(
             verify=verify,
             trust_env=False,
@@ -58,6 +69,34 @@ class DetectorClient:
             timeout=httpx.Timeout(timeout, connect=5.0),
             headers={"Authorization": "Bearer " + token},
         )
+
+    async def _probe(self):
+        """Check the Analyze path itself without employee data or a payload retry."""
+        timeout = httpx.Timeout(PROBE_TIMEOUT_SECONDS, pool=0.1)
+        try:
+            async with async_timeout(PROBE_TIMEOUT_SECONDS):
+                response = await self.client.post(self.url, json=PROBE_INPUT, timeout=timeout)
+                response.raise_for_status()
+                batch_result(response, 1)
+        except httpx.PoolTimeout:
+            return None  # Saturation of our own pool does not establish a detector outage.
+        except (TimeoutError, httpx.HTTPError, ValueError):
+            return False
+        return True
+
+    async def _require_available(self):
+        if not self._unavailable_until:
+            return
+        if monotonic() >= self._unavailable_until:
+            available = await self._probe()
+            if available is True:
+                self._unavailable_until = 0.0
+                return
+            if not self._unavailable_until:
+                return  # A concurrent successful batch already cleared the outage.
+            if available is False:
+                self._unavailable_until = monotonic() + OUTAGE_RECHECK_SECONDS
+        raise DetectorUnavailableError("Private detector is temporarily unavailable")
 
     async def analyze(self, texts, *, ad_hoc_recognizers=(), context=(), source_kind="text", public_occurrences=False):
         """Native batch; origin belongs to the caller's structural projection."""
@@ -101,21 +140,21 @@ class DetectorClient:
             violation = limit_violation(batch, known_batch)
             if violation is not None:
                 raise DetectorInputLimitError(*violation)
-            if monotonic() < self._unavailable_until:
-                raise DetectorUnavailableError("Private detector is temporarily unavailable")
+            await self._require_available()
+            successful_batches = self._successful_batches
             try:
                 response = await self.client.post(self.url, content=raw, headers={"Content-Type": "application/json"})
                 response.raise_for_status()
             except httpx.HTTPError as error:
                 transport_failed = isinstance(error, httpx.TransportError) and not isinstance(error, httpx.PoolTimeout)
                 server_failed = isinstance(error, httpx.HTTPStatusError) and error.response.is_server_error
-                if transport_failed or server_failed:
-                    self._unavailable_until = monotonic() + RETRY_AFTER_FAILURE_SECONDS
+                if ((transport_failed or server_failed) and not self._unavailable_until
+                        and await self._probe() is False and self._successful_batches == successful_batches):
+                    self._unavailable_until = monotonic() + OUTAGE_RECHECK_SECONDS
                 raise
-            result = response.json()
-            if not isinstance(result, list) or len(result) != len(batch) or any(not isinstance(row, list) for row in result):
-                raise ValueError("Detector returned an incomplete batch")
-            output.extend(result)
+            output.extend(batch_result(response, len(batch)))
+            self._successful_batches += 1
+            self._unavailable_until = 0.0
 
         for text in texts:
             if not isinstance(text, str):

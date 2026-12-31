@@ -41,18 +41,16 @@ def test_native_known_values_and_immediate_key_survive_json_wire_exactly():
 
 
 @pytest.mark.parametrize("first_failure", [httpx.ConnectError, httpx.ReadTimeout, httpx.HTTPStatusError])
-def test_recent_detector_failure_refuses_without_another_call_and_recovers(monkeypatch, first_failure):
+def test_request_failure_does_not_pause_other_work(first_failure):
     async def run():
         calls = []
-        now = 1.0
-        monkeypatch.setattr("anonymizer_detector.monotonic", lambda: now)
 
         async def respond(request):
-            calls.append(request)
+            calls.append(json.loads(request.content))
             if len(calls) == 1:
                 if first_failure is httpx.HTTPStatusError:
                     return httpx.Response(503)
-                raise first_failure("synthetic failure")
+                raise first_failure("synthetic failure", request=request)
             return httpx.Response(200, json=[[]])
 
         detector = DetectorClient("http://127.0.0.1:1", "synthetic", None, allow_http_loopback=True)
@@ -60,15 +58,93 @@ def test_recent_detector_failure_refuses_without_another_call_and_recovers(monke
         detector.client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
         try:
             with pytest.raises(first_failure):
-                await detector.analyze(["source"])
-            with pytest.raises(DetectorUnavailableError):
-                await detector.analyze(["next source"])
-            assert len(calls) == 1
-
-            now += 31
-            assert await detector.analyze(["source after recovery"]) == [[]]
-            assert len(calls) == 2
+                await detector.analyze(["first source"], context=["first source key"])
+            assert await detector.analyze(["second source"]) == [[]]
+            assert calls == [
+                {"text": ["first source"], "language": "ru", "context": ["first source key"]},
+                {"text": ["health check"], "language": "ru"},
+                {"text": ["second source"], "language": "ru"},
+            ]
         finally:
+            await detector.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("failure", ["hang", "server_error"])
+def test_confirmed_outage_checks_without_originals_until_recovery(monkeypatch, failure):
+    async def run():
+        calls = []
+        now = 1.0
+        unavailable = True
+        monkeypatch.setattr("anonymizer_detector.monotonic", lambda: now)
+        monkeypatch.setattr("anonymizer_detector.PROBE_TIMEOUT_SECONDS", 0.02)
+        control = {"text": ["health check"], "language": "ru"}
+
+        async def respond(request):
+            body = json.loads(request.content)
+            calls.append(body)
+            if unavailable:
+                if failure == "server_error":
+                    return httpx.Response(503)
+                if body == control:
+                    await asyncio.Event().wait()
+                raise httpx.ReadTimeout("synthetic failure", request=request)
+            return httpx.Response(200, json=[[]])
+
+        detector = DetectorClient("http://127.0.0.1:1", "synthetic", None, allow_http_loopback=True)
+        await detector.close()
+        detector.client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        try:
+            with pytest.raises(httpx.HTTPError):
+                await detector.analyze(["first source"])
+            with pytest.raises(DetectorUnavailableError):
+                await detector.analyze(["source during pause"])
+            assert calls == [{"text": ["first source"], "language": "ru"}, control]
+
+            now += 2.0
+            with pytest.raises(DetectorUnavailableError):
+                await detector.analyze(["source after pause, still unavailable"])
+            assert calls[-2:] == [control, control]
+            assert len(calls) == 3
+
+            now += 2.0
+            unavailable = False
+            assert await detector.analyze(["source after recovery"]) == [[]]
+            assert calls[3:] == [control, {"text": ["source after recovery"], "language": "ru"}]
+        finally:
+            await detector.close()
+    asyncio.run(run())
+
+
+def test_successful_concurrent_batch_prevents_stale_outage_pause():
+    async def run():
+        probe_started = asyncio.Event()
+        probe_release = asyncio.Event()
+
+        async def respond(request):
+            text = json.loads(request.content)["text"]
+            if text == ["first source"]:
+                return httpx.Response(503)
+            if text == ["health check"]:
+                probe_started.set()
+                await probe_release.wait()
+                return httpx.Response(503)
+            return httpx.Response(200, json=[[]])
+
+        detector = DetectorClient("http://127.0.0.1:1", "synthetic", None, allow_http_loopback=True)
+        await detector.close()
+        detector.client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        first = asyncio.create_task(detector.analyze(["first source"]))
+        try:
+            await asyncio.wait_for(probe_started.wait(), timeout=1)
+            assert await detector.analyze(["independent source"]) == [[]]
+            probe_release.set()
+            with pytest.raises(httpx.HTTPStatusError):
+                await first
+            assert await detector.analyze(["next source"]) == [[]]
+        finally:
+            probe_release.set()
+            await asyncio.gather(first, return_exceptions=True)
             await detector.close()
     asyncio.run(run())
 
