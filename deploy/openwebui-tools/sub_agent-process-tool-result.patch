@@ -1,0 +1,20 @@
+diff --git a/sub_agent.py b/sub_agent.py
+index 2977d4bb..8288d6aa 100644
+--- a/sub_agent.py
++++ b/sub_agent.py
+@@ -5952,11 +5952,14 @@ async def process_tool_result(
++    options = {}
++    if "direct_tool" in inspect.signature(_core_process_tool_result).parameters:
++        options["direct_tool"] = direct_tool
+     return await _maybe_await(
+         _core_process_tool_result(
+             request,
+             tool_function_name,
+             tool_result,
+             tool_type,
+-            direct_tool=direct_tool,
+             metadata=metadata if isinstance(metadata, dict) else {},
+             user=_normalize_user(user),
++            **options,
+         )
+     )
