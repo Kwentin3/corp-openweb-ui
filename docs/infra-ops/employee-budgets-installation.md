@@ -514,6 +514,48 @@ deferred-guard cancellation delta больше не входит в выбран
 ограничивает учтённое LiteLLM значение. Отсутствие данных не выдаётся за бесплатный
 запрос и само по себе не блокирует модель сотруднику.
 
+### Переключение Gemini → Responses → Gemini при выключенной защите
+
+Для LiteLLM 1.105.1 с positive floor и Open WebUI 0.14.3 выберите тот
+Responses deployment, на который указывает действующее назначение обычного
+сотрудника. Сопоставьте Responses slot из native `/openai/config` и его alias
+из `/openai/models` с deployment ID в защищённом LiteLLM `/model/info` и
+соответствующей записью `model_list` утверждённого конфигурационного файла.
+Проверьте `model_info.id`, `model_info.mode: responses`, native
+`litellm_params.model: openai/<wire model>` и явно указанный
+`litellm_params.api_base`. Сохраняйте фактические ID, имя и адрес из этой
+записи. OpenAI-совместимый адрес включайте только после квалификации того же
+deployment. Режим с `previous_response_id` в этот профиль не входит.
+
+До создания контейнера добавьте `responses_call_ids_v1.py` в проверенный
+каталог `EMPLOYEE_BUDGET_MODULES_DIR`. В защищённый файл, переданный как
+`--managed-env` и приложенный через `EMPLOYEE_BUDGET_ENV_FILE`, добавьте
+`OWUI_ANONYMIZER_MODE=off`. Отдельная настройка WebUI на это значение
+не влияет. В защищённом managed config добавьте к действующим callbacks
+`responses_call_ids_v1.handler` после `pricing_snapshot.handler`, а в
+`model_info` только выбранной записи `model_list` установите
+`owui_responses_call_ids_v1: true` как булево значение. Примените полученный
+gateway config и env тем же employee budgets overlay.
+
+Callback срабатывает на native async Responses с личной подписанной
+классификацией `owui_budget.category=personal`. Он переносит короткий ID
+из каждой полной известной Gemini-пары в копию исходящего Responses
+`input`. Повтор, неполная пара или совпадение коротких ID останавливает
+запрос. История чата, исходные ID для возврата в Gemini, аргументы tools
+и отдельные PNG в `input` сохраняются. Перенос ID сам по себе не добавляет
+PNG привязку к File. При отсутствующем значении режима, при `on` и на
+маршрутах Chat Completions действует штатное поведение.
+
+В новой фазе до переключения проверьте обычным сотрудником сохранённый чат
+Gemini → Responses → Gemini с двумя парами call/result и одним следующим
+запуском tool. Сверьте провайдерские входы и сохранённые исходные ID.
+Проверьте отключённый профиль на локальном получателе. Для отключения
+конкретного deployment удалите `owui_responses_call_ids_v1`. Для полного
+отката восстановите предыдущие утверждённые gateway config, env и Compose
+overlay, включая список callbacks и монтирование модулей, затем
+пересоздайте только gateway с закреплённым образом. Native PostgreSQL и
+Redis остаются на прежних volumes, миграция чатов не требуется.
+
 ## Подключение и проверка
 
 Для подготовки единого маршрута используется существующий

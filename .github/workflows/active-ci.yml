@@ -85,7 +85,7 @@ jobs:
                 deploy/openwebui-functions/stage2_media_intake.py|deploy/openwebui-patches/media-upload-v0.11.4/*)
                   stt=true
                   staging=true ;;
-                deploy/openwebui-budgets/*.py|deploy/openwebui-functions/luna_pdf_ocr.py|deploy/openwebui-functions/tests/test_luna_pdf_ocr.py)
+                compose/openwebui.employee-budgets.compose.yml|deploy/openwebui-budgets/*.py|deploy/openwebui-functions/luna_pdf_ocr.py|deploy/openwebui-functions/tests/test_luna_pdf_ocr.py)
                   portal_extensions=true ;;
                 .github/workflows/active-ci.yml)
                   officecli=true
@@ -136,6 +136,7 @@ jobs:
         run: |
           python -m pip install -r scripts/goal584-budget-proof/native-patch-requirements.txt \
             pytest==8.4.2 PyJWT==2.15.1 aiohttp==3.13.2 pypdf==6.7.5
+          python -m pytest -q deploy/openwebui-budgets/tests/test_responses_call_ids_v1.py
           for version in 0.12.2 0.14.3; do
             export GOAL584_NATIVE_SOURCE_ROOT="$GITHUB_WORKSPACE/local/portal-contracts/$version/backend/open_webui"
             test -f "$GOAL584_NATIVE_SOURCE_ROOT/routers/openai.py"
