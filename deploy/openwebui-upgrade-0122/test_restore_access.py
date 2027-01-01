@@ -45,11 +45,13 @@ class RestoreAccessTest(unittest.TestCase):
                 db.executescript("INSERT INTO user VALUES ('employee',NULL); INSERT INTO auth VALUES ('employee',1);")
                 key = OLD_KEY if baseline else sha256(OLD_KEY.encode()).hexdigest()
                 db.execute("INSERT INTO api_key VALUES ('key','employee',?)", (key,))
-                db.executemany("INSERT INTO config VALUES (?,?,0)", (
-                    ("task.model", '"old"' if baseline else '"new"'),
-                    ("rag.file.max_count", "null"),
-                    ("audio.stt.supported_content_types", '["video/mp4"]'),
-                    ("chat.keep_me", '"same"'),
+                db.executemany("INSERT INTO config VALUES (?,?,?)", (
+                    ("task.model", '"old"' if baseline else '"new"', 0),
+                    ("rag.file.max_count", 7 if baseline else "null", 15 if baseline else 20),
+                    ("audio.stt.supported_content_types",
+                     '["audio/*","video/webm"]' if baseline else '["audio/*","video/webm","video/mp4"]',
+                     16 if baseline else 21),
+                    ("chat.keep_me", '"same"', 0),
                 ))
                 audio_valves = json.dumps({"native_upload_transcription": not baseline, "fixture": 832 if baseline else 13})
                 db.executemany("INSERT INTO function VALUES (?,?,?,?,1)", (
@@ -97,7 +99,13 @@ class RestoreAccessTest(unittest.TestCase):
         self.assertEqual([self.db(name).read_bytes() for name in SNAPSHOTS[:2]], sources)
         with closing(sqlite3.connect(self.db(SNAPSHOTS[2]))) as db:
             self.assertEqual(db.execute("SELECT key FROM api_key").fetchone(), (OLD_KEY,))
-            self.assertEqual(db.execute("SELECT json(value) FROM config WHERE key='rag.file.max_count'").fetchone(), ("10",))
+            self.assertEqual(db.execute(
+                "SELECT key,value,updated_at FROM config "
+                "WHERE key IN ('audio.stt.supported_content_types', 'rag.file.max_count') ORDER BY key"
+            ).fetchall(), [
+                ("audio.stt.supported_content_types", '["audio/*","video/webm"]', 16),
+                ("rag.file.max_count", 7, 15),
+            ])
             self.assertEqual(db.execute("SELECT value FROM config WHERE key='chat.keep_me'").fetchone(), ('"same"',))
             self.assertEqual(db.execute("SELECT id,content,is_active FROM function ORDER BY id").fetchall(), [
                 (FILTER, "sealed filter", 1), ("stage2_media_intake", "sealed intake", 1),
@@ -116,6 +124,17 @@ class RestoreAccessTest(unittest.TestCase):
                 FILTER: {"state": "transcribed-v1", "transcript": "native words", "display_transcript": "native words"},
             })
         self.assertEqual(self.media.read_bytes(), b"\x00\x00\x00\x18ftypmp42")
+
+    def test_removes_candidate_portal_settings_absent_from_original(self):
+        affected = "key IN ('audio.stt.supported_content_types', 'rag.file.max_count')"
+        with closing(sqlite3.connect(self.db(SNAPSHOTS[0]))) as db, db:
+            db.execute(f"DELETE FROM config WHERE {affected}")
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with closing(sqlite3.connect(self.db(SNAPSHOTS[2]))) as db:
+            self.assertEqual(db.execute(f"SELECT key FROM config WHERE {affected}").fetchall(), [])
+            self.assertEqual(db.execute("SELECT value FROM config WHERE key='task.model'").fetchone(), ('"old"',))
+            self.assertEqual(db.execute("SELECT value FROM config WHERE key='chat.keep_me'").fetchone(), ('"same"',))
 
     def test_new_and_rotated_active_keys_stop_before_mutation(self):
         for mutation in ("new", "rotated"):

@@ -12,6 +12,7 @@ import sqlite3
 LEGACY = "0bd252b206fb"
 CANDIDATE = "a8c3e5f2d917"
 FILE_COUNT = "rag.file.max_count"
+STT_CONTENT_TYPES = "audio.stt.supported_content_types"
 MEDIA_FILTER = "stage2_audio_context_filter"
 TOOL = "corporate_document_delegation"
 
@@ -72,17 +73,15 @@ def restore_config(old, target):
     ).fetchall()
     if not settings:
         raise RestoreError("Expected the sealed legacy service configuration")
+    portal_keys = (FILE_COUNT, STT_CONTENT_TYPES)
+    settings.extend(old.execute("SELECT * FROM config WHERE key IN (?, ?)", portal_keys).fetchall())
     target.execute(
         "DELETE FROM config WHERE key LIKE 'system_model.%' OR key LIKE 'machines.%' "
-        "OR key LIKE 'task.%' OR key LIKE 'terminal_server.%'"
+        "OR key LIKE 'task.%' OR key LIKE 'terminal_server.%' OR key IN (?, ?)",
+        portal_keys,
     )
     parameters = ", ".join("?" for _ in columns)
     target.executemany(f"INSERT INTO config VALUES ({parameters})", settings)
-    target.execute(
-        "INSERT INTO config (key,value) VALUES (?, '10') "
-        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        (FILE_COUNT,),
-    )
     return len(settings)
 
 
@@ -214,8 +213,8 @@ def main():
                     raise RestoreError("Recovered database failed integrity check")
 
     print(
-        f"Restored {len(updates)} matching active credential(s), {settings} legacy service setting(s), "
-        f"file count 10, three Workspace objects and {len(media)} verified native MP4 transcript(s)"
+        f"Restored {len(updates)} matching active credential(s), {settings} legacy configuration row(s), "
+        f"three Workspace objects and {len(media)} verified native MP4 transcript(s)"
     )
 
 
