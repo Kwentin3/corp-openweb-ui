@@ -2,7 +2,6 @@
 
 from collections import Counter
 from copy import deepcopy
-from importlib.metadata import version
 import os
 import re
 
@@ -12,7 +11,6 @@ from litellm.litellm_core_utils.prompt_templates.factory import THOUGHT_SIGNATUR
 from litellm.types.utils import CallTypes
 
 
-REQUIRED_VERSION = "1.105.1"
 DEPLOYMENT_FLAG = "owui_responses_call_ids_v1"
 PAIR_TYPES = ("function_call", "function_call_output")
 SHORT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -96,8 +94,6 @@ class ResponsesCallIdsV1(CustomLogger):
                 or kwargs.get("api_base") != api_base):
             return None
 
-        if version("litellm") != REQUIRED_VERSION:
-            raise RuntimeError("Responses call ID projection requires exact LiteLLM 1.105.1")
         outgoing = _project_input(kwargs.get("input"), kwargs.get("previous_response_id"), model)
         return {**kwargs, "input": outgoing} if outgoing is not None else None
 

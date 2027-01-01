@@ -73,8 +73,8 @@ class ResponsesCallIdsTests(unittest.TestCase):
         with patch.dict(sys.modules, external):
             spec.loader.exec_module(cls.adapter)
 
-    def run_hook(self, data, call_type=CallTypes.aresponses, mode="off", release="1.105.1"):
-        with patch.dict(os.environ, {}, clear=True), patch.object(self.adapter, "version", return_value=release):
+    def run_hook(self, data, call_type=CallTypes.aresponses, mode="off"):
+        with patch.dict(os.environ, {}, clear=True):
             if mode is not None:
                 os.environ["OWUI_ANONYMIZER_MODE"] = mode
             return asyncio.run(self.adapter.handler.async_pre_call_deployment_hook(data, call_type))
@@ -133,7 +133,7 @@ class ResponsesCallIdsTests(unittest.TestCase):
                 self.assertEqual(data, before)
 
         for mode in ("on", None):
-            self.assertIsNone(self.run_hook(request(pair(FIRST)), mode=mode, release="1.116.0"))
+            self.assertIsNone(self.run_hook(request(pair(FIRST)), mode=mode))
         for kind in (CallTypes.acompletion, CallTypes.responses, None):
             self.assertIsNone(self.run_hook(request(pair(FIRST)), call_type=kind))
 
@@ -156,15 +156,13 @@ class ResponsesCallIdsTests(unittest.TestCase):
                 self.assertNotIn("__thought__", str(error.exception))
                 self.assertEqual(data, before)
 
-    def test_previous_response_and_wrong_version_are_rejected_only_for_the_enabled_route(self):
+    def test_stateful_replay_is_rejected_only_for_a_signed_pair(self):
         data = request(pair(FIRST))
         data["previous_response_id"] = "resp_existing"
         with self.assertRaisesRegex(BadRequestError, "stateless replay"):
             self.run_hook(data)
         data["input"] = pair(NATIVE)
         self.assertIsNone(self.run_hook(data))
-        with self.assertRaisesRegex(RuntimeError, "exact LiteLLM 1.105.1"):
-            self.run_hook(request(pair(FIRST)), release="1.116.0")
 
 
 if __name__ == "__main__":
