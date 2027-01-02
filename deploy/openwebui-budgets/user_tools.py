@@ -34,12 +34,11 @@ def canonical_id(value):
 
 async def context(request, actor, metadata, task):
     """Bind self-only reads to native caller identity and an owned current chat."""
-    from open_webui.env import VERSION
     from open_webui.models.chats import Chats
     from open_webui.models.users import Users
     from open_webui.utils.auth import VERIFIED_USER_ROLES
 
-    require(VERSION == "0.12.2" and request is not None
+    require(getattr(request, "state", None) is not None
             and isinstance(actor, dict) and isinstance(metadata, dict))
     require(not task and metadata.get("task") in (None, "")
             and not metadata.get("internal") and not metadata.get("direct")
@@ -48,7 +47,8 @@ async def context(request, actor, metadata, task):
     user_id = canonical_id(actor.get("id"))
     require(metadata.get("user_id") == user_id)
     user = await Users.get_user_by_id(user_id)
-    require(user is not None and user.id == user_id and user.role in VERIFIED_USER_ROLES)
+    require(user is not None and user.id == user_id and user.role in VERIFIED_USER_ROLES
+            and not getattr(user, "archived_at", None))
     chat_id = canonical_id(metadata.get("chat_id"))
     chat = await Chats.get_accessible_chat_by_id(chat_id, user, permission="read")
     require(chat is not None and chat.user_id == user.id)

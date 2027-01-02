@@ -161,15 +161,20 @@ class Tools:
                         raise ValueError("Native Knowledge did not confirm original-file membership")
                 receipt["completed_steps"].append("link_original")
 
-                if (content != skill["content"] or _read_grants(skill.get("access_grants")) != grants
-                        or any(g.get("permission") != "read" for g in skill["access_grants"])):
+                existing_grants = skill["access_grants"]
+                if content != skill["content"]:
                     receipt["attempted_step"] = "update_skill"
                     await self._json(session, "POST", skill_path + "/update", json={
                         "id": skill_id, "name": skill["name"], "description": skill.get("description"),
                         "content": content, "expected_version_id": version,
-                        "meta": skill.get("meta", {}), "is_active": True, "access_grants": grants,
+                        "meta": skill.get("meta", {}), "is_active": True,
                     })
                 receipt["completed_steps"].append("update_skill")
+
+                if _read_grants(existing_grants) != grants or any(g.get("permission") != "read" for g in existing_grants):
+                    receipt["attempted_step"] = "update_skill_access"
+                    await self._json(session, "POST", skill_path + "/access/update", json={"access_grants": grants})
+                    receipt["completed_steps"].append("update_skill_access")
                 receipt["attempted_step"] = "readback"
                 saved = await self._json(session, "GET", skill_path)
                 current_knowledge = await self._json(session, "GET", knowledge_path)

@@ -37,13 +37,15 @@ async def authorized_target(caller_id, selected_id):
     from open_webui.models.users import Users
 
     caller = await Users.get_user_by_id(caller_id)
-    if caller is None or caller.id != caller_id or caller.role not in {"user", "admin"}:
+    if (caller is None or caller.id != caller_id or caller.role not in {"user", "admin"}
+            or getattr(caller, "archived_at", None)):
         raise HTTPException(403, DENIED)
     target_id = canonical_id(selected_id) if selected_id is not None else caller.id
     if target_id != caller.id and caller.role != "admin":
         raise HTTPException(403, DENIED)
     target = caller if target_id == caller.id else await Users.get_user_by_id(target_id)
-    if target is None or target.id != target_id or target.role not in {"user", "admin"}:
+    if (target is None or target.id != target_id or target.role not in {"user", "admin"}
+            or getattr(target, "archived_at", None)):
         raise HTTPException(403, DENIED)
     return target
 
@@ -55,11 +57,13 @@ class Event:
         subject = event.get("subject") or {}
         own_event = subject.get("type") == "function" and subject.get("id") == __id__
         route_name = ROUTE_PREFIX + __id__
-        if __event_name__ == "system.shutdown.started" or (__event_name__ == "function.disable_started" and own_event):
+        if __event_name__ == "system.shutdown.started" or (
+                __event_name__ in {"function.disable_started", "function.disabling"} and own_event):
             __app__.router.routes[:] = [route for route in __app__.router.routes
                 if not (isinstance(route, APIRoute) and route.name == route_name)]
             return
-        if __event_name__ != "system.startup.completed" and not (__event_name__ == "function.enable_started" and own_event):
+        if __event_name__ != "system.startup.completed" and not (
+                __event_name__ in {"function.enable_started", "function.enabling"} and own_event):
             return
         for route in __app__.router.routes:
             if getattr(route, "path", None) == ROUTE_PATH:
@@ -97,12 +101,9 @@ class Event:
         from employee_budget_admin_client import BudgetAdminClient
         from employee_budget_admin_contract import BudgetAdminError
         from employee_budget_admin_policy import public_employee, public_monthly_totals
-        from open_webui.env import VERSION
         from open_webui.models.functions import Functions
         from open_webui.utils.session_pool import get_session
 
-        if VERSION != "0.12.2":
-            raise HTTPException(503, UNAVAILABLE)
         caller_id = canonical_id(actor.id)
         target = await authorized_target(caller_id, selected_id)
         role = target.role

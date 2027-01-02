@@ -257,3 +257,19 @@ frontend build. Все три пакета привязаны к OpenWebUI 0.12.
 Исторические 0.11.4/0.9.6 overlays отдельно не инвентаризировались.
 Полная installed-stack инвентаризация и latest-upstream qualification остаются
 за пределами этого source slice; весь стек не объявляется patch-free.
+
+### Переносимость на кандидате ОБ‑11
+
+ОБ‑11 использует штатный образ Open WebUI 0.14.3 с выключенной защитой. Образ #640 со своим набором остаётся доступен для возврата. Для первой поставки применяются следующие решения по шести правкам Open WebUI и отдельной зависимости. [Решение владельца](https://github.com/Kwentin3/corp-openweb-ui/pull/665#issuecomment-8281420750)
+
+| Пакет #640 | Решение для 0.14.3 |
+| --- | --- |
+| **PDF probe** | Используем штатную проверку PDF после исправления #32523. В живой приёмке сотрудник прикрепляет веб-PDF и проверяет ответ по результату OCR. [Исправление в целевом релизе](https://github.com/open-webui/open-webui/compare/a5942da0a264b4e97a5d6a18adea7d4fcbfc275a...v0.14.3) |
+| **Web File/user handoff** | Сотрудник прикрепляет найденный URL штатной командой. Ссылка проходит через Files → Luna с File ID и правами сотрудника. [Памятка](../ops/OPENWEBUI_OB11_SUPPORT.md) |
+| **Responses context** | Опубликованный callback LiteLLM 1.105.1 сокращает парные ID только в исходящей копии для Responses и сохраняет исходные ID в истории для Gemini. Подписанный стендовый цикл подтвердил две пары 166 → 14, возврат к Gemini и выбор PPTX по имени и ссылке. PNG пришёл отдельным пользовательским элементом. Живой маршрут входит в приёмку. [Callback](../../deploy/openwebui-budgets/responses_call_ids_v1.py) · [Первый замер](https://github.com/Kwentin3/corp-openweb-ui/pull/665#issuecomment-8265854906) · [Итоговая сводка](https://github.com/Kwentin3/corp-openweb-ui/issues/664#issuecomment-8261909598) |
+| **Media upload** | Штатная загрузка сохранила File ID, MIME и байты MP4 и M4A и запустила по одному STT. На первом этапе используем штатный интерфейс с пустым лимитом вложений. Карту исходников принимаем в штатном виде. Старую функцию `stage2_media_intake` возвращаем по снимку. [Нагрузка и очередь](https://github.com/Kwentin3/corp-openweb-ui/pull/665#issuecomment-8265617843) · [Решение владельца](https://github.com/Kwentin3/corp-openweb-ui/pull/665#issuecomment-8279468787) · [Памятка](../ops/OPENWEBUI_OB11_SUPPORT.md) |
+| **Status position** | Сумма ответа и накопленный расход отображаются штатно над ответом. [Памятка](../ops/OPENWEBUI_OB11_SUPPORT.md) |
+| **Provider context capture** | В обычной поставке используем штатное наблюдение. Фактическую форму запросов на стенде проверили на изолированном приёмнике. [Итоговая сводка](https://github.com/Kwentin3/corp-openweb-ui/issues/664#issuecomment-8261909598) |
+| **Brotli override** | Используем Brotli из образа 0.14.3. На стенде штатный декодер прошёл прежний проблемный chunk boundary. |
+
+Шлюз первой поставки — LiteLLM 1.105.1 с действующим `positive-floor`. Callback — штатное расширение этого шлюза. [Установка и отключение](employee-budgets-installation.md#переключение-gemini--responses--gemini-при-выключенной-защите)

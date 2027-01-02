@@ -46,6 +46,7 @@ def tool(native, monkeypatch):
 
 
 def test_monthly_tool_reuses_real_owner_and_projects_only_self_budget(tool):
+    sys.modules["open_webui.env"].VERSION = "99.0.0"
     text = asyncio.run(tool.tools.my_budget(**tool.args))
     data = json.loads(text)
     assert (data["budget_usd"], data["spend_usd"], data["remaining_usd"]) == ("10", "3", "7")
@@ -105,6 +106,9 @@ def test_missing_foreign_auxiliary_and_unverified_contexts_do_not_read(tool):
         tool.native.users[ACTOR].role = "pending"
         assert json.loads(asyncio.run(method(**tool.args)))["status"] == "unavailable"
         tool.native.users[ACTOR].role = "user"
+        tool.native.users[ACTOR].archived_at = 1
+        assert json.loads(asyncio.run(method(**tool.args)))["status"] == "unavailable"
+        del tool.native.users[ACTOR].archived_at
         tool.request.state.internal = True
         assert json.loads(asyncio.run(method(**tool.args)))["status"] == "unavailable"
         tool.request.state.internal = False

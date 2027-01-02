@@ -598,6 +598,7 @@
     <div class="brand">
       <h1>corp-openweb-ui · Карта архитектуры и воркфлоу</h1>
       <div class="sub">Срез: OpenWebUI 0.12.2 (gpt.alpha-soft.ru) · Extension-first: 6 действующих патчей ядра + штатные расширения + Docker-сервисы</div>
+      <div class="sub">Профиль ОБ-11 для стенда 0.14.3. PDF по прикреплённой ссылке проходит через Files → Luna. Загрузка аудио сохраняет транскрипцию в Files. При отправке её использует Audio Context Filter. Стоимость видна над ответом. <a href="ops/OPENWEBUI_OB11_SUPPORT.md">Памятка ОБ-11</a>.</div>
     </div>
     <div class="controls">
       <input id="search" class="search-input" type="search" placeholder="Поиск по узлам и путям..." />
@@ -1034,8 +1035,8 @@ const NODES = {
     title: "LiteLLM (google-gateway-0122) + floor.patch",
     cat: "Docker-сервис / Шлюз",
     summary: "Единый внутренний LLM-шлюз (v1.105.1) для OpenAI, Anthropic и Google. Нормализует сигнатуры при смене модели в чате и является единственным владельцем учёта расходов и месячных бюджетов.",
-    coreLink: "Подключён как стандартный OpenAI-compatible connection в OpenWebUI. В production применяется 1 патч ядра LiteLLM (positive-floor-v1.105.1/floor.patch) для корректного месячного сброса счётчика.",
-    paths: ["compose/openwebui.release-0122.google.compose.yml", "compose/openwebui.employee-budgets.compose.yml", "deploy/litellm-patches/positive-floor-v1.105.1/floor.patch", "deploy/openwebui-budgets/litellm_auth.py", "docs/commercial/COMPLETED_WORK_2026-11-12_EMPLOYEE_BUDGETS.md"],
+    coreLink: "Подключён как стандартный OpenAI-compatible connection в OpenWebUI. В production применяется 1 патч ядра LiteLLM (positive-floor-v1.105.1/floor.patch) для корректного месячного сброса счётчика. В кандидате ОБ-11 профиль OFF включает штатный callback, который после выбора deployment сокращает связанные ID вызовов и результатов в исходящей копии для Responses, сохраняя исходную историю и пакеты Gemini.",
+    paths: ["compose/openwebui.release-0122.google.compose.yml", "compose/openwebui.employee-budgets.compose.yml", "deploy/litellm-patches/positive-floor-v1.105.1/floor.patch", "deploy/openwebui-budgets/litellm_auth.py", "deploy/openwebui-budgets/responses_call_ids_v1.py", "docs/commercial/COMPLETED_WORK_2026-11-12_EMPLOYEE_BUDGETS.md"],
     workflows: ["chat", "office", "ocr", "onec", "patches"],
     notes: "ЗОНА АПГРЕЙДА: содержит 1 production-патч (floor.patch). Для интеграции 1С общий API-токен лицензии относит расход на владельца токена (общий плательщик, не персональные бюджеты сотрудников 1С); сквозная бюджетная приёмка реального клиента 1С не проводилась."
   },

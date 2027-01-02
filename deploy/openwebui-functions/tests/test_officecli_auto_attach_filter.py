@@ -540,7 +540,8 @@ def native_guard_context(monkeypatch):
         @staticmethod
         async def get_chat_by_id_and_user_id(chat_id, user_id):
             state["reads"].append((chat_id, user_id))
-            return types.SimpleNamespace(tasks=state["tasks"], chat=state.get("chat", {}))
+            return types.SimpleNamespace(chat=state.get("chat", {}),
+                                         **{state.get("plan_field", "tasks"): state["tasks"]})
 
     async def bind(function, extra_params):
         from functools import update_wrapper
@@ -576,8 +577,10 @@ def native_guard_context(monkeypatch):
     return state
 
 
-def test_request_guard_reads_current_native_tasks_and_preserves_fresh_binding(native_guard_context):
+@pytest.mark.parametrize("plan_field", ["tasks", "todos"])
+def test_request_guard_reads_current_native_tasks_and_preserves_fresh_binding(native_guard_context, plan_field):
     state = native_guard_context
+    state["plan_field"] = plan_field
 
     async def write(commands=None, __messages__=None, __files__=None, __user__=None):
         state["writes"].append((commands, __messages__, __files__, __user__))
@@ -1132,7 +1135,17 @@ def handoff(state, prompt="Fill using agreed facts", messages=None):
     ))
 
 
-def test_template_handoff_uses_authorized_pinned_complete_snapshot_without_parent_mutation(native_template_context):
+@pytest.mark.parametrize("async_overview", [False, True])
+def test_template_handoff_uses_authorized_pinned_complete_snapshot_without_parent_mutation(
+        native_template_context, monkeypatch, async_overview):
+    if async_overview:
+        import sys
+        from open_webui.utils.skill_files import skill_overview
+
+        async def native_overview(content, files, tools_enabled):
+            return skill_overview(content, files, tools_enabled)
+
+        monkeypatch.setattr(sys.modules["open_webui.utils.skill_files"], "skill_overview", native_overview)
     state = native_template_context
     root = state["snapshots"][("template-a", "read-v")]["content"]
     messages = [{"role": "system", "content": "Parent root"},

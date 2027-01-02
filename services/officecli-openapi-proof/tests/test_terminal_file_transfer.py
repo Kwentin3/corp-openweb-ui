@@ -23,7 +23,8 @@ REQUEST = SimpleNamespace(state=SimpleNamespace(token=SimpleNamespace(credential
 
 
 @asynccontextmanager
-async def owners():
+async def owners(machine_route=404):
+    prefix = "/api/v1/machines/" if machine_route == 200 else "/api/v1/terminals/"
     state = {"source": b"source bytes", "terminal": {}, "published": {}, "events": [],
              "uploads": 0, "allow_terminal": True, "corrupt_download": False, "upload_status": 200,
              "transient_reads": {}, "requests": {}}
@@ -36,7 +37,11 @@ async def owners():
         if request.method == "GET" and state["transient_reads"].get(path, 0):
             state["transient_reads"][path] -= 1
             return web.Response(status=503)
-        if path == "/api/v1/terminals/":
+        if path == "/api/v1/machines/" and machine_route != 200:
+            if machine_route == "spa":
+                return web.Response(text="<!doctype html><title>Open WebUI</title>", content_type="text/html")
+            return web.Response(status=machine_route)
+        if path == prefix:
             return web.json_response([{"id": "selected"}] if state["allow_terminal"] else [])
         if path == "/api/v1/files/source":
             return web.json_response({"id": "source", "filename": "исходник.xlsx", "meta": {"content_type": "application/octet-stream"}})
@@ -44,11 +49,11 @@ async def owners():
             return web.Response(status=403)
         if path == "/api/v1/files/source/content":
             return web.Response(body=state["source"])
-        if path == "/api/v1/terminals/selected/files/cwd":
+        if path == prefix + "selected/files/cwd":
             return web.json_response({"cwd": "/home/user"})
-        if path == "/api/v1/terminals/selected/files/mkdir":
+        if path == prefix + "selected/files/mkdir":
             return web.json_response(await request.json())
-        if path in ("/api/v1/terminals/selected/files/upload", "/api/v1/files/"):
+        if path in (prefix + "selected/files/upload", "/api/v1/files/"):
             state["uploads"] += 1
             if state["upload_status"] != 200:
                 return web.Response(status=state["upload_status"])
@@ -57,7 +62,7 @@ async def owners():
             assert part.name == "file"
             data = bytes(await part.read())
             name = part.filename
-            if "terminals" in path:
+            if path.startswith(prefix):
                 file_path = request.query["directory"] + "/" + name
                 assert file_path not in state["terminal"], "staging must not overwrite"
                 state["terminal"][file_path] = data
@@ -66,7 +71,7 @@ async def owners():
             fid = "result-" + str(state["uploads"])
             state["published"][fid] = data
             return web.json_response({"id": fid, "filename": name, "meta": {"size": len(data)}})
-        if path == "/api/v1/terminals/selected/files/view":
+        if path == prefix + "selected/files/view":
             data = state["terminal"].get(request.query["path"])
             return web.Response(body=data, status=200 if data is not None else 404)
         if path.startswith("/api/v1/files/result-") and path.endswith("/content"):
@@ -93,18 +98,21 @@ async def owners():
         await runner.cleanup()
 
 
-def test_native_multipart_staging_and_publication_preserve_sources_and_exact_bytes():
+@pytest.mark.parametrize("machine_route", [404, "spa", 200])
+def test_native_multipart_staging_and_publication_preserve_sources_and_exact_bytes(machine_route):
     async def run():
-        async with owners() as (tool, state, emit):
+        metadata = META if machine_route != 200 else {"chat_id": "chat", "message_id": "answer", "machine_id": "selected"}
+        async with owners(machine_route) as (tool, state, emit):
             before = state["source"]
-            first = await tool.stage_chat_file("source", REQUEST, META)
-            second = await tool.stage_chat_file("source", REQUEST, META)
+            first = await tool.stage_chat_file("source", REQUEST, metadata)
+            second = await tool.stage_chat_file("source", REQUEST, metadata)
             assert first["path"] != second["path"]
             assert first["path"].endswith("/исходник.xlsx")
             assert first["sha256"] == hashlib.sha256(before).hexdigest()
             state["terminal"]["/home/user/result.xlsx"] = b"new artifact bytes"
-            receipt = await tool.publish_terminal_file("/home/user/result.xlsx", REQUEST, META, emit)
+            receipt = await tool.publish_terminal_file("/home/user/result.xlsx", REQUEST, metadata, emit)
             assert receipt["status"] == "published"
+            assert ("/api/v1/terminals/" in state["requests"]) == (machine_route != 200)
             assert state["source"] == before
             assert state["terminal"][first["path"]] == before
             assert state["terminal"]["/home/user/result.xlsx"] == b"new artifact bytes"
@@ -154,13 +162,26 @@ def test_native_file_denial_is_not_bypassed_or_uploaded():
     asyncio.run(run())
 
 
-def test_disabled_or_foreign_terminal_is_not_used():
+@pytest.mark.parametrize("machine_route", [404, 200])
+def test_disabled_or_foreign_terminal_is_not_used(machine_route):
     async def run():
-        async with owners() as (tool, state, _):
+        async with owners(machine_route) as (tool, state, _):
             state["allow_terminal"] = False
             with pytest.raises(ValueError, match="not accessible"):
                 await tool.stage_chat_file("source", REQUEST, META)
             assert state["uploads"] == 0
+            assert ("/api/v1/terminals/" in state["requests"]) == (machine_route != 200)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_native_machine_denial_does_not_probe_legacy_route(status):
+    async def run():
+        async with owners(status) as (tool, state, _):
+            with pytest.raises(ValueError, match=str(status)):
+                await tool.stage_chat_file("source", REQUEST, META)
+            assert state["uploads"] == 0
+            assert "/api/v1/terminals/" not in state["requests"]
     asyncio.run(run())
 
 

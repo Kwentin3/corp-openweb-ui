@@ -91,6 +91,8 @@ flowchart LR
 
 ## 6 ключевых потоков данных (воркфлоу)
 
+**Согласованный профиль ОБ-11 для стенда 0.14.3.** Веб-PDF прикрепляется штатно по URL и проходит через Files → Luna. Аудио расшифровывается при загрузке. При отправке существующий Audio Context Filter подставляет готовый текст из Files. Строка стоимости выводится над ответом штатным StatusHistory. Для смены модели в профиле OFF кандидат использует [штатный callback LiteLLM 1.105.1](../deploy/openwebui-budgets/responses_call_ids_v1.py). После выбора deployment он сокращает связанные ID вызовов и результатов в исходящей копии для Responses. Сохранённая история, исходные ID для Gemini и отдельные PNG остаются в штатном маршруте. [Памятка ОБ-11](ops/OPENWEBUI_OB11_SUPPORT.md)
+
 | Воркфлоу | Как идут данные | Ключевые файлы / ссылки |
 | --- | --- | --- |
 | **1. Чат + Бюджеты** | `Пользователь → Traefik → OpenWebUI [tool-context] → LiteLLM (auth + floor.patch) → Privoxy (AmneziaWG/Xray) → LLM → Cost Filter.outlet (читает остаток из LiteLLM) → [status-position] → строка «Ответ · Чат · Остаток»` | [`deploy/openwebui-budgets/`](../deploy/openwebui-budgets), [`compose/openwebui.employee-budgets.compose.yml`](../compose/openwebui.employee-budgets.compose.yml), [`docs/infra-ops/employee-budgets-goal584.md`](infra-ops/employee-budgets-goal584.md) |

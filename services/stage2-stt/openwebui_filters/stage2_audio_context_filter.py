@@ -1,14 +1,14 @@
 """
 title: Audio context for ordinary chats
 author: Alpha Soft
-version: 0.3.0
+version: 0.3.1
 required_open_webui_version: 0.12.2
 requirements: httpx,pydantic
 
-Transcribes an audio attachment before the selected ordinary model is called.
-Media intake prepares uploads before Send; this Filter only transcribes ready
-audio. It deliberately does not declare ``file_handler``, which disables native
-file processing for every attachment, not audio only.
+Adds the stored audio transcript before the selected ordinary model is called.
+For the Stage2 route, media intake prepares ready audio and this Filter transcribes
+it on Send. With native upload transcription enabled, it only reads the native
+File result. Native processing for other attachments remains enabled.
 """
 
 from __future__ import annotations
@@ -40,6 +40,10 @@ class Filter:
         sidecar_base_url: str = Field(default="http://stage2-stt:8080")
         internal_api_key: str = Field(default="")
         request_timeout_seconds: int = Field(default=360, ge=1)
+        native_upload_transcription: bool = Field(
+            default=False,
+            description="Read completed native upload transcripts and disable Stage2 transcription on Send.",
+        )
         initial_response_instruction: str = Field(
             default=DEFAULT_INITIAL_RESPONSE_INSTRUCTION,
             description=(
@@ -93,6 +97,8 @@ class Filter:
                 # A missing historical cache is explicit; it must never cause paid STT.
                 if media["file_id"] not in current_ids or await self._was_transcribed(media["file_id"], user_id):
                     error = "Сохранённая транскрипция недоступна. Загрузите запись заново, чтобы получить её текст."
+                elif self.valves.native_upload_transcription:
+                    error = "Штатная транскрипция файла недоступна. Дождитесь её завершения или загрузите файл заново."
                 elif self._direct_profile_for_mime(media["mime_type"]) is None:
                     error = "Подготовка медиа не завершена. Дождитесь её завершения или загрузите файл заново."
                 elif not token:
@@ -386,6 +392,21 @@ class Filter:
         data = record.data if record is not None and isinstance(record.data, dict) else {}
         marker = data.get("stage2_audio_context_filter")
         transcript = marker.get("transcript") if isinstance(marker, dict) else None
+        if (
+            not marker
+            and self.valves.native_upload_transcription
+            and data.get("status") == "completed"
+            and not data.get("error")
+        ):
+            from open_webui.models.config import Config
+            from open_webui.utils.misc import strict_match_mime_type
+
+            # Native Files marks completion for other extractors too. Use the
+            # stored MIME and the same admission rule as upload-time STT.
+            content_type = (record.meta or {}).get("content_type")
+            supported = await Config.get("audio.stt.supported_content_types", [])
+            if isinstance(content_type, str) and strict_match_mime_type(supported, content_type):
+                transcript = data.get("content")
         return transcript.strip() if isinstance(transcript, str) and transcript.strip() else None
 
     async def _cached_display(self, file_id: str, user_id: str | None) -> str | None:

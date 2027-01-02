@@ -189,11 +189,11 @@ class Filter:
     async def request(self, body: dict, __user__: dict = None, __metadata__: dict = None,
                       __request__=None, __model__: dict = None) -> dict:
         from employee_budget_provenance import decode_api_call, decode_call, decode_root, encode_api_call, encode_call, encode_root
-        from open_webui.env import VERSION
         from open_webui.models.users import Users
 
         metadata = __metadata__
-        require(isinstance(metadata, dict) and __request__ is not None and isinstance(__user__, dict), "server_context")
+        require(isinstance(metadata, dict) and getattr(__request__, "state", None) is not None
+                and isinstance(__user__, dict), "server_context")
         metadata.pop(SKIPPED_SCOPE, None)
         require(isinstance(__model__, dict) and __model__.get("id") == body.get("model"), "model_owner")
         task = metadata.get("task")
@@ -214,13 +214,13 @@ class Filter:
             metadata[SKIPPED_SCOPE] = True
             metadata.pop(ISSUED_SCOPE, None)
             return body
-        require(VERSION == "0.12.2", "unsupported_webui_version")
         require(metadata.get("task") in (None, "", "sub_agent") and not metadata.get("direct")
                 and not getattr(__request__.state, "direct", False), "unsupported_task_or_direct")
         user_id = canonical_uuid(__user__.get("id"), "user_id")
         require(metadata.get("user_id") == user_id, "authenticated_user")
         user = await Users.get_user_by_id(user_id)
-        require(user is not None and user.role in ("user", "admin"), "active_user")
+        require(user is not None and user.role in ("user", "admin")
+                and not getattr(user, "archived_at", None), "active_user")
         # Native API auth owns this principal. An unsaved operation is never a chat.
         if (getattr(__request__.state, "auth_type", None) == "api_key"
                 and metadata.get("chat_id") in (None, "") and metadata.get("message_id") in (None, "")):

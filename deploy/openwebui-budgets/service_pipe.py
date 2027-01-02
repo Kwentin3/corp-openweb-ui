@@ -25,7 +25,7 @@ from employee_budget_webui_model_binding import native_connection, service_confi
 
 FUNCTION_ID = "employee_budget_service"
 TASK = "title_generation"
-TITLE_PATH = "/api/v1/tasks/title/completions"
+TITLE_PATHS = frozenset({"/api/v1/tasks/title/completions", "/api/v1/system_model/title/completions"})
 MAIN_PATHS = frozenset({"/api/chat/completions", "/api/v1/chat/completions"})
 
 
@@ -51,16 +51,27 @@ def canonical_id(value):
     return value
 
 
-def native_context(request, actor, task, task_body, metadata):
-    from open_webui.env import VERSION
+def _background_source(request):
+    inherited = request.state.metadata
+    if "model" in inherited or "direct" in inherited:
+        return inherited.get("model")
+    # The browser fan-out leaves model_id on the parent Request. The model
+    # object is added only to the per-model context, not to the parent state.
+    model_id = inherited.get("model_id")
+    if type(model_id) is str and model_id:
+        return request.app.state.MODELS.get(model_id)
+    return None
 
-    require(VERSION == "0.12.2" and request is not None, "unsupported_context")
-    scope = getattr(request, "scope", {})
+
+def native_context(request, actor, task, task_body, metadata):
+    scope = getattr(request, "scope", None)
+    require(isinstance(scope, dict) and getattr(request, "state", None) is not None, "unsupported_context")
     background = scope.get("path") in MAIN_PATHS
     require(scope.get("method") == "POST" and (
-        scope.get("path") == TITLE_PATH and task == TASK
+        scope.get("path") in TITLE_PATHS and task == TASK
         or background and type(task) is str and task in SERVICE_TASKS), "unsupported_task")
     require(not getattr(request.state, "direct", False) and not getattr(request.state, "internal", False)
+            and not getattr(request.state, "subagent", False)
             and not getattr(request.state, "bypass_filter", False)
             and not getattr(request.state, "bypass_system_prompt", False)
             and not hasattr(request, "base_model_id"), "unsupported_context")
@@ -70,7 +81,8 @@ def native_context(request, actor, task, task_body, metadata):
     require(metadata.get("task") == task and metadata.get("task_body") == task_body
             and metadata.get("chat_id") == chat_id
             and metadata.get("user_id") in (None, user_id)
-            and not metadata.get("direct") and not metadata.get("internal"), "invalid_context")
+            and not metadata.get("direct") and not metadata.get("internal")
+            and not metadata.get("subagent"), "invalid_context")
     if hasattr(request.state, "metadata"):
         inherited = request.state.metadata
         # utils.chat merges state metadata over the delegated payload. Reject
@@ -82,13 +94,20 @@ def native_context(request, actor, task, task_body, metadata):
         inherited = getattr(request.state, "metadata", None)
         require(isinstance(inherited, dict) and "task" not in inherited and "task_body" not in inherited
                 and inherited.get("user_id") == user_id and inherited.get("chat_id") == chat_id
-                and inherited.get("direct") is False and inherited.get("internal") is False
+                and inherited.get("internal") is False
                 and inherited.get("automation_id") is None, "invalid_background_context")
-        source = inherited.get("model")
+        source = _background_source(request)
         require(isinstance(source, dict) and source.get("owned_by") == "openai"
                 and not source.get("pipe") and not source.get("arena")
                 and source.get("id") != FUNCTION_ID and task_body.get("model") == source.get("id"),
                 "unsupported_background_source_context")
+        # The system-model router replaced the legacy direct marker with the
+        # native session's subagent marker and originally requested model ID.
+        if "direct" in inherited:
+            require(inherited["direct"] is False, "invalid_background_context")
+        else:
+            require(inherited.get("subagent") is False and getattr(request.state, "subagent", None) is False
+                    and inherited.get("model_id") == source.get("id"), "invalid_background_context")
         fields = {"model", "messages", "chat_id"}
         if task == "follow_up_generation":
             fields.add("message_id")
@@ -105,13 +124,15 @@ async def authorized_actor(user_id, chat_id):
     from open_webui.models.users import Users
 
     user = await Users.get_user_by_id(user_id)
-    require(user is not None and user.id == user_id and user.role in ("user", "admin"), "active_user_required")
+    require(user is not None and user.id == user_id and user.role in ("user", "admin")
+            and not getattr(user, "archived_at", None), "active_user_required")
     chat = await Chats.get_accessible_chat_by_id(chat_id, user, permission="write")
     require(chat is not None and chat.id == chat_id and chat.user_id == user_id, "chat_access_denied")
     # The Chat ACL read awaited native state; do not dispatch using an actor
     # that was disabled or replaced while that read was pending.
     user = await Users.get_user_by_id(user_id)
-    require(user is not None and user.id == user_id and user.role in ("user", "admin"), "active_user_required")
+    require(user is not None and user.id == user_id and user.role in ("user", "admin")
+            and not getattr(user, "archived_at", None), "active_user_required")
     return user
 
 
@@ -155,7 +176,7 @@ class Pipe:
         source = None
         if request.scope.get("path") in MAIN_PATHS:
             require(not model.get("pipe"), "unsupported_background_target_pipe")
-            source = copy.deepcopy(request.state.metadata.get("model"))
+            source = copy.deepcopy(_background_source(request))
             require(isinstance(source, dict) and isinstance(source.get("id"), str) and bool(source["id"])
                     and request.app.state.MODELS.get(source["id"]) == source, "unsupported_background_source_cache")
             await check_model_access(user, source)
@@ -192,7 +213,7 @@ class Pipe:
                 and self.valves.target_model_id == cached_target
                 and request.app.state.MODELS.get(binding.configuration[0]) == binding.model
                 and (binding.source_model is None or (
-                    request.state.metadata.get("model") == binding.source_model
+                    _background_source(request) == binding.source_model
                     and request.app.state.MODELS.get(binding.source_model["id"]) == binding.source_model)), "stale_context")
         target, _, payer = binding.configuration
         prepared["model"] = target

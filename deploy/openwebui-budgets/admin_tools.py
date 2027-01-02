@@ -43,14 +43,15 @@ def canonical_id(value):
 
 
 async def context(request, actor, metadata):
-    from open_webui.env import VERSION
     from open_webui.models.chats import Chats
     from open_webui.models.users import Users
 
-    require(request is not None and isinstance(actor, dict) and isinstance(metadata, dict), "invalid_context")
+    require(getattr(request, "state", None) is not None and isinstance(actor, dict)
+            and isinstance(metadata, dict), "invalid_context")
     user = await Users.get_user_by_id(canonical_id(actor.get("id")))
-    require(user is not None and user.id == actor["id"] and user.role == "admin", "admin_required")
-    require(VERSION == "0.12.2" and not getattr(request.state, "direct", False)
+    require(user is not None and user.id == actor["id"] and user.role == "admin"
+            and not getattr(user, "archived_at", None), "admin_required")
+    require(not getattr(request.state, "direct", False)
             and not getattr(request.state, "internal", False) and not metadata.get("direct")
             and not metadata.get("internal") and metadata.get("task") in (None, ""), "unsupported_context")
     require(metadata.get("user_id") == user.id, "invalid_context")
@@ -130,7 +131,8 @@ class Tools:
         bindings, labels, secrets = await native_model_catalog(request, url, require=require)
         require(len(labels) <= 100, "invalid_configuration")
         policy.template_value(config.get("default_budget_template"), labels)
-        listing = await Users.get_users(filter={"roles": ["user"]}, skip=0, limit=self.valves.employee_limit + 1)
+        listing = await Users.get_users(filter={"roles": ["user"], "archived": False},
+                                        skip=0, limit=self.valves.employee_limit + 1)
         employees, count = listing.get("users"), listing.get("total")
         require(isinstance(employees, list) and type(count) is int
                 and 0 <= count == len(employees) <= self.valves.employee_limit, "directory_incomplete")

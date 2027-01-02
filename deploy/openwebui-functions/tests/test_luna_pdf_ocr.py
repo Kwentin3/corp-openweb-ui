@@ -251,7 +251,8 @@ def native(monkeypatch, tmp_path):
     # source outside this portable suite. Assert its exact input and forwarded
     # output without reimplementing that converter in the test.
     projected = {"model": "gpt-6-luna", "input": [{"type": "message", "role": "user", "content": [
-        {"type": "input_text", "text": "native converter output sentinel"}]}], "store": False}
+        {"type": "input_text", "text": "native converter output sentinel"}]}],
+        "instructions": MODULE.OCR_INSTRUCTION, "store": False}
     converter = Mock(return_value=projected)
 
     class ResponsesForm(BaseModel):
@@ -314,6 +315,7 @@ def native(monkeypatch, tmp_path):
 
 
 def test_pdf_route_returns_native_documents_and_exact_isolated_provider_request(native):
+    sys.modules["open_webui.env"].VERSION = "99.0.0"
     response = asyncio.run(native.request())
     assert response.status_code == 200, response.text
     docs = response.json()
@@ -442,12 +444,24 @@ def test_cached_native_converter_and_form_retain_full_ocr_request_after_signing(
     files = [node for node in nodes(forwarded) if node.get("type") == "input_file"]
     assert len(files) == 1
     assert base64.b64decode(files[0]["file_data"].split(",", 1)[1]) == native.original
-    assert forwarded["instructions"] == MODULE.OCR_INSTRUCTION
+    if "instructions" in forwarded:
+        assert forwarded["instructions"] == MODULE.OCR_INSTRUCTION
+    else:
+        assert forwarded["input"][0] == {"type": "message", "role": "developer",
+            "content": [{"type": "input_text", "text": MODULE.OCR_INSTRUCTION}]}
     assert forwarded["text"]["format"] == expected["text"]["format"]
     assert forwarded["store"] is False and forwarded["stream"] is False
     assert "tools" not in forwarded
     nested = native.provider.await_args.args[0]
     assert nested.scope["headers"] == []  # No synthetic TASK header injection.
+
+
+def test_native_converter_that_loses_ocr_instruction_is_rejected_before_dispatch(native):
+    native.converter.return_value = {key: value for key, value in native.projected.items() if key != "instructions"}
+    response = asyncio.run(native.request())
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Native Responses conversion lost the OCR instruction"}
+    native.provider.assert_not_awaited()
 
 
 @pytest.mark.parametrize("api_type", ["responses", "chat_completions"])
@@ -526,16 +540,20 @@ def test_event_routes_before_spa_and_idempotent_across_startup_and_enable(native
     assert asyncio.run(native.request()).status_code == 200
 
 
-def test_disable_removes_only_own_route_and_reenable_restores_it(native):
+@pytest.mark.parametrize(("disable", "enable"), [
+    ("function.disable_started", "function.enable_started"),
+    ("function.disabling", "function.enabling"),
+])
+def test_disable_removes_only_own_route_and_reenable_restores_it(native, disable, enable):
     async def lifecycle(name, subject_id):
         await native.event.event({"subject": {"type": "function", "id": subject_id}},
                                  __event_name__=name, __id__=native.active.id, __app__=native.app)
     asyncio.run(lifecycle("function.disable_started", "unrelated"))
     assert asyncio.run(native.request()).status_code == 200
-    asyncio.run(lifecycle("function.disable_started", native.active.id))
+    asyncio.run(lifecycle(disable, native.active.id))
     response = asyncio.run(native.request())
     assert response.status_code == 404 and response.text == "SPA catch-all"
-    asyncio.run(lifecycle("function.enable_started", native.active.id))
+    asyncio.run(lifecycle(enable, native.active.id))
     assert asyncio.run(native.request()).status_code == 200
 
 
