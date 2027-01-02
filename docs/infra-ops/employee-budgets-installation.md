@@ -531,10 +531,10 @@ deployment. Режим с `previous_response_id` в этот профиль не
 LiteLLM 1.105.1 с `positive-floor` и выполните пробу совместимости callback
 на нём. Версия проверяется перед переключением.
 
-На 1 января в рабочем конфиге четыре Responses deployment с `openai/…`,
-статическими ID и явным `api_base` OpenAI. Режим gateway, регистрация callback
-и флаг deployment ещё не применены. При подготовке выбирайте именно маршрут
-действующего назначения сотрудника.
+В рабочем конфиге четыре Responses deployment с `openai/…`, статическими ID
+и явным `api_base` OpenAI. По сверке 2 января все четыре доступны обычным
+сотрудникам через рабочие профили. До переключения подтвердите каждый
+маршрут на изолированной копии с локальным получателем.
 
 До создания контейнера добавьте `responses_call_ids_v1.py` в проверенный
 каталог `EMPLOYEE_BUDGET_MODULES_DIR`. В защищённый файл, переданный как
@@ -542,7 +542,7 @@ LiteLLM 1.105.1 с `positive-floor` и выполните пробу совме�
 `OWUI_ANONYMIZER_MODE=off`. Отдельная настройка WebUI на это значение
 не влияет. В защищённом managed config добавьте к действующим callbacks
 `responses_call_ids_v1.handler` после `pricing_snapshot.handler`, а в
-`model_info` только выбранной записи `model_list` установите
+`model_info` каждой проверенной записи `model_list`, доступной сотрудникам, установите
 `owui_responses_call_ids_v1: true` как булево значение. Примените полученный
 gateway config и env тем же employee budgets overlay.
 
